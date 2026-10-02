@@ -14,6 +14,7 @@ export function getAuthSession(): Promise<AuthSession> {
   return api<AuthSession>("/auth/session");
 }
 
-export function logout(allSessions = false): Promise<{ authenticated: boolean }> {
-  return postJson<{ authenticated: boolean }>("/auth/logout", { all_sessions: allSessions });
+/** `ended` is how many sessions the server deleted: none when the request carried no live one. */
+export function logout(allSessions = false): Promise<{ authenticated: boolean; ended?: number }> {
+  return postJson<{ authenticated: boolean; ended?: number }>("/auth/logout", { all_sessions: allSessions });
 }

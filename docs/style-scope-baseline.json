@@ -1,10 +1,10 @@
 {
   "provenance": {
     "stale_after": "recomputed each run",
-    "recorded_at": "2026-10-02T09:03:10Z"
+    "recorded_at": "2026-10-02T11:20:44Z"
   },
   "note": "Classes used by more than one file. Growing this set couples screens, so a new entry is an edit someone makes on purpose.",
-  "single_file_classes": 334,
+  "single_file_classes": 340,
   "shared": {
     "button-row": [
       "App.tsx",
@@ -68,12 +68,6 @@
       "workspaces/ObjectExplorer.tsx",
       "workspaces/OpsWorkspace.tsx",
       "workspaces/PlatformGraph.tsx"
-    ],
-    "legacy-button": [
-      "components/workbench/Workbench.tsx",
-      "workspaces/DataMedia.tsx",
-      "workspaces/OntologyManager.tsx",
-      "workspaces/PipelineBuilder.tsx"
     ],
     "manager-chip-row": [
       "workspaces/ControlPanel.tsx",
@@ -167,10 +161,12 @@
       "workspaces/Vertex.tsx"
     ],
     "shell-item": [
+      "components/shell/Account.tsx",
       "components/shell/Sidebar.tsx",
       "components/shell/Status.tsx"
     ],
     "shell-label": [
+      "components/shell/Account.tsx",
       "components/shell/Sidebar.tsx",
       "components/shell/Status.tsx"
     ],

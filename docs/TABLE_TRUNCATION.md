@@ -6,7 +6,7 @@ regenerates this and fails if it disagrees with the source.
 **11 unfixed**: 5 of 13 truncations and 6 of 35 loaded windows.
 
 A truncation is unfixed when it renders no true count, cuts rows before a table that would have paged
-them, or shows part of a list with no way to the rest. 4 reach one of the 89 table elements
+them, or shows part of a list with no way to the rest. 4 reach one of the 90 table elements
 (`<DataTable>`, `<DataGrid>`, `<table>`, `role="table"` or `role="grid"`) written across the frontend.
 A loaded window is unfixed when its screen draws part of a set as the set and says nothing.
 
@@ -36,11 +36,11 @@ way to the rest names items nobody can reach.
 | --- | --- | --- | --- | --- | --- | --- |
 | `components/canvas/PipelineCanvas.tsx` | 513 | `MiniGraph` | `nodes` (slice) | held as shown | **no** | **no** |
 | `components/canvas/PipelineCanvas.tsx` | 522 | `MiniGraph` | `edges` (slice) | mapped | **no** | **no** |
-| `components/shell/Sidebar.tsx` | 174 | `RecentList` | `recents` (slice) | held as shownRecents, all on request | yes | yes |
+| `components/shell/Sidebar.tsx` | 178 | `RecentList` | `recents` (slice) | held as shownRecents, all on request | yes | yes |
 | `workspaces/DecisionWorkspace.tsx` | 129 | `RiskBoard` | `finding.risk.drivers` (slice) | mapped | **no** | **no** |
 | `workspaces/MapWorkspace.tsx` | 224 | `MapWorkspace` | `features` (slice) | held as listedFeatures, all on request | yes | yes |
 | `workspaces/ObjectExplorer.tsx` | 77 | `FacetCard` | `facet.buckets` (slice) | held as shown, all on request | yes | yes |
-| `workspaces/OntologyManager.tsx` | 324 | `OntologyManager` | `draftList` (slice) | mapped, all on request | yes | yes |
+| `workspaces/OntologyManager.tsx` | 323 | `OntologyManager` | `draftList` (slice) | mapped, all on request | yes | yes |
 | `workspaces/VisualBuilder.tsx` | 779 | `VisualBuilder` | `collaborators.data.participants` (slice) | mapped | **no** | **no** |
 | `workspaces/VisualBuilder.tsx` | 883 | `VisualBuilder` | `preview.sample_output` (slice) | mapped | **no** | **no** |
 
@@ -126,17 +126,17 @@ A view that leaves out what someone hid, read by the name of the set it drops. I
 | `lib/builderKernel.ts` | 22 | `duplicateSelection` | `crypto.randomUUID()` | text |
 | `workspaces/Analytics.tsx` | 62 | `truncate` | `text` | text |
 | `workspaces/Automate.tsx` | 316 | `Automate` | `run.id` | text |
-| `workspaces/OntologyManager.tsx` | 545 | `ActionTypeEditor` | ``${objectTypeId}_${displayName}`.toLowerCase().replace(/[^a-z0-9_]+/g, "_").replace(/^_+|_+$/g, "")` | text |
-| `workspaces/OntologyManager.tsx` | 793 | `OntologyRelationshipDesigner` | ``${connection.source}_${connection.target}_link`.replace(/[^a-zA-Z0-9_]/g, "_")` | text |
+| `workspaces/OntologyManager.tsx` | 544 | `ActionTypeEditor` | ``${objectTypeId}_${displayName}`.toLowerCase().replace(/[^a-z0-9_]+/g, "_").replace(/^_+|_+$/g, "")` | text |
+| `workspaces/OntologyManager.tsx` | 792 | `OntologyRelationshipDesigner` | ``${connection.source}_${connection.target}_link`.replace(/[^a-zA-Z0-9_]/g, "_")` | text |
 | `workspaces/OntologyPackagePanel.tsx` | 156 | `PackageVersionRow` | `version.checksum` | text |
 | `workspaces/OntologyRegistryPanel.tsx` | 152 | `OntologyRegistryPanel` | `selected.checksum?` | text |
 | `workspaces/OntologyRegistryPanel.tsx` | 177 | `OntologyRegistryPanel` | `packageInfo.sha256` | text |
 | `workspaces/OpsWorkspace.tsx` | 87 | `IncidentsTab` | `alerts` | request payload |
-| `workspaces/PipelineBuilder.tsx` | 601 | `PipelineBuilder` | `current` | last dropped |
+| `workspaces/PipelineBuilder.tsx` | 596 | `PipelineBuilder` | `current` | last dropped |
+| `workspaces/PipelineBuilder.tsx` | 752 | `PipelineBuilder` | `id` | prefix dropped |
+| `workspaces/PipelineBuilder.tsx` | 752 | `PipelineBuilder` | `over` | prefix dropped |
 | `workspaces/PipelineBuilder.tsx` | 757 | `PipelineBuilder` | `id` | prefix dropped |
-| `workspaces/PipelineBuilder.tsx` | 757 | `PipelineBuilder` | `over` | prefix dropped |
-| `workspaces/PipelineBuilder.tsx` | 762 | `PipelineBuilder` | `id` | prefix dropped |
-| `workspaces/PipelineBuilder.tsx` | 880 | `PipelineBuilder` | `id` | prefix dropped |
+| `workspaces/PipelineBuilder.tsx` | 874 | `PipelineBuilder` | `id` | prefix dropped |
 | `workspaces/VisualBuilder.tsx` | 177 | `collaborationClientId` | `Math.random().toString(36)` | text |
 | `workspaces/VisualBuilder.tsx` | 568 | `VisualBuilder` | `crypto.randomUUID()` | text |
 | `workspaces/VisualBuilder.tsx` | 669 | `VisualBuilder` | `crypto.randomUUID()` | text |

@@ -1,17 +1,18 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
-import { ChevronRight, History, LayoutGrid, LogIn, LogOut, Menu, Search, User, X } from "lucide-react";
-import { logout, type AuthSession } from "../../api/authApi";
+import { ChevronRight, History, LayoutGrid, Menu, Search, X } from "lucide-react";
+import type { AuthSession } from "../../api/authApi";
 import { APP_CATEGORIES, APP_ICONS, APPS, DEFAULT_APPS, type AppEntry } from "../../lib/apps";
 import { RECENT_KIND_LABEL, useRecents, type Recent } from "../../lib/recents";
 import { classNames } from "../../utils/format";
 import { navigate, navigateHref } from "../../utils/navigation";
 import { Dialog } from "../layout/Dialog";
+import { Account, KeyboardShortcuts } from "./Account";
 import { Status } from "./Status";
 
 /**
  * The shell's sidebar (GOAL_HOME H7): the original's grouped single-line rows. Search; then
  * Recent, Ontology and Applications; an APPLICATIONS section of the current app and the
- * registry's default apps; the backend's Status and the account at the foot (H9). A row is
+ * registry's default apps; the backend's Status (H9) and the Account menu (H10) at the foot. A row is
  * shown only when something is behind it, so Home, Notifications and the rest arrive with the
  * conditions that build them. Below 1101 the rows fold into the bar's menu, which lists every app by
  * category with the recents and the account.
@@ -32,6 +33,7 @@ export function Sidebar({ view, session, onSearch }: { view: string; session: Se
   const [navigationOpen, setNavigationOpen] = useState(false);
   const [recentOpen, setRecentOpen] = useState(true);
   const [appsOpen, setAppsOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
   // Read here, where the sidebar is always mounted, not in the list a fold unmounts: while a
   // subscriber is listening, another tab's recents arrive, and this tab's next record keeps them.
   const recents = useRecents();
@@ -120,10 +122,12 @@ export function Sidebar({ view, session, onSearch }: { view: string; session: Se
           {navigationOpen ? <div className="shell-menu-directory"><AppDirectory view={view} onOpen={openView} /></div> : null}
           <div className="shell-group shell-foot">
             <Status view={view} />
-            <AuthIdentity session={session.value} loading={session.loading} error={session.error} />
+            <Account view={view} session={session.value} loading={session.loading} error={session.error}
+                     onShortcuts={() => setShortcutsOpen(true)} />
           </div>
         </div>
       </aside>
+      {shortcutsOpen ? <KeyboardShortcuts onClose={() => setShortcutsOpen(false)} /> : null}
       {appsOpen ? (
         <Dialog className="shell-directory-dialog" labelledBy={titleId} onClose={() => setAppsOpen(false)}>
           <strong id={titleId} className="shell-directory-title">Applications</strong>
@@ -191,29 +195,6 @@ function RecentList({ id, recents, onOpen }: { id: string; recents: Recent[]; on
       {recents.length > RECENTS_SHOWN ? (
         <button type="button" className="recent-links-more" aria-expanded={allRecents} onClick={() => setAllRecents((all) => !all)}>
           {allRecents ? "Show fewer" : `Show all ${recents.length}`}
-        </button>
-      ) : null}
-    </div>
-  );
-}
-
-/** The account, one row at the foot: name and roles on one line. H10 makes it a menu. */
-function AuthIdentity({ session, loading, error }: { session: AuthSession | null; loading: boolean; error: string }) {
-  if (loading) return <div className="shell-item auth-identity"><User size={16} aria-hidden="true" /><span className="shell-label">Checking session...</span></div>;
-  if (error || !session?.authenticated) {
-    return (
-      <a className="shell-item auth-identity" href={`/auth/login?next=${encodeURIComponent(window.location.pathname + window.location.search)}`}>
-        <LogIn size={16} aria-hidden="true" /><span className="shell-label">Sign in</span>
-      </a>
-    );
-  }
-  return (
-    <div className="shell-item auth-identity">
-      <User size={16} aria-hidden="true" />
-      <span className="shell-label">{session.display_name} <small>{session.roles.join(", ")}</small></span>
-      {session.auth_mode === "oidc" ? (
-        <button type="button" title="Sign out" aria-label="Sign out" onClick={async () => { await logout(); window.location.assign("/auth/login"); }}>
-          <LogOut size={15} aria-hidden="true" />
         </button>
       ) : null}
     </div>

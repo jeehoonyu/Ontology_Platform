@@ -459,6 +459,24 @@ test.describe("every hotkey has a button, and the reference is the wiring", () =
     }
   });
 
+  // H10. The account's Keyboard shortcuts reads the same table as the reference, from
+  // lib/hotkeys.ts, so a key added to the canvas alone shows here as a disagreement.
+  test("the Account menu's Keyboard shortcuts lists the reference's rows", async ({ page }) => {
+    await openFixture(page);
+    const rowsOf = (table: ReturnType<Page["locator"]>) => table.locator("tbody tr").evaluateAll((trs) =>
+      trs.map((tr) => Array.from(tr.querySelectorAll("td")).slice(0, 2).map((cell) => (cell.textContent || "").trim())));
+    await page.getByRole("button", { name: "View hotkeys" }).click();
+    const reference = page.getByRole("dialog", { name: "Hotkeys" });
+    await expect(reference).toBeVisible();
+    const rows = await rowsOf(reference);
+    await page.keyboard.press("Escape");
+    await expect(reference).toHaveCount(0);
+    await page.locator(".sidebar .auth-identity").click();
+    await page.getByRole("group", { name: "Account" }).getByRole("button", { name: "Keyboard shortcuts" }).click();
+    const listed = await rowsOf(page.getByRole("dialog", { name: "Keyboard shortcuts" }).getByRole("table", { name: /^Pipeline Builder/ }));
+    expect(listed, "the account's shortcuts and the pipeline's reference disagree").toEqual(rows);
+  });
+
   test("a search selects what matches, and a tool used after it takes that", async ({ page }) => {
     await openFixture(page);
     await page.getByRole("button", { name: "Search pipeline" }).click();

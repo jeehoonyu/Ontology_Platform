@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import AxeBuilder from "@axe-core/playwright";
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Page, type Request } from "@playwright/test";
 import { openApp } from "./shell";
 
 /**
@@ -76,8 +76,8 @@ test("every view names itself in the tab", async ({ page }) => {
 });
 
 // H11, the sidebar's half. The sidebar's "Legacy during migration" block listed no views
-// and still drew its heading. The legacy shell's one way in is to be the Account menu's
-// (H10); the page headers' links are H11's other half.
+// and still drew its heading. The legacy shell's one way in is the Account menu's (H10);
+// the page headers' links left at H11b.
 test("the sidebar holds no legacy block, and the account stays at its foot", async ({ page }) => {
   // Tall enough that the sidebar's entries do not fill it, so the account's place is
   // its own and not only where the list ran out.
@@ -396,8 +396,8 @@ test.describe("the sidebar (H7)", () => {
     for (const row of at.rows) {
       expect.soft(row.name, "a row has no name").not.toBe("");
       expect.soft(row.height, `${row.name} is ${row.height}px tall`).toBeLessThanOrEqual(32);
-      // One line: mixed sizes on a line (the account's 12px roles beside its name) start a few
-      // pixels apart; a second line starts a line's height (14px or more) below.
+      // One line: mixed sizes on a line start a few pixels apart; a second line starts a
+      // line's height (14px or more) below.
       expect.soft(row.spread <= 8 && !row.outside, `${row.name} is not one line inside its row`).toBe(true);
       expect.soft(row.icon, `${row.name} draws no icon`).toBe(true);
     }
@@ -793,5 +793,345 @@ test.describe("Status and the offline banner (H9)", () => {
       return box.height > 0 && box.bottom < window.innerHeight && !button.contains(top);
     }).map((button) => button.textContent?.trim()));
     expect(covered, "the map paints over rows of the menu").toEqual([]);
+  });
+});
+
+// H10, H11b. The account is a menu at the sidebar's foot: who is signed in, the keyboard
+// shortcuts, the legacy shell (its one way in, now the headers' links are gone), the API
+// reference, and the two sign-outs, which local mode has no session to end and says so.
+test.describe("the Account menu (H10) and the legacy shell's one way in (H11b)", () => {
+  const account = (page: Page) => page.locator(".sidebar .auth-identity");
+  const panel = (page: Page) => page.getByRole("group", { name: "Account" });
+  const isLogout = (request: Request) => request.method() === "POST" && new URL(request.url()).pathname === "/auth/logout";
+  const settled = (page: Page) => expect(account(page)).not.toContainText("Checking session");
+  const serious = (scan: { violations: Array<{ id: string; impact?: string | null }> }) =>
+    scan.violations.filter((violation) => violation.impact === "critical" || violation.impact === "serious").map((violation) => violation.id);
+  // The lines of who is signed in, one per child, so an empty line is a line.
+  const whoLines = (page: Page) => panel(page).locator(".account-who").evaluate((who) =>
+    Array.from(who.children).map((line) => (line.textContent || "").trim()));
+  const focused = (page: Page) => page.evaluate(() => {
+    const element = document.activeElement as HTMLElement | null;
+    if (!element || element === document.body) return element ? "BODY" : "nothing";
+    return `${element.tagName} ${(element.textContent || "").trim().slice(0, 40)}`;
+  });
+
+  test("the Account menu lists the name, the roles and its five items at 1280, 1024 and 375, on screen, and Escape gives focus back", async ({ page }) => {
+    for (const [width, height] of [[1280, 800], [1024, 768], [375, 812]] as const) {
+      await test.step(`${width}px`, async () => {
+        await page.setViewportSize({ width, height });
+        await page.goto("/workspace/ops");
+        await settled(page);
+        const narrow = width < 1101;
+        const nav = page.locator("#primary-navigation");
+        if (narrow) await page.getByRole("button", { name: "Open workspace navigation" }).click();
+        expect(await panel(page).count(), `${width}px: the Account menu is open before Account is pressed`).toBe(0);
+        await account(page).click();
+        await expect(account(page)).toHaveAttribute("aria-expanded", "true");
+        await expect(panel(page)).toBeVisible();
+
+        const me = await (await page.request.get("/auth/session")).json() as { display_name: string; email?: string | null; roles: string[] };
+        const lines = await whoLines(page);
+        expect(lines[0], `${width}px: the Account menu does not name ${me.display_name}`).toBe(me.display_name);
+        for (const role of me.roles) {
+          expect(lines.at(-1), `${width}px: the Account menu does not list the role ${role}`).toContain(role);
+        }
+        expect(lines, `${width}px: who is signed in reads otherwise`)
+          .toEqual([me.display_name, ...(me.email ? [me.email] : []), `Roles: ${me.roles.join(", ") || "none"}`]);
+        await expect(panel(page)).not.toContainText("null");
+        await expect(panel(page)).not.toContainText("undefined");
+
+        await expect(panel(page).getByRole("button", { name: "Keyboard shortcuts" })).toHaveCount(1);
+        await expect(panel(page).getByRole("link", { name: "Open legacy shell" }), `${width}px: the Account menu has no Open legacy shell`)
+          .toHaveAttribute("href", "/workspace/ops?legacy=1");
+        const docs = panel(page).getByRole("link", { name: /^Documentation/ });
+        await expect(docs).toHaveAttribute("href", "/docs");
+        await expect(docs).toHaveAttribute("target", "_blank");
+        // Disabled with a reason, at every width the reason has to fit in.
+        for (const name of ["Sign out", "Sign out of all sessions"]) {
+          const button = panel(page).getByRole("button", { name, exact: true });
+          await expect(button, `${width}px: local mode: ${name} is enabled`).toBeDisabled();
+          await expect(button, `${width}px: ${name} does not say why it is unavailable`)
+            .toHaveAccessibleDescription(/^Local mode signs every request in as .+, so there is no session to end\.$/);
+        }
+
+        const at = await panel(page).evaluate((node, row) => {
+          const box = node.getBoundingClientRect();
+          const note = node.querySelector(".account-note")?.getBoundingClientRect();
+          return {
+            inside: box.left >= 0 && box.top >= 0 && box.right <= window.innerWidth && box.bottom <= window.innerHeight,
+            gap: Math.round(Math.min(Math.abs(box.bottom - row.top), Math.abs(box.top - row.bottom))),
+            // The note is read, so it has to be in the panel's view, not scrolled out of it.
+            note: Boolean(note && note.top >= box.top && note.bottom <= box.bottom + 0.5 && note.right <= box.right + 0.5),
+            scrolls: node.scrollHeight > node.clientHeight,
+          };
+        }, await account(page).evaluate((row) => { const box = row.getBoundingClientRect(); return { top: box.top, bottom: box.bottom }; }));
+        expect(at.inside, `${width}px: the Account menu runs off the screen`).toBe(true);
+        expect(Math.abs(at.gap - 8), `${width}px: the Account menu is ${at.gap}px from its row, not 8`).toBeLessThanOrEqual(1);
+        expect(at.note && !at.scrolls, `${width}px: the reason the sign-outs are unavailable is cut off`).toBe(true);
+        expect(serious(await new AxeBuilder({ page }).include(".menu-panel").withTags(["wcag2a", "wcag2aa", "wcag21aa"]).analyze()),
+          `${width}px: axe, with the Account menu open`).toEqual([]);
+
+        // From a control that leaves with the panel, so focus has to be given back.
+        await panel(page).getByRole("button", { name: "Keyboard shortcuts" }).focus();
+        await page.keyboard.press("Escape");
+        await expect(panel(page)).toBeHidden();
+        await expect(account(page), `${width}px: Escape did not give focus back to Account`).toBeFocused();
+        if (narrow) await expect(nav, `${width}px: one Escape closed the narrow menu with the Account menu`).toBeVisible();
+        // From the panel's own text: a press there keeps focus in the menu, so Escape still closes it.
+        await account(page).click();
+        await panel(page).locator(".account-who strong").click();
+        await page.keyboard.press("Escape");
+        await expect(panel(page), `${width}px: after a press on the menu's text, Escape left it open`).toBeHidden();
+        await expect(account(page), `${width}px: after a press on the menu's text, Escape did not give focus back to Account`).toBeFocused();
+        if (narrow) await expect(nav).toBeVisible();
+        // Again from the row itself, which stays: its Escape must stop at the panel too.
+        await account(page).click();
+        await expect(panel(page)).toBeVisible();
+        await page.keyboard.press("Escape");
+        await expect(panel(page)).toBeHidden();
+        if (narrow) {
+          await expect(nav, `${width}px: Escape on Account closed the narrow menu with the Account menu`).toBeVisible();
+          await page.keyboard.press("Escape");
+          await expect(nav).toBeHidden();
+          await expect(page.getByRole("button", { name: "Open workspace navigation" })).toBeFocused();
+        }
+      });
+    }
+  });
+
+  test("on a landscape phone the Account menu, capped to the room above its row, scrolls and squashes no item", async ({ page }) => {
+    await page.setViewportSize({ width: 812, height: 375 });
+    await page.goto("/workspace/ops");
+    await settled(page);
+    await page.getByRole("button", { name: "Open workspace navigation" }).click();
+    await account(page).click();
+    await expect(panel(page)).toBeVisible();
+    const at = await panel(page).evaluate((node) => ({
+      capped: node.scrollHeight > node.clientHeight,
+      squashed: Array.from(node.children).filter((child) => child.scrollHeight > child.clientHeight + 1)
+        .map((child) => (child.textContent || child.tagName).trim().slice(0, 30)),
+      inside: node.getBoundingClientRect().top >= 0 && node.getBoundingClientRect().bottom <= window.innerHeight,
+    }));
+    expect(at.capped, "the Account menu fits 375px high, so its cap is not being tested").toBe(true);
+    expect(at.squashed, "a capped Account menu squashes its items").toEqual([]);
+    expect(at.inside, "the capped Account menu runs off the screen").toBe(true);
+  });
+
+  test("in local mode the two sign-outs are disabled and say why; the arrow keys skip them and reach the links; choosing a link closes the menu", async ({ page, context }) => {
+    // Attached before anything loads, so it sees every request ever sent.
+    let logouts = 0;
+    page.on("request", (request) => { if (isLogout(request)) logouts += 1; });
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto("/workspace/ops");
+    await settled(page);
+    const shortcuts = panel(page).getByRole("button", { name: "Keyboard shortcuts" });
+    const legacy = panel(page).getByRole("link", { name: "Open legacy shell" });
+    const docs = panel(page).getByRole("link", { name: /^Documentation/ });
+    await account(page).focus();
+    await page.keyboard.press("ArrowDown");
+    await expect(shortcuts, "ArrowDown on Account did not open onto Keyboard shortcuts").toBeFocused();
+    const order: Array<[string, typeof shortcuts]> = [["Open legacy shell", legacy], ["Documentation", docs], ["Keyboard shortcuts", shortcuts]];
+    let from = "Keyboard shortcuts";
+    for (const [name, next] of order) {
+      await page.keyboard.press("ArrowDown");
+      await expect(next, `ArrowDown from ${from} did not reach ${name}`).toBeFocused();
+      from = name;
+    }
+    await page.keyboard.press("End");
+    await expect(docs, "End did not reach Documentation, the last item that can be chosen").toBeFocused();
+    await page.keyboard.press("Home");
+    await expect(shortcuts, "Home did not reach Keyboard shortcuts").toBeFocused();
+
+    for (const name of ["Sign out", "Sign out of all sessions"]) {
+      const button = panel(page).getByRole("button", { name, exact: true });
+      await expect(button, `local mode: ${name} is enabled`).toBeDisabled();
+      await expect(button, `${name} does not say why it is unavailable`)
+        .toHaveAccessibleDescription(/Local mode signs every request in as Local Administrator/);
+    }
+    await expect(panel(page).locator(".account-note")).toBeVisible();
+    for (const name of ["Sign out", "Sign out of all sessions"]) {
+      await panel(page).getByRole("button", { name, exact: true }).click({ force: true });
+    }
+    await page.waitForLoadState("networkidle", { timeout: 15_000 }).catch(() => {});
+    expect(logouts, "a sign-out sent POST /auth/logout in local mode").toBe(0);
+
+    const href = await docs.getAttribute("href");
+    await docs.focus();
+    const opened = context.waitForEvent("page");
+    await page.keyboard.press("Enter");
+    const tab = await opened;
+    await expect(tab, "Documentation did not open the API reference in a new tab").toHaveURL(/^http:\/\/[^/]+\/docs$/);
+    await tab.close();
+    await expect(panel(page), "choosing Documentation left the Account menu open").toBeHidden();
+    await expect(account(page), "choosing Documentation did not give focus back to Account").toBeFocused();
+    // The link's own href, fetched: the reference is there, not a 404 or the app.
+    const reference = await page.request.get(href!);
+    expect(reference.status(), "Documentation leads to a 404").toBe(200);
+    expect(await reference.text(), "Documentation leads somewhere other than the API reference").toContain("Swagger UI");
+  });
+
+  test("with an OIDC session the email shows, Sign out ends this session, Sign out of all sessions ends them all, and a refused sign-out says so", async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    const oidc = { authenticated: true, principal_id: "u-1", display_name: "Ada Lovelace", email: "ada@example.test" as string | null,
+                   roles: ["editor", "viewer"], permissions: [], auth_mode: "oidc" };
+    let session = oidc;
+    let refuse = false;
+    // The server's count of sessions ended: none when the tab's own session had already gone.
+    let endsNone = false;
+    const bodies: unknown[] = [];
+    let logouts = 0;
+    page.on("request", (request) => { if (isLogout(request)) logouts += 1; });
+    await page.route((url) => url.pathname === "/auth/session", (route) =>
+      route.fulfill({ contentType: "application/json", body: JSON.stringify(session) }));
+    await page.route((url) => url.pathname === "/auth/logout", (route) => {
+      const sent = route.request().postDataJSON() as { all_sessions: boolean };
+      bodies.push(sent);
+      const ended = endsNone ? 0 : sent.all_sessions ? 2 : 1;
+      return refuse
+        ? route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ detail: "held back" }) })
+        : route.fulfill({ contentType: "application/json", body: JSON.stringify({ authenticated: false, ended }) });
+    });
+    await page.route((url) => url.pathname === "/auth/login", (route) =>
+      route.fulfill({ contentType: "text/html", body: "<!doctype html><title>Sign in</title><p>Sign-in stub</p>" }));
+    const open = async () => {
+      await page.goto("/workspace/ops");
+      await expect(account(page)).toHaveText("Account");
+      await account(page).click();
+      await expect(panel(page)).toBeVisible();
+    };
+
+    await open();
+    await expect(panel(page)).toContainText("ada@example.test");
+    await expect(panel(page)).toContainText("Roles: editor, viewer");
+    for (const name of ["Sign out", "Sign out of all sessions"]) {
+      const button = panel(page).getByRole("button", { name, exact: true });
+      await expect(button, `oidc: ${name} is disabled`).toBeEnabled();
+      await expect(button, `oidc: ${name} gives local mode's reason`).toHaveAccessibleDescription("");
+    }
+    await expect(panel(page).locator(".account-note"), "oidc: the menu gives local mode's reason").toHaveCount(0);
+
+    await panel(page).getByRole("button", { name: "Sign out", exact: true }).click();
+    await expect(page, "Sign out did not go on to sign-in").toHaveURL(/\/auth\/login$/);
+    expect(bodies[0], `Sign out sent ${JSON.stringify(bodies[0])}`).toEqual({ all_sessions: false });
+
+    await open();
+    await panel(page).getByRole("button", { name: "Sign out of all sessions", exact: true }).click();
+    await expect(page, "Sign out of all sessions did not go on to sign-in").toHaveURL(/\/auth\/login$/);
+    expect(bodies[1], `Sign out of all sessions sent ${JSON.stringify(bodies[1])}`).toEqual({ all_sessions: true });
+    expect(logouts, "the two sign-outs did not each send POST /auth/logout").toBe(2);
+
+    refuse = true;
+    await open();
+    await panel(page).getByRole("button", { name: "Sign out", exact: true }).click();
+    const failure = page.locator(".shell-foot [role=alert]").filter({ hasText: "Sign out failed" });
+    await expect(failure, "a refused sign-out said nothing").toBeVisible();
+    await expect(failure).toContainText("still signed in");
+    await page.waitForLoadState("networkidle", { timeout: 15_000 }).catch(() => {});
+    expect(new URL(page.url()).pathname, "a refused sign-out went on to sign-in with the session still live").toBe("/workspace/ops");
+
+    // In the narrow menu the Account row is the scroll box's last, and the alert comes under it.
+    await page.setViewportSize({ width: 375, height: 812 });
+    await page.goto("/workspace/ops");
+    await expect(account(page)).toHaveText("Account");
+    await page.getByRole("button", { name: "Open workspace navigation" }).click();
+    await account(page).click();
+    await panel(page).getByRole("button", { name: "Sign out", exact: true }).click();
+    await expect(failure).toBeVisible();
+    const seen = await failure.evaluate((node) => {
+      const box = node.getBoundingClientRect();
+      const view = (node.closest("#primary-navigation") as HTMLElement).getBoundingClientRect();
+      return box.top >= view.top && box.bottom <= view.bottom + 0.5 && box.bottom <= window.innerHeight;
+    });
+    expect(seen, "375px: a refused sign-out's alert is out of sight in the narrow menu").toBe(true);
+    await page.setViewportSize({ width: 1280, height: 800 });
+    refuse = false;
+
+    // A tab whose own session had already ended finds none of the others: it says so and stays.
+    endsNone = true;
+    await open();
+    await panel(page).getByRole("button", { name: "Sign out of all sessions", exact: true }).click();
+    await expect(page.locator(".shell-foot [role=alert]").filter({ hasText: "No session was ended" }),
+      "signing out of all sessions that ended none went on as if it had").toBeVisible();
+    expect(new URL(page.url()).pathname).toBe("/workspace/ops");
+    endsNone = false;
+
+    session = { ...oidc, email: null };
+    await open();
+    expect(await whoLines(page), "a session without an email draws an empty email line").toEqual(["Ada Lovelace", "Roles: editor, viewer"]);
+  });
+
+  test("Keyboard shortcuts lists Ctrl+K everywhere and Pipeline Builder's ten keys, and closing it gives focus back to Account", async ({ page }) => {
+    const dialog = page.getByRole("dialog", { name: "Keyboard shortcuts" });
+    const rowsOf = (table: ReturnType<Page["locator"]>) => table.locator("tbody tr").evaluateAll((trs) =>
+      trs.map((tr) => Array.from(tr.querySelectorAll("td")).map((cell) => (cell.textContent || "").trim())));
+    for (const [width, height] of [[1280, 800], [375, 812]] as const) {
+      await test.step(`${width}px`, async () => {
+        await page.setViewportSize({ width, height });
+        await page.goto("/workspace/ops");
+        await settled(page);
+        const narrow = width < 1101;
+        if (narrow) await page.getByRole("button", { name: "Open workspace navigation" }).click();
+        expect(await dialog.count(), `${width}px: the shortcuts are open before they are asked for`).toBe(0);
+        await account(page).click();
+        await panel(page).getByRole("button", { name: "Keyboard shortcuts" }).click();
+        await expect(dialog, `${width}px: Keyboard shortcuts opened nothing`).toBeVisible();
+        await expect(panel(page), `${width}px: the Account menu stayed open under the shortcuts`).toHaveCount(0);
+
+        expect(await dialog.getByText("Ctrl+J").count(), "the shortcuts list Ctrl+J, which nothing answers to until H2").toBe(0);
+        expect(await rowsOf(dialog.getByRole("table", { name: "Everywhere" })), `${width}px: the shortcuts list more or less than Ctrl+K everywhere`)
+          .toEqual([["Ctrl+K", "Search and commands"]]);
+        expect((await rowsOf(dialog.getByRole("table", { name: /^Pipeline Builder/ }))).length,
+          `${width}px: the shortcuts do not list Pipeline Builder's ten keys`).toBe(10);
+        for (let press = 0; press < 3; press += 1) {
+          await page.keyboard.press("Tab");
+          expect(await dialog.evaluate((node) => node.contains(document.activeElement)), `${width}px: Tab left the shortcuts`).toBe(true);
+        }
+        expect(serious(await new AxeBuilder({ page }).include(".shortcuts-dialog").withTags(["wcag2a", "wcag2aa", "wcag21aa"]).analyze()),
+          `${width}px: axe, on the shortcuts`).toEqual([]);
+        const fit = await dialog.evaluate((node) => {
+          const box = node.getBoundingClientRect();
+          const tables = Array.from(node.querySelectorAll("table")).map((table) => table.getBoundingClientRect());
+          return {
+            inside: box.left >= 0 && box.top >= 0 && box.right <= window.innerWidth && box.bottom <= window.innerHeight,
+            sideways: node.scrollWidth > node.clientWidth || tables.some((table) => table.right > box.right + 0.5),
+          };
+        });
+        expect(fit.inside, `${width}px: the shortcuts dialog runs off the screen`).toBe(true);
+        expect(fit.sideways, `${width}px: the shortcuts dialog scrolls sideways`).toBe(false);
+
+        await page.keyboard.press("Escape");
+        await expect(dialog).toHaveCount(0);
+        await expect(account(page), `${width}px: closing the shortcuts left focus on ${await focused(page)}, not on Account`).toBeFocused();
+        if (narrow) await expect(page.locator("#primary-navigation"), `${width}px: closing the shortcuts closed the narrow menu`).toBeVisible();
+        await page.keyboard.press("Control+k");
+        await expect(page.getByRole("dialog", { name: "Search workspaces" }), "Ctrl+K, listed Everywhere, opened no palette").toBeVisible();
+        await page.keyboard.press("Escape");
+      });
+    }
+  });
+
+  test("no header links to the legacy shell on any view, and the Account menu's Open legacy shell serves it", async ({ page }) => {
+    test.setTimeout(180_000);
+    await page.setViewportSize({ width: 1280, height: 800 });
+    const main = page.locator("main.workspace");
+    for (const app of registry.apps) {
+      await test.step(app.id, async () => {
+        await page.goto(`/workspace/${app.id}`);
+        await expect(page.locator("main.workspace > .loading-state")).toHaveCount(0);
+        // The screen's top drawn first, so a count of 0 is a count of something that was there.
+        await expect(main.locator(":is(.page-header, .manager-topbar, .workspace-header, .visual-builder-shell, .visual-builder-empty)").first()).toBeVisible();
+        // By where it leads and what it says, not by class: DataMedia's download wears the class.
+        expect.soft(await main.locator('a[href*="legacy=1"]').count(), `${app.id}: the header links to the legacy shell`).toBe(0);
+        expect.soft(await main.getByRole("link", { name: /legacy/i }).count() + await main.getByRole("button", { name: /legacy/i }).count(),
+          `${app.id}: a control on the screen is named Legacy`).toBe(0);
+      });
+    }
+    await page.goto("/workspace/pipeline");
+    await settled(page);
+    await account(page).click();
+    await panel(page).getByRole("link", { name: "Open legacy shell" }).click();
+    await expect(page, "Open legacy shell did not ask for the legacy shell of this view").toHaveURL(/\/workspace\/pipeline\?legacy=1$/);
+    expect(await page.content(), "Open legacy shell served the React bundle").not.toContain('id="root"');
+    await expect(page.locator(".app-shell")).toBeVisible();
   });
 });

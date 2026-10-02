@@ -144,6 +144,47 @@ ok(client.post("/artifacts", json={
 ok(client.post("/jobs", json={
     "job_type": "pipeline.preview",
 }), "production viewer execution denied", expect=403)
+
+# The Account menu's two sign-outs (GOAL_HOME H10): one ends the session it is sent
+# with, and all_sessions ends every session of that principal.
+def seed_session(session_id):
+    with SessionLocal() as db:
+        now = int(time.time())
+        db.add(AuthSession(
+            id=session_id, principal_id="multi@example.test", email="multi@example.test",
+            display_name="Two Tabs", roles=["viewer"], claims={},
+            created_at=now, expires_at=now + 300, last_seen_at=now,
+        ))
+        db.commit()
+
+
+def session_status(session_id):
+    client.cookies.clear()
+    client.cookies.set(SESSION_COOKIE, session_id)
+    return client.get("/auth/session").status_code
+
+
+seed_session("multi_a")
+seed_session("multi_b")
+client.cookies.clear()
+client.cookies.set(SESSION_COOKIE, "multi_a")
+ended = ok(client.post("/auth/logout", json={"all_sessions": False}), "sign out of this session")
+assert ended["ended"] == 1, f"sign out of this session reported {ended}"
+assert session_status("multi_b") == 200, "signing out of one session ended the principal's other session"
+assert session_status("multi_a") == 401, "sign out left its own session alive"
+passed += 3
+seed_session("multi_a")
+client.cookies.clear()
+client.cookies.set(SESSION_COOKIE, "multi_a")
+ended = ok(client.post("/auth/logout", json={"all_sessions": True}), "sign out of all sessions")
+assert ended["ended"] == 2, f"sign out of all sessions reported {ended}, not the principal's two"
+assert session_status("multi_b") == 401, "all_sessions left the principal's other session alive"
+assert session_status("multi_a") == 401, "all_sessions left its own session alive"
+# A tab whose own session already ended carries none, so it can find none of the others.
+client.cookies.clear()
+ended = ok(client.post("/auth/logout", json={"all_sessions": True}), "sign out of all sessions with no session")
+assert ended["ended"] == 0, f"all_sessions with no session reported {ended}"
+passed += 4
 os.environ["APP_ENV"] = "test"
 os.environ["AUTH_MODE"] = "local"
 client.cookies.clear()

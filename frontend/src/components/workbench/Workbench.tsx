@@ -9,7 +9,6 @@ export function Page({ title, subtitle, children }: { title: string; subtitle: s
           <h1>{title}</h1>
           <p>{subtitle}</p>
         </div>
-        <a className="legacy-button" href={`${window.location.pathname}?legacy=1`}>Legacy view</a>
       </header>
       {children}
     </>

@@ -280,7 +280,6 @@ export function OntologyManager() {
         <div className="button-row">
           <button onClick={markIndexed} disabled={!selectedId || typeMissing}>Index</button>
           <button onClick={() => navigate("pipeline")}>Open Pipeline</button>
-          <a className="legacy-button compact" href="/workspace/ontology?legacy=1">Legacy</a>
         </div>
       </header>
       <div className="ontology-panes">

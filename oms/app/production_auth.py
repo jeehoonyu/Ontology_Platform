@@ -412,20 +412,24 @@ def logout(body: LogoutRequest, request: Request, db: Session = Depends(get_db))
     session_id = request.cookies.get(SESSION_COOKIE)
     row = db.get(AuthSession, session_id) if session_id else None
     principal_id = row.principal_id if row else "anonymous"
+    # How many sessions ended, so a client asking to end all of them can tell a request that
+    # carried no live session (and so could find none of the others) from one that did.
+    ended = 0
     if body.all_sessions and row:
-        db.query(AuthSession).filter(AuthSession.principal_id == row.principal_id).delete()
+        ended = db.query(AuthSession).filter(AuthSession.principal_id == row.principal_id).delete()
     elif row:
         db.delete(row)
+        ended = 1
     db.add(models_action.AuditLog(
         id=uuid.uuid4().hex,
         actor=principal_id,
         event_type="auth.session.ended",
         subject_type="auth_session",
         subject_id=session_id or "none",
-        payload={"all_sessions": body.all_sessions},
+        payload={"all_sessions": body.all_sessions, "ended": ended},
     ))
     db.commit()
-    response = JSONResponse({"authenticated": False})
+    response = JSONResponse({"authenticated": False, "ended": ended})
     response.delete_cookie(SESSION_COOKIE)
     return response
 

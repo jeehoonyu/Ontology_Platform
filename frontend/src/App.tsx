@@ -33,6 +33,7 @@ import { useAsyncState } from "./hooks/useAsyncState";
 import { asRows, asString, classNames } from "./utils/format";
 import { currentWorkspaceView, navigate, navigateHref, resourceParamsOf, useRouteParams } from "./utils/navigation";
 import { recordApp } from "./lib/recents";
+import { PALETTE_HOTKEY } from "./lib/hotkeys";
 import { APP_ICONS, APPS, categoryLabel, type AppEntry } from "./lib/apps";
 import { getAuthSession, type AuthSession } from "./api/authApi";
 import { getJob } from "./api/jobApi";
@@ -191,7 +192,7 @@ export function App() {
   }, [view, namesResource]);
   useEffect(() => {
     const handler = (event: KeyboardEvent) => {
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+      if (PALETTE_HOTKEY.matches(event)) {
         event.preventDefault();
         // Not over another dialog (the sidebar's Applications): two modals would each take
         // Escape and Tab, so one Escape closed both and Tab could not leave the palette.

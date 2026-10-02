@@ -799,6 +799,19 @@ button:disabled {
   background: var(--shell-sidebar-item-active);
 }
 
+/* The Account row open (GOAL_HOME H10), and what a refused sign-out says under it. */
+.auth-identity[aria-expanded="true"] {
+  background: var(--shell-sidebar-item-active);
+}
+
+.account-failure {
+  margin: 0;
+  padding: var(--space) var(--shell-sidebar-inset);
+  color: var(--dark-text);
+  font-size: var(--font-size-small);
+  white-space: normal;
+}
+
 .sidebar-toggle {
   display: none;
   width: 40px;
@@ -5586,33 +5599,6 @@ pre {
   text-decoration: underline;
 }
 
-/* The account (GOAL_HOME H7): one row, the roles after the name in the muted text, a
-   Sign-out icon in OIDC mode. H10 makes it a menu. */
-.auth-identity small {
-  color: var(--dark-text-muted);
-  font-size: var(--font-size-small);
-}
-
-.auth-identity button {
-  flex: none;
-  display: grid;
-  place-items: center;
-  width: var(--control-height-small);
-  height: var(--control-height-small);
-  min-height: 0;
-  padding: 0;
-  border: 0;
-  border-radius: var(--radius);
-  background: transparent;
-  box-shadow: none;
-  color: var(--dark-text-muted);
-}
-
-.auth-identity button:hover {
-  background: var(--shell-sidebar-item-hover);
-  color: var(--shell-sidebar-text);
-}
-
 /* Dialog (GOAL_FOUNDATIONS A7): UI_CONFIG's light dialog, centred over the backdrop.
    The command palette sits higher, as a quick-search does. */
 .dialog-backdrop {
@@ -5667,6 +5653,41 @@ pre {
   display: flex;
   flex-direction: column;
   min-width: 0;
+}
+
+/* Keyboard shortcuts (GOAL_HOME H10): the tables their listeners are driven by. The global
+   table rules hold a table to 620px and cut its cells; these two are small, and wrap. */
+.dialog.shortcuts-dialog {
+  display: grid;
+  gap: calc(3 * var(--space));
+  width: min(560px, calc(100vw - 32px));
+  padding: calc(4 * var(--space));
+}
+
+.shortcuts-dialog-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.shortcuts-dialog p {
+  margin: 0;
+}
+
+.shortcuts-dialog table {
+  min-width: 0;
+  table-layout: auto;
+}
+
+.shortcuts-dialog :is(th, td) {
+  max-width: none;
+  white-space: normal;
+}
+
+.shortcuts-dialog caption {
+  padding-bottom: var(--space);
+  font-weight: var(--font-weight-bold);
+  text-align: left;
 }
 
 .command-palette-backdrop {
@@ -5814,6 +5835,17 @@ pre {
   text-align: left;
 }
 
+/* Capped to the room beside its button, the panel scrolls: its items keep their height
+   rather than shrinking under it, which squashed a two-line item onto its neighbours. */
+.menu-panel > * {
+  flex-shrink: 0;
+}
+
+/* The panel takes focus only from a press on its text (Menu.tsx), never from Tab. */
+.menu-panel:focus {
+  outline: none;
+}
+
 .menu-panel ul {
   margin: 0;
   padding: 0;
@@ -5822,7 +5854,7 @@ pre {
 
 /* The default button's ring, fill and drop come off (that rule is at no specificity);
    with no border, `button:hover`'s border colour has nothing to paint. */
-.menu-panel button {
+.menu-panel :is(button, a) {
   display: flex;
   align-items: center;
   gap: var(--control-icon-gap);
@@ -5835,23 +5867,52 @@ pre {
   box-shadow: none;
   color: inherit;
   text-align: inherit;
+  text-decoration: none;
   white-space: normal;
 }
 
-.menu-panel button:hover,
-.menu-panel button:focus-visible {
+.menu-panel :is(button, a):hover,
+.menu-panel :is(button, a):focus-visible {
   background: var(--surface-minimal-hover);
 }
 
 /* SHIP CHOICE: a pressed item was not read; the launcher's active fill is the one on record. */
-.menu-panel button:active {
+.menu-panel :is(button, a):active {
   background: var(--surface-minimal-active);
 }
 
 /* The ring drawn inside the row, so it does not spill over the next item. */
-.menu-panel button:focus-visible {
+.menu-panel :is(button, a):focus-visible {
   outline: var(--focus-width) solid var(--focus-color);
   outline-offset: calc(-1 * var(--focus-width));
+}
+
+/* An item's second line (UI_CONFIG's 52px two-line item), a divider, and the account's own
+   parts (GOAL_HOME H10). */
+.menu-panel small {
+  display: block;
+  color: var(--text-muted);
+  font-size: var(--font-size-small);
+}
+
+.menu-panel hr {
+  width: 100%;
+  margin: var(--menu-padding) 0;
+  border: 0;
+  border-top: 1px solid var(--menu-divider);
+}
+
+.account-who {
+  display: grid;
+  padding: var(--menu-item-padding);
+  overflow-wrap: anywhere;
+}
+
+.account-note {
+  margin: 0;
+  padding: var(--menu-item-padding);
+  color: var(--text-muted);
+  font-size: var(--font-size-small);
 }
 
 /* Tooltip (GOAL_FOUNDATIONS A7): UI_CONFIG's dark tooltip. #404854 with #f6f7f9 14px/18px
