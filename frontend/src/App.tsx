@@ -31,7 +31,7 @@ import { useAsyncState } from "./hooks/useAsyncState";
 import { asRows, asString, classNames } from "./utils/format";
 import { currentWorkspaceView, navigate, navigateHref } from "./utils/navigation";
 import { readStoredJson, writeStored } from "./lib/storage";
-import registry from "./apps.json";
+import { APP_ICONS, APPS, categoryLabel, type AppEntry } from "./lib/apps";
 import { getAuthSession, logout, type AuthSession } from "./api/authApi";
 import { getJob, getJobSummary } from "./api/jobApi";
 import {
@@ -63,7 +63,7 @@ import type {
   WorkflowState
 } from "./types";
 
-const CORE_VIEWS = new Set(registry.apps.map((app) => app.id));
+const CORE_VIEWS = new Set(APPS.map((app) => app.id));
 const OntologyManager = lazy(() => import("./workspaces/OntologyManager").then((module) => ({ default: module.OntologyManager })));
 const PipelineBuilder = lazy(() => import("./workspaces/PipelineBuilder").then((module) => ({ default: module.PipelineBuilder })));
 const ObjectExplorer = lazy(() => import("./workspaces/ObjectExplorer").then((module) => ({ default: module.ObjectExplorer })));
@@ -83,7 +83,7 @@ const PlatformGraphWorkspace = lazy(() => import("./workspaces/PlatformGraph").t
 const VisualBuilder = lazy(() => import("./workspaces/VisualBuilder").then((module) => ({ default: module.VisualBuilder })));
 
 // The sidebar and the command palette read the registry (GOAL_FOUNDATIONS A9).
-const NAV_ITEMS = registry.apps.map((app) => ({ id: app.id, label: app.label, hint: app.description }));
+const NAV_ITEMS = APPS.map((app) => ({ id: app.id, label: app.label, hint: app.description }));
 
 // A recents list from storage is kept only if it is a list of view names: an
 // older build, or a hand edit, can leave anything there (GOAL_FOUNDATIONS A2).
@@ -303,13 +303,27 @@ function AuthIdentity({ session, loading, error }: { session: AuthSession | null
   );
 }
 
+// Each app with its registry icon and category (GOAL_HOME H6a); a category's name finds
+// its apps, so "governance" lists Security & Governance and Control Panel.
+function PaletteEntry({ app, onOpen }: { app: AppEntry; onOpen: (view: string) => void }) {
+  // An icon the map lacks draws nothing rather than taking the palette down; the registry
+  // test and home.spec.ts both name it.
+  const Icon = APP_ICONS[app.icon] as (typeof APP_ICONS)[string] | undefined;
+  return (
+    <button onClick={() => onOpen(app.id)}>
+      {Icon ? <Icon size={16} aria-hidden="true" /> : <span aria-hidden="true" />}
+      <span><strong>{app.label}</strong><small>{categoryLabel(app)} · {app.description}</small></span>
+    </button>
+  );
+}
+
 function CommandPalette({ onClose, onOpen }: { onClose: () => void; onOpen: (view: string) => void }) {
   const [query, setQuery] = useState("");
-  const filtered = useMemo(() => NAV_ITEMS.filter((item) => `${item.label} ${item.hint}`.toLowerCase().includes(query.toLowerCase())), [query]);
+  const filtered = useMemo(() => APPS.filter((app) => `${app.label} ${app.description} ${categoryLabel(app)}`.toLowerCase().includes(query.toLowerCase())), [query]);
   return (
     <Dialog className="command-palette" backdropClassName="command-palette-backdrop" label="Search workspaces" onClose={onClose}>
         <label><Search size={18} /><input autoFocus value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Find a workspace or capability" /></label>
-        <div>{filtered.map((item) => <button key={item.id} onClick={() => onOpen(item.id)}><strong>{item.label}</strong><small>{item.hint}</small></button>)}</div>
+        <div>{filtered.map((app) => <PaletteEntry key={app.id} app={app} onOpen={onOpen} />)}</div>
         {!filtered.length ? <p>No matching workspaces.</p> : null}
     </Dialog>
   );

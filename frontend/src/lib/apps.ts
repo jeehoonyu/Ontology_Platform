@@ -1,0 +1,84 @@
+import type { LucideIcon } from "lucide-react";
+import {
+  Boxes,
+  BrainCircuit,
+  ChartColumn,
+  Database,
+  FileInput,
+  FileSearch,
+  LayoutDashboard,
+  LifeBuoy,
+  ListChecks,
+  Map as MapIcon,
+  Merge,
+  Network,
+  Package,
+  Scale,
+  ScanSearch,
+  Settings,
+  Sheet,
+  ShieldCheck,
+  Siren,
+  Sparkles,
+  Waypoints,
+  Workflow,
+  Zap,
+} from "lucide-react";
+import registry from "../apps.json";
+
+/**
+ * The app registry (GOAL_FOUNDATIONS A9), typed. Every app names a category the registry
+ * lists and an icon this file maps (GOAL_HOME H6a): typed against these interfaces, an app
+ * with no category or no icon fails `tsc`, and `oms/test_workspace_registry.py` holds each
+ * category to the list and each icon to `APP_ICONS`.
+ */
+export interface AppCategory {
+  id: string;
+  label: string;
+}
+
+export interface AppEntry {
+  id: string;
+  label: string;
+  description: string;
+  category: string;
+  icon: string;
+  /** The href that asks the app to create something; only on an app that reads one. */
+  create?: string;
+}
+
+export const APP_CATEGORIES: AppCategory[] = registry.categories;
+export const APPS: AppEntry[] = registry.apps;
+
+/** Imported by name, so the bundle carries these and not lucide's whole set. */
+export const APP_ICONS: Record<string, LucideIcon> = {
+  Boxes,
+  BrainCircuit,
+  ChartColumn,
+  Database,
+  FileInput,
+  FileSearch,
+  LayoutDashboard,
+  LifeBuoy,
+  ListChecks,
+  Map: MapIcon,
+  Merge,
+  Network,
+  Package,
+  Scale,
+  ScanSearch,
+  Settings,
+  Sheet,
+  ShieldCheck,
+  Siren,
+  Sparkles,
+  Waypoints,
+  Workflow,
+  Zap,
+};
+
+const CATEGORY_LABEL = new Map(APP_CATEGORIES.map((category) => [category.id, category.label]));
+
+export function categoryLabel(app: AppEntry): string {
+  return CATEGORY_LABEL.get(app.category) ?? app.category;
+}

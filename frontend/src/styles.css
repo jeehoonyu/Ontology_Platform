@@ -5602,10 +5602,24 @@ pre {
   box-shadow: none;
   width: 100%;
   display: grid;
-  gap: 2px;
+  grid-template-columns: 16px minmax(0, 1fr);
+  align-items: start;
+  column-gap: 10px;
   padding: 10px;
   border-color: transparent;
   text-align: left;
+}
+
+/* The app's registry icon, level with its name (GOAL_HOME H6a). */
+.command-palette > div > button > svg {
+  margin-top: 1px;
+  color: var(--text-muted);
+}
+
+.command-palette > div > button > span {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
 }
 
 .command-palette > div > button:hover,

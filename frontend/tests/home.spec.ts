@@ -11,7 +11,8 @@ import { expect, test } from "@playwright/test";
  */
 
 const registry = JSON.parse(readFileSync(new URL("../src/apps.json", import.meta.url), "utf-8")) as {
-  apps: Array<{ id: string; label: string }>;
+  categories: Array<{ id: string; label: string }>;
+  apps: Array<{ id: string; label: string; description: string; category: string; icon: string }>;
 };
 
 const STAGES = ["Import", "Ontology", "Pipeline", "Risk", "Approval", "Report"];
@@ -97,4 +98,33 @@ test("the sidebar holds no legacy block, and the account stays at its foot", asy
   });
   expect(at.overflow, "the sidebar's entries fill 2400px, so the account's place cannot be judged").toBe(0);
   expect(at.spare, `the account sits ${at.spare}px above the sidebar's foot`).toBe(0);
+});
+
+// H6a. The palette shows each app with its registry icon and category, and a category's
+// name finds the apps in it. lucide draws an icon as an svg classed with its name.
+test("the palette shows each app's icon and category, from the registry", async ({ page }) => {
+  const kebab = (name: string) => name.replace(/([a-z0-9])([A-Z])/g, "$1-$2").replace(/([A-Z])([A-Z][a-z])/g, "$1-$2").toLowerCase();
+  const label = new Map(registry.categories.map((category) => [category.id, category.label]));
+  await page.goto("/workspace/ops");
+  await page.getByRole("button", { name: "Search and commands" }).click();
+  const palette = page.getByRole("dialog", { name: "Search workspaces" });
+  const rows = palette.locator("div > button");
+  await expect(rows).toHaveCount(registry.apps.length);
+  const shown = await rows.evaluateAll((buttons) => buttons.map((button) => ({
+    name: button.querySelector("strong")?.textContent || "",
+    detail: button.querySelector("small")?.textContent || "",
+    icon: button.querySelector("svg")?.getAttribute("class") || "",
+  })));
+  for (const app of registry.apps) {
+    const row = shown.find((entry) => entry.name === app.label);
+    expect.soft(row, `${app.id}: no palette row`).toBeTruthy();
+    if (!row) continue;
+    expect.soft(row.icon.split(" "), `${app.id}: the row does not draw its ${app.icon} icon`).toContain(`lucide-${kebab(app.icon)}`);
+    expect.soft(row.detail, `${app.id}: the row does not name its category`).toBe(`${label.get(app.category)} · ${app.description}`);
+  }
+
+  const governance = registry.apps.filter((app) => app.category === "governance" || `${app.label} ${app.description}`.toLowerCase().includes("governance"));
+  await palette.getByPlaceholder("Find a workspace or capability").fill("governance");
+  await expect(rows, "a category's name does not find its apps").toHaveCount(governance.length);
+  for (const app of governance) await expect(rows.filter({ hasText: app.label })).toHaveCount(1);
 });

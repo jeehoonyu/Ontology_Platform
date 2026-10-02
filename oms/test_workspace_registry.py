@@ -9,6 +9,10 @@ with no screen would fall through to a blank workspace.
 
 Before A9 there were three hand-written lists that disagreed: `CORE_VIEWS` and
 `NAV_ITEMS` in App.tsx, and the server's inline set of 27.
+
+GOAL_HOME H6a gave each app what the launcher and the sidebar group by: a category from
+the registry's own list, and an icon that `frontend/src/lib/apps.ts` maps to a lucide
+component. `create`, where present, is the href that asks an app to create something.
 """
 import json
 import os
@@ -43,13 +47,41 @@ for app in registry["apps"]:
     check(all(isinstance(app.get(key), str) and app[key] for key in ("id", "label", "description")),
           f"an app needs an id, a label and a description: {app}")
 
+categories = registry["categories"]
+category_ids = [category["id"] for category in categories]
+check(len(category_ids) == len(set(category_ids)), f"a category is listed twice: {category_ids}")
+for category in categories:
+    check(all(isinstance(category.get(key), str) and category[key] for key in ("id", "label")),
+          f"a category needs an id and a label: {category}")
+apps_ts = (SRC / "lib" / "apps.ts").read_text(encoding="utf-8")
+icon_map = re.search(r"APP_ICONS: Record<string, LucideIcon> = \{([^}]*)\}", apps_ts)
+check(icon_map is not None, "lib/apps.ts maps icon names to components in APP_ICONS")
+# The map's keys: each line is `Name,` or `Name: Alias,` (an alias where the name is taken,
+# as lucide's Map is by the built-in Map).
+icons = set(re.findall(r"^\s*([A-Za-z0-9]+)\s*[:,]", icon_map.group(1), re.MULTILINE))
+for app in registry["apps"]:
+    check(app.get("category") in category_ids,
+          f"{app['id']} names no category the registry lists: {app.get('category')!r}")
+    check(app.get("icon") in icons, f"{app['id']}'s icon {app.get('icon')!r} is not one lib/apps.ts maps")
+    if "create" in app:
+        check(isinstance(app["create"], str) and app["create"].startswith(f"/workspace/{app['id']}"),
+              f"{app['id']}'s create intent is not a href into its own view: {app['create']!r}")
+held = {app["category"] for app in registry["apps"]}
+check(set(category_ids) == held, f"a category holds no app: {sorted(set(category_ids) - held)}")
+by_id = {app["id"]: app for app in registry["apps"]}
+# Decision Z: Home replaces Command Center as the default route, and Command Center moves
+# under Support. Validation is a developer and QA page, outside the product categories.
+check(by_id["command-center"]["category"] == "support", "Command Center belongs under Support (decision Z)")
+check(by_id["validation"]["category"] == "developer", "Validation belongs with the developer tools")
+
 served = set(ids) | set(legacy)
 check(WORKSPACE_VIEWS == served,
       f"the server's view list is not the registry's: serves {sorted(WORKSPACE_VIEWS - served)} it does not list, "
       f"and lacks {sorted(served - WORKSPACE_VIEWS)}")
 
 app_tsx = (SRC / "App.tsx").read_text(encoding="utf-8")
-check('from "./apps.json"' in app_tsx, "App.tsx reads the registry")
+check('from "./lib/apps"' in app_tsx and 'from "../apps.json"' in apps_ts,
+      "App.tsx reads the registry, through lib/apps.ts")
 screens = set(re.findall(r'\{view === "([a-z-]+)" &&', app_tsx))
 check(screens == set(ids),
       f"App.tsx's screen switch is not the registry: screens {sorted(screens - set(ids))} it does not list, "
