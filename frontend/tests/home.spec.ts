@@ -70,3 +70,31 @@ test("every view names itself in the tab", async ({ page }) => {
   await page.goBack();
   await expect(page, "Back did not name the view it returned to").toHaveTitle(`${ops.label} · Ontology AIP`);
 });
+
+// H11, the sidebar's half. The sidebar's "Legacy during migration" block listed no views
+// and still drew its heading. The legacy shell's one way in is to be the Account menu's
+// (H10); the page headers' links are H11's other half.
+test("the sidebar holds no legacy block, and the account stays at its foot", async ({ page }) => {
+  // Tall enough that the sidebar's entries do not fill it, so the account's place is
+  // its own and not only where the list ran out.
+  await page.setViewportSize({ width: 1280, height: 2400 });
+  await page.goto("/workspace/ops");
+  const sidebar = page.locator(".sidebar");
+  await expect(sidebar.getByRole("navigation", { name: "Workspaces" })).toBeVisible();
+  const identity = sidebar.locator(".auth-identity");
+  await expect(identity).toBeVisible();
+  expect(await sidebar.getByText(/legacy/i).count(), "the sidebar names a legacy view or section").toBe(0);
+  expect(await sidebar.locator("a[href*='legacy=1']").count(), "the sidebar links to the legacy shell").toBe(0);
+  const at = await identity.evaluate((element) => {
+    const bar = element.parentElement as HTMLElement;
+    const style = getComputedStyle(bar);
+    const box = element.getBoundingClientRect();
+    const own = bar.getBoundingClientRect();
+    return {
+      spare: Math.round(own.bottom - parseFloat(style.paddingBottom) - box.bottom),
+      overflow: bar.scrollHeight - bar.clientHeight,
+    };
+  });
+  expect(at.overflow, "the sidebar's entries fill 2400px, so the account's place cannot be judged").toBe(0);
+  expect(at.spare, `the account sits ${at.spare}px above the sidebar's foot`).toBe(0);
+});

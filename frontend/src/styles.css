@@ -688,8 +688,7 @@ button:disabled {
   font-weight: 800;
 }
 
-.nav-item span,
-.legacy-links a {
+.nav-item span {
   color: var(--dark-text-muted);
 }
 
@@ -747,18 +746,6 @@ button:disabled {
   border-color: var(--dark-divider);
   background: var(--dark-surface-input);
   color: var(--dark-text);
-}
-
-.legacy-links {
-  margin-top: auto;
-  border-top: 1px solid var(--dark-divider);
-  padding-top: 14px;
-  display: grid;
-  gap: 7px;
-}
-
-.legacy-links a {
-  text-decoration: none;
 }
 
 /* --workspace-gutter is the workspace's padding; the page header (GOAL_LOOK U10)
@@ -5303,7 +5290,6 @@ pre {
   }
 
   .sidebar .recent-links,
-  .sidebar .legacy-links,
   .sidebar .auth-identity {
     display: none;
   }
@@ -5501,8 +5487,7 @@ pre {
   border-top: 1px solid var(--dark-divider);
 }
 
-.recent-links > strong,
-.legacy-links > strong {
+.recent-links > strong {
   color: var(--text-section-label);
   font-size: 11px;
   text-transform: uppercase;
@@ -5517,7 +5502,10 @@ pre {
   text-align: left;
 }
 
+/* The account sits at the sidebar's foot. The empty "Legacy during migration" block's
+   auto margin held it there until GOAL_HOME H11 removed the block. */
 .auth-identity {
+  margin-top: auto;
   min-width: 0;
   display: grid;
   grid-template-columns: 20px minmax(0, 1fr) auto;

@@ -85,8 +85,6 @@ const VisualBuilder = lazy(() => import("./workspaces/VisualBuilder").then((modu
 // The sidebar and the command palette read the registry (GOAL_FOUNDATIONS A9).
 const NAV_ITEMS = registry.apps.map((app) => ({ id: app.id, label: app.label, hint: app.description }));
 
-const LEGACY_ITEMS: string[] = [];
-
 // A recents list from storage is kept only if it is a list of view names: an
 // older build, or a hand edit, can leave anything there (GOAL_FOUNDATIONS A2).
 const isViewList = (value: unknown): value is string[] =>
@@ -256,10 +254,6 @@ export function App() {
           const found = NAV_ITEMS.find((entry) => entry.id === item);
           return found ? <button key={item} onClick={() => openView(item)}>{found.label}</button> : null;
         })}</div> : null}
-        <div className="legacy-links">
-          <strong>Legacy during migration</strong>
-          {LEGACY_ITEMS.map((item) => <a key={item} href={`/workspace/${item}?legacy=1`}>{item}</a>)}
-        </div>
         <AuthIdentity session={authSession.value} loading={authSession.loading} error={authSession.error} />
       </aside>
       <main className="workspace">

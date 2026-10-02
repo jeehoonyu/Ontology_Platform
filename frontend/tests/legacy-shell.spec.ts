@@ -7,9 +7,9 @@ import AxeBuilder from "@axe-core/playwright";
  * `oms/app/ui/` is 7,856 lines that no test touched, which was easy to read as
  * abandoned code. It is not. `VALIDATION_MATRIX.md` records it as "an explicit
  * compatibility aid rather than the default route", and the React app links to it
- * from two places: the sidebar's legacy items and the workbench's "Legacy view"
- * button. A user reaches it by clicking, so it owes the same minimum every other
- * route owes.
+ * from the page headers' "Legacy view" button (Ontology Manager's and Pipeline
+ * Builder's say "Legacy"). GOAL_HOME H11 moves that one way in to the Account menu.
+ * A user reaches it by clicking, so it owes the same minimum every other route owes.
  *
  * Giving it that minimum found three things on the first run. One is fixed: two
  * selects and a filter input had no accessible name, so a screen reader announced
