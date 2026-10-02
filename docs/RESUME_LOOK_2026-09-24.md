@@ -1,7 +1,7 @@
 # Resume here — the Foundry look work
 
 Started 2026-09-24 and updated at the end of each working session. The last update was
-2026-10-01, after GOAL_HOME's stages 1 and 2. Read this first, then the goal. Check `git status` and `git log` against
+2026-10-02, after GOAL_HOME H7's rows. Read this first, then the goal. Check `git status` and `git log` against
 it before trusting it.
 
 ## Where things stand
@@ -80,13 +80,16 @@ it before trusting it.
 | `6d38a67` | **H6a**: `apps.json` categories (decision AA, assumed) and icons; `lib/apps.ts`; the palette shows both |
 | `9728846` | `.top-actions` locked out of the shared classes |
 | `743a293` | **H5**, the sidebar half: `lib/recents.ts`, resources recorded when resolved, links, "5 of 12, in this browser"; route payload re-baselined |
+| `6452aa2` | This note, updated |
+| `1893593` | **H7**, the rows: `components/shell/Sidebar.tsx`, `.shell-*` on tokens, the Applications dialog, `default_apps`, the narrow menu by category; raw colours 551 → 546; specs and critiques in `look-census/specs/h7_*` |
 
 GOAL_LOOK: **Met, U1–U11.** Never push tags; this session has pushed nothing (`7c4c25d` reached
 GitHub from another session). [`GOAL_FOUNDATIONS_2026-09-25.md`](GOAL_FOUNDATIONS_2026-09-25.md):
 A1–A6, A8 and A9 are Met; A7 is Open only as an owner of `raw_colour_ceiling`, which GOAL_HOME H7
 now also owns, so A7 can be marked Met on the owner's word. The work is in
 [`GOAL_HOME_2026-10-01.md`](GOAL_HOME_2026-10-01.md): H1 and H16 are Met; H11 (sidebar half), H6
-(registry half) and H5 (sidebar half) are in; the rest is Open.
+(registry half), H5 (sidebar half) and H7 (the rows) are in; the rest is Open. H7 cannot be Met
+until the owner settles decision H: the goal assumed (b), 230px, where the owner decided (a), 286px.
 
 **Decided 2026-09-26:** N (a), tabs and menus stay buttons; and for A5, existing media sets stay
 unassigned until someone assigns them.
@@ -109,13 +112,13 @@ I, M and N are still undecided, and the goal assumes their option (a).
    | Command | Expected |
    | --- | --- |
    | `python oms/verify.py --fast` | 25 of 25 |
-   | `python oms/test_style_tokens_audit.py` | 51 assertions (0 undefined names, 0 references, 551 raw colours, no alias used or defined) |
+   | `python oms/test_style_tokens_audit.py` | 51 assertions (0 undefined names, 0 references, 546 raw colours, no alias used or defined) |
    | `python oms/test_route_payload_audit.py` | 41 assertions, shared closure 528 KB |
    | `python oms/audit_route_payload.py` | 17 routes, shared 528 KB against a 540,188 B record (re-baselined at `743a293`) |
    | `python oms/audit_route_cost.py` | passes; no route issues more requests than it did |
-   | `python oms/audit_frontier.py` | every gap owned; the largest is `raw_colour_ceiling` 551, held by GOAL_FOUNDATIONS A7 and GOAL_HOME H7 |
+   | `python oms/audit_frontier.py` | every gap owned; the largest is `raw_colour_ceiling` 546, held by GOAL_FOUNDATIONS A7 and GOAL_HOME H7 |
    | `python oms/audit_ratchet_motion.py` | 0 ≤ 0 |
-   | `python oms/test_workspace_registry.py` | 104 assertions (23 apps, 9 categories) |
+   | `python oms/test_workspace_registry.py` | 112 assertions (23 apps, 9 categories, 3 default apps) |
    | `cd frontend && PYTHON_BIN=python npx playwright test look.spec.ts home.spec.ts --project=desktop-1280` | all pass (needs a current build); `home.spec.ts` holds H1, H16, H11a, H6a and H5 |
 
 3. If `frontend/dist` is stale, rebuild it with `python oms/measure_browser_evidence.py --build`.
@@ -123,17 +126,15 @@ I, M and N are still undecided, and the goal assumes their option (a).
 
 ## Next: GOAL_HOME stage 3, the shell
 
-1. **H7, the sidebar** as grouped single-line icon rows in `components/shell/Sidebar.tsx`, on its
-   own `.shell-item` class (the original's row; Delivery left `.nav-item` at `129dea3`). It reads the
-   registry's categories and icons (`lib/apps.ts`) and the recents (`lib/recents.ts`); at 375 the
-   menu lists every app by category, which is also where the recents go below 1101 (the sidebar
-   hides them there today). It owns `raw_colour_ceiling` (551): its hand-set colours go to
-   tokens. Expect to re-baseline route payload by name. Then H7b (230px, all 18 widths), H9 (the
-   status bar into a sidebar item; re-measure the pipeline's 106px and the notices' 37px, which
-   count the bar), H10 (the Account menu, on `Menu`), H11b (the header Legacy links).
+1. **H9, the status bar into a sidebar Status row** with a popover; a banner only while the
+   backend is offline; readiness on opening the popover. Re-measure the pipeline's 106px, the
+   notices' 37px and the bar's -8px margin, which count the bar (H1's record). `.shell-item` is
+   declared shared if Status lives outside `Sidebar.tsx` (decision AM). Then H10 (the Account
+   menu, on `Menu`) and H11b (the header Legacy links). H7b waits on the owner's decision H.
 2. **Decisions assumed, not decided:** U–X (the plan's table), and GOAL_HOME's H (b) as H7b, T,
-   X (b), Z (Home is the default route) and AA (the nine categories, our own; reading the
-   original's needs the owner's Chrome). Ask the owner.
+   X (b), Z (Home is the default route), AA (the nine categories, our own; reading the
+   original's needs the owner's Chrome) and AB–AR (how the sidebar's rows read, at H7). Decision
+   H itself was decided (a) by the owner, so H7b reopens it. Ask the owner.
 3. **The evaluator sweep's sixteen failures** (another session's `ccd7afb`) are that thread's;
    two of them, which need a used database, are filed as their own task. Don't re-record the
    browser-evidence baseline while they stand: it would record them as known.
@@ -246,6 +247,11 @@ I, M and N are still undecided, and the goal assumes their option (a).
   `MapIcon`.
 - **Start long runs with the tool's background option**, not `&`: a backgrounded `&` gives no
   completion notice.
+- **A negative-run batch longer than ten minutes** moves to the background, and a background task
+  is stopped at thirty: split a long batch, and after any stop run the scratchpad's
+  `neg_repair.py <mutations>` to find a mutation left in the tree.
+- **Two modals each take Escape and Tab** (`Dialog` has no stack); App's Ctrl+K opens no palette
+  over another dialog since H7.
 - **The truncation gate declares deliberate cuts** in `DELIBERATE_CUTS` in
   `oms/audit_table_truncation.py`, and the baseline's `na` must hold the same name; a retention cap
   goes there, through one helper.
@@ -256,9 +262,9 @@ I, M and N are still undecided, and the goal assumes their option (a).
 | --- | --- |
 | Route payload | re-baselined at `743a293`: shared 540,188 B (H6a's icons 6,926 B, H5's recents 2,462 B); earlier at `ac32af8` and `f951fda` |
 | Route cost | 266 requests on open across 16 routes. One reading taken straight after a full run once gave Automate 8, and it read 13 when measured again |
-| Six-project run | 504 passed at `743a293`, with the evaluator sweep's 16 known failures (another session's). 483 passed at `98d896d`. 432 passed at `67427c8`, 0 failed, none flaky. Earlier: 399 passed, 1,239 skipped, 0 failed; baseline re-recorded at A5, migration head `0048` (1,638 entries). The Platform Graph test at 1366 usually retries once | Known single retries under full-run load: movement-contract, the evaluator's Ctrl+K, the map's feature count, and `net::ERR_NO_BUFFER_SPACE` on a reload. Each was clean when repeated |
+| Six-project run | 512 passed at `1893593`; 504 at `743a293`, with the evaluator sweep's 16 known failures (another session's). 483 passed at `98d896d`. 432 passed at `67427c8`, 0 failed, none flaky. Earlier: 399 passed, 1,239 skipped, 0 failed; baseline re-recorded at A5, migration head `0048` (1,638 entries). The Platform Graph test at 1366 usually retries once | Known single retries under full-run load: movement-contract, the evaluator's Ctrl+K, the map's feature count, and `net::ERR_NO_BUFFER_SPACE` on a reload. Each was clean when repeated |
 | Style tokens | 0 undefined names and references; 0 legacy alias uses (the block is gone) |
-| Raw colours outside `tokens.css` | 551 after H1 (661 at U1's census); held by GOAL_FOUNDATIONS A7 and GOAL_HOME H7 |
+| Raw colours outside `tokens.css` | 546 after H7, 551 after H1 (661 at U1's census); held by GOAL_FOUNDATIONS A7 and GOAL_HOME H7 |
 | Raw empty states | 7 (`audit_ui_states`), from 32 |
 | Look tests | 29 in `look.spec.ts`, 12 in `trust.spec.ts`, 22 in `overlays.spec.ts` (Dialog 2, Menu 7, Tooltip 13), 24 in `routes.spec.ts`, each shown to fail with what it defends removed |
 | Tenancy | `unscoped_reads_ceiling` 344, `tenant_orphan_ceiling` 50 (from 52 at A5) |
