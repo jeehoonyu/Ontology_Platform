@@ -1,14 +1,15 @@
 {
   "provenance": {
     "stale_after": "recomputed each run",
-    "recorded_at": "2026-09-19T02:41:04Z"
+    "recorded_at": "2026-10-02T04:43:40Z"
   },
   "note": "Classes used by more than one file. Growing this set couples screens, so a new entry is an edit someone makes on purpose.",
-  "single_file_classes": 312,
+  "single_file_classes": 321,
   "shared": {
     "button-row": [
       "App.tsx",
       "components/data/DataDisplay.tsx",
+      "components/layout/ScreenBoundary.tsx",
       "workspaces/Analytics.tsx",
       "workspaces/Automate.tsx",
       "workspaces/ControlPanel.tsx",
@@ -38,19 +39,10 @@
       "workspaces/Analytics.tsx"
     ],
     "empty": [
-      "App.tsx",
       "components/canvas/PipelineCanvas.tsx",
       "components/data/DataDisplay.tsx",
-      "workspaces/Analytics.tsx",
       "workspaces/DataMedia.tsx",
-      "workspaces/DecisionWorkspace.tsx",
-      "workspaces/Delivery.tsx",
-      "workspaces/Fusion.tsx",
-      "workspaces/MapWorkspace.tsx",
-      "workspaces/ModelOps.tsx",
-      "workspaces/ObjectExplorer.tsx",
-      "workspaces/OpsWorkspace.tsx",
-      "workspaces/Security.tsx"
+      "workspaces/Fusion.tsx"
     ],
     "eyebrow": [
       "App.tsx",
@@ -148,9 +140,11 @@
       "workspaces/VisualBuilder.tsx"
     ],
     "panel-description": [
+      "App.tsx",
       "workspaces/ControlPanel.tsx",
       "workspaces/ModelOps.tsx",
-      "workspaces/OntologyManager.tsx"
+      "workspaces/OntologyManager.tsx",
+      "workspaces/Security.tsx"
     ],
     "primary-action": [
       "workspaces/AgentRuntimePanel.tsx",
@@ -210,10 +204,6 @@
       "workspaces/DataMedia.tsx",
       "workspaces/Fusion.tsx",
       "workspaces/ObjectExplorer.tsx"
-    ],
-    "top-actions": [
-      "App.tsx",
-      "workspaces/Delivery.tsx"
     ],
     "two-col": [
       "App.tsx",
