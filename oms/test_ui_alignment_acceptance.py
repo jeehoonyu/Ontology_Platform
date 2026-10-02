@@ -76,7 +76,6 @@ for selector in [
     ".backend-connection-main",
     ".property-panel",
     ".section-card-grid",
-    ".platform-flow",
     ".table-wrap",
     ".explorer-layout",
     ".map-workbench",

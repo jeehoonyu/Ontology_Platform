@@ -155,6 +155,116 @@ test.describe("every screen with panes, at every width in the list", () => {
 });
 
 /**
+ * The full-height pages end at the first screen's bottom. H1 of `GOAL_HOME_2026-10-01.md`.
+ *
+ * The pipeline page is the viewport's height less what stands above it, and the
+ * builders' canvas likewise, and both numbers counted the workflow strip. When the
+ * strip went, each was measured again rather than shortened by the strip's height.
+ * The pipeline's 142px had been 19px short of what stood above it, so the page ran
+ * 19px past the bottom at every height; it is 106px now. The builders' 195px sized a
+ * grid track that had held nothing since the canvas moved onto panes, 620 to 885px of
+ * empty ground below the panes at every width; the track is gone. The canvas's 330px
+ * is 279px, so on a wide screen it reaches the bottom again.
+ *
+ * From 1101 the workspace scrolls by itself, so the pipeline page meets its bottom at
+ * any height its 620px floor allows. The builder is judged at every width.
+ */
+const TALL_SCREENS = [[1101, 900], [1366, 768], [1920, 1080]] as const;
+
+test.describe("the full-height pages end at the first screen's bottom", () => {
+  test.beforeEach(({}, testInfo) => {
+    test.skip(testInfo.project.name !== "desktop-1280", "Runs once; these tests set every viewport themselves.");
+  });
+
+  test("the pipeline page meets the bottom of the first screen", async ({ page }) => {
+    for (const [width, height] of TALL_SCREENS) {
+      await test.step(`${width}x${height}`, async () => {
+        await page.setViewportSize({ width, height });
+        await page.goto("/workspace/pipeline");
+        await expect(page.locator(".pipeline-workbench-page .pane-host-row .pane").first()).toBeVisible();
+        const at = await page.evaluate(() => {
+          const workspace = document.querySelector("main.workspace") as HTMLElement;
+          const box = (document.querySelector(".pipeline-workbench-page") as HTMLElement).getBoundingClientRect();
+          return { past: Math.round(box.bottom - window.innerHeight), scroll: workspace.scrollHeight - workspace.clientHeight };
+        });
+        expect.soft(Math.abs(at.past),
+          `${width}x${height}: the pipeline page ends ${Math.abs(at.past)}px ${at.past > 0 ? "past" : "short of"} the first screen's bottom`)
+          .toBeLessThanOrEqual(1);
+        expect.soft(at.scroll, `${width}x${height}: the workspace scrolls ${at.scroll}px below the pipeline page`)
+          .toBeLessThanOrEqual(1);
+      });
+    }
+  });
+
+  test("the builder ends with its panes at every width, and its canvas reaches the bottom", async ({ page }) => {
+    test.setTimeout(180_000);
+    const open = async () => {
+      await page.goto("/workspace/workshop");
+      const draft = page.getByRole("button", { name: "Create draft" });
+      await expect(draft.or(page.locator(".visual-builder-panes .pane-host")).first()).toBeVisible();
+      if (await draft.isVisible()) await draft.click();
+      await expect(page.locator(".visual-builder-panes .visual-flow-canvas")).toBeVisible();
+    };
+    const measure = () => page.evaluate(() => {
+      const shell = (document.querySelector(".visual-builder-shell") as HTMLElement).getBoundingClientRect();
+      const panes = (document.querySelector(".visual-builder-panes") as HTMLElement).getBoundingClientRect();
+      const canvas = (document.querySelector(".visual-builder-panes .visual-flow-canvas") as HTMLElement).getBoundingClientRect();
+      return { below: Math.round(shell.bottom - panes.bottom), canvasPast: Math.round(canvas.bottom - window.innerHeight) };
+    });
+
+    for (const width of SHELL_WIDTHS) {
+      await test.step(`${width}px`, async () => {
+        await page.setViewportSize({ width, height: heightAt(width) });
+        await open();
+        const at = await measure();
+        expect.soft(at.below, `${width}px: the builder has ${at.below}px of empty ground below its panes`)
+          .toBeLessThanOrEqual(1);
+      });
+    }
+
+    await test.step("1920x1080", async () => {
+      await page.setViewportSize({ width: 1920, height: 1080 });
+      await open();
+      const at = await measure();
+      expect.soft(Math.abs(at.canvasPast),
+        `1920x1080: the canvas ends ${Math.abs(at.canvasPast)}px ${at.canvasPast > 0 ? "past" : "short of"} the first screen's bottom`)
+        .toBeLessThanOrEqual(2);
+    });
+  });
+
+  // The builders' notices float at a fixed height from the top of the window, and that
+  // height counted the strip too: with the strip gone, 92px fell on the header's first
+  // row of actions. A builder says "Live collaboration connected." when it opens, so the
+  // notice is there to measure.
+  test("a builder's notice floats over the status bar, not over the header's controls", async ({ page }) => {
+    for (const [width, height] of [[768, 1024], [1024, 768], [1101, 900], [1280, 900], [1920, 1080]] as const) {
+      await test.step(`${width}x${height}`, async () => {
+        await page.setViewportSize({ width, height });
+        await page.goto("/workspace/workshop");
+        const draft = page.getByRole("button", { name: "Create draft" });
+        await expect(draft.or(page.locator(".visual-builder-panes .pane-host")).first()).toBeVisible();
+        if (await draft.isVisible()) await draft.click();
+        const notice = page.locator(".operation-message");
+        await expect(notice, "the builder opened without a notice to measure").toBeVisible();
+        const covered = await notice.evaluate((element) => {
+          const own = element.getBoundingClientRect();
+          return Array.from(document.querySelectorAll<HTMLElement>(
+            "main.workspace button, main.workspace select, main.workspace input, main.workspace a, main.workspace [role='tab']"))
+            .filter((control) => !element.contains(control))
+            .filter((control) => {
+              const box = control.getBoundingClientRect();
+              return box.width > 0 && box.height > 0 && box.left < own.right && box.right > own.left
+                && box.top < own.bottom && box.bottom > own.top;
+            })
+            .map((control) => control.getAttribute("aria-label") || control.textContent?.trim() || control.tagName);
+        });
+        expect.soft(covered, `${width}x${height}: the notice covers ${covered.join(", ")}`).toEqual([]);
+      });
+    }
+  });
+});
+
+/**
  * Data & Media does not scroll sideways, and says each upload route whole.
  *
  * Each upload panel names the route it posts to in a `<code>` inside a

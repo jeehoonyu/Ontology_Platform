@@ -33,7 +33,6 @@ Seven workspaces hand-rolled their empty states while `EmptyState` sat in
 | `Menu` | `components/layout/Menu.tsx` | **1** — PipelineBuilder |
 | `MiniGraph` | `components/canvas/PipelineCanvas.tsx` | **1** — Vertex |
 | `PipelineCanvas` | `components/canvas/PipelineCanvas.tsx` | **1** — PipelineBuilder |
-| `PlatformFlow` | `components/workbench/Workbench.tsx` | **1** — App |
 | `RelationshipStrip` | `components/data/DataDisplay.tsx` | **1** — OntologyManager |
 | `SectionCards` | `components/data/DataDisplay.tsx` | **1** — App |
 | `Toolbar` | `components/workbench/Workbench.tsx` | **1** — PipelineBuilder |

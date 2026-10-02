@@ -793,8 +793,15 @@ button:disabled {
 }
 
 .visual-builder-shell {
+  /* Rows as the children need them: the header and the panes; the notices float over
+     the page. A third track of minmax(620px, calc(100vh - 195px)) sized the canvas
+     row of the fixed grid, and stayed when the canvas moved onto panes (GOAL_PANES M7):
+     from then on it was 620 to 885px of empty ground below the panes, its 195px the
+     workflow strip, the status bar and the header, measured when the strip was removed
+     (GOAL_HOME H1). The rows start at the top, so a short screen's spare height falls
+     below them rather than stretching the header. */
   display: grid;
-  grid-template-rows: auto auto minmax(620px, calc(100vh - 195px));
+  align-content: start;
   min-height: calc(100vh - 44px);
   margin: -22px;
   background: var(--surface-app);
@@ -1027,8 +1034,11 @@ button:disabled {
   padding: 8px;
 }
 
+/* The canvas reaches the first screen's bottom on a wide screen, where the header is one
+   line: 279px stands above it at 1920 by 1080, measured when the workflow strip went
+   (GOAL_HOME H1). It was 330, which counted the strip. */
 .visual-builder-panes .visual-flow-canvas {
-  height: max(440px, calc(100vh - 330px));
+  height: max(440px, calc(100vh - 279px));
 }
 
 .visual-flow-canvas {
@@ -2005,7 +2015,6 @@ button:disabled {
 @media (max-width: 1100px) {
   .visual-builder-shell {
     margin: -16px;
-    grid-template-rows: auto auto minmax(600px, calc(100vh - 180px));
   }
 
   .visual-builder-header {
@@ -2185,8 +2194,8 @@ button:disabled {
 /* The original's app header (GOAL_LOOK U10): a 50px white bar ruled below, running
    to the workspace's edges, with the screen's name in 16px 600. The subtitle stays
    under the name, because it says what the screen is for; the bar grows when it
-   wraps. The original's sits at the top of the window; ours sits under the flow
-   strip and the backend bar, so it is ruled above as well. */
+   wraps. The original's sits at the top of the window; ours sits under the backend
+   bar, so it is ruled above as well. */
 .page-header {
   display: flex;
   align-items: center;
@@ -4610,59 +4619,6 @@ pre {
   line-height: 1.45;
 }
 
-.platform-flow {
-  position: sticky;
-  top: -22px;
-  z-index: 20;
-  display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
-  gap: 1px;
-  margin: -22px -22px 18px;
-  padding: 10px 18px;
-  background: rgba(247, 250, 251, 0.96);
-  border-bottom: 1px solid #d7dedf;
-  backdrop-filter: blur(10px);
-  overflow-x: auto;
-}
-
-.flow-stage {
-  min-height: 38px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  color: #53626c;
-  text-decoration: none;
-  border: 1px solid #d7dedf;
-  background: #ffffff;
-  font-weight: 700;
-  font-size: 13px;
-  white-space: nowrap;
-}
-
-.flow-stage span {
-  width: 21px;
-  height: 21px;
-  display: grid;
-  place-items: center;
-  border-radius: 50%;
-  background: #e7eef2;
-  color: #364653;
-  font-size: 11px;
-}
-
-.flow-stage.active {
-  border-color: #1e6a96;
-  color: #17344a;
-  background: #edf8ff;
-}
-
-.flow-stage.complete span,
-.flow-stage.active span {
-  background: #17344a;
-  color: #ffffff;
-}
-
 .state-block {
   border: 1px solid #d6e0e4;
   border-radius: 8px;
@@ -5467,12 +5423,6 @@ pre {
     --workspace-gutter: 16px;
   }
 
-  .platform-flow {
-    top: -16px;
-    margin: -16px -16px 16px;
-    grid-template-columns: repeat(6, minmax(116px, 1fr));
-  }
-
   .workspace-header,
   .manager-topbar {
     height: auto;
@@ -5525,16 +5475,6 @@ pre {
 }
 
 @media (max-width: 520px) {
-  .platform-flow {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    overflow-x: hidden;
-  }
-
-  .flow-stage {
-    min-width: 0;
-    white-space: normal;
-  }
-
   .ontology-health-score-grid,
   .policy-simulator-form {
     grid-template-columns: 1fr;
@@ -5894,14 +5834,30 @@ pre {
     overflow: hidden;
   }
 
+  /* A notice floats over the status bar, clear of the screen's own controls. Here the
+     workspace scrolls by itself, nothing above it moves, and the bar spans 14 to 112px,
+     so the notices sit 37px down. They were 92px, which counted the workflow strip: with
+     the strip gone, 92px fell on the builders' first row of actions and on Ontology
+     Manager's search (GOAL_HOME H1). Below 1101 the bar starts at 69px and 92px still
+     lands on it. */
+  .operation-message,
+  .collaboration-conflict {
+    top: 37px;
+  }
+
   .sidebar,
   .workspace {
     height: 100vh;
     overflow: auto;
   }
 
+  /* The page ends at the first screen's bottom. 106px is what stands above it: the
+     workspace's top padding and the status bar with its margin, measured when the
+     workflow strip went (GOAL_HOME H1). It was 142, which had been 19px short of what
+     stood above it with the strip, so the page ran 19px past the bottom at every height.
+     shell-widths.spec.ts holds the page to the bottom. */
   .pipeline-workbench-page {
-    height: calc(100vh - 142px);
+    height: calc(100vh - 106px);
     min-height: 620px;
     overflow: hidden;
   }

@@ -442,7 +442,7 @@ test.describe("GOAL_LOOK", () => {
 
   // U10, AppHeader. UI_CONFIG's app header: a 50px white bar ruled below, the screen's
   // name in 16px/19px 600, and one h1 on the page. Ours runs to the workspace's edges
-  // under the flow strip and the backend bar, so it is ruled above as well.
+  // under the backend bar, so it is ruled above as well.
   test("The page title is a 16px name in the original's 50px header bar", async ({ page }) => {
     await page.goto("/workspace/decision");
     const header = page.locator(".page-header");

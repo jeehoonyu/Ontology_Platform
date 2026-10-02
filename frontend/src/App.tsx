@@ -26,7 +26,7 @@ import {
 import { APPROVAL, intentOf, JOB_STATUS, READINESS, RISK_BAND, STEP_STATUS } from "./components/data/intents";
 import { Dialog } from "./components/layout/Dialog";
 import { ScreenBoundary } from "./components/layout/ScreenBoundary";
-import { Page, PlatformFlow } from "./components/workbench/Workbench";
+import { Page } from "./components/workbench/Workbench";
 import { useAsyncState } from "./hooks/useAsyncState";
 import { asRows, asString, classNames } from "./utils/format";
 import { currentWorkspaceView, navigate, navigateHref } from "./utils/navigation";
@@ -258,7 +258,6 @@ export function App() {
         <AuthIdentity session={authSession.value} loading={authSession.loading} error={authSession.error} />
       </aside>
       <main className="workspace">
-        <PlatformFlow currentView={view} />
         <BackendConnection readiness={backendReadiness.value} loading={backendReadiness.loading} error={backendReadiness.error} jobs={jobSummary.value} jobsError={jobSummary.error} />
         <ScreenBoundary key={view} resetKey={window.location.search} screen={NAV_ITEMS.find((item) => item.id === view)?.label || view}>
         <Suspense fallback={<LoadingState label="Loading visual workspace..." />}>
