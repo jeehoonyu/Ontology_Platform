@@ -29,8 +29,8 @@ import { ScreenBoundary } from "./components/layout/ScreenBoundary";
 import { Page } from "./components/workbench/Workbench";
 import { useAsyncState } from "./hooks/useAsyncState";
 import { asRows, asString, classNames } from "./utils/format";
-import { currentWorkspaceView, navigate, navigateHref } from "./utils/navigation";
-import { readStoredJson, writeStored } from "./lib/storage";
+import { currentWorkspaceView, navigate, navigateHref, resourceParamsOf, useRouteParams } from "./utils/navigation";
+import { RECENT_KIND_LABEL, recordApp, useRecents, type Recent } from "./lib/recents";
 import { APP_ICONS, APPS, categoryLabel, type AppEntry } from "./lib/apps";
 import { getAuthSession, logout, type AuthSession } from "./api/authApi";
 import { getJob, getJobSummary } from "./api/jobApi";
@@ -85,10 +85,8 @@ const VisualBuilder = lazy(() => import("./workspaces/VisualBuilder").then((modu
 // The sidebar and the command palette read the registry (GOAL_FOUNDATIONS A9).
 const NAV_ITEMS = APPS.map((app) => ({ id: app.id, label: app.label, hint: app.description }));
 
-// A recents list from storage is kept only if it is a list of view names: an
-// older build, or a hand edit, can leave anything there (GOAL_FOUNDATIONS A2).
-const isViewList = (value: unknown): value is string[] =>
-  Array.isArray(value) && value.every((item) => typeof item === "string");
+// The sidebar shows the newest few of the 20 recents it keeps, and says so when it cuts.
+const RECENTS_SHOWN = 5;
 
 const ENDPOINT_INVENTORY: TableRow[] = [
   {
@@ -192,7 +190,15 @@ export function App() {
   const authSession = useAsyncState<AuthSession>(getAuthSession, []);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [navigationOpen, setNavigationOpen] = useState(false);
-  const [recentViews, setRecentViews] = useState<string[]>(() => readStoredJson("ontology.recentViews", isViewList, []));
+  const recents = useRecents();
+  const [allRecents, setAllRecents] = useState(false);
+  // An app is a recent when its view opens naming no resource; a resource the URL names is
+  // its screen's to record, once resolved (GOAL_HOME H5).
+  const routeParams = useRouteParams(view);
+  const namesResource = resourceParamsOf(view).some((param) => routeParams[param]);
+  useEffect(() => {
+    if (!namesResource) recordApp(view);
+  }, [view, namesResource]);
   useEffect(() => {
     const handler = (event: KeyboardEvent) => {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
@@ -217,10 +223,14 @@ export function App() {
   function openView(nextView: string) {
     navigate(nextView);
     setNavigationOpen(false);
-    const nextRecent = [nextView, ...recentViews.filter((item) => item !== nextView)].slice(0, 5);
-    setRecentViews(nextRecent);
-    writeStored("ontology.recentViews", JSON.stringify(nextRecent));
   }
+
+  function openRecent(entry: Recent) {
+    navigateHref(entry.href);
+    setNavigationOpen(false);
+  }
+
+  const shownRecents = allRecents ? recents : recents.slice(0, RECENTS_SHOWN);
 
   return (
     <div className="app-shell">
@@ -250,10 +260,31 @@ export function App() {
             </button>
           ))}
         </nav>
-        {recentViews.length ? <div className="recent-links"><strong>Recent</strong>{recentViews.map((item) => {
-          const found = NAV_ITEMS.find((entry) => entry.id === item);
-          return found ? <button key={item} onClick={() => openView(item)}>{found.label}</button> : null;
-        })}</div> : null}
+        {recents.length ? (
+          // A navigation landmark, but not a <nav>: below 1101 the sidebar's nav rules make
+          // every <nav> the dropdown menu, and this one would open over the Workspaces menu.
+          <div className="recent-links" role="navigation" aria-label="Recent">
+            <strong>Recent</strong>
+            <small role="note">{shownRecents.length < recents.length ? <>{shownRecents.length} of {recents.length}, in this browser</> : "In this browser"}</small>
+            {shownRecents.map((entry) => (
+              // A link, because a recent is a place: a plain click opens it in this page, and a
+              // new tab or window opens it the way any link does.
+              <a key={entry.href} href={entry.href} onClick={(event) => {
+                if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+                event.preventDefault();
+                openRecent(entry);
+              }}>
+                <span>{entry.label}</span>
+                <small>{RECENT_KIND_LABEL[entry.kind]}</small>
+              </a>
+            ))}
+            {recents.length > RECENTS_SHOWN ? (
+              <button type="button" className="recent-links-more" aria-expanded={allRecents} onClick={() => setAllRecents((all) => !all)}>
+                {allRecents ? "Show fewer" : `Show all ${recents.length}`}
+              </button>
+            ) : null}
+          </div>
+        ) : null}
         <AuthIdentity session={authSession.value} loading={authSession.loading} error={authSession.error} />
       </aside>
       <main className="workspace">

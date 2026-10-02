@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 
 /**
  * One way in: home, search and a shell that joins the apps. `GOAL_HOME_2026-10-01.md`.
@@ -127,4 +127,199 @@ test("the palette shows each app's icon and category, from the registry", async 
   await palette.getByPlaceholder("Find a workspace or capability").fill("governance");
   await expect(rows, "a category's name does not find its apps").toHaveCount(governance.length);
   for (const app of governance) await expect(rows.filter({ hasText: app.label })).toHaveCount(1);
+});
+
+// H5. Recents are resources, opened in this browser. A resource the URL names is recorded once
+// its screen has resolved it; an app, when its view opens naming none. Each test has a fresh
+// browser context, so its storage starts empty.
+test.describe("recents", () => {
+  const stamp = () => `${Date.now()}${Math.floor(Math.random() * 1000)}`;
+  const listed = (page: Page) => page.locator(".recent-links > a").evaluateAll((links) =>
+    links.map((link) => [link.querySelector("span")?.textContent || "", link.querySelector("small")?.textContent || ""]));
+  const caption = (page: Page) => page.locator(".recent-links > small");
+
+  async function makeDataset(page: Page, s: string) {
+    const dataset = { id: `recent_dataset_${s}`, name: `Recent dataset ${s}` };
+    const created = await page.request.post("/data-assets", { data: {
+      id: dataset.id, project_id: "default", display_name: dataset.name, kind: "dataset",
+      asset_schema: { name: "string" }, records: [{ name: "one" }],
+    } });
+    expect(created.ok(), await created.text()).toBeTruthy();
+    return dataset;
+  }
+
+  async function makePipeline(page: Page, s: string) {
+    const pipeline = { id: `recent_pipeline_${s}`, name: `Recent pipeline ${s}` };
+    const created = await page.request.post("/pipeline-builder/graphs", { data: {
+      id: pipeline.id, display_name: pipeline.name,
+      nodes: [{ id: "a", type: "filter", config: {}, position: { x: 40, y: 40 } }], edges: [],
+    } });
+    expect(created.ok(), await created.text()).toBeTruthy();
+    return pipeline;
+  }
+
+  test("a dataset then a pipeline opened by URL are listed newest first, in this browser", async ({ page }) => {
+    const s = stamp();
+    const dataset = await makeDataset(page, s);
+    const pipeline = await makePipeline(page, s);
+    await page.goto(`/workspace/data-media?dataset=${dataset.id}`);
+    await expect.poll(() => listed(page), { message: "the dataset opened by URL is not the one recent" })
+      .toEqual([[dataset.name, "Dataset"]]);
+    await page.goto(`/workspace/pipeline?graph=${pipeline.id}`);
+    await expect.poll(() => listed(page), { message: "the pipeline is not listed above the dataset" })
+      .toEqual([[pipeline.name, "Pipeline"], [dataset.name, "Dataset"]]);
+    await expect(caption(page), "the recents do not say where they are kept").toHaveText("In this browser");
+
+    await page.reload();
+    await expect.poll(() => listed(page), { message: "a reload lost the recents" })
+      .toEqual([[pipeline.name, "Pipeline"], [dataset.name, "Dataset"]]);
+    const recent = page.getByRole("navigation", { name: "Recent" }).getByRole("link", { name: new RegExp(dataset.name) });
+    await expect(recent, "a recent is not a link to its place").toHaveAttribute("href", `/workspace/data-media?dataset=${dataset.id}`);
+    await recent.click();
+    await expect(page, "a recent did not open its resource").toHaveURL(new RegExp(`/workspace/data-media\\?dataset=${dataset.id}$`));
+    await expect.poll(() => listed(page), { message: "reopening a recent did not move it first" })
+      .toEqual([[dataset.name, "Dataset"], [pipeline.name, "Pipeline"]]);
+  });
+
+  test("an unknown id and a default selection are not recents; a bare view is its app", async ({ page }) => {
+    const s = stamp();
+    const dataset = await makeDataset(page, s);
+    await page.goto(`/workspace/data-media?dataset=missing_${s}`);
+    await expect(page.getByText(`No dataset named "missing_${s}"`)).toBeVisible();
+    expect(await page.locator(".recent-links").count(), "an unknown dataset became a recent").toBe(0);
+
+    // Bare, the screen adopts a dataset by itself. That is not something opened.
+    // Asked once the adopted dataset has loaded, and not retried: a retry would pass before a
+    // wrongly recorded default arrived.
+    await page.goto("/workspace/data-media");
+    await page.locator("main.workspace").getByRole("button", { name: dataset.name }).waitFor();
+    await expect(page.locator(".resource-row.selected").first()).toBeVisible();
+    await page.waitForLoadState("networkidle", { timeout: 15_000 }).catch(() => {});
+    expect(await listed(page), "a bare view is not its app, or a default selection became a recent")
+      .toEqual([["Data & Media", "App"]]);
+  });
+
+  test("the list before H5 is read once, then dropped", async ({ page }) => {
+    await page.goto("/workspace/decision");
+    await expect.poll(() => listed(page)).toEqual([["Decision Intelligence", "App"]]);
+    await page.evaluate(() => {
+      window.localStorage.removeItem("ontology.recents");
+      window.localStorage.setItem("ontology.recentViews", JSON.stringify(["models", "ops", "not-an-app"]));
+    });
+    await page.reload();
+    await expect.poll(() => listed(page), { message: "the old list's apps were not carried over" })
+      .toEqual([["Decision Intelligence", "App"], ["ModelOps", "App"], ["Operational Control", "App"]]);
+    expect(await page.evaluate(() => window.localStorage.getItem("ontology.recentViews")), "the old list was kept")
+      .toBeNull();
+
+    // Written again beside recents that exist, by an older build in another tab: not carried
+    // over a second time, and still dropped.
+    await page.evaluate(() => window.localStorage.setItem("ontology.recentViews", JSON.stringify(["fusion"])));
+    await page.reload();
+    await expect.poll(() => listed(page)).toEqual([["Decision Intelligence", "App"], ["ModelOps", "App"], ["Operational Control", "App"]]);
+    expect(await page.evaluate(() => window.localStorage.getItem("ontology.recentViews")),
+      "an old list beside the recents was kept").toBeNull();
+  });
+
+  test("with storage throwing, the shell stands and the recents live in the page", async ({ page }) => {
+    const s = stamp();
+    const dataset = await makeDataset(page, s);
+    await page.addInitScript(() => {
+      const refuse = () => {
+        throw new DOMException("The operation is insecure.", "SecurityError");
+      };
+      for (const method of ["getItem", "setItem", "removeItem", "clear", "key"]) {
+        Object.defineProperty(Storage.prototype, method, { configurable: true, value: refuse });
+      }
+    });
+    await page.goto(`/workspace/data-media?dataset=${dataset.id}`);
+    await expect(page.locator(".sidebar")).toBeVisible();
+    await expect.poll(() => listed(page), { message: "storage that throws lost the recent, or the screen" })
+      .toEqual([[dataset.name, "Dataset"]]);
+    await page.locator(".sidebar").getByRole("button", { name: /^Pipeline Builder/ }).click();
+    await expect.poll(() => listed(page), { message: "a move in the page lost the recents" })
+      .toEqual([["Pipeline Builder", "App"], [dataset.name, "Dataset"]]);
+    expect(await page.getByText("Data & Media failed.").count(), "a recent's write took the screen down").toBe(0);
+  });
+
+  test("the sidebar shows five, says how many are kept, and keeps twenty", async ({ page }) => {
+    const views = [["decision", "Decision Intelligence"], ["models", "ModelOps"], ["ops", "Operational Control"],
+                   ["map", "Operational Map"], ["fusion", "Fusion"], ["analytics", "Analytics"], ["vertex", "Vertex"]];
+    for (const [view, label] of views) {
+      await page.goto(`/workspace/${view}`);
+      await expect.poll(async () => (await listed(page))[0]?.[0], { message: `${view} was not recorded` }).toBe(label);
+    }
+    await expect(caption(page), "a cut list does not say it is cut").toHaveText("5 of 7, in this browser");
+    expect((await listed(page)).length).toBe(5);
+    // The rest can be reached: all seven on request, then five again.
+    const showAll = page.getByRole("button", { name: "Show all 7" });
+    await expect(showAll, "the rest of the recents cannot be reached").toBeVisible();
+    await showAll.click();
+    await expect.poll(async () => (await listed(page)).length, { message: "Show all did not show every recent" }).toBe(7);
+    await expect(caption(page)).toHaveText("In this browser");
+    await page.getByRole("button", { name: "Show fewer" }).click();
+    await expect.poll(async () => (await listed(page)).length).toBe(5);
+
+    // Twenty-five well-formed entries in storage: twenty are read. Read at an unknown dataset,
+    // which records nothing, so the read alone is judged; then a record keeps twenty too.
+    await page.evaluate(() => window.localStorage.setItem("ontology.recents", JSON.stringify(
+      Array.from({ length: 25 }, (_, index) => ({ kind: "dataset", id: `stored_${index}`, label: `Stored ${index}`,
+                                                  href: `/workspace/data-media?dataset=stored_${index}` })))));
+    await page.goto(`/workspace/data-media?dataset=missing_${stamp()}`);
+    await expect(caption(page), "more than twenty stored recents are read").toHaveText("5 of 20, in this browser");
+    await page.goto("/workspace/fusion");
+    await expect.poll(async () => (await listed(page))[0]?.[0]).toBe("Fusion");
+    await expect(caption(page), "a record kept more than twenty").toHaveText("5 of 20, in this browser");
+  });
+
+  test("an object type, an object and a builder artifact opened by URL are recents", async ({ page }) => {
+    const s = stamp();
+    const type = { id: `recent_type_${s}`, name: `Recent type ${s}` };
+    const object = { id: `recent_object_${s}`, name: `Recent object ${s}` };
+    const source = await makeDataset(page, s);
+    for (const [path, data] of [
+      ["/object-types", { id: type.id, display_name: type.name, description: "", properties: { name: { type: "string" } } }],
+      ["/objects", { id: object.id, object_type_id: type.id, source_asset_id: source.id, properties: { name: object.name } }],
+    ] as const) {
+      const created = await page.request.post(path, { data });
+      expect(created.ok(), await created.text()).toBeTruthy();
+    }
+    const made = await page.request.post("/artifacts", { data: {
+      artifact_type: "workshop", display_name: `Recent module ${s}`, state: { nodes: [], edges: [], widgets: [] },
+    } });
+    expect(made.ok(), await made.text()).toBeTruthy();
+    const module = { id: (await made.json() as { id: string }).id, name: `Recent module ${s}` };
+
+    await page.goto(`/workspace/ontology?type=${type.id}`);
+    await expect.poll(async () => (await listed(page))[0], { message: "the object type opened by URL is not a recent" })
+      .toEqual([type.name, "Object type"]);
+    await page.goto(`/workspace/object-explorer?type=${type.id}&object=${object.id}`);
+    await expect.poll(async () => (await listed(page))[0], { message: "the object opened by URL is not a recent" })
+      .toEqual([object.name, "Object"]);
+    await page.goto(`/workspace/workshop?artifact=${module.id}`);
+    await expect.poll(() => listed(page), { message: "the module opened by URL is not a recent above the object and its type" })
+      .toEqual([[module.name, "Workshop module"], [object.name, "Object"], [type.name, "Object type"]]);
+
+    // An object's place needs its type, and its recent keeps it.
+    await page.locator(".recent-links a", { hasText: object.name }).click();
+    await expect(page, "the object's recent did not open its type and object")
+      .toHaveURL(new RegExp(`/workspace/object-explorer\\?type=${type.id}&object=${object.id}$`));
+  });
+
+  // Below 1101 the sidebar's navs are its dropdown menu. The recents are not one of them.
+  test("below 1101 the recents do not cover the Workspaces menu", async ({ page }) => {
+    for (const [width, height] of [[768, 1024], [375, 812]] as const) {
+      await page.setViewportSize({ width, height });
+      await page.goto("/workspace/ops");
+      await page.getByRole("button", { name: "Open workspace navigation" }).click();
+      const first = page.getByRole("navigation", { name: "Workspaces" }).getByRole("button").first();
+      await expect(first).toBeVisible();
+      const hit = await first.evaluate((button) => {
+        const box = button.getBoundingClientRect();
+        const top = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+        return button.contains(top) ? "" : (top?.closest("[aria-label]")?.getAttribute("aria-label") || top?.tagName || "nothing");
+      });
+      expect(hit, `${width}px: the first app in the menu is under ${hit}`).toBe("");
+    }
+  });
 });

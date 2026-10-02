@@ -685,8 +685,10 @@ def cuts_in(text: str) -> List[Dict[str, Any]]:
 # Cuts declared not to be a list a person reads, each with its reason. Declaring one is this
 # gate's evasion path, so a name here that the baseline's `na` does not hold fails.
 DELIBERATE_CUTS: Dict[str, str] = {
-    "cut:App.tsx::App::[nextView, ...recentViews.filter((item) => item !== nextView)]":
-        "the five most recent views kept for navigation history; the full list of views is the nav itself",
+    "cut:recents.ts::kept::unique":
+        "the twenty most recent places kept in this browser, every list the recents keep passing through "
+        "one cap; an older one is forgotten, not hidden, and the sidebar says how many of the twenty it "
+        "shows and shows them all on request",
 }
 
 # Filters of a hidden set that draw nothing. Each is declared here with the reason,

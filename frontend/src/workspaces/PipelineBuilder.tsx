@@ -2,6 +2,7 @@ import { ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { DndContext, useDraggable, type DragEndEvent } from "@dnd-kit/core";
 import { dropPointOf, slotAwareCollision, useWorkspaceSensors } from "../components/dnd/DragKit";
 import { Menu } from "../components/layout/Menu";
+import { useRecordRecent } from "../lib/recents";
 import { hrefForResource, openResource, useRouteParams } from "../utils/navigation";
 import { PaneHost, usePaneLayout } from "../components/layout/Pane";
 import { DataGrid } from "../components/data/DataGrid";
@@ -103,6 +104,8 @@ export function PipelineBuilder() {
   // land after the switch: measured, the new draft showed the old node, and a drop
   // on it was sent to connect from that node and refused 404, with nothing said.
   const canvas = loadedCanvas && loadedCanvas.graph.id === selectedGraphId ? loadedCanvas : null;
+  // The pipeline the URL names, once its canvas has loaded, is a recent (GOAL_HOME H5).
+  useRecordRecent("pipeline_graph", route.graph && canvas ? route.graph : null, canvas?.graph.display_name || canvas?.graph.id);
   // The selected node, if it is on that canvas. The id itself can outlive its
   // pipeline, so nothing that writes reads it bare.
   const nodeOnCanvas = canvas?.nodes.some((node) => node.id === selectedNodeId) ? selectedNodeId : "";

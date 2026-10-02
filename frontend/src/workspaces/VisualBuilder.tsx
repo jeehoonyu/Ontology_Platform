@@ -64,6 +64,7 @@ import {
   type PlatformArtifact
 } from "../api/artifactApi";
 import { EmptyState, ErrorBanner, LoadingState, StatusBadge, UnknownResource } from "../components/data/DataDisplay";
+import { useRecordRecent } from "../lib/recents";
 import { navigate, openResource, useRouteParams, viewOf, type ResourceKind } from "../utils/navigation";
 import { CHECK_RESULT, JOB_STATUS, LIFECYCLE, NODE_STATUS, intentOf } from "../components/data/intents";
 import { ArtifactReviewPanel, NEW_REVIEW_DRAFT, type ReviewDraft } from "../components/workbench/ArtifactReviewPanel";
@@ -202,6 +203,8 @@ export function VisualBuilder({ artifactType, title, subtitle }: VisualBuilderPr
   }, [requestedId, artifact, artifacts.data, artifacts.isFetching, recheckedFor]);
   const artifactUnknown = Boolean(requestedId) && !artifact && Boolean(artifacts.data)
     && recheckedFor === requestedId && !artifacts.isFetching;
+  // The artifact the URL names, once listed, is a recent (GOAL_HOME H5).
+  useRecordRecent(artifactType, requestedId && artifact ? requestedId : null, artifact?.display_name || artifact?.id);
   const [nodes, setNodes] = useState<Node<ArtifactNodeData>[]>([]);
   const [edges, setEdges] = useState<Edge[]>([]);
   const [selectedNodeId, setSelectedNodeId] = useState("");

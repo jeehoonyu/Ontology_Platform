@@ -15,6 +15,7 @@ import {
 import { DataGrid } from "../components/data/DataGrid";
 import { useAsyncState } from "../hooks/useAsyncState";
 import { isNotFound } from "../api";
+import { useRecordRecent } from "../lib/recents";
 import { openResource, useRouteParams } from "../utils/navigation";
 import { asString, classNames, formatValue } from "../utils/format";
 import type { JsonObject, TableRow } from "../types";
@@ -79,6 +80,9 @@ function DatasetSection({ refreshKey, reload }: { refreshKey: number; reload: ()
   const [detail, setDetail] = useState<Answer<DataAsset> | null>(null);
 
   const assets = useAsyncState<DataAsset[]>(listDataAssets, [refreshKey]);
+  // The dataset the URL names, once it has loaded, is a recent (GOAL_HOME H5).
+  const opened = route.dataset && detail?.id === route.dataset ? detail.value : undefined;
+  useRecordRecent("dataset", opened ? route.dataset : null, opened?.display_name || opened?.id);
 
   // The open dataset's detail. Back, Forward and a chosen row change the id with no handler of
   // this screen's running, so every answer carries its id, and one that arrives after the id

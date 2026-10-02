@@ -24,7 +24,7 @@
     "workspaces/VisualBuilder.tsx": 2
   },
   "na": [
-    "cut:App.tsx::App::[nextView, ...recentViews.filter((item) => item !== nextView)]",
+    "cut:recents.ts::kept::unique",
     "view:PipelineBuilder.tsx::PipelineBuilder::hiddenSet",
     "view:PipelineBuilder.tsx::PipelineBuilder::hiddenSet#2",
     "window:agent-runs",

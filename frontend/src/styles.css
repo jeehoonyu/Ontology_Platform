@@ -5502,6 +5502,40 @@ pre {
   text-align: left;
 }
 
+/* A recent is a link to its place. Its name wraps rather than clipping, and its kind
+   follows it (GOAL_HOME H5). */
+.recent-links a {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  padding: 5px 7px;
+  border-radius: var(--radius);
+  color: var(--dark-text-muted);
+  text-decoration: none;
+}
+
+.recent-links a:hover {
+  color: var(--shell-sidebar-text);
+}
+
+.recent-links a span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.recent-links small {
+  flex: none;
+  color: var(--dark-text-muted);
+  font-size: 11px;
+}
+
+.recent-links .recent-links-more {
+  color: var(--shell-sidebar-text);
+  text-decoration: underline;
+}
+
 /* The account sits at the sidebar's foot. The empty "Legacy during migration" block's
    auto margin held it there until GOAL_HOME H11 removed the block. */
 .auth-identity {

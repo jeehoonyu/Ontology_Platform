@@ -89,6 +89,13 @@ function resourceParams(kind: ResourceKind, id: string, context: RouteParams): R
 /** The view that opens a kind of resource. */
 export const viewOf = (kind: ResourceKind): string => KINDS[kind].view;
 
+/** Every kind of resource the table names. */
+export const RESOURCE_KINDS = Object.keys(KINDS) as ResourceKind[];
+
+/** The params of `view` that name a resource: a URL with one of these opens that resource. */
+export const resourceParamsOf = (view: string): string[] =>
+  Object.values(KINDS).filter((kind) => kind.view === view).map((kind) => kind.param);
+
 /** The URL that opens one resource, for a link. */
 export function hrefForResource(kind: ResourceKind, id: string, context: RouteParams = {}): string {
   return hrefFor(KINDS[kind].view, resourceParams(kind, id, context));

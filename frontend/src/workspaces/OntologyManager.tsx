@@ -36,6 +36,7 @@ import { DataTable, EmptyState, KeyValueGrid, Panel, RelationshipStrip, StatusBa
 import { CHECK_RESULT, LIFECYCLE, intentOf } from "../components/data/intents";
 import { useAsyncState } from "../hooks/useAsyncState";
 import { asString, classNames, formatValue } from "../utils/format";
+import { useRecordRecent } from "../lib/recents";
 import { navigate, openResource, useRouteParams } from "../utils/navigation";
 import { NEW_PACKAGE_FORM, OntologyPackagePanel, type PackageForm } from "./OntologyPackagePanel";
 import { OntologyReleasePanel } from "./OntologyReleasePanel";
@@ -105,6 +106,8 @@ export function OntologyManager() {
   // another's.
   const [loadedManager, setManager] = useState<OntologyManagerState | null>(null);
   const manager = loadedManager && loadedManager.object_type.id === selectedId && !typeMissing ? loadedManager : null;
+  // The object type the URL names, once its manager has loaded, is a recent (GOAL_HOME H5).
+  useRecordRecent("object_type", route.type && manager ? route.type : null, manager?.object_type.display_name || manager?.object_type.id);
   const [loadedWalkthrough, setWalkthrough] = useState<OntologyWalkthrough | null>(null);
   const walkthrough = loadedWalkthrough && loadedWalkthrough.object_type_id === selectedId && !typeMissing ? loadedWalkthrough : null;
   const [sectionState, setSectionState] = useState<OntologySectionState | null>(null);

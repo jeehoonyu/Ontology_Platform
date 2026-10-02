@@ -66,12 +66,22 @@ test.describe("GOAL_FOUNDATIONS A2", () => {
     await shellStands(page, "Platform Graph");
   });
 
-  for (const stored of ["{bad", "null", "\"x\""]) {
-    test(`A corrupt recents list is ignored: ${stored}`, async ({ page }) => {
-      await page.addInitScript((value) => window.localStorage.setItem("ontology.recentViews", value), stored);
+  // The recents (GOAL_HOME H5), and the list of views before them, alone, which is carried over
+  // when there are no recents yet: a corrupt value is no entries, and the one recent is the app
+  // just opened.
+  const corrupt = ["{bad", "null", "\"x\"", "[{\"kind\":\"app\",\"id\":\"x\",\"label\":\"Off site\",\"href\":\"https://example.com\"}]",
+                   "[{\"kind\":\"app\",\"id\":\"not-an-app\",\"label\":\"Not an app\",\"href\":\"/workspace/not-an-app\"}]"];
+  for (const [keys, stored] of [...corrupt.map((value) => [["ontology.recents", "ontology.recentViews"], value] as const),
+                                ...corrupt.map((value) => [["ontology.recentViews"], value] as const)]) {
+    test(`A corrupt recents list is ignored: ${keys.join(" and ")} = ${stored}`, async ({ page }) => {
+      await page.addInitScript(([names, value]) => {
+        for (const name of names) window.localStorage.setItem(name, value);
+      }, [keys, stored] as const);
       await page.goto("/workspace/command-center");
       await shellStands(page, "Asset Reliability Command Center");
-      await expect(page.locator(".recent-links"), "no recents from a corrupt list").toHaveCount(0);
+      const recents = page.locator(".recent-links > a");
+      await expect(recents, "a recent came from a corrupt list").toHaveCount(1);
+      await expect(recents).toContainText("Command Center");
     });
   }
 
