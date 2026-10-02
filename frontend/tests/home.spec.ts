@@ -43,3 +43,30 @@ test("no workspace shows a workflow strip", async ({ page }) => {
     });
   }
 });
+
+// H16. The tab names the app, from the registry's label, so six open tabs can be told
+// apart; and the shell no longer calls itself a "React evaluator shell".
+test("every view names itself in the tab", async ({ page }) => {
+  test.setTimeout(120_000);
+  for (const app of registry.apps) {
+    await test.step(app.id, async () => {
+      await page.goto(`/workspace/${app.id}`);
+      await expect(page.locator(".sidebar")).toBeVisible();
+      // A short wait, not the default: the title is set as the shell renders, and a
+      // failing view should not cost ten seconds before the next is checked.
+      await expect.soft(page, `${app.id}: the tab does not say "${app.label} · Ontology AIP"`)
+        .toHaveTitle(`${app.label} · Ontology AIP`, { timeout: 2_000 });
+      expect.soft(await page.getByText("React evaluator shell").count(),
+        `${app.id}: the shell calls itself a React evaluator shell`).toBe(0);
+    });
+  }
+
+  // A move inside the app renames the tab without a reload, and Back names the view before.
+  const ops = registry.apps.find((app) => app.id === "ops")!;
+  const explorer = registry.apps.find((app) => app.id === "object-explorer")!;
+  await page.goto("/workspace/ops");
+  await page.getByRole("navigation", { name: "Workspaces" }).getByRole("button", { name: new RegExp(`^${explorer.label}`) }).click();
+  await expect(page, "the tab kept the last app's name after a move").toHaveTitle(`${explorer.label} · Ontology AIP`);
+  await page.goBack();
+  await expect(page, "Back did not name the view it returned to").toHaveTitle(`${ops.label} · Ontology AIP`);
+});

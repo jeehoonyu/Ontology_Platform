@@ -688,7 +688,6 @@ button:disabled {
   font-weight: 800;
 }
 
-.brand small,
 .nav-item span,
 .legacy-links a {
   color: var(--dark-text-muted);
@@ -5771,7 +5770,6 @@ pre {
     grid-template-columns: minmax(0, 1fr) 40px 40px;
   }
 
-  .brand small,
   .command-palette-trigger span,
   .command-palette-trigger kbd {
     display: none;

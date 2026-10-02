@@ -205,6 +205,12 @@ export function App() {
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
   }, []);
+  // The tab says which app this is (GOAL_HOME H16): the registry's label, so a renamed app
+  // renames its tab, and a person with six tabs open can tell them apart.
+  const viewLabel = NAV_ITEMS.find((item) => item.id === view)?.label;
+  useEffect(() => {
+    document.title = viewLabel ? `${viewLabel} · Ontology AIP` : "Ontology AIP";
+  }, [viewLabel]);
   useEffect(() => {
     const timer = window.setInterval(() => setRuntimeRefresh((value) => value + 1), 15_000);
     return () => window.clearInterval(timer);
@@ -225,7 +231,6 @@ export function App() {
           <span>OA</span>
           <div>
             <strong>Ontology AIP</strong>
-            <small>React evaluator shell</small>
           </div>
         </div>
         <button className="command-palette-trigger" aria-label="Search and commands" onClick={() => setPaletteOpen(true)}><Search size={16} /><span>Search and commands</span><kbd>Ctrl K</kbd></button>
@@ -259,7 +264,7 @@ export function App() {
       </aside>
       <main className="workspace">
         <BackendConnection readiness={backendReadiness.value} loading={backendReadiness.loading} error={backendReadiness.error} jobs={jobSummary.value} jobsError={jobSummary.error} />
-        <ScreenBoundary key={view} resetKey={window.location.search} screen={NAV_ITEMS.find((item) => item.id === view)?.label || view}>
+        <ScreenBoundary key={view} resetKey={window.location.search} screen={viewLabel || view}>
         <Suspense fallback={<LoadingState label="Loading visual workspace..." />}>
           {view === "command-center" && <CommandCenter />}
           {view === "imports" && <DataOnboarding />}
