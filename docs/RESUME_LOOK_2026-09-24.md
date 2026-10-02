@@ -1,7 +1,7 @@
 # Resume here — the Foundry look work
 
 Started 2026-09-24 and updated at the end of each working session. The last update was
-2026-09-26, after GOAL_FOUNDATIONS A6 was met. Read this first, then the goal. Check `git status` and `git log` against
+2026-10-01, after GOAL_HOME's stages 1 and 2. Read this first, then the goal. Check `git status` and `git log` against
 it before trusting it.
 
 ## Where things stand
@@ -72,11 +72,21 @@ it before trusting it.
 | `ac32af8` | **A6, 6**: Ontology Manager's `?type=&section=&page=`; no hand-built workspace link left; route payload re-baselined |
 | `98d896d` | **A6, 7**: Object Explorer's `?q=`, the first filter, replaced and never pushed |
 | `e567069` | **A6 Met**: the final spec fails 22 of 24 at `38b096a`; default tier 27 of 27 |
+| `27cc953` | This note, updated |
+| `1270d0c`, `7c4c25d` | Another session: [`GOAL_HOME_2026-10-01.md`](GOAL_HOME_2026-10-01.md) stated at the owner's request, and GitHub's readiness fix merged in |
+| `43ebe22` | **H1 Met**: the workflow strip gone; the pipeline page 106px, the builders' empty track gone, their canvas 279px, the notices 37px from 1101 up; `home.spec.ts` begins; raw colours 563 → 551 |
+| `7c8b2a7` | **H16 Met**: each view's tab is "*App* · Ontology AIP"; no "React evaluator shell" |
+| `46c5e99` | **H11a**: the sidebar's empty legacy block gone; the account keeps its place at the foot |
+| `6d38a67` | **H6a**: `apps.json` categories (decision AA, assumed) and icons; `lib/apps.ts`; the palette shows both |
+| `9728846` | `.top-actions` locked out of the shared classes |
+| `743a293` | **H5**, the sidebar half: `lib/recents.ts`, resources recorded when resolved, links, "5 of 12, in this browser"; route payload re-baselined |
 
-GOAL_LOOK: **Met, U1–U11.** Nothing has been pushed. Never push tags. The work continues in
-[`GOAL_FOUNDATIONS_2026-09-25.md`](GOAL_FOUNDATIONS_2026-09-25.md): A1–A6, A8 and A9 are Met; A7
-is Open. A6 is Met. A7's Dialog, Menu and Tooltip are all in and adopted; it stays Open only as the
-owner of `raw_colour_ceiling` (see Next).
+GOAL_LOOK: **Met, U1–U11.** Never push tags; this session has pushed nothing (`7c4c25d` reached
+GitHub from another session). [`GOAL_FOUNDATIONS_2026-09-25.md`](GOAL_FOUNDATIONS_2026-09-25.md):
+A1–A6, A8 and A9 are Met; A7 is Open only as an owner of `raw_colour_ceiling`, which GOAL_HOME H7
+now also owns, so A7 can be marked Met on the owner's word. The work is in
+[`GOAL_HOME_2026-10-01.md`](GOAL_HOME_2026-10-01.md): H1 and H16 are Met; H11 (sidebar half), H6
+(registry half) and H5 (sidebar half) are in; the rest is Open.
 
 **Decided 2026-09-26:** N (a), tabs and menus stay buttons; and for A5, existing media sets stay
 unassigned until someone assigns them.
@@ -99,34 +109,31 @@ I, M and N are still undecided, and the goal assumes their option (a).
    | Command | Expected |
    | --- | --- |
    | `python oms/verify.py --fast` | 25 of 25 |
-   | `python oms/test_style_tokens_audit.py` | 51 assertions (0 undefined names, 0 references, 563 raw colours, no alias used or defined) |
-   | `python oms/test_route_payload_audit.py` | 41 assertions, shared closure 511 KB |
-   | `python oms/audit_route_payload.py` | 17 routes, shared 516 KB measured against a 523,573 B record (re-baselined at `f951fda`) |
+   | `python oms/test_style_tokens_audit.py` | 51 assertions (0 undefined names, 0 references, 551 raw colours, no alias used or defined) |
+   | `python oms/test_route_payload_audit.py` | 41 assertions, shared closure 528 KB |
+   | `python oms/audit_route_payload.py` | 17 routes, shared 528 KB against a 540,188 B record (re-baselined at `743a293`) |
    | `python oms/audit_route_cost.py` | passes; no route issues more requests than it did |
-   | `python oms/audit_frontier.py` | every gap owned; the largest is `raw_colour_ceiling` 563, held by GOAL_FOUNDATIONS A7 |
+   | `python oms/audit_frontier.py` | every gap owned; the largest is `raw_colour_ceiling` 551, held by GOAL_FOUNDATIONS A7 and GOAL_HOME H7 |
    | `python oms/audit_ratchet_motion.py` | 0 ≤ 0 |
-   | `cd frontend && PYTHON_BIN=python npx playwright test look.spec.ts --project=desktop-1280` | 29 passed (needs a current build); `trust.spec.ts` 12 passed; `overlays.spec.ts` 22 passed |
+   | `python oms/test_workspace_registry.py` | 104 assertions (23 apps, 9 categories) |
+   | `cd frontend && PYTHON_BIN=python npx playwright test look.spec.ts home.spec.ts --project=desktop-1280` | all pass (needs a current build); `home.spec.ts` holds H1, H16, H11a, H6a and H5 |
 
 3. If `frontend/dist` is stale, rebuild it with `python oms/measure_browser_evidence.py --build`.
    Check first that port 8010 is free, since another session may be serving it.
 
-## Next: the owner's decisions, then A7's last question
+## Next: GOAL_HOME stage 3, the shell
 
-1. **Decisions U–X are assumed, not decided** (the plan's owner-decisions table, 2026-09-26):
-   `page` names an ontology-level panel (U a); old spellings are not read (V a); the server
-   keeps a copy of the route table (W a); the node context menu's look waits for Y15, so A7
-   stays Open as `raw_colour_ceiling`'s owner (X b). Ask the owner. A6 is built on U, V and W;
-   each is cheap to change.
-   **2026-10-01:** the next goal is stated, at the owner's request:
-   [`GOAL_HOME_2026-10-01.md`](GOAL_HOME_2026-10-01.md), the plan's wave 2 (H1–H16 and A10),
-   re-read against `27cc953`. Its H7 names `raw_colour_ceiling`, so the ceiling now has two
-   open owners and A7 can be marked Met on the owner's word. It assumes H (b) as H7b, T, X (b)
-   and a new decision Z (Home replaces Command Center as the default route). Committed as `1270d0c`.
-2. **A7** closes when `raw_colour_ceiling` has another open owner: either X (a), the node context
-   menu's look inside A7 (563 → 556, then A7 can be marked with the ceiling passed on), or the
-   next goal taking the ceiling. With A7 the only open condition, GOAL_FOUNDATIONS is otherwise
-   done; the plan's next wave (H, home and shell) is where the next goal would come from, and
-   stating it is the owner's call.
+1. **H7, the sidebar** as grouped single-line icon rows in `components/shell/Sidebar.tsx`, on its
+   own `.shell-item` class (`.nav-item` is shared with Delivery's switcher). It reads the
+   registry's categories and icons (`lib/apps.ts`) and the recents (`lib/recents.ts`); at 375 the
+   menu lists every app by category, which is also where the recents go below 1101 (the sidebar
+   hides them there today). It owns `raw_colour_ceiling` (551): its hand-set colours go to
+   tokens. Expect to re-baseline route payload by name. Then H7b (230px, all 18 widths), H9 (the
+   status bar into a sidebar item; re-measure the pipeline's 106px and the notices' 37px, which
+   count the bar), H10 (the Account menu, on `Menu`), H11b (the header Legacy links).
+2. **Decisions assumed, not decided:** U–X (the plan's table), and GOAL_HOME's H (b) as H7b, T,
+   X (b), Z (Home is the default route) and AA (the nine categories, our own; reading the
+   original's needs the owner's Chrome). Ask the owner.
 3. **The evaluator sweep's sixteen failures** (another session's `ccd7afb`) are that thread's;
    two of them, which need a used database, are filed as their own task. Don't re-record the
    browser-evidence baseline while they stand: it would record them as known.
@@ -226,18 +233,32 @@ I, M and N are still undecided, and the goal assumes their option (a).
 - **A test that relies on data it did not make passes in a full run and fails alone.** Negative
   runs start from a fresh database, so they find it: create what the test reads.
 - **The original** is signed in only in the user's Chrome. Use Claude in Chrome read-only and
-  never type credentials. The JS tool returns about 1,000 characters; write results into an
-  `<article>` and read them with `get_page_text`.
+  never type credentials, and ask before using it. The JS tool returns about 1,000 characters;
+  write results into an `<article>` and read them with `get_page_text`.
+- **Never `git stash` to compare an audit with HEAD.** An audit rewrote
+  `docs/enforcement-runs.json` while the work was stashed and the pop refused; untracked files are
+  not stashed at all. `git checkout -- docs/enforcement-runs.json` then `git stash pop` recovered it.
+- **A new control named like a test's target breaks that test.** `getByRole("button", { name })`
+  matches by substring, so the first sidebar recent named after a dataset failed seven Data &
+  Media tests. A place belongs in a link, which is also right; scope a test's own locators to
+  `main.workspace` where a name can repeat.
+- **Lucide's `Map` shadows the built-in `Map`** when imported by name; `lib/apps.ts` imports it as
+  `MapIcon`.
+- **Start long runs with the tool's background option**, not `&`: a backgrounded `&` gives no
+  completion notice.
+- **The truncation gate declares deliberate cuts** in `DELIBERATE_CUTS` in
+  `oms/audit_table_truncation.py`, and the baseline's `na` must hold the same name; a retention cap
+  goes there, through one helper.
 
 ## Numbers to hold on to
 
 | Measure | Value after U11 |
 | --- | --- |
-| Route payload | re-baselined at `ac32af8` (A6's table and navigation in the entry chunk, and `64738d4`'s CSS); earlier at `f951fda` for the Menu |
+| Route payload | re-baselined at `743a293`: shared 540,188 B (H6a's icons 6,926 B, H5's recents 2,462 B); earlier at `ac32af8` and `f951fda` |
 | Route cost | 266 requests on open across 16 routes. One reading taken straight after a full run once gave Automate 8, and it read 13 when measured again |
-| Six-project run | 483 passed at `98d896d`, with the evaluator sweep's 16 known failures (another session's). 432 passed at `67427c8`, 0 failed, none flaky. Earlier: 399 passed, 1,239 skipped, 0 failed; baseline re-recorded at A5, migration head `0048` (1,638 entries). The Platform Graph test at 1366 usually retries once | Known single retries under full-run load: movement-contract, the evaluator's Ctrl+K, the map's feature count, and `net::ERR_NO_BUFFER_SPACE` on a reload. Each was clean when repeated |
+| Six-project run | 504 passed at `743a293`, with the evaluator sweep's 16 known failures (another session's). 483 passed at `98d896d`. 432 passed at `67427c8`, 0 failed, none flaky. Earlier: 399 passed, 1,239 skipped, 0 failed; baseline re-recorded at A5, migration head `0048` (1,638 entries). The Platform Graph test at 1366 usually retries once | Known single retries under full-run load: movement-contract, the evaluator's Ctrl+K, the map's feature count, and `net::ERR_NO_BUFFER_SPACE` on a reload. Each was clean when repeated |
 | Style tokens | 0 undefined names and references; 0 legacy alias uses (the block is gone) |
-| Raw colours outside `tokens.css` | 563 (661 at U1's census); held by GOAL_FOUNDATIONS A7 |
+| Raw colours outside `tokens.css` | 551 after H1 (661 at U1's census); held by GOAL_FOUNDATIONS A7 and GOAL_HOME H7 |
 | Raw empty states | 7 (`audit_ui_states`), from 32 |
 | Look tests | 29 in `look.spec.ts`, 12 in `trust.spec.ts`, 22 in `overlays.spec.ts` (Dialog 2, Menu 7, Tooltip 13), 24 in `routes.spec.ts`, each shown to fail with what it defends removed |
 | Tenancy | `unscoped_reads_ceiling` 344, `tenant_orphan_ceiling` 50 (from 52 at A5) |
