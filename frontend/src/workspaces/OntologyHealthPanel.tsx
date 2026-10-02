@@ -93,7 +93,7 @@ export function OntologyHealthPanel({ objectTypeId, onBack }: { objectTypeId: st
           <button className="primary" onClick={runHealth} disabled={busy}>Run health check</button>
         </div>
       </header>
-      {message ? <div className="operation-message" role="status">{message}</div> : null}
+      {message ? <div className="operation-message" role="status">{message}<button aria-label="Dismiss message" onClick={() => setMessage("")}>×</button></div> : null}
 
       <div className="ontology-health-score-grid">
         <div className="health-score"><span>Health score</span><strong>{summary?.score ?? "-"}</strong><StatusBadge value={summary?.status || "NOT_RUN"} intent={intentOf(CHECK_RESULT, summary?.status || "NOT_RUN")} /></div>

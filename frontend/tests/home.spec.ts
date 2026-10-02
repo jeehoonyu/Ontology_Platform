@@ -405,7 +405,7 @@ test.describe("the sidebar (H7)", () => {
       .toEqual(["Search and commands", "Recent", "Ontology", "Applications"]);
     await expect(page.locator(".shell-search .shell-hint")).toHaveText("Ctrl K");
     expect(Math.abs(at.gap - 21), `the tools and the section are ${at.gap}px apart, not 21`).toBeLessThanOrEqual(1);
-    for (const name of ["Home", "Notifications", "What's New", "Files", "Walkthroughs", "AIP Assist", "Support", "Status"]) {
+    for (const name of ["Home", "Notifications", "What's New", "Files", "Walkthroughs", "AIP Assist", "Support"]) {
       expect.soft(await page.locator(".sidebar").getByRole("button", { name, exact: true }).or(
         page.locator(".sidebar").getByRole("link", { name, exact: true })).count(),
         `the sidebar shows ${name}, which has nothing behind it`).toBe(0);
@@ -557,5 +557,241 @@ test.describe("the sidebar (H7), what its review found", () => {
     }));
     expect(at.overflow, "the sidebar does not overflow, so nothing is judged").toBeGreaterThan(0);
     expect(at.short, "a row gave up its height to the overflow").toEqual([]);
+  });
+});
+
+// H9. Nothing stands above a screen but its header: the backend's status is a sidebar row
+// whose popover asks for readiness and the job counts when it opens, and a banner shows only
+// while the backend cannot be reached.
+test.describe("Status and the offline banner (H9)", () => {
+  const status = (page: Page) => page.locator(".sidebar").getByRole("button", { name: "Status", exact: true });
+  const panel = (page: Page) => page.getByRole("group", { name: "Backend status" });
+  const banner = (page: Page) => page.locator(".backend-offline");
+  const refuseFetches = (page: Page) => page.route("**/*", (route) =>
+    (route.request().resourceType() === "fetch" ? route.abort("connectionrefused") : route.continue()));
+
+  test("nothing stands above a screen's header, on every view", async ({ page }) => {
+    test.setTimeout(240_000);
+    for (const [width, height] of [[1280, 800], [768, 1024]] as const) {
+      await page.setViewportSize({ width, height });
+      for (const app of registry.apps) {
+        await test.step(`${width}px ${app.id}`, async () => {
+          await page.goto(`/workspace/${app.id}`);
+          await expect(page.locator("main.workspace > .loading-state")).toHaveCount(0);
+          const at = await page.locator("main.workspace").evaluate((main) => {
+            const first = main.firstElementChild as HTMLElement | null;
+            const box = main.getBoundingClientRect();
+            return {
+              first: first ? `${first.tagName.toLowerCase()}.${(first.className || "").toString().split(" ").join(".")}` : "(nothing)",
+              // A screen's own top: its header bar, the workbench page or the builder shell. A
+              // builder with no artifact yet shows its empty state, which has no header to be flush.
+              header: Boolean(first?.matches(".page-header, .workbench-page, .visual-builder-shell")),
+              empty: Boolean(first?.matches(".visual-builder-empty")),
+              top: first ? Math.round(first.getBoundingClientRect().top - box.top - main.clientTop) : -1,
+            };
+          });
+          expect.soft(at.header || at.empty, `${width}px ${app.id}: the workspace starts with ${at.first}, not the screen's header`).toBe(true);
+          expect.soft(await banner(page).count(), `${width}px ${app.id}: the offline banner stands above the header while the backend answers`).toBe(0);
+          if (at.header) expect.soft(at.top, `${width}px ${app.id}: the header starts ${at.top}px below the workspace's top`).toBe(0);
+        });
+      }
+    }
+  });
+
+  test("Status sits above the account, asks for readiness only when opened, and says how many checks pass", async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    const asked = { readiness: 0, jobs: 0 };
+    page.on("request", (request) => {
+      const path = new URL(request.url()).pathname;
+      if (path === "/project/readiness") asked.readiness += 1;
+      if (path === "/jobs/summary") asked.jobs += 1;
+    });
+    await page.goto("/workspace/decision");
+    await expect(page.getByRole("heading", { level: 1, name: "Decision Intelligence" })).toBeVisible();
+    await page.waitForLoadState("networkidle", { timeout: 15_000 }).catch(() => {});
+    expect(asked, "the shell asked for readiness or the job counts on load").toEqual({ readiness: 0, jobs: 0 });
+    expect(await status(page).evaluate((row) => Boolean(row.closest(".shell-foot")) && Boolean(row.nextElementSibling?.matches(".auth-identity"))),
+      "Status is not in the foot, above the account").toBe(true);
+    expect(await panel(page).count(), "the popover is open before Status is").toBe(0);
+
+    const readiness = page.waitForResponse((response) => new URL(response.url()).pathname === "/project/readiness");
+    const jobs = page.waitForResponse((response) => new URL(response.url()).pathname === "/jobs/summary");
+    await status(page).click();
+    await expect(status(page)).toHaveAttribute("aria-expanded", "true");
+    const body = await (await readiness).json() as { status: string; summary: { pass_count: number; total_count: number } };
+    const counts = await (await jobs).json() as { counts: Record<string, number>; active_workers: number };
+    expect(asked, "opening Status did not ask once for each").toEqual({ readiness: 1, jobs: 1 });
+    await expect(panel(page), "the popover does not say how many checks pass")
+      .toContainText(`${body.summary.pass_count} of ${body.summary.total_count} checks pass`);
+    await expect(panel(page).locator(".badge").first()).toHaveText(body.status);
+    await expect(panel(page)).toContainText(`${counts.counts.RUNNING ?? 0} running`);
+    await expect(panel(page)).toContainText(`${counts.active_workers} busy workers`);
+    const place = await panel(page).evaluate((node, row) => {
+      const box = node.getBoundingClientRect();
+      return [Math.round(box.left - row.right), Math.round(box.bottom - row.bottom)];
+    }, (await status(page).evaluate((row) => { const box = row.getBoundingClientRect(); return { right: box.right, bottom: box.bottom }; })));
+    expect(place, "the popover is not 8px right of Status, level with its foot").toEqual([8, 0]);
+    const scan = await new AxeBuilder({ page }).include(".status-popover").withTags(["wcag2a", "wcag2aa", "wcag21aa"]).analyze();
+    expect(scan.violations.filter((violation) => violation.impact === "critical" || violation.impact === "serious").map((violation) => violation.id),
+      "axe, with Status open").toEqual([]);
+
+    // From a control that leaves with the panel, so focus has to be given back.
+    await panel(page).getByRole("button", { name: "Check again" }).focus();
+    await page.keyboard.press("Escape");
+    await expect(panel(page)).toBeHidden();
+    await expect(status(page), "Escape did not give focus back to Status").toBeFocused();
+    await status(page).click();
+    await expect.poll(() => asked.readiness, { message: "opening Status again did not ask again" }).toBe(2);
+    await panel(page).getByRole("button", { name: "Check again" }).click();
+    await expect.poll(() => asked.readiness, { message: "Check again did not ask again" }).toBe(3);
+    await page.getByRole("heading", { level: 1, name: "Decision Intelligence" }).click();
+    await expect(panel(page), "a press outside left the popover open").toBeHidden();
+  });
+
+  test("below 1101 Status is in the menu, and one Escape closes only the popover", async ({ page }) => {
+    for (const [width, height] of [[1024, 768], [375, 812]] as const) {
+      await page.setViewportSize({ width, height });
+      await page.goto("/workspace/ops");
+      await page.getByRole("button", { name: "Open workspace navigation" }).click();
+      const menu = page.locator("#primary-navigation");
+      await expect(menu.getByRole("button", { name: "Status", exact: true })).toBeVisible();
+      await menu.getByRole("button", { name: "Status", exact: true }).click();
+      await expect(panel(page)).toBeVisible();
+      const span = await panel(page).evaluate((node) => {
+        const box = node.getBoundingClientRect();
+        return box.left >= 0 && box.right <= window.innerWidth && box.top >= 0 && box.bottom <= window.innerHeight;
+      });
+      expect(span, `${width}px: the popover runs off the screen`).toBe(true);
+      const scan = await new AxeBuilder({ page }).include(".status-popover").withTags(["wcag2a", "wcag2aa", "wcag21aa"]).analyze();
+      expect(scan.violations.filter((violation) => violation.impact === "critical" || violation.impact === "serious").map((violation) => violation.id),
+        `${width}px: axe, with Status open`).toEqual([]);
+      await panel(page).getByRole("button", { name: "Check again" }).focus();
+      await page.keyboard.press("Escape");
+      await expect(panel(page)).toBeHidden();
+      await expect(menu, `${width}px: one Escape closed the menu with the popover`).toBeVisible();
+      await expect(menu.getByRole("button", { name: "Status", exact: true }), `${width}px: Escape did not give focus back to Status`).toBeFocused();
+      // Again from the row itself, which stays: its Escape must stop at the popover too.
+      await menu.getByRole("button", { name: "Status", exact: true }).click();
+      await expect(panel(page)).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(panel(page)).toBeHidden();
+      await expect(menu, `${width}px: Escape on Status closed the menu with the popover`).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(menu).toBeHidden();
+      await expect(page.getByRole("button", { name: "Open workspace navigation" })).toBeFocused();
+    }
+  });
+
+  test("in the narrow menu the popover keeps its own scroll when it is placed again", async ({ page }) => {
+    await page.setViewportSize({ width: 375, height: 640 });
+    await page.goto("/workspace/ops");
+    await page.getByRole("button", { name: "Open workspace navigation" }).click();
+    await page.locator("#primary-navigation").getByRole("button", { name: "Status", exact: true }).click();
+    await expect(panel(page)).toContainText("checks pass");
+    await panel(page).locator("summary", { hasText: "Developer evidence" }).click();
+    const before = await panel(page).evaluate((node) => {
+      node.scrollTop = node.scrollHeight;
+      return node.scrollTop;
+    });
+    expect(before, "the popover does not scroll, so there is no scroll to keep").toBeGreaterThan(40);
+    // A viewport change places it again, as a phone's address bar or keyboard does.
+    await page.setViewportSize({ width: 375, height: 630 });
+    await page.waitForTimeout(300);
+    await expect(panel(page)).toBeVisible();
+    expect(await panel(page).evaluate((node) => node.scrollTop), "placing the popover again scrolled it back to its top")
+      .toBeGreaterThan(20);
+  });
+
+  test("the banner says OFFLINE only while the backend cannot be reached, and goes when it answers", async ({ page }) => {
+    for (const [width, height] of [[1280, 800], [375, 812]] as const) {
+      await page.setViewportSize({ width, height });
+      await page.goto("/workspace/decision");
+      await expect(page.getByRole("heading", { level: 1, name: "Decision Intelligence" })).toBeVisible();
+      expect(await banner(page).count(), `${width}px: the banner shows while the backend answers`).toBe(0);
+      await refuseFetches(page);
+      // Something has to ask: Status's popover does.
+      if (width < 1101) await page.getByRole("button", { name: "Open workspace navigation" }).click();
+      await page.locator(".sidebar").getByRole("button", { name: "Status", exact: true }).click();
+      await expect(banner(page), `${width}px: the backend was unreachable and no banner said so`).toBeVisible();
+      await expect(banner(page)).toHaveAttribute("role", "alert");
+      await expect(banner(page)).toContainText("has not answered since");
+      await expect(banner(page).locator(".badge")).toHaveAttribute("data-intent", "danger");
+      if (width < 1101) {
+        await page.keyboard.press("Escape");
+        await page.keyboard.press("Escape");
+        await expect(page.locator("#primary-navigation")).toBeHidden();
+      } else {
+        await page.keyboard.press("Escape");
+      }
+      const scan = await new AxeBuilder({ page }).include(".backend-offline").withTags(["wcag2a", "wcag2aa", "wcag21aa"]).analyze();
+      expect(scan.violations.map((violation) => violation.id), `${width}px: axe, on the banner`).toEqual([]);
+      const retry = banner(page).getByRole("button", { name: "Retry now" });
+      await retry.click();
+      await page.waitForTimeout(300);
+      await expect(banner(page), `${width}px: Retry now cleared the banner while the backend was still unreachable`).toBeVisible();
+      await page.unrouteAll({ behavior: "ignoreErrors" });
+      await retry.click();
+      await expect(banner(page), `${width}px: the banner stayed after the backend answered`).toBeHidden({ timeout: 2_000 });
+    }
+  });
+
+  test("a 500, a 401 or the backend's own 502 is not offline", async ({ page }) => {
+    // A banner raised and then cleared by the probe would be gone before a count: this
+    // remembers one ever being drawn.
+    await page.addInitScript(() => {
+      new MutationObserver(() => {
+        if (document.querySelector(".backend-offline")) (window as unknown as { offlineSeen: boolean }).offlineSeen = true;
+      }).observe(document, { childList: true, subtree: true });
+    });
+    const seen = () => page.evaluate(() => Boolean((window as unknown as { offlineSeen?: boolean }).offlineSeen));
+    let probes = 0;
+    page.on("request", (request) => { if (new URL(request.url()).pathname === "/health/live") probes += 1; });
+    await page.route((url) => url.pathname === "/project/readiness", (route) => route.fulfill({ status: 500, body: "held back" }));
+    await page.route((url) => url.pathname === "/jobs/summary", (route) => route.fulfill({
+      status: 502, contentType: "application/json", body: JSON.stringify({ detail: "Connector fetch failed: held back" }) }));
+    await page.goto("/workspace/decision");
+    await expect(page.getByRole("heading", { level: 1, name: "Decision Intelligence" })).toBeVisible();
+    const probe = page.waitForResponse((response) => new URL(response.url()).pathname === "/health/live", { timeout: 5_000 })
+      .catch(() => null);
+    await status(page).click();
+    await expect(panel(page)).toContainText("Readiness could not be loaded: 500");
+    await probe;
+    await page.waitForTimeout(200);
+    expect(probes, "a 502 was not checked against /health/live, exactly once").toBe(1);
+    expect(await seen(), "a 500 or the backend's own 502 raised the offline banner").toBe(false);
+
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+    await page.route((url) => url.pathname === "/project/readiness", (route) => route.fulfill({ status: 401, body: "sign in" }));
+    await page.keyboard.press("Escape");
+    await status(page).click();
+    await expect(panel(page)).toContainText("Readiness could not be loaded: 401");
+    await page.waitForLoadState("networkidle", { timeout: 15_000 }).catch(() => {});
+    expect(await seen(), "a 401 raised the offline banner").toBe(false);
+  });
+
+  test("a readiness answer of the wrong shape takes down Status alone", async ({ page }) => {
+    await page.route((url) => url.pathname === "/project/readiness", (route) => route.fulfill({
+      contentType: "application/json",
+      body: JSON.stringify({ status: "READY", checked_at: 0, summary: {}, checks: 5, recommended_actions: [], last_updated: 0 }) }));
+    await page.goto("/workspace/decision");
+    await status(page).click();
+    await expect(page.getByRole("alert").filter({ hasText: "Status failed." }), "the wrong shape did not reach the boundary").toBeVisible();
+    await expect(page.getByRole("heading", { level: 1, name: "Decision Intelligence" }), "the screen went with Status").toBeVisible();
+    await expect(page.locator(".sidebar")).toBeVisible();
+  });
+
+  test("below 1101 the map does not paint over the menu", async ({ page }) => {
+    await page.setViewportSize({ width: 1024, height: 768 });
+    await page.goto("/workspace/map");
+    await expect(page.locator(".leaflet-container").first()).toBeVisible();
+    await page.getByRole("button", { name: "Open workspace navigation" }).click();
+    const directory = page.locator("#primary-navigation").getByRole("navigation", { name: "Workspaces" });
+    const rows = directory.getByRole("button");
+    const covered = await rows.evaluateAll((buttons) => buttons.filter((button) => {
+      const box = button.getBoundingClientRect();
+      const top = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+      return box.height > 0 && box.bottom < window.innerHeight && !button.contains(top);
+    }).map((button) => button.textContent?.trim()));
+    expect(covered, "the map paints over rows of the menu").toEqual([]);
   });
 });

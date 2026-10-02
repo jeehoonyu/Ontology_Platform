@@ -27,6 +27,7 @@ import { APPROVAL, intentOf, JOB_STATUS, READINESS, RISK_BAND, STEP_STATUS } fro
 import { Dialog } from "./components/layout/Dialog";
 import { ScreenBoundary } from "./components/layout/ScreenBoundary";
 import { Sidebar } from "./components/shell/Sidebar";
+import { OfflineBanner } from "./components/shell/Status";
 import { Page } from "./components/workbench/Workbench";
 import { useAsyncState } from "./hooks/useAsyncState";
 import { asRows, asString, classNames } from "./utils/format";
@@ -34,7 +35,7 @@ import { currentWorkspaceView, navigate, navigateHref, resourceParamsOf, useRout
 import { recordApp } from "./lib/recents";
 import { APP_ICONS, APPS, categoryLabel, type AppEntry } from "./lib/apps";
 import { getAuthSession, type AuthSession } from "./api/authApi";
-import { getJob, getJobSummary } from "./api/jobApi";
+import { getJob } from "./api/jobApi";
 import {
   createConnectionSource,
   getConnectionSource,
@@ -56,7 +57,6 @@ import type {
   ImportsUiState,
   IndustrialWorkflowState,
   JsonObject,
-  JobSummary,
   PlatformJob,
   ProjectReadiness,
   TableRow,
@@ -180,9 +180,6 @@ export function App() {
     return () => window.removeEventListener("popstate", handleNavigation);
   }, []);
   const view = currentWorkspaceView(CORE_VIEWS);
-  const backendReadiness = useAsyncState<ProjectReadiness>(getProjectReadiness, []);
-  const [runtimeRefresh, setRuntimeRefresh] = useState(0);
-  const jobSummary = useAsyncState<JobSummary>(getJobSummary, [runtimeRefresh]);
   const authSession = useAsyncState<AuthSession>(getAuthSession, []);
   const [paletteOpen, setPaletteOpen] = useState(false);
   // An app is a recent when its view opens naming no resource; a resource the URL names is
@@ -210,16 +207,12 @@ export function App() {
   useEffect(() => {
     document.title = viewLabel ? `${viewLabel} · Ontology AIP` : "Ontology AIP";
   }, [viewLabel]);
-  useEffect(() => {
-    const timer = window.setInterval(() => setRuntimeRefresh((value) => value + 1), 15_000);
-    return () => window.clearInterval(timer);
-  }, []);
 
   return (
     <div className="app-shell">
       <Sidebar view={view} session={authSession} onSearch={() => setPaletteOpen(true)} />
       <main className="workspace">
-        <BackendConnection readiness={backendReadiness.value} loading={backendReadiness.loading} error={backendReadiness.error} jobs={jobSummary.value} jobsError={jobSummary.error} />
+        <OfflineBanner />
         <ScreenBoundary key={view} resetKey={window.location.search} screen={viewLabel || view}>
         <Suspense fallback={<LoadingState label="Loading visual workspace..." />}>
           {view === "command-center" && <CommandCenter />}
@@ -276,46 +269,6 @@ function CommandPalette({ onClose, onOpen }: { onClose: () => void; onOpen: (vie
         <div>{filtered.map((app) => <PaletteEntry key={app.id} app={app} onOpen={onOpen} />)}</div>
         {!filtered.length ? <p>No matching workspaces.</p> : null}
     </Dialog>
-  );
-}
-
-/**
- * Every part of this bar is drawn from the first render, with a word in place of what has
- * not arrived. The readiness disclosure used to appear only once `/project/readiness`
- * answered, and the job counts once `/jobs/summary` did -- and below 640px each part is its
- * own row. Whatever workspace sat under the bar moved down when they landed, so a pointer
- * aimed at a node a moment earlier came down on the canvas beside it. That is why two drag
- * tests failed now and then in a long run and never alone.
- */
-function BackendConnection({ readiness, loading, error, jobs, jobsError }: { readiness: ProjectReadiness | null; loading: boolean; error: string; jobs: JobSummary | null; jobsError: string }) {
-  const status = error ? "OFFLINE" : loading ? "CHECKING" : readiness?.status || "UNKNOWN";
-  const failedJobs = jobs?.counts.FAILED || 0;
-  return (
-    <div className={classNames("backend-connection", error && "offline", status === "READY" && "ready", failedJobs > 0 && "execution-warning")}>
-      <div className="backend-connection-main">
-        <StatusBadge value={status} intent={intentOf(READINESS, status)} />
-        <span>{error ? `Backend connection failed: ${error}` : `Backend connection: ${status}`}</span>
-        {jobs ? <span className="execution-health" aria-label="Asynchronous execution health">
-          <strong>{jobs.counts.RUNNING || 0}</strong> running
-          <strong>{jobs.counts.QUEUED || 0}</strong> queued
-          <strong>{failedJobs}</strong> failed
-          <strong>{jobs.active_workers}</strong> workers
-        </span> : <span className="execution-health">{jobsError ? "Execution status unavailable" : "Execution status loading"}</span>}
-        {readiness?.summary ? (
-          <small>
-            {asString(readiness.summary.ready_checks, "0")}/{asString(readiness.summary.check_count, "0")} checks ready
-          </small>
-        ) : <small>{error ? "Readiness checks unavailable" : loading ? "Readiness checks loading" : "No readiness checks"}</small>}
-      </div>
-      <DeveloperEvidence title="Developer evidence: readiness checks">
-        {readiness ? (
-          <>
-            <DataTable rows={readiness.checks || []} />
-            <DataTable rows={readiness.recommended_actions || []} empty="No recommended actions." />
-          </>
-        ) : <p>{error ? "The readiness checks could not be loaded." : "The readiness checks are loading."}</p>}
-      </DeveloperEvidence>
-    </div>
   );
 }
 

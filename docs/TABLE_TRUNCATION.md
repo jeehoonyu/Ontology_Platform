@@ -36,7 +36,7 @@ way to the rest names items nobody can reach.
 | --- | --- | --- | --- | --- | --- | --- |
 | `components/canvas/PipelineCanvas.tsx` | 513 | `MiniGraph` | `nodes` (slice) | held as shown | **no** | **no** |
 | `components/canvas/PipelineCanvas.tsx` | 522 | `MiniGraph` | `edges` (slice) | mapped | **no** | **no** |
-| `components/shell/Sidebar.tsx` | 172 | `RecentList` | `recents` (slice) | held as shownRecents, all on request | yes | yes |
+| `components/shell/Sidebar.tsx` | 174 | `RecentList` | `recents` (slice) | held as shownRecents, all on request | yes | yes |
 | `workspaces/DecisionWorkspace.tsx` | 129 | `RiskBoard` | `finding.risk.drivers` (slice) | mapped | **no** | **no** |
 | `workspaces/MapWorkspace.tsx` | 224 | `MapWorkspace` | `features` (slice) | held as listedFeatures, all on request | yes | yes |
 | `workspaces/ObjectExplorer.tsx` | 77 | `FacetCard` | `facet.buckets` (slice) | held as shown, all on request | yes | yes |
@@ -115,7 +115,7 @@ A view that leaves out what someone hid, read by the name of the set it drops. I
 
 | File | Line | In | Slice of | Read as |
 | --- | --- | --- | --- | --- |
-| `api.ts` | 15 | `request` | `text` | text |
+| `api.ts` | 25 | `request` | `text` | text |
 | `components/canvas/PipelineCanvas.tsx` | 112 | `PipelineCanvas` | `started` | prefix dropped |
 | `components/canvas/PipelineCanvas.tsx` | 133 | `PipelineCanvas` | `id` | prefix dropped |
 | `components/canvas/PipelineCanvas.tsx` | 308 | `PipelineCanvas` | `action.label` | text |

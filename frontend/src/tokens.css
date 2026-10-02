@@ -529,5 +529,7 @@
   /* ============================================================ banners */
   --banner-announcement-bg: rgba(253, 204, 0, 0.1);    /* border rgba(253,204,0,.4), text rgb(185,150,0) 600 */
   --banner-info-bg: #f6f7f9;                           /* inset rule --border-header */
+  --banner-height: 39px;                               /* the announcement's geometry */
+  --banner-danger-rule: rgba(205, 66, 70, 0.4);        /* the offline banner's rule (GOAL_HOME H9) */
   --count-pill-bg: rgba(76, 144, 240, 0.1);            /* border rgba(76,144,240,.4), text #4c90f0 */
 }

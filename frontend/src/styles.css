@@ -794,6 +794,11 @@ button:disabled {
   display: none;
 }
 
+/* Status (GOAL_HOME H9), its row open. Its own selector: the Recent row is aria-expanded too. */
+.shell-status[aria-expanded="true"] {
+  background: var(--shell-sidebar-item-active);
+}
+
 .sidebar-toggle {
   display: none;
   width: 40px;
@@ -933,10 +938,13 @@ button:disabled {
   display: inline-flex;
 }
 
+/* A notice floats at the foot of the window (GOAL_HOME H9). It floated over the status bar,
+   an inert band at the top; with the bar gone, the top is the screen's header and its
+   controls, so it sits at the bottom, centred over the workspace. */
 .operation-message {
-  position: absolute;
+  position: fixed;
   z-index: 30;
-  top: 92px;
+  bottom: calc(2 * var(--overlay-offset));
   left: 50%;
   translate: -50% 0;
   display: flex;
@@ -959,9 +967,9 @@ button:disabled {
 }
 
 .collaboration-conflict {
-  position: absolute;
+  position: fixed;
   z-index: 31;
-  top: 92px;
+  bottom: calc(2 * var(--overlay-offset));
   left: 50%;
   translate: -50% 0;
   width: min(720px, calc(100vw - 40px));
@@ -1062,10 +1070,10 @@ button:disabled {
 }
 
 /* The canvas reaches the first screen's bottom on a wide screen, where the header is one
-   line: 279px stands above it at 1920 by 1080, measured when the workflow strip went
-   (GOAL_HOME H1). It was 330, which counted the strip. */
+   line: 173px stands above it at 1920 by 1080, measured when the status bar went into the
+   sidebar (GOAL_HOME H9). It was 279 with the bar (H1), and 330 with the workflow strip. */
 .visual-builder-panes .visual-flow-canvas {
-  height: max(440px, calc(100vh - 279px));
+  height: max(440px, calc(100vh - 173px));
 }
 
 .visual-flow-canvas {
@@ -2104,62 +2112,25 @@ button:disabled {
   }
 }
 
-.backend-connection {
-  display: grid;
-  gap: 8px;
-  min-height: 34px;
-  margin: -8px 0 16px;
-  padding: 8px 10px;
-  color: #4f5f69;
-  background: #ffffff;
-  border: 1px solid #d7dedf;
-  border-radius: 8px;
-}
-
-.backend-connection-main {
+/* The offline banner (GOAL_HOME H9): above the screen, flush with the workspace's top, only
+   while the backend cannot be reached. Its bottom margin meets the screen's own negative top
+   margin, so the screen's header starts at the banner's foot. */
+.backend-offline {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 9px;
-  min-width: 0;
+  gap: calc(2 * var(--space));
+  min-height: var(--banner-height);
+  margin: calc(-1 * var(--workspace-gutter)) calc(-1 * var(--workspace-gutter)) var(--workspace-gutter);
+  padding: var(--space) var(--workspace-gutter);
+  background: var(--tag-danger-bg);
+  box-shadow: inset 0 -1px 0 var(--banner-danger-rule);
+  color: var(--text-danger-hover);
+  font-weight: var(--font-weight-bold);
 }
 
-.backend-connection-main > span {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.backend-connection.ready {
-  border-color: #b9d9c2;
-  background: #f4fbf6;
-}
-
-.backend-connection.offline {
-  border-color: #e6b8aa;
-  background: #fff6f3;
-}
-
-.backend-connection.execution-warning {
-  border-color: #dfc27a;
-}
-
-.execution-health {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
+.backend-offline > button {
   margin-left: auto;
-  color: #53616b;
-  white-space: nowrap;
-}
-
-.execution-health strong {
-  color: #1f3039;
-  font-variant-numeric: tabular-nums;
-}
-
-.execution-health strong:not(:first-child) {
-  margin-left: 6px;
 }
 
 .pipeline-execution-state {
@@ -2213,26 +2184,21 @@ button:disabled {
   accent-color: #147d78;
 }
 
-.backend-connection small {
-  margin-left: auto;
-  color: #64717a;
-}
-
 /* The original's app header (GOAL_LOOK U10): a 50px white bar ruled below, running
    to the workspace's edges, with the screen's name in 16px 600. The subtitle stays
    under the name, because it says what the screen is for; the bar grows when it
-   wraps. The original's sits at the top of the window; ours sits under the backend
-   bar, so it is ruled above as well. */
+   wraps. It sits at the top of the workspace, as the original's sits at the top of the
+   window, since nothing stands above it (GOAL_HOME H9). */
 .page-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 16px;
   min-height: var(--shell-header-height);
-  margin: 0 calc(-1 * var(--workspace-gutter)) 16px;
+  margin: calc(-1 * var(--workspace-gutter)) calc(-1 * var(--workspace-gutter)) 16px;
   padding: 6px var(--workspace-gutter);
   background: var(--surface-card);
-  box-shadow: var(--shell-header-rule), 0 -1px 0 0 var(--divider);
+  box-shadow: var(--shell-header-rule);
   flex-wrap: wrap;
   min-width: 0;
 }
@@ -5453,8 +5419,9 @@ pre {
     justify-content: flex-start;
   }
 
+  /* At the workspace's top, as the page header is (GOAL_HOME H9); no side bleed here. */
   .workbench-page {
-    margin: 0;
+    margin: calc(-1 * var(--workspace-gutter)) 0 0;
   }
 
   .pipeline-workbench-page .builder-shell {
@@ -5767,8 +5734,59 @@ pre {
   background: #eef5f8;
 }
 
+/* The muted text token: #607480 was 4.42:1 on a focused row's #eef5f8, under AA. */
 .command-palette small {
-  color: #607480;
+  color: var(--text-muted);
+}
+
+/* Status's popover (GOAL_HOME H9): a light panel beside the sidebar, placed by script on
+   position: fixed. Its colour, weight and wrapping are set here because it sits inside the
+   dark sidebar; forced colours drop the shadow and keep the outline. */
+.status-popover {
+  position: fixed;
+  z-index: var(--z-overlay);
+  top: 0;
+  left: 0;
+  display: flex;
+  flex-direction: column;
+  gap: calc(3 * var(--space));
+  width: min(var(--notifications-width), calc(100vw - 2 * var(--overlay-offset)));
+  max-height: calc(100vh - 2 * var(--overlay-offset));
+  overflow-y: auto;
+  padding: calc(4 * var(--space));
+  border-radius: var(--popover-radius);
+  background: var(--surface-card);
+  box-shadow: var(--shadow-overlay);
+  outline: 1px solid transparent;
+  color: var(--text-rest);
+  font-size: var(--font-size-medium);
+  font-weight: var(--font-weight-default);
+  white-space: normal;
+  text-align: left;
+}
+
+.status-popover-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: calc(2 * var(--space));
+}
+
+.status-popover-line > button {
+  margin-left: auto;
+}
+
+.status-popover small {
+  color: var(--text-muted);
+  font-size: var(--font-size-small);
+}
+
+.status-popover .state-block {
+  margin: 0;
+}
+
+.status-popover strong {
+  font-variant-numeric: tabular-nums;
 }
 
 /* Menu (GOAL_FOUNDATIONS A7): UI_CONFIG's menu. A popover of plain buttons 8px from its
@@ -5886,16 +5904,9 @@ pre {
     grid-template-columns: 1fr;
   }
 
-  .backend-connection-main,
   .manager-header-card {
     align-items: flex-start;
     flex-direction: column;
-  }
-
-  .execution-health {
-    margin-left: 0;
-    flex-wrap: wrap;
-    white-space: normal;
   }
 
   button,
@@ -5972,15 +5983,11 @@ pre {
     overflow: hidden;
   }
 
-  /* A notice floats over the status bar, clear of the screen's own controls. Here the
-     workspace scrolls by itself, nothing above it moves, and the bar spans 14 to 112px,
-     so the notices sit 37px down. They were 92px, which counted the workflow strip: with
-     the strip gone, 92px fell on the builders' first row of actions and on Ontology
-     Manager's search (GOAL_HOME H1). Below 1101 the bar starts at 69px and 92px still
-     lands on it. */
+  /* Centred over the workspace, not the window: the sidebar beside it is 286px wide, and a
+     notice centred on the window reached over its foot at 1101. */
   .operation-message,
   .collaboration-conflict {
-    top: 37px;
+    left: calc(50% + 143px);
   }
 
   .sidebar,
@@ -5989,13 +5996,12 @@ pre {
     overflow: auto;
   }
 
-  /* The page ends at the first screen's bottom. 106px is what stands above it: the
-     workspace's top padding and the status bar with its margin, measured when the
-     workflow strip went (GOAL_HOME H1). It was 142, which had been 19px short of what
-     stood above it with the strip, so the page ran 19px past the bottom at every height.
+  /* The page is the first screen's height: nothing stands above it since the status bar
+     went into the sidebar (GOAL_HOME H9), measured then as 106px short. It was 106px when
+     the bar stood above it (H1), and 142 with the workflow strip before that.
      shell-widths.spec.ts holds the page to the bottom. */
   .pipeline-workbench-page {
-    height: calc(100vh - 106px);
+    height: 100vh;
     min-height: 620px;
     overflow: hidden;
   }
@@ -6550,6 +6556,9 @@ pre {
 
 .operational-map {
   position: relative;
+  /* Leaflet's panes carry z-indexes from 400 up. Kept inside the map, they stay under the
+     narrow bar's menu and the Status popover, which the bar holds at 40 (GOAL_HOME H9). */
+  isolation: isolate;
   min-width: 0;
   min-height: 650px;
   overflow: hidden;

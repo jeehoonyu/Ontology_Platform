@@ -236,11 +236,14 @@ test.describe("GOAL_LOOK", () => {
 
   // U8, the plan's A1. The badge's colour comes from the intent its caller gives,
   // not from its word: the backend bar's OFFLINE used to render green, because the
-  // old rule defaulted to success. The readiness call is refused to make it offline.
+  // old rule defaulted to success. Since GOAL_HOME H9 the word is the offline banner's,
+  // raised by requests the network refuses, here those Status makes when it opens.
   test("OFFLINE is not shown as success", async ({ page }) => {
-    await page.route((url) => url.pathname === "/project/readiness", (route) => route.abort());
     await page.goto("/workspace/decision");
-    const badge = page.locator(".backend-connection .badge");
+    await expect(page.getByRole("heading", { level: 1, name: "Decision Intelligence" })).toBeVisible();
+    await page.route("**/*", (route) => (route.request().resourceType() === "fetch" ? route.abort("connectionrefused") : route.continue()));
+    await page.locator(".sidebar").getByRole("button", { name: "Status", exact: true }).click();
+    const badge = page.locator(".backend-offline .badge");
     await expect(badge).toHaveText("OFFLINE");
     expect.soft(await badge.evaluate((node) => ({
       intent: node.getAttribute("data-intent"), color: getComputedStyle(node).color,
@@ -358,7 +361,9 @@ test.describe("GOAL_LOOK", () => {
     });
     const tag = { height: "20px", radius: "4px", padding: "2px 6px", font: "12px 400" };
     await page.goto("/workspace/decision");
-    const ready = page.locator(".backend-connection .badge");
+    // READY is Status's word since GOAL_HOME H9, in its popover.
+    await page.locator(".sidebar").getByRole("button", { name: "Status", exact: true }).click();
+    const ready = page.getByRole("group", { name: "Backend status" }).locator(".badge").first();
     await expect(ready).toHaveText("READY");
     expect.soft(await read(ready), "a success tag").toEqual({ ...tag, background: "rgba(35, 133, 81, 0.1)" });
 
@@ -442,8 +447,8 @@ test.describe("GOAL_LOOK", () => {
   });
 
   // U10, AppHeader. UI_CONFIG's app header: a 50px white bar ruled below, the screen's
-  // name in 16px/19px 600, and one h1 on the page. Ours runs to the workspace's edges
-  // under the backend bar, so it is ruled above as well.
+  // name in 16px/19px 600, and one h1 on the page. Ours runs to the workspace's edges and,
+  // since GOAL_HOME H9 took the backend bar into the sidebar, starts at its top.
   test("The page title is a 16px name in the original's 50px header bar", async ({ page }) => {
     await page.goto("/workspace/decision");
     const header = page.locator(".page-header");
@@ -459,12 +464,13 @@ test.describe("GOAL_LOOK", () => {
         height: Math.round(rect.height), background: style.backgroundColor, rules: style.boxShadow,
         flush: [Math.round(rect.left - bounds.left - workspace.clientLeft),
                 Math.round(bounds.left + workspace.clientLeft + workspace.clientWidth - rect.right)],
+        top: Math.round(rect.top - bounds.top - workspace.clientTop),
         title: `${title.fontSize}/${title.lineHeight} ${title.fontWeight}`,
       };
     }), "the page header").toEqual({
       height: 50, background: "rgb(255, 255, 255)",
-      rules: "rgba(17, 20, 24, 0.15) 0px 1px 0px 0px, rgba(17, 20, 24, 0.15) 0px -1px 0px 0px",
-      flush: [0, 0], title: "16px/19px 600",
+      rules: "rgba(17, 20, 24, 0.15) 0px 1px 0px 0px",
+      flush: [0, 0], top: 0, title: "16px/19px 600",
     });
   });
 

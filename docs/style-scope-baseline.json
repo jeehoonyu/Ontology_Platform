@@ -1,10 +1,10 @@
 {
   "provenance": {
     "stale_after": "recomputed each run",
-    "recorded_at": "2026-10-02T04:43:40Z"
+    "recorded_at": "2026-10-02T09:03:10Z"
   },
   "note": "Classes used by more than one file. Growing this set couples screens, so a new entry is an edit someone makes on purpose.",
-  "single_file_classes": 321,
+  "single_file_classes": 334,
   "shared": {
     "button-row": [
       "App.tsx",
@@ -165,6 +165,14 @@
       "components/data/DataDisplay.tsx",
       "workspaces/Delivery.tsx",
       "workspaces/Vertex.tsx"
+    ],
+    "shell-item": [
+      "components/shell/Sidebar.tsx",
+      "components/shell/Status.tsx"
+    ],
+    "shell-label": [
+      "components/shell/Sidebar.tsx",
+      "components/shell/Status.tsx"
     ],
     "stacked-field": [
       "workspaces/DecisionWorkspace.tsx",

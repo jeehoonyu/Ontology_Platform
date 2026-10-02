@@ -6,13 +6,14 @@ import { RECENT_KIND_LABEL, useRecents, type Recent } from "../../lib/recents";
 import { classNames } from "../../utils/format";
 import { navigate, navigateHref } from "../../utils/navigation";
 import { Dialog } from "../layout/Dialog";
+import { Status } from "./Status";
 
 /**
  * The shell's sidebar (GOAL_HOME H7): the original's grouped single-line rows. Search; then
  * Recent, Ontology and Applications; an APPLICATIONS section of the current app and the
- * registry's default apps; the account at the foot. A row is shown only when something is
- * behind it, so Home, Notifications, Status and the rest arrive with the conditions that
- * build them. Below 1101 the rows fold into the bar's menu, which lists every app by
+ * registry's default apps; the backend's Status and the account at the foot (H9). A row is
+ * shown only when something is behind it, so Home, Notifications and the rest arrive with the
+ * conditions that build them. Below 1101 the rows fold into the bar's menu, which lists every app by
  * category with the recents and the account.
  */
 
@@ -118,6 +119,7 @@ export function Sidebar({ view, session, onSearch }: { view: string; session: Se
           </nav>
           {navigationOpen ? <div className="shell-menu-directory"><AppDirectory view={view} onOpen={openView} /></div> : null}
           <div className="shell-group shell-foot">
+            <Status view={view} />
             <AuthIdentity session={session.value} loading={session.loading} error={session.error} />
           </div>
         </div>

@@ -567,7 +567,7 @@ function ActionTypeEditor({ objectTypeId, rows, onMutation }: { objectTypeId: st
         <input aria-label="New action description" value={description} onChange={(event) => setDescription(event.target.value)} placeholder="Description" />
         <button onClick={createAction} disabled={!name.trim()}>Add action</button>
       </div>
-      {message ? <div className="operation-message" role="status">{message}</div> : null}
+      {message ? <div className="operation-message" role="status">{message}<button aria-label="Dismiss message" onClick={() => setMessage("")}>×</button></div> : null}
       {rows.length ? rows.map((row) => <EditableOntologyResource key={asString(row.id)} kind="action" row={row} onMutation={onMutation} />) : <EmptyState inline>No action types use this object type.</EmptyState>}
     </Panel>
   );
