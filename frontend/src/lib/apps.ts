@@ -49,6 +49,10 @@ export interface AppEntry {
 
 export const APP_CATEGORIES: AppCategory[] = registry.categories;
 export const APPS: AppEntry[] = registry.apps;
+/** The APPLICATIONS section's apps under the current one (GOAL_HOME H7), until favorites replace them. */
+export const DEFAULT_APPS: AppEntry[] = registry.default_apps
+  .map((id) => APPS.find((app) => app.id === id))
+  .filter((app): app is AppEntry => app !== undefined);
 
 /** Imported by name, so the bundle carries these and not lucide's whole set. */
 export const APP_ICONS: Record<string, LucideIcon> = {

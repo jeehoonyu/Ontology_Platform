@@ -13,7 +13,8 @@ import { pathToFileURL } from "node:url";
 // it -- data-media, automate, security, vertex, fusion, analytics, delivery -- were
 // never swept. A route left out goes in EXCLUDED with the reason it is left out.
 const registry = JSON.parse(readFileSync(new URL("../src/apps.json", import.meta.url), "utf-8")) as {
-  apps: { id: string }[];
+  categories: { id: string; label: string }[];
+  apps: { id: string; label: string; category: string }[];
 };
 const EXCLUDED: Record<string, string> = {};
 const routes = registry.apps.map((app) => app.id).filter((id) => !(id in EXCLUDED));
@@ -556,16 +557,32 @@ test("responsive workspace navigation stays compact and keyboard operable", asyn
   test.skip(!testInfo.project.name.includes("mobile"), "Responsive navigation is exercised in a mobile project.");
   await page.goto("/workspace/ontology");
   const navigation = page.getByRole("navigation", { name: "Workspaces" });
+  const menu = page.locator("#primary-navigation");
   const toggle = page.getByRole("button", { name: "Open workspace navigation" });
   await expect(toggle).toBeVisible();
-  await expect(navigation).toBeHidden();
+  await expect(menu, "the menu is open before the toggle").toBeHidden();
   await toggle.focus();
   await page.keyboard.press("Enter");
   await expect(navigation).toBeVisible();
   await expect(page.getByRole("button", { name: "Close workspace navigation" })).toBeVisible();
+  // GOAL_HOME H7: the menu lists every app by category, in the registry's order.
+  const groups = await navigation.locator("[role=group]").evaluateAll((nodes) => nodes.map((group) => ({
+    name: document.getElementById(group.getAttribute("aria-labelledby") || "")?.textContent || "",
+    apps: Array.from(group.querySelectorAll("button")).map((row) => (row.textContent || "").trim()),
+  })));
+  expect(groups, "the menu does not list every app by category").toEqual(registry.categories.map((category) => ({
+    name: category.label, apps: registry.apps.filter((app) => app.category === category.id).map((app) => app.label),
+  })));
+  // Escape from a row that leaves with the menu gives focus back to the toggle.
+  await navigation.getByRole("button").first().focus();
+  await page.keyboard.press("Escape");
+  await expect(menu, "Escape left the menu open").toBeHidden();
+  await expect(toggle, "Escape did not give focus back to the toggle").toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(navigation).toBeVisible();
   await navigation.getByRole("button", { name: /Pipeline Builder/ }).click();
   await expect(page).toHaveURL(/\/workspace\/pipeline$/);
-  await expect(navigation).toBeHidden();
+  await expect(menu).toBeHidden();
 });
 
 test("builder route transitions release collaboration stream database sessions", async ({ page }, testInfo) => {

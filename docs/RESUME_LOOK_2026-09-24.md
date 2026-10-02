@@ -124,7 +124,7 @@ I, M and N are still undecided, and the goal assumes their option (a).
 ## Next: GOAL_HOME stage 3, the shell
 
 1. **H7, the sidebar** as grouped single-line icon rows in `components/shell/Sidebar.tsx`, on its
-   own `.shell-item` class (`.nav-item` is shared with Delivery's switcher). It reads the
+   own `.shell-item` class (the original's row; Delivery left `.nav-item` at `129dea3`). It reads the
    registry's categories and icons (`lib/apps.ts`) and the recents (`lib/recents.ts`); at 375 the
    menu lists every app by category, which is also where the recents go below 1101 (the sidebar
    hides them there today). It owns `raw_colour_ceiling` (551): its hand-set colours go to

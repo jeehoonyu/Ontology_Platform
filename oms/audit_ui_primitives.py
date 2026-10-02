@@ -60,11 +60,18 @@ DECLARED_UNUSED = {
 }
 
 
+SHELL_PARTS = "components/shell/"
+
+
 def scan() -> Dict[str, Dict[str, Any]]:
     """Each exported primitive: where it lives, and which files import it."""
     primitives: Dict[str, Dict[str, Any]] = {}
     for path in sorted(COMPONENTS.rglob("*.tsx")):
         module = str(path.relative_to(FRONTEND_SRC)).replace("\\", "/")
+        # The shell's parts are screens of the shell, not primitives (GOAL_HOME's gate row):
+        # one each, used once, by App.
+        if module.startswith(SHELL_PARTS):
+            continue
         for name in _EXPORT.findall(path.read_text(encoding="utf-8")):
             primitives[name] = {"module": module, "users": []}
 

@@ -34,9 +34,9 @@ way to the rest names items nobody can reach.
 
 | File | Line | In | Cuts | How | Note from the true total | Rest reachable |
 | --- | --- | --- | --- | --- | --- | --- |
-| `App.tsx` | 233 | `App` | `recents` (slice) | held as shownRecents, all on request | yes | yes |
 | `components/canvas/PipelineCanvas.tsx` | 513 | `MiniGraph` | `nodes` (slice) | held as shown | **no** | **no** |
 | `components/canvas/PipelineCanvas.tsx` | 522 | `MiniGraph` | `edges` (slice) | mapped | **no** | **no** |
+| `components/shell/Sidebar.tsx` | 172 | `RecentList` | `recents` (slice) | held as shownRecents, all on request | yes | yes |
 | `workspaces/DecisionWorkspace.tsx` | 129 | `RiskBoard` | `finding.risk.drivers` (slice) | mapped | **no** | **no** |
 | `workspaces/MapWorkspace.tsx` | 224 | `MapWorkspace` | `features` (slice) | held as listedFeatures, all on request | yes | yes |
 | `workspaces/ObjectExplorer.tsx` | 77 | `FacetCard` | `facet.buckets` (slice) | held as shown, all on request | yes | yes |

@@ -295,11 +295,12 @@ test.describe("GOAL_LOOK", () => {
     })), "the sidebar").toEqual({ background: "rgb(37, 42, 49)", width: 286 });
     const item = (locator: ReturnType<Page["locator"]>) => locator.evaluate((node) => ({
       background: getComputedStyle(node).backgroundColor,
-      label: getComputedStyle(node.querySelector("strong")!).fontWeight,
+      label: getComputedStyle(node.querySelector(".shell-label")!).fontWeight,
     }));
-    expect.soft(await item(sidebar.locator(".nav-item.active")), "the active item")
+    // The rows are GOAL_HOME H7's: the current one carries aria-current, not a class.
+    expect.soft(await item(sidebar.locator('.shell-item[aria-current="page"]')), "the active item")
       .toEqual({ background: "rgb(28, 33, 39)", label: "600" });
-    const other = sidebar.locator(".nav-item:not(.active)").first();
+    const other = sidebar.locator("button.shell-item:not([aria-current])").first();
     expect.soft((await item(other)).label, "an inactive item's label").toBe("400");
     await other.hover();
     expect.soft((await item(other)).background, "a hovered item").toBe("rgb(56, 62, 71)");

@@ -74,6 +74,21 @@ by_id = {app["id"]: app for app in registry["apps"]}
 check(by_id["command-center"]["category"] == "support", "Command Center belongs under Support (decision Z)")
 check(by_id["validation"]["category"] == "developer", "Validation belongs with the developer tools")
 
+# GOAL_HOME H7: the APPLICATIONS section shows the current app, then these, until favorites
+# (H13) replace them. A short list, so the sidebar keeps its eleven rows and a section; never
+# Ontology Manager, which has its own row; and read through lib/apps.ts by the sidebar, so the
+# registry is the only place they are named.
+default_apps = registry["default_apps"]
+check(isinstance(default_apps, list) and 1 <= len(default_apps) <= 3, f"default_apps: one to three app ids, not {default_apps!r}")
+check(len(default_apps) == len(set(default_apps)), f"a default app is listed twice: {default_apps}")
+for app_id in default_apps:
+    check(app_id in by_id, f"default {app_id!r} is not an app")
+check("ontology" not in default_apps, "Ontology Manager has its own sidebar row (H7), so it is not a default")
+check("registry.default_apps" in apps_ts, "lib/apps.ts reads the registry's default_apps")
+sidebar_tsx = (SRC / "components" / "shell" / "Sidebar.tsx").read_text(encoding="utf-8")
+check("DEFAULT_APPS" in sidebar_tsx and not any(f'"{app_id}"' in sidebar_tsx for app_id in default_apps),
+      "the sidebar names the default apps itself instead of reading DEFAULT_APPS")
+
 served = set(ids) | set(legacy)
 check(WORKSPACE_VIEWS == served,
       f"the server's view list is not the registry's: serves {sorted(WORKSPACE_VIEWS - served)} it does not list, "

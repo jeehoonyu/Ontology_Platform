@@ -11,7 +11,7 @@ interaction and are excluded.
 
 | Screen | Movable | Fixed track | Resizable |
 | --- | --- | --- | --- |
-| `App.tsx` | — | `sidebar` | no |
+| `components/shell/Sidebar.tsx` | — | `sidebar` | no |
 | `components/workbench/ArtifactReviewPanel.tsx` | — | `artifact-review-panel` | no |
 | `workspaces/AgentRuntimePanel.tsx` | — | `agent-runtime-panel` | no |
 | `workspaces/DecisionWorkspace.tsx` | — | `(unnamed)` | no |

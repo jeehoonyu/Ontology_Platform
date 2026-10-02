@@ -654,87 +654,144 @@ button:disabled {
   min-height: 100vh;
 }
 
-/* The original's sidebar (GOAL_LOOK U9, decision H (a)): its dark gray, the item
-   hover and the active item with a 600 label. The width and breakpoints stay. */
+/* The original's sidebar (GOAL_LOOK U9, GOAL_HOME H7): grouped single-line rows on its dark
+   gray, each a 16px icon, 12px, then a 14px label; the hover and the current row in its
+   colours, the current row's label 600. 286px wide while decision H stands at (a). These
+   base rules sit above the narrow-width blocks further down, which override them at equal
+   specificity because they come later. */
 .sidebar {
   background: var(--shell-sidebar-bg);
   color: var(--shell-sidebar-text);
-  padding: 18px 14px;
   display: flex;
   flex-direction: column;
-  gap: 18px;
+  border-right: 1px solid var(--dark-border);
 }
 
-.brand {
+.shell-header {
+  flex: none;
   display: flex;
-  gap: 12px;
   align-items: center;
+  gap: var(--shell-sidebar-icon-gap);
+  height: var(--shell-sidebar-header-height);
+  padding: var(--shell-sidebar-item-padding);
+  box-shadow: 0 1px 0 var(--dark-border);
+  font-weight: var(--font-weight-bold);
 }
 
-.brand > div {
-  display: grid;
-  gap: 2px;
-  min-width: 0;
-}
-
-.brand > span {
-  width: 38px;
-  height: 38px;
-  border-radius: 8px;
+.shell-logo {
+  flex: none;
   display: grid;
   place-items: center;
-  background: #e8f4ff;
-  color: #15364c;
-  font-weight: 800;
+  width: var(--shell-logo-size);
+  height: var(--shell-logo-size);
+  border-radius: var(--radius);
+  background: var(--dark-link);
+  color: var(--dark-surface-sunken);
+  font-size: var(--font-size-x-small);
+  font-weight: var(--font-weight-bold);
 }
 
-.nav-item span {
-  color: var(--dark-text-muted);
-}
-
-.sidebar nav {
+.shell-item {
+  flex: none;
   display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.nav-item {
-  box-shadow: none;
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 3px;
-  padding: 10px 12px;
+  align-items: center;
+  gap: var(--shell-sidebar-icon-gap);
+  width: 100%;
+  min-width: 0;
+  height: var(--shell-sidebar-item-height);
+  min-height: 0;
+  padding: var(--shell-sidebar-item-padding);
+  border: 0;
+  border-radius: 0;
   background: transparent;
+  box-shadow: none;
   color: var(--shell-sidebar-text);
-  border-color: transparent;
+  font-size: var(--font-size-medium);
+  font-weight: var(--font-weight-default);
   text-align: left;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.shell-item > svg {
+  flex: none;
+  color: var(--shell-sidebar-icon);
+}
+
+.shell-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.shell-hint {
+  margin-left: auto;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--shell-sidebar-hint);
+  font: inherit;
+}
+
+:is(button, a).shell-item:hover {
+  background: var(--shell-sidebar-item-hover);
+}
+
+.shell-item[aria-current="page"] {
+  background: var(--shell-sidebar-item-active);
+  font-weight: var(--font-weight-bold);
+}
+
+.shell-item[aria-current="page"] > svg {
+  color: var(--shell-sidebar-text);
+}
+
+.shell-item:focus-visible {
+  outline-offset: calc(-1 * var(--focus-width));
+}
+
+.shell-chevron {
+  margin-left: auto;
+}
+
+.shell-item[aria-expanded="true"] > .shell-chevron {
+  transform: rotate(90deg);
+}
+
+.shell-body {
+  flex: 1 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--shell-sidebar-group-gap);
+  padding-top: var(--shell-sidebar-group-gap);
+}
+
+.shell-group {
+  display: flex;
+  flex-direction: column;
   min-width: 0;
 }
 
-.nav-item strong {
-  font-weight: var(--font-weight-default);
-}
-
-.nav-item:hover {
-  background: var(--shell-sidebar-item-hover);
-  border-color: transparent;
-}
-
-.nav-item strong,
-.nav-item span {
-  max-width: 100%;
-  white-space: normal;
-  overflow-wrap: anywhere;
-}
-
-.nav-item.active {
-  background: var(--shell-sidebar-item-active);
-  border-color: transparent;
-}
-
-.nav-item.active strong {
+.shell-section-label {
+  display: flex;
+  align-items: center;
+  height: var(--shell-sidebar-item-height);
+  padding: var(--shell-sidebar-item-padding);
+  color: var(--text-section-label);
+  font-size: var(--shell-sidebar-section-label);
   font-weight: var(--font-weight-bold);
+  text-transform: uppercase;
+}
+
+/* The account's place: the foot, under a rule. */
+.shell-foot {
+  margin-top: auto;
+  border-top: 1px solid var(--dark-border);
+}
+
+.shell-menu-directory {
+  display: none;
 }
 
 .sidebar-toggle {
@@ -748,6 +805,11 @@ button:disabled {
   color: var(--dark-text);
 }
 
+/* The global button hover paints a blue border the dark bar has no use for. */
+.sidebar-toggle:hover {
+  border-color: var(--dark-divider);
+}
+
 /* --workspace-gutter is the workspace's padding; the page header (GOAL_LOOK U10)
    reaches the workspace's edges through it. */
 .workspace {
@@ -755,27 +817,6 @@ button:disabled {
   padding: var(--workspace-gutter);
   overflow: auto;
   min-width: 0;
-}
-
-.command-palette-trigger {
-  width: 100%;
-  display: grid;
-  grid-template-columns: 20px minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 7px;
-  padding: 9px 10px;
-  border-color: var(--dark-divider);
-  background: var(--dark-surface-input);
-  color: var(--dark-text);
-  text-align: left;
-}
-
-.command-palette-trigger kbd {
-  padding: 2px 5px;
-  border: 1px solid var(--dark-divider);
-  border-radius: 4px;
-  color: var(--dark-text-muted);
-  font-size: 10px;
 }
 
 .visual-builder-shell {
@@ -5262,6 +5303,7 @@ pre {
     align-items: center;
     gap: 8px;
     padding: 10px 12px;
+    border-right: 0;
     border-bottom: 1px solid var(--dark-divider);
   }
 
@@ -5269,29 +5311,63 @@ pre {
     display: grid;
   }
 
-  .sidebar nav {
+  /* The bar: the name, Search boxed as a field, and the toggle. Below it, the menu: the
+     recents, every app by category, and the account (GOAL_HOME H7). The wide-only rows
+     (Ontology, Applications, the section) fold away, so each app is named once. */
+  .shell-header {
+    height: auto;
+    padding: 0;
+    box-shadow: none;
+  }
+
+  .shell-search {
+    height: var(--control-height-large);
+    padding: 0 10px;
+    border: 1px solid var(--dark-divider);
+    border-radius: var(--radius);
+    background: var(--dark-surface-input);
+    color: var(--dark-text);
+  }
+
+  .shell-search:hover {
+    border-color: var(--dark-divider);
+  }
+
+  .shell-body {
     display: none;
     position: absolute;
     top: 100%;
     left: 0;
     right: 0;
-    grid-column: 1 / -1;
-    grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
     max-height: min(62vh, 520px);
-    padding: 10px 12px 12px;
+    padding: 10px 0 12px;
+    gap: 12px;
     overflow: auto;
     background: var(--shell-sidebar-bg);
     border-bottom: 1px solid var(--dark-divider);
-    box-shadow: 0 14px 28px rgb(11 27 37 / 22%);
+    box-shadow: var(--shadow-overlay);
   }
 
-  .sidebar.navigation-open nav {
-    display: grid;
+  .sidebar.navigation-open .shell-body {
+    display: flex;
   }
 
-  .sidebar .recent-links,
-  .sidebar .auth-identity {
+  .shell-wide-only {
     display: none;
+  }
+
+  .shell-menu-directory {
+    display: block;
+  }
+
+  .shell-menu-directory .shell-directory {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+    gap: 12px 0;
+  }
+
+  .shell-foot {
+    margin-top: 0;
   }
 
   .two-col,
@@ -5480,43 +5556,36 @@ pre {
   }
 }
 
+/* The recents (GOAL_HOME H5) under the Recent row, indented to its label. They are
+   second-level rows: a name wraps rather than clipping, with its kind after it. */
 .recent-links {
-  display: grid;
-  gap: 4px;
-  padding-top: 8px;
-  border-top: 1px solid var(--dark-divider);
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
 }
 
-.recent-links > strong {
-  color: var(--text-section-label);
-  font-size: 11px;
-  text-transform: uppercase;
-}
-
-.recent-links button {
-  box-shadow: none;
-  padding: 5px 7px;
-  border: 0;
-  background: transparent;
+.recent-links > small,
+.shell-recent-empty {
+  margin: 0;
+  padding: 2px var(--shell-sidebar-inset) 4px var(--shell-sidebar-indent);
   color: var(--dark-text-muted);
-  text-align: left;
+  font-size: var(--font-size-small);
 }
 
-/* A recent is a link to its place. Its name wraps rather than clipping, and its kind
-   follows it (GOAL_HOME H5). */
 .recent-links a {
   display: flex;
   justify-content: space-between;
   align-items: baseline;
   gap: 8px;
   min-width: 0;
-  padding: 5px 7px;
-  border-radius: var(--radius);
+  min-height: var(--shell-sidebar-item-height);
+  padding: 7px var(--shell-sidebar-inset) 7px var(--shell-sidebar-indent);
   color: var(--dark-text-muted);
   text-decoration: none;
 }
 
 .recent-links a:hover {
+  background: var(--shell-sidebar-item-hover);
   color: var(--shell-sidebar-text);
 }
 
@@ -5525,52 +5594,56 @@ pre {
   overflow-wrap: anywhere;
 }
 
-.recent-links small {
+.recent-links a small {
   flex: none;
   color: var(--dark-text-muted);
-  font-size: 11px;
+  font-size: var(--font-size-small);
 }
 
+/* Inside the row, as a row's ring is: the sidebar's scroll box would clip one drawn outside. */
+.recent-links a:focus-visible,
+.recent-links .recent-links-more:focus-visible {
+  outline: var(--focus-width) solid var(--focus-color);
+  outline-offset: calc(-1 * var(--focus-width));
+}
+
+/* Its own reset: the global button base would give it a light fill under light text. */
 .recent-links .recent-links-more {
+  min-height: 0;
+  padding: 4px var(--shell-sidebar-inset) 4px var(--shell-sidebar-indent);
+  border: 0;
+  background: transparent;
+  box-shadow: none;
   color: var(--shell-sidebar-text);
+  text-align: left;
   text-decoration: underline;
 }
 
-/* The account sits at the sidebar's foot. The empty "Legacy during migration" block's
-   auto margin held it there until GOAL_HOME H11 removed the block. */
-.auth-identity {
-  margin-top: auto;
-  min-width: 0;
-  display: grid;
-  grid-template-columns: 20px minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 7px;
-  padding: 9px;
-  border: 1px solid var(--dark-divider);
-  border-radius: 6px;
-  color: #e4edf2;
-  text-decoration: none;
-}
-
-.auth-identity > span {
-  min-width: 0;
-  display: grid;
-}
-
+/* The account (GOAL_HOME H7): one row, the roles after the name in the muted text, a
+   Sign-out icon in OIDC mode. H10 makes it a menu. */
 .auth-identity small {
-  overflow: hidden;
-  color: #94a8b4;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  color: var(--dark-text-muted);
+  font-size: var(--font-size-small);
 }
 
 .auth-identity button {
-  box-shadow: none;
-  width: 30px;
-  height: 30px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: var(--control-height-small);
+  height: var(--control-height-small);
+  min-height: 0;
   padding: 0;
+  border: 0;
+  border-radius: var(--radius);
   background: transparent;
+  box-shadow: none;
   color: var(--dark-text-muted);
+}
+
+.auth-identity button:hover {
+  background: var(--shell-sidebar-item-hover);
+  color: var(--shell-sidebar-text);
 }
 
 /* Dialog (GOAL_FOUNDATIONS A7): UI_CONFIG's light dialog, centred over the backdrop.
@@ -5595,6 +5668,38 @@ pre {
 
 .dialog:focus {
   outline: none;
+}
+
+/* Applications (GOAL_HOME H7): every app by category on the sidebar's dark surface, until
+   H6's launcher takes its place. */
+.dialog.shell-directory-dialog {
+  width: min(760px, calc(100vw - 32px));
+  background: var(--dark-surface-sidebar);
+  color: var(--dark-text);
+  border-radius: var(--radius-dialog-dark);
+  box-shadow: var(--shadow-dialog-dark);
+}
+
+.shell-directory-title {
+  display: flex;
+  align-items: center;
+  height: var(--shell-sidebar-header-height);
+  padding: var(--shell-sidebar-item-padding);
+  box-shadow: 0 1px 0 var(--dark-border);
+  font-weight: var(--font-weight-bold);
+}
+
+.shell-directory {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: var(--shell-sidebar-group-gap) 0;
+  padding: 12px 0;
+}
+
+.shell-directory-group {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
 }
 
 .command-palette-backdrop {
@@ -5770,7 +5875,7 @@ pre {
 }
 
 @media (max-width: 640px) {
-  .sidebar nav,
+  .shell-menu-directory .shell-directory,
   .two-col,
   .metrics,
   .workspace-summary-row,
@@ -5806,17 +5911,16 @@ pre {
     grid-template-columns: minmax(0, 1fr) 40px 40px;
   }
 
-  .command-palette-trigger span,
-  .command-palette-trigger kbd {
+  .shell-search .shell-label,
+  .shell-search .shell-hint {
     display: none;
   }
 
-  .command-palette-trigger {
+  .shell-search {
     width: 40px;
     height: 40px;
-    grid-template-columns: 1fr;
-    place-items: center;
     padding: 0;
+    justify-content: center;
   }
 
   .registry-publish-form {

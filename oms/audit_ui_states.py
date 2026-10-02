@@ -64,6 +64,9 @@ DECLARED = {
                        "generic form has no slot for",
     "visual-builder-empty": "a layout wrapper *around* EmptyState rather than a competing "
                             "treatment -- it adds the button beneath the card",
+    "shell-recent-empty": "the Recent disclosure's one-line note on the dark sidebar; it carries "
+                          "the id the Recent row's aria-controls names and role=note, and "
+                          "EmptyState inline takes neither (GOAL_HOME H7)",
 }
 
 # Three of these were found by this gate on its first run, not by the reading that

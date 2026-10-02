@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useMemo, useState } from "react";
-import { Check, LogIn, LogOut, Menu, PlayCircle, Search, User, X, XCircle } from "lucide-react";
+import { Check, PlayCircle, Search, XCircle } from "lucide-react";
 import { api, postJson } from "./api";
 import {
   bootstrapProjectDemo,
@@ -26,13 +26,14 @@ import {
 import { APPROVAL, intentOf, JOB_STATUS, READINESS, RISK_BAND, STEP_STATUS } from "./components/data/intents";
 import { Dialog } from "./components/layout/Dialog";
 import { ScreenBoundary } from "./components/layout/ScreenBoundary";
+import { Sidebar } from "./components/shell/Sidebar";
 import { Page } from "./components/workbench/Workbench";
 import { useAsyncState } from "./hooks/useAsyncState";
 import { asRows, asString, classNames } from "./utils/format";
 import { currentWorkspaceView, navigate, navigateHref, resourceParamsOf, useRouteParams } from "./utils/navigation";
-import { RECENT_KIND_LABEL, recordApp, useRecents, type Recent } from "./lib/recents";
+import { recordApp } from "./lib/recents";
 import { APP_ICONS, APPS, categoryLabel, type AppEntry } from "./lib/apps";
-import { getAuthSession, logout, type AuthSession } from "./api/authApi";
+import { getAuthSession, type AuthSession } from "./api/authApi";
 import { getJob, getJobSummary } from "./api/jobApi";
 import {
   createConnectionSource,
@@ -82,11 +83,6 @@ const Delivery = lazy(() => import("./workspaces/Delivery").then((module) => ({ 
 const PlatformGraphWorkspace = lazy(() => import("./workspaces/PlatformGraph").then((module) => ({ default: module.PlatformGraphWorkspace })));
 const VisualBuilder = lazy(() => import("./workspaces/VisualBuilder").then((module) => ({ default: module.VisualBuilder })));
 
-// The sidebar and the command palette read the registry (GOAL_FOUNDATIONS A9).
-const NAV_ITEMS = APPS.map((app) => ({ id: app.id, label: app.label, hint: app.description }));
-
-// The sidebar shows the newest few of the 20 recents it keeps, and says so when it cuts.
-const RECENTS_SHOWN = 5;
 
 const ENDPOINT_INVENTORY: TableRow[] = [
   {
@@ -189,9 +185,6 @@ export function App() {
   const jobSummary = useAsyncState<JobSummary>(getJobSummary, [runtimeRefresh]);
   const authSession = useAsyncState<AuthSession>(getAuthSession, []);
   const [paletteOpen, setPaletteOpen] = useState(false);
-  const [navigationOpen, setNavigationOpen] = useState(false);
-  const recents = useRecents();
-  const [allRecents, setAllRecents] = useState(false);
   // An app is a recent when its view opens naming no resource; a resource the URL names is
   // its screen's to record, once resolved (GOAL_HOME H5).
   const routeParams = useRouteParams(view);
@@ -203,7 +196,9 @@ export function App() {
     const handler = (event: KeyboardEvent) => {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
         event.preventDefault();
-        setPaletteOpen((value) => !value);
+        // Not over another dialog (the sidebar's Applications): two modals would each take
+        // Escape and Tab, so one Escape closed both and Tab could not leave the palette.
+        setPaletteOpen((open) => open || !document.querySelector('[role="dialog"][aria-modal="true"]'));
       }
     };
     window.addEventListener("keydown", handler);
@@ -211,7 +206,7 @@ export function App() {
   }, []);
   // The tab says which app this is (GOAL_HOME H16): the registry's label, so a renamed app
   // renames its tab, and a person with six tabs open can tell them apart.
-  const viewLabel = NAV_ITEMS.find((item) => item.id === view)?.label;
+  const viewLabel = APPS.find((app) => app.id === view)?.label;
   useEffect(() => {
     document.title = viewLabel ? `${viewLabel} · Ontology AIP` : "Ontology AIP";
   }, [viewLabel]);
@@ -220,73 +215,9 @@ export function App() {
     return () => window.clearInterval(timer);
   }, []);
 
-  function openView(nextView: string) {
-    navigate(nextView);
-    setNavigationOpen(false);
-  }
-
-  function openRecent(entry: Recent) {
-    navigateHref(entry.href);
-    setNavigationOpen(false);
-  }
-
-  const shownRecents = allRecents ? recents : recents.slice(0, RECENTS_SHOWN);
-
   return (
     <div className="app-shell">
-      <aside className={classNames("sidebar", navigationOpen && "navigation-open")}>
-        <div className="brand">
-          <span>OA</span>
-          <div>
-            <strong>Ontology AIP</strong>
-          </div>
-        </div>
-        <button className="command-palette-trigger" aria-label="Search and commands" onClick={() => setPaletteOpen(true)}><Search size={16} /><span>Search and commands</span><kbd>Ctrl K</kbd></button>
-        <button
-          className="sidebar-toggle"
-          type="button"
-          aria-controls="primary-navigation"
-          aria-expanded={navigationOpen}
-          aria-label={navigationOpen ? "Close workspace navigation" : "Open workspace navigation"}
-          onClick={() => setNavigationOpen((open) => !open)}
-        >
-          {navigationOpen ? <X size={18} /> : <Menu size={18} />}
-        </button>
-        <nav id="primary-navigation" aria-label="Workspaces">
-          {NAV_ITEMS.map((item) => (
-            <button key={item.id} className={classNames("nav-item", view === item.id && "active")} onClick={() => openView(item.id)}>
-              <strong>{item.label}</strong>
-              <span>{item.hint}</span>
-            </button>
-          ))}
-        </nav>
-        {recents.length ? (
-          // A navigation landmark, but not a <nav>: below 1101 the sidebar's nav rules make
-          // every <nav> the dropdown menu, and this one would open over the Workspaces menu.
-          <div className="recent-links" role="navigation" aria-label="Recent">
-            <strong>Recent</strong>
-            <small role="note">{shownRecents.length < recents.length ? <>{shownRecents.length} of {recents.length}, in this browser</> : "In this browser"}</small>
-            {shownRecents.map((entry) => (
-              // A link, because a recent is a place: a plain click opens it in this page, and a
-              // new tab or window opens it the way any link does.
-              <a key={entry.href} href={entry.href} onClick={(event) => {
-                if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-                event.preventDefault();
-                openRecent(entry);
-              }}>
-                <span>{entry.label}</span>
-                <small>{RECENT_KIND_LABEL[entry.kind]}</small>
-              </a>
-            ))}
-            {recents.length > RECENTS_SHOWN ? (
-              <button type="button" className="recent-links-more" aria-expanded={allRecents} onClick={() => setAllRecents((all) => !all)}>
-                {allRecents ? "Show fewer" : `Show all ${recents.length}`}
-              </button>
-            ) : null}
-          </div>
-        ) : null}
-        <AuthIdentity session={authSession.value} loading={authSession.loading} error={authSession.error} />
-      </aside>
+      <Sidebar view={view} session={authSession} onSearch={() => setPaletteOpen(true)} />
       <main className="workspace">
         <BackendConnection readiness={backendReadiness.value} loading={backendReadiness.loading} error={backendReadiness.error} jobs={jobSummary.value} jobsError={jobSummary.error} />
         <ScreenBoundary key={view} resetKey={window.location.search} screen={viewLabel || view}>
@@ -317,19 +248,7 @@ export function App() {
         </Suspense>
         </ScreenBoundary>
       </main>
-      {paletteOpen ? <CommandPalette onClose={() => setPaletteOpen(false)} onOpen={(item) => { openView(item); setPaletteOpen(false); }} /> : null}
-    </div>
-  );
-}
-
-function AuthIdentity({ session, loading, error }: { session: AuthSession | null; loading: boolean; error: string }) {
-  if (loading) return <div className="auth-identity"><User size={16} /><span>Checking session...</span></div>;
-  if (error || !session?.authenticated) return <a className="auth-identity" href={`/auth/login?next=${encodeURIComponent(window.location.pathname + window.location.search)}`}><LogIn size={16} /><span>Sign in</span></a>;
-  return (
-    <div className="auth-identity">
-      <User size={16} />
-      <span><strong>{session.display_name}</strong><small>{session.roles.join(", ")}</small></span>
-      {session.auth_mode === "oidc" ? <button title="Sign out" aria-label="Sign out" onClick={async () => { await logout(); window.location.assign("/auth/login"); }}><LogOut size={15} /></button> : null}
+      {paletteOpen ? <CommandPalette onClose={() => setPaletteOpen(false)} onOpen={(item) => { navigate(item); setPaletteOpen(false); }} /> : null}
     </div>
   );
 }

@@ -1,5 +1,7 @@
 import { readFileSync } from "node:fs";
+import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
+import { openApp } from "./shell";
 
 /**
  * One way in: home, search and a shell that joins the apps. `GOAL_HOME_2026-10-01.md`.
@@ -13,6 +15,7 @@ import { expect, test, type Page } from "@playwright/test";
 const registry = JSON.parse(readFileSync(new URL("../src/apps.json", import.meta.url), "utf-8")) as {
   categories: Array<{ id: string; label: string }>;
   apps: Array<{ id: string; label: string; description: string; category: string; icon: string }>;
+  default_apps: string[];
 };
 
 const STAGES = ["Import", "Ontology", "Pipeline", "Risk", "Approval", "Report"];
@@ -66,7 +69,7 @@ test("every view names itself in the tab", async ({ page }) => {
   const ops = registry.apps.find((app) => app.id === "ops")!;
   const explorer = registry.apps.find((app) => app.id === "object-explorer")!;
   await page.goto("/workspace/ops");
-  await page.getByRole("navigation", { name: "Workspaces" }).getByRole("button", { name: new RegExp(`^${explorer.label}`) }).click();
+  await openApp(page, explorer.label);
   await expect(page, "the tab kept the last app's name after a move").toHaveTitle(`${explorer.label} · Ontology AIP`);
   await page.goBack();
   await expect(page, "Back did not name the view it returned to").toHaveTitle(`${ops.label} · Ontology AIP`);
@@ -81,13 +84,13 @@ test("the sidebar holds no legacy block, and the account stays at its foot", asy
   await page.setViewportSize({ width: 1280, height: 2400 });
   await page.goto("/workspace/ops");
   const sidebar = page.locator(".sidebar");
-  await expect(sidebar.getByRole("navigation", { name: "Workspaces" })).toBeVisible();
+  await expect(sidebar.getByRole("navigation", { name: "Applications" })).toBeVisible();
   const identity = sidebar.locator(".auth-identity");
   await expect(identity).toBeVisible();
   expect(await sidebar.getByText(/legacy/i).count(), "the sidebar names a legacy view or section").toBe(0);
   expect(await sidebar.locator("a[href*='legacy=1']").count(), "the sidebar links to the legacy shell").toBe(0);
   const at = await identity.evaluate((element) => {
-    const bar = element.parentElement as HTMLElement;
+    const bar = element.closest(".sidebar") as HTMLElement;
     const style = getComputedStyle(bar);
     const box = element.getBoundingClientRect();
     const own = bar.getBoundingClientRect();
@@ -236,7 +239,7 @@ test.describe("recents", () => {
     await expect(page.locator(".sidebar")).toBeVisible();
     await expect.poll(() => listed(page), { message: "storage that throws lost the recent, or the screen" })
       .toEqual([[dataset.name, "Dataset"]]);
-    await page.locator(".sidebar").getByRole("button", { name: /^Pipeline Builder/ }).click();
+    await openApp(page, "Pipeline Builder");
     await expect.poll(() => listed(page), { message: "a move in the page lost the recents" })
       .toEqual([["Pipeline Builder", "App"], [dataset.name, "Dataset"]]);
     expect(await page.getByText("Data & Media failed.").count(), "a recent's write took the screen down").toBe(0);
@@ -254,6 +257,8 @@ test.describe("recents", () => {
     // The rest can be reached: all seven on request, then five again.
     const showAll = page.getByRole("button", { name: "Show all 7" });
     await expect(showAll, "the rest of the recents cannot be reached").toBeVisible();
+    expect(await showAll.evaluate((button) => { const style = getComputedStyle(button); return [style.backgroundColor, style.borderTopWidth]; }),
+      "Show all is drawn as a light default button on the dark sidebar").toEqual(["rgba(0, 0, 0, 0)", "0px"]);
     await showAll.click();
     await expect.poll(async () => (await listed(page)).length, { message: "Show all did not show every recent" }).toBe(7);
     await expect(caption(page)).toHaveText("In this browser");
@@ -321,5 +326,236 @@ test.describe("recents", () => {
       });
       expect(hit, `${width}px: the first app in the menu is under ${hit}`).toBe("");
     }
+  });
+});
+
+// H7. The sidebar as the original's grouped single-line rows: Search; Recent, Ontology and
+// Applications; the APPLICATIONS section; the account at the foot. A row is shown only when
+// something is behind it.
+test.describe("the sidebar (H7)", () => {
+  const label = new Map(registry.apps.map((app) => [app.id, app.label]));
+  const defaults = registry.default_apps.map((id) => label.get(id) || id);
+  const byCategory = registry.categories.map((category) => ({
+    name: category.label, apps: registry.apps.filter((app) => app.category === category.id).map((app) => app.label),
+  }));
+  const groupsOf = (directory: ReturnType<Page["locator"]>) => directory.locator("[role=group]").evaluateAll((nodes) => nodes.map((group) => ({
+    name: document.getElementById(group.getAttribute("aria-labelledby") || "")?.textContent || "",
+    apps: Array.from(group.querySelectorAll(".shell-item")).map((row) => (row.textContent || "").trim()),
+  })));
+
+  test("the rows are single lines of 32px with an icon and a name: at most eleven, then the section", async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 700 });
+    await page.goto("/workspace/decision");
+    await expect(page.locator(".shell-section")).toBeVisible();
+    await expect(page.locator(".auth-identity")).not.toContainText("Checking session");
+    const at = await page.locator(".sidebar").evaluate((sidebar) => {
+      const visible = (element: Element) => {
+        const box = element.getBoundingClientRect();
+        return box.width > 0 && box.height > 0 && getComputedStyle(element).visibility !== "hidden";
+      };
+      // Every control a person can reach, mapped to its row: a control outside a row is a
+      // row the count below would not see.
+      const controls = Array.from(sidebar.querySelectorAll<HTMLElement>("button, a[href], [role=button], [tabindex]:not([tabindex='-1'])"))
+        .filter((element) => visible(element) && !element.closest(".recent-links, .shell-recent-empty"));
+      const orphans = controls.filter((element) => !element.closest(".shell-item"))
+        .map((element) => element.getAttribute("aria-label") || element.textContent?.trim() || element.tagName);
+      const rows = Array.from(sidebar.querySelectorAll<HTMLElement>(".shell-item")).filter(visible).map((row) => {
+        const box = row.getBoundingClientRect();
+        // What the row holds, not its box: every line of its text sits on one line, inside it.
+        const tops: number[] = [];
+        let outside = false;
+        const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+        for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+          if (!node.textContent?.trim()) continue;
+          const range = document.createRange();
+          range.selectNodeContents(node);
+          for (const line of Array.from(range.getClientRects())) {
+            if (!line.width) continue;
+            tops.push(line.top);
+            if (line.top < box.top - 1 || line.bottom > box.bottom + 1) outside = true;
+          }
+        }
+        return {
+          name: row.getAttribute("aria-label") || (row.innerText || "").replace(/\s+/g, " ").trim(),
+          section: Boolean(row.closest(".shell-section")),
+          height: Math.round(box.height),
+          spread: tops.length ? Math.round(Math.max(...tops) - Math.min(...tops)) : 0,
+          outside,
+          icon: Boolean(row.querySelector("svg")),
+        };
+      });
+      const tools = sidebar.querySelector(".shell-tools > .shell-item:last-of-type") as HTMLElement;
+      const section = sidebar.querySelector(".shell-section") as HTMLElement;
+      return { orphans, rows, gap: Math.round(section.getBoundingClientRect().top - tools.getBoundingClientRect().bottom) };
+    });
+    expect(at.orphans, "a control in the sidebar sits in no row").toEqual([]);
+    const top = at.rows.filter((row) => !row.section);
+    const section = at.rows.filter((row) => row.section);
+    expect(top.length, `the sidebar has ${top.length} rows outside the section, more than 11`).toBeLessThanOrEqual(11);
+    expect(section.length, `the section has ${section.length} rows, more than the current app and three defaults`).toBeLessThanOrEqual(4);
+    for (const row of at.rows) {
+      expect.soft(row.name, "a row has no name").not.toBe("");
+      expect.soft(row.height, `${row.name} is ${row.height}px tall`).toBeLessThanOrEqual(32);
+      // One line: mixed sizes on a line (the account's 12px roles beside its name) start a few
+      // pixels apart; a second line starts a line's height (14px or more) below.
+      expect.soft(row.spread <= 8 && !row.outside, `${row.name} is not one line inside its row`).toBe(true);
+      expect.soft(row.icon, `${row.name} draws no icon`).toBe(true);
+    }
+    expect(top.slice(0, 4).map((row) => row.name), "the first rows are not Search, Recent, Ontology and Applications")
+      .toEqual(["Search and commands", "Recent", "Ontology", "Applications"]);
+    await expect(page.locator(".shell-search .shell-hint")).toHaveText("Ctrl K");
+    expect(Math.abs(at.gap - 21), `the tools and the section are ${at.gap}px apart, not 21`).toBeLessThanOrEqual(1);
+    for (const name of ["Home", "Notifications", "What's New", "Files", "Walkthroughs", "AIP Assist", "Support", "Status"]) {
+      expect.soft(await page.locator(".sidebar").getByRole("button", { name, exact: true }).or(
+        page.locator(".sidebar").getByRole("link", { name, exact: true })).count(),
+        `the sidebar shows ${name}, which has nothing behind it`).toBe(0);
+    }
+  });
+
+  test("the APPLICATIONS section is the current app, then the registry's defaults, marked current", async ({ page }) => {
+    const section = page.locator(".shell-section");
+    const names = () => section.locator(".shell-item").evaluateAll((rows) => rows.map((row) => (row.textContent || "").trim()));
+    await page.goto("/workspace/decision");
+    await expect.poll(names, { message: "decision: the section is not the current app, then the registry's defaults" })
+      .toEqual(["Decision Intelligence", ...defaults]);
+    await expect(section.locator(".shell-item").first(), "the current app is not marked current").toHaveAttribute("aria-current", "page");
+    expect(await page.locator(".sidebar [aria-current]").count(), "more than the current app is marked current").toBe(1);
+
+    await page.goto(`/workspace/${registry.default_apps[0]}`);
+    await expect.poll(names, { message: "a default open: the section is not the registry's defaults, each once" }).toEqual(defaults);
+    await expect(section.locator(".shell-item").first()).toHaveAttribute("aria-current", "page");
+
+    await page.goto("/workspace/ontology");
+    await expect.poll(names, { message: "Ontology Manager shows beside its own row" }).toEqual(defaults);
+    await expect(page.locator(".shell-tools .shell-item", { hasText: "Ontology" }), "the Ontology row is not current on its own view")
+      .toHaveAttribute("aria-current", "page");
+
+    await section.locator(".shell-item", { hasText: defaults[1] }).click();
+    await expect(page).toHaveURL(new RegExp(`/workspace/${registry.default_apps[1]}$`));
+    await expect(page).toHaveTitle(`${defaults[1]} · Ontology AIP`);
+    await expect(section.locator(".shell-item", { hasText: defaults[1] }), "the current mark did not move").toHaveAttribute("aria-current", "page");
+  });
+
+  test("Applications lists every app by category, opens one, and gives focus back", async ({ page }) => {
+    await page.goto("/workspace/decision");
+    const opener = page.locator(".sidebar").getByRole("button", { name: "Applications", exact: true });
+    await opener.click();
+    const dialog = page.getByRole("dialog", { name: "Applications" });
+    await expect(dialog).toBeVisible();
+    const directory = dialog.getByRole("navigation", { name: "Workspaces" });
+    expect(await groupsOf(directory), "the directory is not every app under the registry's categories, in order").toEqual(byCategory);
+    await expect(directory.getByRole("button", { name: "Decision Intelligence", exact: true })).toHaveAttribute("aria-current", "page");
+    expect(await dialog.evaluate((node) => node.contains(document.activeElement)), "focus is not inside the dialog").toBe(true);
+    const scan = await new AxeBuilder({ page }).include("[role=dialog]").withTags(["wcag2a", "wcag2aa", "wcag21aa"]).analyze();
+    expect(scan.violations.filter((violation) => violation.impact === "critical" || violation.impact === "serious").map((violation) => violation.id),
+      "axe, with Applications open").toEqual([]);
+    await page.keyboard.press("Escape");
+    await expect(dialog).toBeHidden();
+    await expect(opener, "Escape did not give focus back to Applications").toBeFocused();
+
+    await opener.click();
+    await dialog.getByRole("button", { name: "Vertex", exact: true }).click();
+    await expect(dialog, "the dialog stayed open over Vertex").toBeHidden();
+    await expect(page).toHaveURL(/\/workspace\/vertex$/);
+    await expect(page).toHaveTitle("Vertex · Ontology AIP");
+  });
+
+  test("below 1101 the menu holds every app by category, the recents and the account", async ({ page }) => {
+    for (const [width, height] of [[1024, 768], [768, 1024], [375, 812]] as const) {
+      await page.setViewportSize({ width, height });
+      await page.goto("/workspace/ops");
+      const menu = page.locator("#primary-navigation");
+      await expect(menu, `${width}px: the menu is open before the toggle`).toBeHidden();
+      await page.getByRole("button", { name: "Open workspace navigation" }).click();
+      const directory = menu.getByRole("navigation", { name: "Workspaces" });
+      await expect(directory).toBeVisible();
+      const span = await menu.evaluate((node) => {
+        const box = node.getBoundingClientRect();
+        const bar = (node.closest(".sidebar") as HTMLElement).getBoundingClientRect();
+        return [Math.round(box.left - bar.left), Math.round(bar.right - box.right)];
+      });
+      expect(span, `${width}px: the menu stops short of the bar's edges`).toEqual([0, 0]);
+      const cut = await directory.locator(".shell-label").evaluateAll((labels) => labels
+        .filter((label) => label.scrollWidth > label.clientWidth + 1).map((label) => label.textContent));
+      expect(cut, `${width}px: app names are cut off in the menu`).toEqual([]);
+      expect(await groupsOf(directory), `${width}px: the menu does not list every app by category`).toEqual(byCategory);
+      const recents = menu.getByRole("navigation", { name: "Recent" });
+      await expect(recents, `${width}px: the recents are not in the menu`).toBeVisible();
+      await expect(recents).toContainText("Operational Control");
+      await expect(menu.locator(".auth-identity"), `${width}px: the account is not in the menu`).toBeVisible();
+      await expect(page.locator(".sidebar").getByRole("button", { name: "Operational Control", exact: true }),
+        `${width}px: Operational Control is listed twice in the menu`).toHaveCount(1);
+      // From a row that leaves with the menu, so focus has to be given back, not kept.
+      await directory.getByRole("button").last().focus();
+      await page.keyboard.press("Escape");
+      await expect(menu, `${width}px: Escape left the menu open`).toBeHidden();
+      await expect(page.getByRole("button", { name: "Open workspace navigation" }),
+        `${width}px: Escape did not give focus back to the toggle`).toBeFocused();
+    }
+  });
+
+  test("Recent folds and unfolds, and its list is H5's", async ({ page }) => {
+    await page.goto("/workspace/decision");
+    const row = page.locator(".sidebar").getByRole("button", { name: "Recent", exact: true });
+    const list = page.getByRole("navigation", { name: "Recent" });
+    await expect(row, "the Recent row does not say it is open").toHaveAttribute("aria-expanded", "true");
+    await expect(list.getByRole("link", { name: /Decision Intelligence/ })).toBeVisible();
+    await row.click();
+    await expect(row, "the Recent row does not say it is folded").toHaveAttribute("aria-expanded", "false");
+    await expect(list, "folding Recent left its list").toBeHidden();
+    await row.click();
+    await expect(list).toBeVisible();
+  });
+});
+
+// H7, after its review. Each of these was found by reading, and failed once with its fix undone.
+test.describe("the sidebar (H7), what its review found", () => {
+  test("another tab's recents reach this one while Recent is folded, and are kept", async ({ page, context }) => {
+    await page.goto("/workspace/decision");
+    const row = page.locator(".sidebar").getByRole("button", { name: "Recent", exact: true });
+    await row.click();
+    await expect(row).toHaveAttribute("aria-expanded", "false");
+    const other = await context.newPage();
+    await other.goto("/workspace/fusion");
+    await expect.poll(() => other.evaluate(() => window.localStorage.getItem("ontology.recents") || ""))
+      .toContain("/workspace/fusion");
+    // A record here, made while folded, must keep what the other tab wrote.
+    await openApp(page, "ModelOps");
+    const stored = await page.evaluate(() => (JSON.parse(window.localStorage.getItem("ontology.recents") || "[]") as Array<{ id: string }>).map((entry) => entry.id));
+    expect(stored, "this tab's record erased another tab's recent").toContain("fusion");
+    await row.click();
+    await expect(page.getByRole("navigation", { name: "Recent" }).getByRole("link", { name: /Fusion/ }),
+      "another tab's recent did not reach this one").toBeVisible();
+    await other.close();
+  });
+
+  test("Ctrl+K opens no palette over the Applications dialog", async ({ page }) => {
+    await page.goto("/workspace/decision");
+    await page.locator(".sidebar").getByRole("button", { name: "Applications", exact: true }).click();
+    await expect(page.getByRole("dialog", { name: "Applications" })).toBeVisible();
+    await page.keyboard.press("Control+K");
+    await page.waitForTimeout(200);
+    expect(await page.getByRole("dialog").count(), "the palette opened over the Applications dialog").toBe(1);
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+  });
+
+  test("the rows keep their 32px when the sidebar overflows and scrolls", async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 700 });
+    await page.goto("/workspace/decision");
+    await page.evaluate(() => window.localStorage.setItem("ontology.recents", JSON.stringify(
+      Array.from({ length: 20 }, (_, index) => ({ kind: "dataset", id: `tall_${index}`, label: `Tall ${index}`,
+                                                  href: `/workspace/data-media?dataset=tall_${index}` })))));
+    await page.reload();
+    await page.getByRole("button", { name: /^Show all/ }).click();
+    const at = await page.locator(".sidebar").evaluate((sidebar) => ({
+      overflow: sidebar.scrollHeight - sidebar.clientHeight,
+      short: Array.from(sidebar.querySelectorAll<HTMLElement>(".shell-item"))
+        .filter((row) => getComputedStyle(row).display !== "none")
+        .map((row) => [row.getAttribute("aria-label") || (row.textContent || "").trim(), Math.round(row.getBoundingClientRect().height)] as const)
+        .filter(([, height]) => height !== 32),
+    }));
+    expect(at.overflow, "the sidebar does not overflow, so nothing is judged").toBeGreaterThan(0);
+    expect(at.short, "a row gave up its height to the overflow").toEqual([]);
   });
 });

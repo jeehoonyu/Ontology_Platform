@@ -1,4 +1,5 @@
 import { expect, test, type Page, type TestInfo } from "@playwright/test";
+import { openApp } from "./shell";
 
 /**
  * Every resource kind has a URL. `GOAL_FOUNDATIONS_2026-09-25.md` A6.
@@ -34,14 +35,13 @@ async function post<T = unknown>(page: Page, path: string, data: unknown): Promi
 test("navigate: a view change leaves the last view's query behind, the open view adds no entry, Back returns", async ({ page }, testInfo) => {
   desktopOnly(testInfo);
   await page.goto("/workspace/ops?tab=alerts");
-  const sidebar = page.getByRole("navigation", { name: "Workspaces" });
   await expect(page.getByRole("navigation", { name: "Operational control views" }).getByRole("button", { name: "Alerts", exact: true }))
     .toHaveAttribute("aria-current", "true");
   await markDocument(page);
-  await sidebar.getByRole("button", { name: /^Pipeline Builder/ }).click();
+  await openApp(page, "Pipeline Builder");
   await expect(page, "the view change carried the last view's query or a bare '?'").toHaveURL(/\/workspace\/pipeline$/);
   const entries = await page.evaluate(() => history.length);
-  await sidebar.getByRole("button", { name: /^Pipeline Builder/ }).click();
+  await openApp(page, "Pipeline Builder");
   expect(await page.evaluate(() => history.length), "opening the view already open added a history entry").toBe(entries);
   await page.goBack();
   await expect(page).toHaveURL(/\/workspace\/ops\?tab=alerts$/);
@@ -356,7 +356,7 @@ test("pipeline_graph: a new pipeline that lands after the user has moved on does
   });
   const created = page.waitForResponse((response) => response.request().method() === "POST" && new URL(response.url()).pathname === "/pipeline-builder/graphs");
   await page.getByRole("button", { name: "New pipeline" }).click();
-  await page.getByRole("navigation", { name: "Workspaces" }).getByRole("button", { name: /^Operational Control/ }).click();
+  await openApp(page, "Operational Control");
   await expect(page).toHaveURL(/\/workspace\/ops$/);
   await created;
   await page.waitForTimeout(500);
@@ -566,7 +566,7 @@ test("aip_logic: a draft that lands after the user has moved on does not pull th
   await page.goto("/workspace/aip");
   const created = page.waitForResponse((response) => response.request().method() === "POST" && new URL(response.url()).pathname === "/artifacts");
   await page.getByRole("button", { name: "Create draft" }).click();
-  await page.getByRole("navigation", { name: "Workspaces" }).getByRole("button", { name: /^Operational Control/ }).click();
+  await openApp(page, "Operational Control");
   await expect(page).toHaveURL(/\/workspace\/ops$/);
   await created;
   await page.waitForTimeout(500);
@@ -884,7 +884,7 @@ test("object_type: a draft applied after the user has moved on does not pull the
   });
   const applied = page.waitForResponse((response) => new URL(response.url()).pathname === `/ontology-generator/drafts/${draftId}/apply`);
   await row.click();
-  await page.getByRole("navigation", { name: "Workspaces" }).getByRole("button", { name: /^Operational Control/ }).click();
+  await openApp(page, "Operational Control");
   await expect(page).toHaveURL(/\/workspace\/ops$/);
   expect((await applied).ok(), "the apply failed, so this proves nothing").toBeTruthy();
   await page.waitForTimeout(500);
@@ -964,7 +964,7 @@ test("object-explorer filter: a search from the bare view is replaced and writes
   await post(page, "/object-types", { id: type, display_name: type, description: "", properties: { name: { type: "string" } } });
   // Opened from the sidebar, as a user opens it: the bare view, with its first type adopted.
   await page.goto("/workspace/ops");
-  await page.getByRole("navigation", { name: "Workspaces" }).getByRole("button", { name: /^Object Explorer/ }).click();
+  await openApp(page, "Object Explorer");
   await expect(page).toHaveURL(/\/workspace\/object-explorer$/);
   await expect(page.getByLabel("Object type")).not.toHaveValue("");
   const entries = await page.evaluate(() => history.length);

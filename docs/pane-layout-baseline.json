@@ -1,13 +1,13 @@
 {
   "provenance": {
     "stale_after": "recomputed each run",
-    "recorded_at": "2026-09-13T00:01:00Z"
+    "recorded_at": "2026-10-02T06:54:02Z"
   },
   "note": "Pane regions per screen, and how many a person can move. The movable count is a floor, not a ceiling: it may rise and must never fall.",
   "regions": 24,
   "movable": 11,
   "screens": {
-    "App.tsx": {
+    "components/shell/Sidebar.tsx": {
       "fixed": [
         "sidebar"
       ],

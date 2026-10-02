@@ -1,8 +1,8 @@
 {
   "provenance": {
     "stale_after": "recomputed each run",
-    "recorded_at": "2026-10-02T03:08:24Z"
+    "recorded_at": "2026-10-02T06:53:52Z"
   },
   "note": "Raw colour literals outside tokens.css, in stylesheet values and TS strings. A ceiling, not a floor: it may fall and must never rise. U10 of GOAL_LOOK_2026-09-24 lowers it as primitives replace per-screen CSS.",
-  "raw_colour_ceiling": 551
+  "raw_colour_ceiling": 546
 }

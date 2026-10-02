@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { openApp } from "./shell";
 
 /**
  * What the app must not claim, and what must not take it down.
@@ -94,7 +95,7 @@ test.describe("GOAL_FOUNDATIONS A2", () => {
     await page.goto("/workspace/graph");
     await expect(page.getByRole("alert").filter({ hasText: "Platform Graph failed." }), "the screen's failure").toBeVisible();
     await expect(page.locator(".sidebar"), "the sidebar").toBeVisible();
-    await page.locator(".sidebar").getByRole("button", { name: /^Command Center/ }).click();
+    await openApp(page, "Command Center");
     await shellStands(page, "Asset Reliability Command Center");
   });
 });
