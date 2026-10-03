@@ -1,7 +1,7 @@
 # Resume here — the Foundry look work
 
 Started 2026-09-24 and updated at the end of each working session. The last update was
-2026-10-02, after GOAL_HOME H10 and H11. Read this first, then the goal. Check `git status` and `git log` against
+2026-10-03, after GOAL_HOME H2a. Read this first, then the goal. Check `git status` and `git log` against
 it before trusting it.
 
 ## Where things stand
@@ -86,13 +86,15 @@ it before trusting it.
 | `7af8cc3` | **H9 Met**: `components/shell/Status.tsx` (a Status row, its popover asking on open) and the offline banner (`lib/backendReach.ts`); the header at the workspace's top; pipeline 100vh, canvas 173px; notices at the foot, all dismissible; two requests fewer per route; raw colours 546 → 534; route payload re-baselined |
 | `955d0c2` | This note, updated |
 | `dbcd351` | **H10 and H11 Met**: `components/shell/Account.tsx`, the Account menu (sign-outs disabled with a reason in local mode, Keyboard shortcuts from `lib/hotkeys.ts`, Open legacy shell, Documentation); `Menu` takes links and focus; `POST /auth/logout` returns `ended`; the header Legacy links gone; route payload re-baselined; spec and review in `look-census/specs/h10_*` |
+| `0c889fb` | This note, updated |
+| `49c5cfa` | **H2a**, search's server half: `GET /search` counts every match before the cut (a window count in the page's statement), `counts` per kind, a repeatable `kind`, `app_url` and `project_id` per row, Pipeline Builder graphs and builder artifacts searchable; `oms/test_search_totals.py`; request-cost baseline re-recorded for `/search`; spec, critique and review in `look-census/specs/h2a_*` |
 
 GOAL_LOOK: **Met, U1–U11.** Never push tags; this session has pushed nothing (`7c4c25d` reached
 GitHub from another session). [`GOAL_FOUNDATIONS_2026-09-25.md`](GOAL_FOUNDATIONS_2026-09-25.md):
 A1–A6, A8 and A9 are Met; A7 is Open only as an owner of `raw_colour_ceiling`, which GOAL_HOME H7
 now also owns, so A7 can be marked Met on the owner's word. The work is in
 [`GOAL_HOME_2026-10-01.md`](GOAL_HOME_2026-10-01.md): H1 and H16 are Met; H11 (sidebar half), H6
-(registry half), H5 (sidebar half) and H7 (the rows) are in, and H9, H10 and H11 are Met; the rest is Open. H7 cannot be Met
+(registry half), H5 (sidebar half), H7 (the rows) and H2a (search's server half) are in, and H9, H10 and H11 are Met; the rest is Open. H7 cannot be Met
 until the owner settles decision H: the goal assumed (b), 230px, where the owner decided (a), 286px.
 
 **Decided 2026-09-26:** N (a), tabs and menus stay buttons; and for A5, existing media sets stay
@@ -123,6 +125,7 @@ I, M and N are still undecided, and the goal assumes their option (a).
    | `python oms/audit_frontier.py` | every gap owned; the largest is `raw_colour_ceiling` 534, held by GOAL_FOUNDATIONS A7 and GOAL_HOME H7 |
    | `python oms/audit_ratchet_motion.py` | 0 ≤ 0 |
    | `python oms/test_workspace_registry.py` | 112 assertions (23 apps, 9 categories, 3 default apps) |
+   | `python oms/test_search_totals.py` | 178 assertions (search's totals, counts, kinds, scope and ranking) |
    | `cd frontend && PYTHON_BIN=python npx playwright test look.spec.ts home.spec.ts --project=desktop-1280` | all pass (needs a current build); `home.spec.ts` holds H1, H16, H11, H6a, H5, H7, H9 and H10 |
 
 3. If `frontend/dist` is stale, rebuild it with `python oms/measure_browser_evidence.py --build`.
@@ -130,15 +133,19 @@ I, M and N are still undecided, and the goal assumes their option (a).
 
 ## Next: GOAL_HOME stage 4, search
 
-1. **H2a**, `GET /search` telling the truth about its cut (a total before the slice, counts per
-   kind, repeatable `kind`, `app_url` on every row, predicates in SQL), then **H2**, Quicksearch on
-   Ctrl+J (which also joins the Account menu's Keyboard shortcuts), then **H3**, the search page.
-   Stage 3 is done but for H7b, which waits on the owner's decision H.
+1. **H2**, Quicksearch on Ctrl+J: a lazily loaded `Dialog` asking `GET /search` for the
+   routed kinds by name (the eight in `routes.json`), kind chips, rows with icon, name, path
+   (`project_id`) and kind, arrow keys, Enter opening `app_url`, "Showing N of M" from `total`,
+   and Ctrl+J in the Account menu's Keyboard shortcuts. Then **H3**, the search page. Stage 3 is
+   done but for H7b, which waits on the owner's decision H.
 2. **Decisions assumed, not decided:** U–X (the plan's table), and GOAL_HOME's H (b) as H7b, T,
    X (b), Z (Home is the default route), AA (the nine categories, our own; reading the
    original's needs the owner's Chrome), AB–AR (how the sidebar's rows read, at H7) and AS–BA
-   (Status and the banner, at H9) and BB–BL (the Account menu, at H10). BA and BM are the owner's
-   outright. BM: a sign-out goes on to `/auth/login`, and with no RP-initiated logout a live
+   (Status and the banner, at H9), BB–BL (the Account menu, at H10) and BN–BU (search, at H2a).
+   BA, BM, BN and BV are the owner's outright. BN: automations, workbooks and Vertex graphs are
+   held out of search until each has a project and a screen, though the goal named them. BV:
+   object rows match on, and show, properties a type marks masked, as before, and the plan makes
+   O2 a dependency of H2. BM: a sign-out goes on to `/auth/login`, and with no RP-initiated logout a live
    identity-provider session signs straight back in. BA: a notice still covers a control
    from 1101 to about 1150 and at 768 on Ontology's health page, until dismissed. Decision H
    itself was decided (a) by the owner, so H7b reopens it. Ask the owner.
@@ -263,6 +270,12 @@ I, M and N are still undecided, and the goal assumes their option (a).
 - **A spec imports frontend source** (`truncation-sites.spec.ts` imports `src/api/opsApi`): a
   module on that import chain that touches `window` at load stops every test from running, and a
   full run then "records no tests". Guard such code with `typeof window`.
+- **SQLite stores JSON with its non-ASCII escaped** (`\uXXXX`, the default `json.dumps`), so a
+  `LIKE` over a JSON column cannot find a Hangul or accented value; search matches an object's
+  name through `->>`, which decodes it. SQLite's `lower()` folds ASCII alone, so search registers
+  `search_fold` (Python's `lower()`) on each SQLite connection in `database.py`.
+- **`test_worker_daemon.py` can fail under load**: its waits are 3 and 5 seconds. It failed once
+  in a default tier while other sessions ran, and passed alone three times and in the next tier.
 - **A review that reads the tree must not overlap a negative-run harness**, which mutates it.
   Snapshot the clean files (and `git diff HEAD`) to the scratchpad and point the reviewers there,
   as at H10; and never mutate a file by hand while a harness is running.
