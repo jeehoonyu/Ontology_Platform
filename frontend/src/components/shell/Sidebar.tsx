@@ -10,7 +10,8 @@ import { Account, KeyboardShortcuts } from "./Account";
 import { Status } from "./Status";
 
 /**
- * The shell's sidebar (GOAL_HOME H7): the original's grouped single-line rows. Search; then
+ * The shell's sidebar (GOAL_HOME H7): the original's grouped single-line rows. Search, which
+ * opens Quicksearch (H2); then
  * Recent, Ontology and Applications; an APPLICATIONS section of the current app and the
  * registry's default apps; the backend's Status (H9) and the Account menu (H10) at the foot. A row is
  * shown only when something is behind it, so Home, Notifications and the rest arrive with the
@@ -78,10 +79,11 @@ export function Sidebar({ view, session, onSearch }: { view: string; session: Se
           <span className="shell-logo" aria-hidden="true">OA</span>
           <strong>Ontology AIP</strong>
         </div>
-        <button type="button" className="shell-item shell-search" aria-label="Search and commands" onClick={onSearch}>
+        <button type="button" className="shell-item shell-search" aria-label="Search" aria-haspopup="dialog"
+                aria-keyshortcuts="Control+J" onClick={onSearch}>
           <Search size={16} aria-hidden="true" />
           <span className="shell-label">Search</span>
-          <kbd className="shell-hint">Ctrl K</kbd>
+          <kbd className="shell-hint">Ctrl J</kbd>
         </button>
         <button
           ref={toggle}

@@ -5760,6 +5760,202 @@ pre {
   color: var(--text-muted);
 }
 
+/* Quicksearch (GOAL_HOME H2): UI_CONFIG's dark quick search on the sidebar's surface. Its body
+   is a fragment, so the dialog lays it out: the list takes the room that is left, and scrolls. */
+.quicksearch-backdrop {
+  place-items: start center;
+  padding-top: var(--dialog-top);
+}
+
+.dialog.quicksearch {
+  display: flex;
+  flex-direction: column;
+  width: min(var(--shell-quicksearch-width), calc(100vw - 32px));
+  max-height: min(640px, calc(100dvh - var(--dialog-top) - 16px));
+  overflow: hidden;
+  background: var(--dark-surface-sidebar);
+  color: var(--dark-text);
+  border-radius: var(--radius-dialog-dark);
+  box-shadow: var(--shadow-dialog-dark);
+}
+
+.quicksearch-field {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: calc(2 * var(--space));
+  min-height: 45px;
+  padding: 0 calc(4 * var(--space));
+  border-bottom: 1px solid var(--dark-divider);
+}
+
+.quicksearch-field svg,
+.quicksearch-row svg {
+  flex: none;
+  color: var(--dark-text-muted);
+}
+
+.quicksearch-field input {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  border: 0;
+  outline: 0;
+  box-shadow: none;
+  background: transparent;
+  color: var(--dark-text);
+  font-size: var(--font-size-large);
+}
+
+.quicksearch-field input::placeholder {
+  color: var(--dark-text-muted);
+}
+
+.quicksearch-chips {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: calc(2 * var(--space));
+  padding: calc(3 * var(--space)) calc(4 * var(--space)) 0;
+}
+
+.quicksearch-chips button {
+  min-height: var(--pill-toggle-height);
+  padding: 0 calc(2.5 * var(--space));
+  border: 1px solid var(--dark-divider);
+  border-radius: var(--radius-round);
+  background: transparent;
+  box-shadow: none;
+  color: var(--dark-text);
+}
+
+.quicksearch-chips button:hover {
+  background: var(--dark-surface-raised);
+}
+
+/* Pressed is a light border as well as a fill, so it is told from hover and survives forced colours. */
+.quicksearch-chips button[aria-pressed="true"] {
+  border-color: var(--dark-text);
+  background: var(--dark-surface-control);
+}
+
+@media (forced-colors: active) {
+  .quicksearch-chips button[aria-pressed="true"] {
+    border-color: Highlight;
+    outline: 2px solid Highlight;
+  }
+}
+
+/* The light-surface ring is under 3:1 on these fills; the input ring is not. */
+.quicksearch-chips button:focus-visible {
+  outline: var(--focus-width) solid var(--focus-input-border);
+  outline-offset: var(--focus-width);
+}
+
+.quicksearch-note,
+.quicksearch-alert {
+  flex: none;
+  margin: 0;
+  padding: calc(2 * var(--space)) calc(4 * var(--space));
+  font-size: var(--font-size-small);
+}
+
+.quicksearch-note {
+  color: var(--dark-text-muted);
+}
+
+.quicksearch-alert {
+  color: var(--dark-text);
+}
+
+/* 1px in from each side, so a row's fill stops inside the dialog's edge ring; a scroll past its
+   end stays in the list. */
+.quicksearch-results {
+  flex: 1 1 auto;
+  min-height: 0;
+  margin: 0;
+  padding: 0 1px calc(2 * var(--space));
+  overflow: auto;
+  overscroll-behavior: contain;
+  list-style: none;
+}
+
+/* A newer answer is awaited: the icons dim, and the note says so; the text keeps its contrast. */
+.quicksearch-results[aria-busy="true"] svg {
+  opacity: 0.4;
+}
+
+.quicksearch-row {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: calc(3 * var(--space));
+  padding: calc(2 * var(--space)) calc(4 * var(--space));
+  color: var(--dark-text);
+  text-decoration: none;
+}
+
+.quicksearch-row strong {
+  display: block;
+  font-weight: var(--font-weight-bold);
+  overflow-wrap: anywhere;
+}
+
+.quicksearch-row small {
+  display: block;
+  color: var(--dark-text-muted);
+  font-size: var(--font-size-small);
+  overflow-wrap: anywhere;
+}
+
+.quicksearch-row:hover {
+  background: var(--dark-surface-raised);
+}
+
+/* The ring drawn inside the row: --focus-color is 2.28:1 on the raised fill, the input ring 3.36:1. */
+.quicksearch-row:focus-visible {
+  background: var(--dark-surface-raised);
+  outline: var(--focus-width) solid var(--focus-input-border);
+  outline-offset: calc(-1 * var(--focus-width));
+}
+
+/* Enter in the field opens the first row: it is marked while the field has focus, with a bar
+   hover never draws, so the row Enter opens is not mistaken for the row under the pointer. */
+.quicksearch:has(.quicksearch-field input:focus) .quicksearch-results:not([aria-busy="true"]) li:first-child .quicksearch-row {
+  background: var(--dark-surface-raised);
+  box-shadow: inset 2px 0 0 var(--focus-input-border);
+}
+
+.quicksearch-kind {
+  padding: var(--tag-padding);
+  border-radius: var(--tag-radius);
+  background: var(--tag-bg-minimal);
+  font-size: var(--font-size-small);
+  white-space: nowrap;
+}
+
+.quicksearch-loading {
+  margin: 0;
+  padding: calc(4 * var(--space));
+  color: var(--dark-text-muted);
+}
+
+.quicksearch-failure {
+  margin: 0;
+  padding: calc(4 * var(--space));
+  color: var(--dark-text);
+}
+
+@media (max-width: 1100px) {
+  .quicksearch-backdrop {
+    padding-top: 16px;
+  }
+
+  .dialog.quicksearch {
+    max-height: calc(100dvh - 32px);
+  }
+}
+
 /* Status's popover (GOAL_HOME H9): a light panel beside the sidebar, placed by script on
    position: fixed. Its colour, weight and wrapping are set here because it sits inside the
    dark sidebar; forced colours drop the shadow and keep the outline. */

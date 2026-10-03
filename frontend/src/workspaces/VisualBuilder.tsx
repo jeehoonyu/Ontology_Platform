@@ -695,6 +695,8 @@ export function VisualBuilder({ artifactType, title, subtitle }: VisualBuilderPr
       }
       const target = event.target as HTMLElement | null;
       if (target?.closest("input, textarea, select, [contenteditable='true']")) return;
+      // A key pressed in a dialog over the canvas (Quicksearch's rows, a chip) is the dialog's.
+      if (target?.closest('[role="dialog"][aria-modal="true"]')) return;
       const modifier = event.ctrlKey || event.metaKey;
       if (modifier && event.key.toLowerCase() === "z") {
         event.preventDefault();

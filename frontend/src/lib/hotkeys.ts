@@ -12,9 +12,10 @@ import { useEffect, useRef } from "react";
  * Every hotkey names a button. A keyboard-only control is a feature only a keyboard
  * has, and `audit_inert_controls` sees a button, not a key.
  *
- * The rows themselves live here, apart from their handlers (GOAL_HOME H10): the palette's
- * Ctrl+K and Pipeline Builder's table, which the account's Keyboard shortcuts lists without
- * loading the pipeline's chunk. The screen joins each row to its handler by id.
+ * The rows themselves live here, apart from their handlers (GOAL_HOME H10): Quicksearch's
+ * Ctrl+J and the palette's Ctrl+K (H2), and Pipeline Builder's table, which the account's
+ * Keyboard shortcuts lists without loading the pipeline's chunk. The screen joins each row to
+ * its handler by id.
  */
 export interface Hotkey {
   /** What a person presses, as the reference shows it: `Ctrl+A`, `Delete`. */
@@ -47,9 +48,19 @@ export function bare(key: string) {
   return (event: KeyboardEvent) => !event.ctrlKey && !event.metaKey && !event.altKey && event.key === key;
 }
 
-/** The command palette, on every screen (App.tsx listens). Shift is not excluded, as it never was. */
+/**
+ * Quicksearch, on every screen (App.tsx listens; GOAL_HOME H2). Shift is excluded: Ctrl+Shift+J
+ * stays the browser's console. Its button is the sidebar's Search row.
+ */
+export const QUICKSEARCH_HOTKEY: HotkeyRow = { keys: "Ctrl+J", label: "Search", button: "Search", matches: ctrl("j") };
+
+/**
+ * The command palette, on every screen (App.tsx listens). Shift is not excluded, as it never was.
+ * Since H2 the Search row opens Quicksearch; the button that finds a workspace by pointer is the
+ * sidebar's Applications, every app by category.
+ */
 export const PALETTE_HOTKEY: HotkeyRow = {
-  keys: "Ctrl+K", label: "Search and commands", button: "Search and commands",
+  keys: "Ctrl+K", label: "Search workspaces", button: "Applications",
   matches: (event) => (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k",
 };
 

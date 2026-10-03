@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { LogIn, User } from "lucide-react";
 import { logout, type AuthSession } from "../../api/authApi";
-import { PALETTE_HOTKEY, PIPELINE_HOTKEYS, type HotkeyRow } from "../../lib/hotkeys";
+import { PALETTE_HOTKEY, PIPELINE_HOTKEYS, QUICKSEARCH_HOTKEY, type HotkeyRow } from "../../lib/hotkeys";
 import { Dialog } from "../layout/Dialog";
 import { Menu } from "../layout/Menu";
 
@@ -75,8 +75,8 @@ export function Account({ view, session, loading, error, onShortcuts }: {
 }
 
 /**
- * The keys something answers to, from the tables their listeners are driven by: the palette's
- * everywhere, and Pipeline Builder's on an open pipeline. Ctrl+J joins with H2's Quicksearch.
+ * The keys something answers to, from the tables their listeners are driven by: Quicksearch's
+ * and the palette's everywhere, and Pipeline Builder's on an open pipeline.
  */
 export function KeyboardShortcuts({ onClose }: { onClose: () => void }) {
   const titleId = useId();
@@ -87,7 +87,7 @@ export function KeyboardShortcuts({ onClose }: { onClose: () => void }) {
         <button type="button" onClick={onClose}>Close</button>
       </div>
       <p>Ctrl is Command on a Mac.</p>
-      <Shortcuts caption="Everywhere" rows={[PALETTE_HOTKEY]} />
+      <Shortcuts caption="Everywhere" rows={[QUICKSEARCH_HOTKEY, PALETTE_HOTKEY]} />
       <Shortcuts caption="Pipeline Builder, on an open pipeline" rows={Object.values(PIPELINE_HOTKEYS)} />
     </Dialog>
   );

@@ -35,8 +35,10 @@ test.describe("GOAL_FOUNDATIONS A7, Dialog", () => {
 
   test("The command palette holds focus, closes on Escape, and gives focus back", async ({ page }) => {
     await page.goto("/workspace/decision");
-    const trigger = page.getByRole("button", { name: "Search and commands" });
-    await trigger.click();
+    // Ctrl+K from a control that had focus: since GOAL_HOME H2 the Search row opens Quicksearch.
+    const trigger = page.locator(".sidebar").getByRole("button", { name: "Applications", exact: true });
+    await trigger.focus();
+    await page.keyboard.press("Control+k");
     const dialog = page.getByRole("dialog", { name: "Search workspaces" });
     await expect(dialog).toBeVisible();
     await expect(dialog.getByPlaceholder("Find a workspace or capability"), "the search field has focus").toBeFocused();
@@ -45,7 +47,7 @@ test.describe("GOAL_FOUNDATIONS A7, Dialog", () => {
     expect.soft(await axeClean(page), "axe, with the palette open").toEqual([]);
     await page.keyboard.press("Escape");
     await expect(dialog).toBeHidden();
-    await expect(trigger, "focus went back to the button that opened it").toBeFocused();
+    await expect(trigger, "focus went back to the control that had it").toBeFocused();
   });
 
   test("Object Explorer's action dialog closes on Escape and gives focus back", async ({ page }) => {

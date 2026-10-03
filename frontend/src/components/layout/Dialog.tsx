@@ -24,6 +24,9 @@ export function Dialog({ label, labelledBy, onClose, className, backdropClassNam
 }) {
   const panel = useRef<HTMLElement>(null);
   const opener = useRef(document.activeElement instanceof HTMLElement ? document.activeElement : null);
+  // An opener inside a menu or popover leaves with it once focus moves here (GOAL_HOME H2): the
+  // button that names it with aria-controls, read now while it still does, takes focus back.
+  const trigger = useRef(triggerOf(opener.current));
   const close = useRef(onClose);
   close.current = onClose;
 
@@ -31,7 +34,14 @@ export function Dialog({ label, labelledBy, onClose, className, backdropClassNam
     const node = panel.current;
     if (!node) return undefined;
     if (!node.contains(document.activeElement)) (node.querySelector<HTMLElement>(FOCUSABLE) ?? node).focus();
+    // The page behind holds still while the dialog is open: a scroll past the end of a list in
+    // it, or Space and PageDown, would otherwise move the page (GOAL_HOME H2).
+    const root = document.documentElement;
+    const overflow = root.style.overflow;
+    root.style.overflow = "hidden";
     const onKey = (event: KeyboardEvent) => {
+      // An Escape that ends an IME composition is the composition's, not the dialog's.
+      if (event.isComposing || event.keyCode === 229) return;
       if (event.key === "Escape") {
         event.preventDefault();
         event.stopPropagation();
@@ -58,19 +68,29 @@ export function Dialog({ label, labelledBy, onClose, className, backdropClassNam
     };
     document.addEventListener("keydown", onKey, true);
     const returnTo = opener.current;
+    const fallback = trigger.current;
     return () => {
       document.removeEventListener("keydown", onKey, true);
+      root.style.overflow = overflow;
       if (returnTo?.isConnected) returnTo.focus();
+      else if (fallback?.isConnected) fallback.focus();
     };
   }, []);
 
   return (
     <div className={classNames("dialog-backdrop", backdropClassName)} role="presentation" onMouseDown={() => close.current()}>
-      <section ref={panel} className={classNames("dialog", className)} role="dialog" aria-modal="true"
+      {/* nokey: React Flow's opt-out, so a canvas behind takes no key pressed in the dialog. */}
+      <section ref={panel} className={classNames("dialog", "nokey", className)} role="dialog" aria-modal="true"
                aria-label={labelledBy ? undefined : label} aria-labelledby={labelledBy} tabIndex={-1}
                onMouseDown={(event) => event.stopPropagation()}>
         {children}
       </section>
     </div>
   );
+}
+
+/** The button whose aria-controls names the menu or popover an element sits in, if any. */
+function triggerOf(element: HTMLElement | null): HTMLElement | null {
+  const host = element?.closest<HTMLElement>("[id]");
+  return host ? document.querySelector<HTMLElement>(`[aria-controls="${CSS.escape(host.id)}"]`) : null;
 }

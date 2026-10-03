@@ -109,7 +109,8 @@ test("the palette shows each app's icon and category, from the registry", async 
   const kebab = (name: string) => name.replace(/([a-z0-9])([A-Z])/g, "$1-$2").replace(/([A-Z])([A-Z][a-z])/g, "$1-$2").toLowerCase();
   const label = new Map(registry.categories.map((category) => [category.id, category.label]));
   await page.goto("/workspace/ops");
-  await page.getByRole("button", { name: "Search and commands" }).click();
+  await expect(page.locator(".sidebar")).toBeVisible();
+  await page.keyboard.press("Control+k");
   const palette = page.getByRole("dialog", { name: "Search workspaces" });
   const rows = palette.locator("div > button");
   await expect(rows).toHaveCount(registry.apps.length);
@@ -402,8 +403,8 @@ test.describe("the sidebar (H7)", () => {
       expect.soft(row.icon, `${row.name} draws no icon`).toBe(true);
     }
     expect(top.slice(0, 4).map((row) => row.name), "the first rows are not Search, Recent, Ontology and Applications")
-      .toEqual(["Search and commands", "Recent", "Ontology", "Applications"]);
-    await expect(page.locator(".shell-search .shell-hint")).toHaveText("Ctrl K");
+      .toEqual(["Search", "Recent", "Ontology", "Applications"]);
+    await expect(page.locator(".shell-search .shell-hint")).toHaveText("Ctrl J");
     expect(Math.abs(at.gap - 21), `the tools and the section are ${at.gap}px apart, not 21`).toBeLessThanOrEqual(1);
     for (const name of ["Home", "Notifications", "What's New", "Files", "Walkthroughs", "AIP Assist", "Support"]) {
       expect.soft(await page.locator(".sidebar").getByRole("button", { name, exact: true }).or(
@@ -1060,7 +1061,7 @@ test.describe("the Account menu (H10) and the legacy shell's one way in (H11b)",
     expect(await whoLines(page), "a session without an email draws an empty email line").toEqual(["Ada Lovelace", "Roles: editor, viewer"]);
   });
 
-  test("Keyboard shortcuts lists Ctrl+K everywhere and Pipeline Builder's ten keys, and closing it gives focus back to Account", async ({ page }) => {
+  test("Keyboard shortcuts lists Ctrl+J and Ctrl+K everywhere and Pipeline Builder's ten keys, each listed key opens its dialog, and closing it gives focus back to Account", async ({ page }) => {
     const dialog = page.getByRole("dialog", { name: "Keyboard shortcuts" });
     const rowsOf = (table: ReturnType<Page["locator"]>) => table.locator("tbody tr").evaluateAll((trs) =>
       trs.map((tr) => Array.from(tr.querySelectorAll("td")).map((cell) => (cell.textContent || "").trim())));
@@ -1077,9 +1078,8 @@ test.describe("the Account menu (H10) and the legacy shell's one way in (H11b)",
         await expect(dialog, `${width}px: Keyboard shortcuts opened nothing`).toBeVisible();
         await expect(panel(page), `${width}px: the Account menu stayed open under the shortcuts`).toHaveCount(0);
 
-        expect(await dialog.getByText("Ctrl+J").count(), "the shortcuts list Ctrl+J, which nothing answers to until H2").toBe(0);
-        expect(await rowsOf(dialog.getByRole("table", { name: "Everywhere" })), `${width}px: the shortcuts list more or less than Ctrl+K everywhere`)
-          .toEqual([["Ctrl+K", "Search and commands"]]);
+        expect(await rowsOf(dialog.getByRole("table", { name: "Everywhere" })), `${width}px: the shortcuts list more or less than Ctrl+J and Ctrl+K everywhere`)
+          .toEqual([["Ctrl+J", "Search"], ["Ctrl+K", "Search workspaces"]]);
         expect((await rowsOf(dialog.getByRole("table", { name: /^Pipeline Builder/ }))).length,
           `${width}px: the shortcuts do not list Pipeline Builder's ten keys`).toBe(10);
         for (let press = 0; press < 3; press += 1) {
@@ -1106,6 +1106,11 @@ test.describe("the Account menu (H10) and the legacy shell's one way in (H11b)",
         await page.keyboard.press("Control+k");
         await expect(page.getByRole("dialog", { name: "Search workspaces" }), "Ctrl+K, listed Everywhere, opened no palette").toBeVisible();
         await page.keyboard.press("Escape");
+        await page.keyboard.press("Control+j");
+        await expect(page.getByRole("dialog", { name: "Quicksearch" }), "Ctrl+J, listed Everywhere, opened no Quicksearch").toBeVisible();
+        await page.keyboard.press("Escape");
+        await expect(account(page), `${width}px: closing Quicksearch left focus on ${await focused(page)}, not on Account`).toBeFocused();
+        if (narrow) await expect(page.locator("#primary-navigation"), `${width}px: closing Quicksearch closed the narrow menu`).toBeVisible();
       });
     }
   });
@@ -1133,5 +1138,518 @@ test.describe("the Account menu (H10) and the legacy shell's one way in (H11b)",
     await expect(page, "Open legacy shell did not ask for the legacy shell of this view").toHaveURL(/\/workspace\/pipeline\?legacy=1$/);
     expect(await page.content(), "Open legacy shell served the React bundle").not.toContain('id="root"');
     await expect(page.locator(".app-shell")).toBeVisible();
+  });
+});
+
+// H2. Quicksearch: Ctrl+J, or the sidebar's Search row, finds any resource a screen opens. It
+// asks GET /search for routes.json's kinds by name, and says "Showing 25 of 30" from the
+// server's own total (H2a). Ctrl+K stays the app palette.
+test.describe("Quicksearch (H2)", () => {
+  const routes = JSON.parse(readFileSync(new URL("../src/routes.json", import.meta.url), "utf-8")) as { kinds: Record<string, unknown> };
+  const routed = Object.keys(routes.kinds);
+  const qs = (page: Page) => page.getByRole("dialog", { name: "Quicksearch" });
+  const field = (page: Page) => qs(page).getByRole("textbox", { name: "Search", exact: true });
+  const searchRow = (page: Page) => page.locator(".sidebar").getByRole("button", { name: "Search", exact: true });
+  const note = (page: Page) => qs(page).locator(".quicksearch-note");
+  const rowLinks = (page: Page) => qs(page).locator("a.quicksearch-row");
+  const chip = (page: Page, name: string | RegExp) => qs(page).getByRole("group", { name: "Filter by kind" }).getByRole("button", { name });
+  const isSearch = (request: Request) => new URL(request.url()).pathname === "/search";
+  const kindsOf = (request: Request) => new URL(request.url()).searchParams.getAll("kind").sort();
+  const qOf = (request: Request) => new URL(request.url()).searchParams.get("q");
+  // A fresh word on every attempt: never part of a kind's name, so it matches only what is seeded.
+  const word = () => `qs${Date.now().toString(36)}${Math.floor(Math.random() * 1e6).toString(36)}`;
+  const kebab = (name: string) => name.replace(/([a-z0-9])([A-Z])/g, "$1-$2").replace(/([A-Z])([A-Z][a-z])/g, "$1-$2").toLowerCase();
+  const serious = (scan: { violations: Array<{ id: string; impact?: string | null }> }) =>
+    scan.violations.filter((violation) => violation.impact === "critical" || violation.impact === "serious").map((violation) => violation.id);
+  const hrefOf: Record<string, (id: string) => string> = {
+    dataset: (id) => `/workspace/data-media?dataset=${id}`, pipeline_graph: (id) => `/workspace/pipeline?graph=${id}`,
+    workshop: (id) => `/workspace/workshop?artifact=${id}`, aip_logic: (id) => `/workspace/aip?artifact=${id}`,
+    investigation_graph: (id) => `/workspace/investigations?artifact=${id}`,
+    entity_resolution: (id) => `/workspace/entity-resolution?artifact=${id}`,
+    object: (id) => `/workspace/object-explorer?type=t&object=${id}`, object_type: (id) => `/workspace/object-explorer?type=${id}`,
+  };
+  const mockRow = (kind: string, id: string, title: string) => ({ kind, id, title, subtitle: "", url: `/x/${id}`, app_url: hrefOf[kind](id),
+                                                                    project_id: "default", score: 10 });
+  const answer = (rows: unknown[], total = rows.length) => ({ query: "", count: rows.length, total, counts: {}, results: rows });
+  async function seed(page: Page, w: string, n: number) {
+    for (let start = 1; start <= n; start += 10) {
+      const batch = Array.from({ length: Math.min(10, n - start + 1) }, (_, offset) => String(start + offset).padStart(2, "0"));
+      const made = await Promise.all(batch.map((pp) => page.request.post("/data-assets", {
+        data: { id: `${w}_${pp}`, display_name: `${w}-${pp}`, kind: "dataset", asset_schema: {}, records: [] } })));
+      for (const response of made) expect(response.ok(), `seeding ${w}: ${response.status()}`).toBeTruthy();
+    }
+  }
+  async function opened(page: Page, path: string) {
+    await page.goto(path);
+    await expect(page.locator(".sidebar")).toBeVisible();
+    await page.keyboard.press("Control+j");
+    await expect(field(page)).toBeFocused();
+  }
+
+  test("Ctrl+J loads Quicksearch only when pressed and opens it with its field focused; it opens over no other dialog, and Ctrl+K opens nothing over it", async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    // Attached before anything loads, so they see every request ever sent.
+    const searches: string[] = [];
+    const chunks: string[] = [];
+    page.on("request", (request) => {
+      if (isSearch(request)) searches.push(request.url());
+      if (/\/assets\/Quicksearch-[\w-]+\.js$/.test(new URL(request.url()).pathname)) chunks.push(request.url());
+    });
+    await page.goto("/workspace/decision");
+    await expect(page.getByRole("heading", { level: 1, name: "Decision Intelligence" })).toBeVisible();
+    await page.waitForLoadState("networkidle", { timeout: 15_000 }).catch(() => {});
+    expect(await qs(page).count(), "Quicksearch is open before it is asked for").toBe(0);
+    expect(chunks, "Quicksearch's code was fetched before anyone asked for it").toEqual([]);
+    expect(searches, "the page asked /search before anyone searched").toEqual([]);
+    await page.evaluate(() => window.addEventListener("keydown", (event) => {
+      if (event.key.toLowerCase() === "j" && event.ctrlKey) (window as unknown as { qsPrevented: boolean }).qsPrevented = event.defaultPrevented;
+    }));
+
+    await page.keyboard.press("Control+j");
+    await expect(qs(page), "Ctrl+J opened no Quicksearch").toBeVisible();
+    await expect(field(page)).toBeFocused();
+    expect(chunks.length, "Ctrl+J fetched no Quicksearch chunk: its code rode the route").toBe(1);
+    expect(await page.evaluate(() => (window as unknown as { qsPrevented?: boolean }).qsPrevented),
+      "Ctrl+J's default was not prevented: Chrome would open Downloads").toBe(true);
+    expect(searches, "opening Quicksearch asked /search").toEqual([]);
+
+    await page.keyboard.press("Control+k");
+    await page.waitForTimeout(200);
+    expect(await page.getByRole("dialog").count(), "Ctrl+K opened a second dialog over Quicksearch").toBe(1);
+    await expect(qs(page), "Ctrl+K replaced Quicksearch with the palette").toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(qs(page)).toHaveCount(0);
+
+    await page.locator(".sidebar").getByRole("button", { name: "Applications", exact: true }).click();
+    await expect(page.getByRole("dialog", { name: "Applications" })).toBeVisible();
+    await page.keyboard.press("Control+j");
+    await page.waitForTimeout(200);
+    expect(await qs(page).count(), "Quicksearch opened over the Applications dialog").toBe(0);
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("Control+k");
+    await expect(page.getByRole("dialog", { name: "Search workspaces" })).toBeVisible();
+    await page.keyboard.press("Control+j");
+    await page.waitForTimeout(200);
+    expect(await qs(page).count(), "Quicksearch opened over the palette").toBe(0);
+    await page.keyboard.press("Escape");
+
+    // Opened from inside the Account menu, which closes as focus leaves it: Account takes focus back.
+    const account = page.locator(".sidebar .auth-identity");
+    await account.focus();
+    await page.keyboard.press("ArrowDown");
+    await expect(page.getByRole("group", { name: "Account" }).getByRole("button", { name: "Keyboard shortcuts" })).toBeFocused();
+    await page.keyboard.press("Control+j");
+    await expect(qs(page)).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(qs(page)).toHaveCount(0);
+    await expect(account, "closing Quicksearch opened from the Account menu gave focus to nothing, not to Account").toBeFocused();
+
+    // Ctrl+Shift+J is the browser's console: left alone.
+    await page.keyboard.press("Control+Shift+J");
+    await page.waitForTimeout(200);
+    expect(await qs(page).count(), "Ctrl+Shift+J opened Quicksearch: Shift is the browser's console").toBe(0);
+    expect(await page.evaluate(() => (window as unknown as { qsPrevented?: boolean }).qsPrevented),
+      "Ctrl+Shift+J's default was prevented").toBe(false);
+  });
+
+  test("Ctrl+J opens Quicksearch, which asks for the routed kinds by name, shows a dataset under Datasets, opens it on Enter, and says Showing 25 of 30", async ({ page }) => {
+    test.setTimeout(90_000);
+    await page.setViewportSize({ width: 1280, height: 800 });
+    const w = word();
+    await seed(page, w, 30);
+    const searches: Request[] = [];
+    page.on("request", (request) => { if (isSearch(request)) searches.push(request); });
+    await opened(page, "/workspace/ops");
+    const answered = page.waitForResponse((response) => isSearch(response.request()) && qOf(response.request()) === w);
+    await field(page).fill(w);
+    const response = await answered;
+    expect(kindsOf(response.request()), `Quicksearch asked /search for kinds ${JSON.stringify(kindsOf(response.request()))}, not routes.json's eight`)
+      .toEqual([...routed].sort());
+    expect(new URL(response.url()).searchParams.get("limit")).toBe("25");
+    const body = await response.json() as { count: number; total: number; counts: Record<string, number> };
+    expect([body.count, body.total], "the server did not count 30 and send 25").toEqual([25, 30]);
+    expect(Object.entries(body.counts).filter(([kind, n]) => kind !== "dataset" && n), "rows of other kinds matched the seeded word").toEqual([]);
+    await expect(note(page), "a cut answer did not say Showing 25 of 30").toHaveText(`Showing ${body.count} of ${body.total}`);
+    await expect(rowLinks(page)).toHaveCount(25);
+    expect(await rowLinks(page).locator("strong").allTextContents())
+      .toEqual(Array.from({ length: 25 }, (_, i) => `${w}-${String(i + 1).padStart(2, "0")}`));
+    const first = rowLinks(page).first();
+    await expect(first.locator(".quicksearch-kind")).toHaveText("Dataset");
+    await expect(first.locator("small")).toHaveText("default");
+    await expect(first.locator("svg.lucide-database"), "the row does not show the icon of the app it opens").toHaveCount(1);
+    const layout = await first.evaluate((row) => {
+      const name = row.querySelector("strong")!.getBoundingClientRect();
+      const kind = row.querySelector(".quicksearch-kind")!.getBoundingClientRect();
+      return kind.left >= name.right && Math.abs((kind.top + kind.bottom) / 2 - (name.top + name.bottom) / 2) < name.height;
+    });
+    expect(layout, "the kind sits under the icon, not beside the name").toBe(true);
+    expect(await qs(page).getByText(/All results/).count(), "Quicksearch offers All results, which has no page until H3").toBe(0);
+
+    // The arrows move focus between the field and the rows, and scroll nothing on their own.
+    const list = qs(page).locator(".quicksearch-results");
+    await page.keyboard.press("ArrowDown");
+    await expect(rowLinks(page).nth(0), "ArrowDown did not reach the first row").toBeFocused();
+    await page.keyboard.press("ArrowDown");
+    await expect(rowLinks(page).nth(1), "ArrowDown on a row did not move to the next").toBeFocused();
+    await page.keyboard.press("ArrowUp");
+    await expect(rowLinks(page).nth(0)).toBeFocused();
+    await page.keyboard.press("ArrowUp");
+    await expect(field(page), "ArrowUp on the first row did not go back to the field").toBeFocused();
+    for (let press = 0; press < 25; press += 1) await page.keyboard.press("ArrowDown");
+    await expect(rowLinks(page).nth(24)).toBeFocused();
+    await page.keyboard.press("ArrowDown");
+    await expect(rowLinks(page).nth(24), "ArrowDown on the last row moved off it").toBeFocused();
+    const seen = await qs(page).evaluate((dialog) => {
+      const box = dialog.querySelector(".quicksearch-results")!;
+      const listBox = box.getBoundingClientRect();
+      const row = (document.activeElement as HTMLElement).getBoundingClientRect();
+      const top = dialog.querySelector(".quicksearch-field")!.getBoundingClientRect();
+      const frame = dialog.getBoundingClientRect();
+      return { scrolls: box.scrollHeight > box.clientHeight, row: row.top >= listBox.top - 0.5 && row.bottom <= listBox.bottom + 0.5,
+               field: top.top >= frame.top - 0.5 && top.bottom <= frame.bottom + 0.5 };
+    });
+    expect(seen.scrolls, "25 rows do not scroll in their list: the list is not the dialog's flexible part").toBe(true);
+    expect(seen.row && seen.field, "the last row, or the field, is out of sight").toBe(true);
+
+    // The Datasets chip asks for datasets alone, and the count holds under it. Its answer starts
+    // at the top, where the row Enter opens is, though the list was scrolled to its end.
+    expect(await list.evaluate((node) => node.scrollTop), "the list was not scrolled, so its reset proves nothing").toBeGreaterThan(0);
+    const before = searches.length;
+    await chip(page, "Datasets").click();
+    await expect.poll(() => searches.length, { timeout: 3_000, message: "pressing Datasets asked nothing" }).toBe(before + 1);
+    expect(kindsOf(searches.at(-1)!), "the Datasets chip asked for other kinds").toEqual(["dataset"]);
+    await expect(chip(page, "Datasets")).toHaveAttribute("aria-pressed", "true");
+    await expect(note(page)).toHaveText("Showing 25 of 30");
+    await expect.poll(() => list.evaluate((node) => node.scrollTop),
+      { message: "a new answer kept the old scroll: the first row, which Enter opens, is out of sight" }).toBe(0);
+    // The row Enter opens is marked with a bar hover never draws.
+    await field(page).focus();
+    await rowLinks(page).nth(3).hover();
+    const marks = await rowLinks(page).evaluateAll((links) => links.slice(0, 4).map((link) => getComputedStyle(link).boxShadow));
+    expect(marks[0].includes("inset") && !marks[3].includes("inset"),
+      `the first row's mark (${marks[0]}) is not told from the hovered row's (${marks[3]})`).toBe(true);
+
+    // Typing a dataset's name shows its row under Datasets, and Enter opens it, in this tab.
+    await field(page).fill(`${w}-07`);
+    await expect(note(page)).toHaveText("1 result");
+    await expect(rowLinks(page)).toHaveCount(1);
+    await expect(rowLinks(page).locator("strong")).toHaveText(`${w}-07`);
+    await expect(rowLinks(page).locator(".quicksearch-kind")).toHaveText("Dataset");
+    const href = await rowLinks(page).first().getAttribute("href");
+    await page.evaluate(() => { (window as unknown as { kept: boolean }).kept = true; });
+    await expect(field(page)).toBeFocused();
+    await page.keyboard.press("Control+Enter");
+    await page.waitForTimeout(200);
+    await expect(qs(page), "a modified Enter in the field opened the first row here").toBeVisible();
+    await page.keyboard.press("Enter");
+    await expect(qs(page), "Enter in the field opened nothing, or Quicksearch stayed open over Data & Media").toHaveCount(0);
+    expect(new URL(page.url()).pathname + new URL(page.url()).search, "Enter opened something other than the row's app_url").toBe(href);
+    expect(await page.evaluate(() => (window as unknown as { kept?: boolean }).kept), "opening a result reloaded the page").toBe(true);
+    await expect(page.getByRole("heading", { name: `Records — ${w}-07` })).toBeVisible();
+    await page.keyboard.press("Control+k");
+    await expect(page.getByRole("dialog", { name: "Search workspaces" }), "Ctrl+K no longer opens the palette").toBeVisible();
+    await page.keyboard.press("Escape");
+  });
+
+  test("each chip asks the server for its kinds, Apps asks nothing and lists the registry, and pressing a pressed chip asks for every routed kind again", async ({ page, context }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    const searches: Request[] = [];
+    page.on("request", (request) => { if (isSearch(request)) searches.push(request); });
+    await opened(page, "/workspace/ops");
+    await field(page).fill("governance");
+    await expect.poll(() => searches.length, { timeout: 3_000, message: "typing asked nothing" }).toBe(1);
+    expect(kindsOf(searches[0])).toEqual([...routed].sort());
+    const names = await qs(page).getByRole("group", { name: "Filter by kind" }).getByRole("button").evaluateAll((buttons) =>
+      buttons.map((button) => button.getAttribute("aria-label") || (button.textContent || "").trim()));
+    expect(names, "the chips are not Apps, Objects, Datasets, Pipelines and More").toEqual(
+      ["Apps", "Objects", "Datasets", "Pipelines", "More: Workshop modules, AIP Logic, Investigations, Entity resolution"]);
+    const pairs: Array<[string, RegExp, string[]]> = [
+      ["Objects", /^Objects$/, ["object", "object_type"]], ["Datasets", /^Datasets$/, ["dataset"]],
+      ["Pipelines", /^Pipelines$/, ["pipeline_graph"]], ["More", /^More/, ["aip_logic", "entity_resolution", "investigation_graph", "workshop"]],
+    ];
+    for (const [label, name, kinds] of pairs) {
+      const before = searches.length;
+      await chip(page, name).click();
+      await expect.poll(() => searches.length, { timeout: 3_000, message: `pressing ${label} asked nothing: the chip does not ask the server` }).toBe(before + 1);
+      expect(kindsOf(searches.at(-1)!), `the ${label} chip asked for ${JSON.stringify(kindsOf(searches.at(-1)!))}, not ${JSON.stringify(kinds)}`).toEqual(kinds);
+      await expect(chip(page, name)).toHaveAttribute("aria-pressed", "true");
+      const borders = [await chip(page, name).evaluate((button) => getComputedStyle(button).borderTopColor),
+                       await chip(page, "Apps").evaluate((button) => getComputedStyle(button).borderTopColor)];
+      expect(borders[0] !== borders[1], `a pressed ${label} chip has the border of an unpressed one (${borders[0]})`).toBe(true);
+      await chip(page, name).click();
+      await expect.poll(() => searches.length, { timeout: 3_000, message: `pressing ${label} again asked nothing: it did not ask for every routed kind` }).toBe(before + 2);
+      expect(kindsOf(searches.at(-1)!)).toEqual([...routed].sort());
+      await expect(chip(page, name)).toHaveAttribute("aria-pressed", "false");
+    }
+
+    const label = new Map(registry.categories.map((category) => [category.id, category.label]));
+    const governed = registry.apps.filter((app) => `${app.label} ${app.description} ${label.get(app.category)}`.toLowerCase().includes("governance"));
+    const before = searches.length;
+    await chip(page, "Apps").click();
+    await page.waitForTimeout(400);
+    expect(searches.length, "the Apps chip asked /search").toBe(before);
+    await expect(rowLinks(page)).toHaveCount(governed.length);
+    expect(await rowLinks(page).locator("strong").allTextContents()).toEqual(governed.map((app) => app.label));
+    for (const [index, app] of governed.entries()) {
+      const row = rowLinks(page).nth(index);
+      await expect(row.locator(".quicksearch-kind")).toHaveText("App");
+      await expect(row.locator("small")).toHaveText(label.get(app.category)!);
+      await expect(row.locator(`svg.lucide-${kebab(app.icon)}`), `${app.label} draws no ${app.icon} icon`).toHaveCount(1);
+    }
+    await expect(note(page)).toHaveText(`${governed.length} ${governed.length === 1 ? "app" : "apps"}`);
+    await field(page).focus();
+    await page.keyboard.press("ArrowDown");
+    await expect(rowLinks(page).first()).toBeFocused();
+    // A modified Enter is the link's own: a new tab, and Quicksearch stays.
+    const tab = context.waitForEvent("page", { timeout: 5_000 }).catch(() => null);
+    await page.keyboard.press("Control+Enter");
+    await expect(qs(page), "a modified Enter on a row closed Quicksearch").toBeVisible();
+    expect(new URL(page.url()).pathname, "a modified Enter on a row moved this tab").toBe("/workspace/ops");
+    const popup = await tab;
+    expect(popup, "a modified Enter on a row opened no new tab").not.toBeNull();
+    await popup?.close();
+    await rowLinks(page).first().focus();
+    await page.keyboard.press("Enter");
+    await expect(qs(page)).toHaveCount(0);
+    expect(new URL(page.url()).pathname, "Enter on an app row did not open the app").toBe(`/workspace/${governed[0].id}`);
+  });
+
+  test("an empty or blank field asks nothing, a word typed fast asks once, a word nothing holds says No results, and a cleared field shows nothing", async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    const w = word();
+    await seed(page, w, 1);
+    const searches: Request[] = [];
+    page.on("request", (request) => { if (isSearch(request)) searches.push(request); });
+    await opened(page, "/workspace/ops");
+    await field(page).evaluate((input) =>
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", isComposing: true, bubbles: true, cancelable: true })));
+    await expect(qs(page), "an Escape that ends an IME composition closed Quicksearch").toBeVisible();
+    await field(page).pressSequentially("   ");
+    await page.waitForTimeout(500);
+    expect(searches.length, "a blank query asked /search").toBe(0);
+    await expect(note(page)).toHaveText("Type to search.");
+    await field(page).fill("");
+    const none = `${word()}none`;
+    const answered = page.waitForResponse((response) => isSearch(response.request()) && qOf(response.request()) === none);
+    await field(page).pressSequentially(none, { delay: 40 });
+    await answered;
+    await page.waitForTimeout(500);
+    expect(searches.length, `typing ${none} sent ${searches.length} requests, not one`).toBe(1);
+    await expect(note(page)).toHaveText("No results");
+    await expect(rowLinks(page)).toHaveCount(0);
+    await field(page).fill(w);
+    await expect(rowLinks(page)).toHaveCount(1);
+    const asked = searches.length;
+    await field(page).fill("");
+    await expect(note(page)).toHaveText("Type to search.");
+    await expect(rowLinks(page), "a cleared field kept the last answer's rows").toHaveCount(0);
+    await page.waitForTimeout(400);
+    expect(searches.length, "clearing the field asked /search").toBe(asked);
+  });
+
+  test("a late answer for older text never replaces the newer one, Enter opens no row left from before, and a row that leaves with its answer gives focus back to the field", async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    const held: Array<() => Promise<void>> = [];
+    await page.route((url) => url.pathname === "/search", async (route) => {
+      const q = new URL(route.request().url()).searchParams.get("q") || "";
+      const body = JSON.stringify(answer([mockRow("dataset", `id-${q}`, q)]));
+      const send = () => route.fulfill({ contentType: "application/json", body }).catch(() => {});
+      if (q === "second") held.push(send);
+      else await send();
+    });
+    await opened(page, "/workspace/ops");
+    const names = () => rowLinks(page).locator("strong").allTextContents();
+    await field(page).fill("second");
+    await expect.poll(() => held.length, { message: "the held request was never sent" }).toBe(1);
+    await field(page).fill("third");
+    await expect(rowLinks(page).locator("strong")).toHaveText(["third"]);
+    await expect(note(page)).toHaveText("1 result");
+    await held.shift()!();
+    await page.waitForTimeout(300);
+    expect(await names(), "an older answer replaced the rows for the newer text").toEqual(["third"]);
+
+    await field(page).fill("first");
+    await expect(rowLinks(page).locator("strong")).toHaveText(["first"]);
+    await field(page).fill("second");
+    await expect.poll(() => held.length).toBe(1);
+    await expect(qs(page).locator(".quicksearch-results")).toHaveAttribute("aria-busy", "true");
+    await page.keyboard.press("Enter");
+    await page.waitForTimeout(200);
+    await expect(qs(page), "Enter in the field opened a row left from before while a newer answer was awaited").toBeVisible();
+    expect(new URL(page.url()).pathname).toBe("/workspace/ops");
+    await page.keyboard.press("ArrowDown");
+    await expect(rowLinks(page).first()).toBeFocused();
+    expect(serious(await new AxeBuilder({ page }).include(".quicksearch").withTags(["wcag2a", "wcag2aa", "wcag21aa"]).analyze()),
+      "axe, with Quicksearch searching").toEqual([]);
+    await held.shift()!();
+    await expect(rowLinks(page).locator("strong")).toHaveText(["second"]);
+    await expect(field(page), "a row that left with the old answer left focus on the page").toBeFocused();
+  });
+
+  test("a chunk that fails to load says so inside the dialog, Escape closes it while its code loads, a refused query shows the server's reason, and a failure or no backend says so", async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    const chunk = /\/assets\/Quicksearch-[\w-]+\.js$/;
+    await page.route((url) => chunk.test(url.pathname), (route) => route.abort());
+    await page.goto("/workspace/ops");
+    await expect(page.locator(".sidebar")).toBeVisible();
+    await page.keyboard.press("Control+j");
+    await expect(qs(page).getByRole("alert"), "a chunk that failed to load said nothing").toHaveText(/Search could not load/);
+    expect(await qs(page).getByRole("button", { name: "Try again" }).count(),
+      "a chunk that failed to load offered a Try again that cannot help").toBe(0);
+    await expect(page.locator(".sidebar")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    await page.route((url) => chunk.test(url.pathname), async (route) => { await gate; await route.continue().catch(() => {}); });
+    await page.reload();
+    await expect(page.locator(".sidebar")).toBeVisible();
+    await page.keyboard.press("Control+j");
+    await expect(qs(page).getByText("Loading search...")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(qs(page), "Escape did not close Quicksearch while its code loaded").toHaveCount(0);
+    release();
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+
+    const words = Array.from({ length: 33 }, (_, n) => `w${n}`).join(" ");
+    const message = ((await (await page.request.get(`/search?q=${encodeURIComponent(words)}`)).json()) as { detail: { message: string } }).detail.message;
+    await page.keyboard.press("Control+j");
+    await expect(field(page)).toBeFocused();
+    await field(page).fill(words);
+    await expect(qs(page).getByRole("alert"), "the 422 did not show the server's reason").toHaveText(message);
+    await expect(rowLinks(page)).toHaveCount(0);
+    await page.route((url) => url.pathname === "/search", (route) => route.fulfill({ status: 500, body: "held back" }));
+    await field(page).fill("qsfail");
+    await expect(qs(page).getByRole("alert"), "a 500 was not called a failure").toHaveText("Search failed: 500 Internal Server Error");
+    await chip(page, "Apps").click();
+    await expect(qs(page).getByRole("alert"), "the Apps chip showed the last search's failure").toHaveCount(0);
+    await chip(page, "Apps").click();
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+    await page.route((url) => url.pathname === "/search", (route) => route.abort());
+    await field(page).fill("qsnone");
+    await expect(qs(page).getByRole("alert"), "a request that never reached the backend was not called so").toHaveText("Search could not reach the backend.");
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+  });
+
+  test("the Search row opens Quicksearch at 1280, 1024, 375 and on a landscape phone, on screen, with no sideways scroll, axe-clean, Tab held inside, and Escape gives focus back to the row", async ({ page }) => {
+    test.setTimeout(90_000);
+    const rows = Array.from({ length: 25 }, (_, i) => mockRow(routed[i % routed.length], `q${i}`, `Q${i}_${"x".repeat(60)}`));
+    await page.route((url) => url.pathname === "/search", (route) =>
+      route.fulfill({ contentType: "application/json", body: JSON.stringify(answer(rows, 30)) }));
+    for (const [width, height] of [[1280, 800], [1024, 768], [375, 812], [812, 375]] as const) {
+      await test.step(`${width}x${height}`, async () => {
+        await page.setViewportSize({ width, height });
+        await page.goto("/workspace/ops");
+        await expect(searchRow(page)).toBeVisible();
+        expect(await qs(page).count(), `${width}px: Quicksearch is open before it is asked for`).toBe(0);
+        await searchRow(page).click();
+        await expect(qs(page), `${width}px: the Search row opened no Quicksearch`).toBeVisible();
+        await expect(field(page)).toBeFocused();
+        await field(page).fill("long");
+        await expect(note(page)).toHaveText("Showing 25 of 30");
+        await expect(rowLinks(page)).toHaveCount(25);
+        const fit = await qs(page).evaluate((dialog) => {
+          const frame = dialog.getBoundingClientRect();
+          const inside = (box: DOMRect, outer: { left: number; top: number; right: number; bottom: number }) =>
+            box.left >= outer.left - 0.5 && box.top >= outer.top - 0.5 && box.right <= outer.right + 0.5 && box.bottom <= outer.bottom + 0.5;
+          const screen = { left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight };
+          const list = dialog.querySelector(".quicksearch-results") as HTMLElement;
+          list.scrollTop = list.scrollHeight;
+          const last = Array.from(dialog.querySelectorAll("a.quicksearch-row")).at(-1)!.getBoundingClientRect();
+          return {
+            onScreen: inside(frame, screen),
+            sideways: dialog.scrollWidth > dialog.clientWidth || list.scrollWidth > list.clientWidth,
+            chips: Array.from(dialog.querySelectorAll(".quicksearch-chips button")).every((button) => inside(button.getBoundingClientRect(), frame)),
+            last: inside(last, list.getBoundingClientRect()) && inside(last, frame),
+          };
+        });
+        expect(fit.onScreen, `${width}px: Quicksearch runs off the screen`).toBe(true);
+        expect(fit.sideways, `${width}px: Quicksearch scrolls sideways`).toBe(false);
+        expect(fit.chips, `${width}px: a chip spills out of Quicksearch`).toBe(true);
+        expect(fit.last, `${width}px: the last row cannot be scrolled into sight`).toBe(true);
+        expect(serious(await new AxeBuilder({ page }).include(".quicksearch").withTags(["wcag2a", "wcag2aa", "wcag21aa"]).analyze()),
+          `${width}px: axe, with Quicksearch open`).toEqual([]);
+        if (width === 1024) {
+          const page0 = await page.evaluate(() => ({ y: window.scrollY, room: document.documentElement.scrollHeight - window.innerHeight }));
+          const box = (await qs(page).locator(".quicksearch-results").boundingBox())!;
+          await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+          for (let turn = 0; turn < 3; turn += 1) {
+            await page.mouse.wheel(0, 2_000);
+            await page.waitForTimeout(150);
+          }
+          await page.keyboard.press("PageDown");
+          await page.waitForTimeout(150);
+          expect(await page.evaluate(() => window.scrollY), `${width}px: a scroll past the list's end moved the page behind Quicksearch (room ${page0.room}px)`)
+            .toBe(page0.y);
+        }
+        if (width === 1280) {
+          await field(page).focus();
+          await page.keyboard.press("Shift+Tab");
+          await expect(rowLinks(page).last(), "Shift+Tab from the field left Quicksearch").toBeFocused();
+          await page.keyboard.press("Tab");
+          await expect(field(page), "Tab from the last row did not come back to the field").toBeFocused();
+        }
+        await page.keyboard.press("Escape");
+        await expect(qs(page)).toHaveCount(0);
+        await expect(searchRow(page), `${width}px: closing Quicksearch did not give focus back to the Search row`).toBeFocused();
+      });
+    }
+  });
+
+  test("Backspace on a Quicksearch row leaves the platform graph's selected node where it is", async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.route((url) => url.pathname === "/search", (route) =>
+      route.fulfill({ contentType: "application/json", body: JSON.stringify(answer([mockRow("dataset", "kept", "kept")])) }));
+    // A dataset of its own, so the graph has a node to keep on a fresh database.
+    const kept = word();
+    expect((await page.request.post("/data-assets", { data: { id: kept, display_name: kept, kind: "dataset", asset_schema: {}, records: [] } })).ok()).toBeTruthy();
+    await page.goto("/workspace/graph");
+    const nodes = page.locator(".react-flow__node");
+    await expect(nodes.first(), "the platform graph drew no node to keep").toBeVisible({ timeout: 20_000 });
+    const count = await nodes.count();
+    await nodes.first().click();
+    await expect(page.locator(".react-flow__node.selected"), "clicking a node did not select it").toHaveCount(1);
+    await page.keyboard.press("Control+j");
+    await expect(field(page)).toBeFocused();
+    await field(page).fill("kept");
+    await expect(rowLinks(page)).toHaveCount(1);
+    await page.keyboard.press("ArrowDown");
+    await expect(rowLinks(page).first()).toBeFocused();
+    await page.keyboard.press("Backspace");
+    await page.waitForTimeout(200);
+    await expect(nodes, "Backspace on a Quicksearch row deleted the graph's selected node behind it").toHaveCount(count);
+    await page.keyboard.press("Escape");
+  });
+
+  test("a key pressed in Quicksearch over a builder is Quicksearch's: Backspace and Ctrl+V on a row leave the canvas alone", async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.route((url) => url.pathname === "/search", (route) =>
+      route.fulfill({ contentType: "application/json", body: JSON.stringify(answer([mockRow("dataset", "kept", "kept")])) }));
+    await page.goto("/workspace/workshop");
+    const create = page.getByRole("button", { name: "Create draft" });
+    await expect(create.or(page.locator(".visual-builder-shell")).first()).toBeVisible();
+    if (await create.isVisible()) await create.click();
+    await expect(page.locator(".node-library-list button").first()).toBeVisible();
+    await page.locator(".node-library-list button").first().click();
+    await expect(page.getByRole("button", { name: "Delete node", exact: true })).toBeEnabled();
+    const nodes = page.locator(".react-flow__node");
+    const count = await nodes.count();
+    expect(count, "the builder drew no node to keep").toBeGreaterThan(0);
+    // The selected node goes on the builder's clipboard, so a paste that got through would show.
+    await page.keyboard.press("Control+c");
+    await page.keyboard.press("Control+j");
+    await expect(field(page)).toBeFocused();
+    await field(page).fill("kept");
+    await expect(rowLinks(page)).toHaveCount(1);
+    await page.keyboard.press("ArrowDown");
+    await expect(rowLinks(page).first()).toBeFocused();
+    for (const key of ["Control+v", "Control+d", "Backspace", "Delete"]) {
+      await page.keyboard.press(key);
+      await page.waitForTimeout(150);
+      await expect(nodes, `${key} pressed on a Quicksearch row edited the canvas behind it`).toHaveCount(count);
+    }
+    await page.keyboard.press("Escape");
+    await expect(qs(page)).toHaveCount(0);
   });
 });

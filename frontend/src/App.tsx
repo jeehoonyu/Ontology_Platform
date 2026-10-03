@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useState, type ComponentType } from "react";
 import { Check, PlayCircle, Search, XCircle } from "lucide-react";
 import { api, postJson } from "./api";
 import {
@@ -33,8 +33,8 @@ import { useAsyncState } from "./hooks/useAsyncState";
 import { asRows, asString, classNames } from "./utils/format";
 import { currentWorkspaceView, navigate, navigateHref, resourceParamsOf, useRouteParams } from "./utils/navigation";
 import { recordApp } from "./lib/recents";
-import { PALETTE_HOTKEY } from "./lib/hotkeys";
-import { APP_ICONS, APPS, categoryLabel, type AppEntry } from "./lib/apps";
+import { PALETTE_HOTKEY, QUICKSEARCH_HOTKEY } from "./lib/hotkeys";
+import { APP_ICONS, APPS, appsMatching, categoryLabel, type AppEntry } from "./lib/apps";
 import { getAuthSession, type AuthSession } from "./api/authApi";
 import { getJob } from "./api/jobApi";
 import {
@@ -83,6 +83,21 @@ const Analytics = lazy(() => import("./workspaces/Analytics").then((module) => (
 const Delivery = lazy(() => import("./workspaces/Delivery").then((module) => ({ default: module.Delivery })));
 const PlatformGraphWorkspace = lazy(() => import("./workspaces/PlatformGraph").then((module) => ({ default: module.PlatformGraphWorkspace })));
 const VisualBuilder = lazy(() => import("./workspaces/VisualBuilder").then((module) => ({ default: module.VisualBuilder })));
+// Quicksearch's body loads when it is first opened (GOAL_HOME H2). A chunk that will not load
+// says so inside the dialog, where a Try again could not help, rather than taking the shell down.
+const Quicksearch = lazy<ComponentType<{ onClose: () => void }>>(() => import("./components/shell/Quicksearch").then(
+  (module) => ({ default: module.Quicksearch }),
+  (error: unknown) => ({
+    default: () => (
+      <p className="quicksearch-failure" role="alert">
+        Search could not load ({error instanceof Error ? error.message : String(error)}). Reload the page to try again.
+      </p>
+    ),
+  })));
+const MODAL = '[role="dialog"][aria-modal="true"]';
+// A live dnd-kit drag marks what it holds; keys typed into a dialog would still drive it.
+const DRAGGING = '[aria-roledescription][aria-pressed="true"]';
+const blocked = () => Boolean(document.querySelector(MODAL) || document.querySelector(DRAGGING));
 
 
 const ENDPOINT_INVENTORY: TableRow[] = [
@@ -182,7 +197,12 @@ export function App() {
   }, []);
   const view = currentWorkspaceView(CORE_VIEWS);
   const authSession = useAsyncState<AuthSession>(getAuthSession, []);
-  const [paletteOpen, setPaletteOpen] = useState(false);
+  // One overlay at a time, and none over another dialog (the sidebar's Applications): two modals
+  // would each take Escape and Tab, so one Escape closed both and Tab could not leave either.
+  const [overlay, setOverlay] = useState<"palette" | "quicksearch" | null>(null);
+  const openOverlay = (which: "palette" | "quicksearch") =>
+    setOverlay((open) => open ?? (blocked() ? null : which));
+  const closeOverlay = () => setOverlay(null);
   // An app is a recent when its view opens naming no resource; a resource the URL names is
   // its screen's to record, once resolved (GOAL_HOME H5).
   const routeParams = useRouteParams(view);
@@ -192,12 +212,11 @@ export function App() {
   }, [view, namesResource]);
   useEffect(() => {
     const handler = (event: KeyboardEvent) => {
-      if (PALETTE_HOTKEY.matches(event)) {
-        event.preventDefault();
-        // Not over another dialog (the sidebar's Applications): two modals would each take
-        // Escape and Tab, so one Escape closed both and Tab could not leave the palette.
-        setPaletteOpen((open) => open || !document.querySelector('[role="dialog"][aria-modal="true"]'));
-      }
+      const which = QUICKSEARCH_HOTKEY.matches(event) ? "quicksearch" : PALETTE_HOTKEY.matches(event) ? "palette" : null;
+      if (!which) return;
+      // Always: Ctrl+J is the browser's Downloads, and Ctrl+K its search bar.
+      event.preventDefault();
+      setOverlay((open) => open ?? (blocked() ? null : which));
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
@@ -211,7 +230,7 @@ export function App() {
 
   return (
     <div className="app-shell">
-      <Sidebar view={view} session={authSession} onSearch={() => setPaletteOpen(true)} />
+      <Sidebar view={view} session={authSession} onSearch={() => openOverlay("quicksearch")} />
       <main className="workspace">
         <OfflineBanner />
         <ScreenBoundary key={view} resetKey={window.location.search} screen={viewLabel || view}>
@@ -242,7 +261,16 @@ export function App() {
         </Suspense>
         </ScreenBoundary>
       </main>
-      {paletteOpen ? <CommandPalette onClose={() => setPaletteOpen(false)} onOpen={(item) => { navigate(item); setPaletteOpen(false); }} /> : null}
+      {overlay === "palette" ? <CommandPalette onClose={closeOverlay} onOpen={(item) => { navigate(item); closeOverlay(); }} /> : null}
+      {overlay === "quicksearch" ? (
+        <Dialog className="quicksearch" backdropClassName="quicksearch-backdrop" label="Quicksearch" onClose={closeOverlay}>
+          <ScreenBoundary screen="Quicksearch">
+            <Suspense fallback={<p className="quicksearch-loading">Loading search...</p>}>
+              <Quicksearch onClose={closeOverlay} />
+            </Suspense>
+          </ScreenBoundary>
+        </Dialog>
+      ) : null}
     </div>
   );
 }
@@ -263,7 +291,7 @@ function PaletteEntry({ app, onOpen }: { app: AppEntry; onOpen: (view: string) =
 
 function CommandPalette({ onClose, onOpen }: { onClose: () => void; onOpen: (view: string) => void }) {
   const [query, setQuery] = useState("");
-  const filtered = useMemo(() => APPS.filter((app) => `${app.label} ${app.description} ${categoryLabel(app)}`.toLowerCase().includes(query.toLowerCase())), [query]);
+  const filtered = useMemo(() => appsMatching(query), [query]);
   return (
     <Dialog className="command-palette" backdropClassName="command-palette-backdrop" label="Search workspaces" onClose={onClose}>
         <label><Search size={18} /><input autoFocus value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Find a workspace or capability" /></label>

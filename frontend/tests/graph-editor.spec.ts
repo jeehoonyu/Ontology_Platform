@@ -522,6 +522,24 @@ test.describe("a hotkey never takes a key a drag is using", () => {
     await expect.poll(topOf, { message: "the keyboard drag did not move the node up" }).toBeLessThan(before);
     expect(await zoomOf(page), "Up Arrow refitted the canvas after the drag").toBe(zoomBefore);
   });
+
+  // GOAL_HOME H2. Keys typed into Quicksearch would still drive a live drag behind it.
+  test("Ctrl+J opens no Quicksearch over a live keyboard drag, and opens it once the drag is done", async ({ page }) => {
+    await openFixture(page);
+    const quicksearch = page.getByRole("dialog", { name: "Quicksearch" });
+    await node(page, "b").focus();
+    const announcement = page.locator("[id^='DndLiveRegion']").filter({ hasText: /node:/ });
+    await page.keyboard.press("Space");
+    await expect(announcement, "the keyboard drag never started").toContainText(/draggable item/i);
+    await page.keyboard.press("Control+j");
+    await page.waitForTimeout(200);
+    expect(await quicksearch.count(), "Ctrl+J opened Quicksearch over a live keyboard drag").toBe(0);
+    await page.keyboard.press("Escape");
+    await expect(announcement, "Escape did not cancel the drag").toContainText(/cancel/i);
+    await page.keyboard.press("Control+j");
+    await expect(quicksearch, "Ctrl+J opened no Quicksearch once the drag was done").toBeVisible();
+    await page.keyboard.press("Escape");
+  });
 });
 
 /**

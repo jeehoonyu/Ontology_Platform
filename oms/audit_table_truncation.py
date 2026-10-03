@@ -1225,6 +1225,10 @@ WINDOWS: Dict[str, Dict[str, Any]] = {
         "claims": ["default:GET /imports/jobs::limit"],
         "screen": "App.tsx", "note": "of {(jobs.value?.total ?? 0).toLocaleString()} import jobs",
         "state": {"stated": "truncation-sites.spec.ts::Data Onboarding counts every import job and says the recent list is a window"}},
+    "quicksearch": {
+        "claims": ["request:components/shell/Quicksearch.tsx::searchResources::GET /search::limit"],
+        "screen": "components/shell/Quicksearch.tsx", "note": "Showing {answer.count} of {answer.total.toLocaleString()}",
+        "state": {"stated": "home.spec.ts::Ctrl+J opens Quicksearch, which asks for the routed kinds by name, shows a dataset under Datasets, opens it on Enter, and says Showing 25 of 30"}},
     "vertex-seeds": {
         "claims": ["request:api/vertexApi.ts::searchSeedObjects::POST /object-sets/search::limit"],
         "screen": "workspaces/Vertex.tsx", "note": "of {seedTotal.toLocaleString()} objects",
