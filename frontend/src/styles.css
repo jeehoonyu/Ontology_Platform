@@ -6548,10 +6548,11 @@ pre {
   }
 }
 
-/* Status's popover (GOAL_HOME H9): a light panel beside the sidebar, placed by script on
-   position: fixed. Its colour, weight and wrapping are set here because it sits inside the
-   dark sidebar; forced colours drop the shadow and keep the outline. */
-.status-popover {
+/* Status's popover (GOAL_HOME H9), and Notifications' (H8): a light panel beside the sidebar,
+   placed by script on position: fixed. Its colour, weight and wrapping are set here because it
+   sits inside the dark sidebar; forced colours drop the shadow and keep the outline. */
+.status-popover,
+.notifications-popover {
   position: fixed;
   z-index: var(--z-overlay);
   top: 0;
@@ -6596,6 +6597,129 @@ pre {
 
 .status-popover strong {
   font-variant-numeric: tabular-nums;
+}
+
+/* Notifications (GOAL_HOME H8): UI_CONFIG's unread dot at the row's right while any notification
+   is unacknowledged, the count in the row's name; and the row open. */
+.shell-unread {
+  width: 10px;
+  height: 10px;
+  margin-left: auto;
+  flex: none;
+  border-radius: var(--radius-circle);
+  background: var(--shell-unread-dot);
+  box-shadow: 0 0 0 1px var(--dark-surface-app);
+}
+
+.shell-notifications[aria-expanded="true"] {
+  background: var(--shell-sidebar-item-active);
+}
+
+/* Its popover is Status's panel with the list edge to edge, and the way to the rest pinned at its
+   foot while the panel scrolls. The panel itself scrolls, not the list, so the scroll the placing
+   puts back is the one that moved. Taking focus after an acknowledge draws no ring, as Menu's panel
+   does, and keeps the outline forced colours paint. */
+.notifications-popover {
+  padding: 0;
+  gap: 0;
+  /* What Tab brings into view clears the pinned foot. */
+  scroll-padding-bottom: calc(12 * var(--space));
+}
+
+.notifications-popover .state-block {
+  margin: calc(4 * var(--space));
+}
+
+.notifications-done:empty {
+  padding: 0;
+}
+
+.notifications-sent {
+  color: var(--text-muted);
+  font-size: var(--font-size-small);
+}
+
+/* Forced colours drop a background: the dot takes the text colour, so it still shows. */
+@media (forced-colors: active) {
+  .shell-unread {
+    forced-color-adjust: none;
+    background: CanvasText;
+  }
+}
+
+.notifications-popover:focus {
+  outline: 1px solid transparent;
+}
+
+.notifications-note,
+.notifications-done,
+.notifications-reason,
+.notifications-failure,
+.notifications-unloaded {
+  margin: 0;
+  padding: calc(2 * var(--space)) calc(4 * var(--space));
+  font-size: var(--font-size-small);
+}
+
+.notifications-note,
+.notifications-done,
+.notifications-reason {
+  color: var(--text-muted);
+}
+
+.notifications-note {
+  border-bottom: 1px solid var(--divider);
+}
+
+.notifications-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.notifications-list li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  column-gap: calc(3 * var(--space));
+  padding: calc(3 * var(--space)) calc(4 * var(--space));
+  border-bottom: 1px solid var(--divider-faint);
+}
+
+.notifications-list :is(a, strong) {
+  font-weight: var(--font-weight-bold);
+  overflow-wrap: anywhere;
+}
+
+.notifications-popover a {
+  color: var(--text-link);
+}
+
+.notifications-popover a:focus-visible {
+  outline: var(--focus-width) solid var(--focus-color);
+  outline-offset: var(--focus-offset);
+}
+
+/* The global p is #52616b. */
+.notifications-list p {
+  margin: var(--space) 0 0;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+
+.notifications-list small {
+  display: block;
+  margin-top: var(--space);
+  color: var(--text-muted);
+  font-size: var(--font-size-small);
+}
+
+.notifications-foot {
+  position: sticky;
+  bottom: 0;
+  padding: calc(2 * var(--space)) calc(4 * var(--space));
+  background: var(--surface-card);
+  border-top: 1px solid var(--divider);
 }
 
 /* Menu (GOAL_FOUNDATIONS A7): UI_CONFIG's menu. A popover of plain buttons 8px from its

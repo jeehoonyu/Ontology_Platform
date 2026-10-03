@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Activity, Bell, BookOpenCheck, Check, CircleAlert, Play, Plus, RefreshCw, Siren } from "lucide-react";
 import { DataTable, EmptyState, ErrorBanner, KeyValueGrid, LoadingState, Metric, Panel, StatusBadge, UnknownResource } from "../components/data/DataDisplay";
 import { CHECK_RESULT, INCIDENT, intentOf, SEVERITY } from "../components/data/intents";
@@ -9,6 +9,7 @@ import { navigate, useRouteParams } from "../utils/navigation";
 import type { JsonObject, TableRow } from "../types";
 import { createAlertRule, createIncident, createRunbook, evaluateAlerts, executeRunbook, getOpsSummary, getReliabilitySummary, incidentIsOpen, ingestOpsEvent, listAlertRules, listAlerts, listIncidents, listOpsEvents, listRunbooks, updateIncident, type AlertEvent, type AlertRule, type Incident, type OpsEvent, type OpsSummary, type ReliabilitySummary, type Runbook } from "../api/opsApi";
 import { acknowledgeNotification, listInbox, type InboxPage } from "../api/inboxApi";
+import { useInbox } from "../lib/inbox";
 
 type Tab = "command" | "alerts" | "incidents" | "runbooks" | "reliability" | "inbox";
 const TABS: Array<{ id: Tab; label: string }> = [{ id: "command", label: "Command Center" }, { id: "alerts", label: "Alerts" }, { id: "incidents", label: "Incidents" }, { id: "runbooks", label: "Runbooks" }, { id: "reliability", label: "Reliability" }, { id: "inbox", label: "Inbox" }];
@@ -27,6 +28,15 @@ export function OpsWorkspace() {
     catch (cause) { setError(cause instanceof Error ? cause.message : "Operations workspace could not load"); } finally { setLoading(false); }
   }, []);
   useEffect(() => { void refresh(); }, [refresh]);
+  // An acknowledge in the sidebar's Notifications (GOAL_HOME H8) asks again here, so the inbox on
+  // screen offers nothing already acknowledged.
+  const { acknowledged } = useInbox();
+  const seen = useRef(acknowledged);
+  useEffect(() => {
+    if (acknowledged === seen.current) return;
+    seen.current = acknowledged;
+    void refresh();
+  }, [acknowledged, refresh]);
   const act = async (label: string, task: () => Promise<void>) => { setBusy(label); setError(""); setNotice(""); try { await task(); setNotice(label); } catch (cause) { setError(cause instanceof Error ? cause.message : `${label} failed`); } finally { setBusy(""); } };
   // Only the first load replaces the page. A refresh -- the button, or the one every action
   // ends with -- used to as well, so every tab unmounted: the feed's sort and filter and every

@@ -1233,6 +1233,13 @@ WINDOWS: Dict[str, Dict[str, Any]] = {
         "claims": ["request:workspaces/Search.tsx::searchPage::GET /search::limit"],
         "screen": "workspaces/Search.tsx", "note": "Showing {answer.count} of {answer.total.toLocaleString()}",
         "state": {"stated": "home.spec.ts::a cut is stated: the search page says Showing 250 of 1,234 and that there is no next page, its kinds count what the server counted, and Quicksearch offers All results only for a cut answer of its own"}},
+    # GOAL_HOME H8: the popover lists the newest 20 unacknowledged and says how many there are. The
+    # row's count asks for one row, which nothing draws: it reads the counts this window states.
+    "notifications": {
+        "claims": ["request:api/inboxApi.ts::countNotifications::GET /ops/inbox::limit",
+                   "request:api/inboxApi.ts::listNotifications::GET /ops/inbox::limit"],
+        "screen": "components/shell/NotificationsPanel.tsx", "note": "Showing {page.count} of {page.total.toLocaleString()}",
+        "state": {"stated": "home.spec.ts::seed 57: the popover lists the newest 20 unacknowledged and says Showing 20 of 57; View all opens Ops' inbox in this page, closes the popover and gives focus back to the row"}},
     "vertex-seeds": {
         "claims": ["request:api/vertexApi.ts::searchSeedObjects::POST /object-sets/search::limit"],
         "screen": "workspaces/Vertex.tsx", "note": "of {seedTotal.toLocaleString()} objects",

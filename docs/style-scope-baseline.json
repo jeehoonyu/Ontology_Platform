@@ -1,10 +1,10 @@
 {
   "provenance": {
     "stale_after": "recomputed each run",
-    "recorded_at": "2026-10-03T10:37:14Z"
+    "recorded_at": "2026-10-03T14:42:45Z"
   },
   "note": "Classes used by more than one file. Growing this set couples screens, so a new entry is an edit someone makes on purpose.",
-  "single_file_classes": 382,
+  "single_file_classes": 393,
   "shared": {
     "button-row": [
       "App.tsx",
@@ -162,11 +162,13 @@
     ],
     "shell-item": [
       "components/shell/Account.tsx",
+      "components/shell/Notifications.tsx",
       "components/shell/Sidebar.tsx",
       "components/shell/Status.tsx"
     ],
     "shell-label": [
       "components/shell/Account.tsx",
+      "components/shell/Notifications.tsx",
       "components/shell/Sidebar.tsx",
       "components/shell/Status.tsx"
     ],

@@ -572,6 +572,22 @@ test("real OIDC login and backend RBAC enforcement", async ({ page }) => {
   await page.goto("/workspace/ontology");
   await expect(page.locator(".ontology-relationship-canvas .react-flow")).toBeVisible();
 
+  // GOAL_HOME H8: a notification the viewer will be shown and may not acknowledge.
+  const h8Stamp = Date.now();
+  const h8Seed = await page.evaluate(async (stamp) => {
+    const made = await fetch("/ops/runbooks", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ id: `h8_viewer_${stamp}`, project_id: "default", display_name: "H8 viewer notice",
+        steps: [{ type: "create_notification", title: `H8 viewer notice ${stamp}` }] })
+    });
+    const ran = await fetch(`/ops/runbooks/h8_viewer_${stamp}/execute`, {
+      method: "POST", headers: { "content-type": "application/json" }, body: "{}"
+    });
+    return [made.status, ran.status];
+  }, h8Stamp);
+  expect(h8Seed).toEqual([200, 200]);
+
   await page.evaluate(async () => fetch("/auth/logout", {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -684,4 +700,21 @@ test("real OIDC login and backend RBAC enforcement", async ({ page }) => {
   expect(viewerAccess.scenarioTriageStatus).toBe(403);
   expect(viewerAccess.scenarioReportStatus).toBe(403);
   expect(viewerAccess.detail.detail).toContain("Permission 'edit' is required");
+
+  // GOAL_HOME H8: the viewer's Notifications row counts, and its popover shows the notification
+  // with Acknowledge disabled and the reason given; the server refuses the acknowledge as well.
+  await page.goto("/workspace/decision");
+  const notifications = page.locator(".sidebar").getByRole("button", { name: /^Notifications, \d[\d,]* unacknowledged$/ });
+  await expect(notifications).toBeVisible();
+  await notifications.click();
+  const viewerNotice = page.getByRole("group", { name: "Notifications", exact: true }).locator("li").filter({ hasText: `H8 viewer notice ${h8Stamp}` });
+  const viewerAcknowledge = viewerNotice.getByRole("button", { name: "Acknowledge" });
+  await expect(viewerAcknowledge).toBeDisabled();
+  await expect(viewerAcknowledge).toHaveAccessibleDescription("You can read these notifications, but acknowledging one needs edit permission in its project.");
+  const viewerAck = await page.evaluate(async (stamp) => {
+    const inbox = await (await fetch("/ops/inbox?unacknowledged=true&limit=500")).json();
+    const notice = inbox.notifications.find((row: { title: string }) => row.title === `H8 viewer notice ${stamp}`);
+    return (await fetch(`/ops/inbox/${notice.id}/ack`, { method: "POST" })).status;
+  }, h8Stamp);
+  expect(viewerAck).toBe(403);
 });

@@ -357,9 +357,9 @@ test.describe("recents", () => {
   });
 });
 
-// H7. The sidebar as the original's grouped single-line rows: Search; Home (H4), Recent, Ontology
-// and Applications; the APPLICATIONS section; the account at the foot. A row is shown only when
-// something is behind it.
+// H7. The sidebar as the original's grouped single-line rows: Search; Home (H4), Notifications (H8),
+// Recent, Ontology and Applications; the APPLICATIONS section; the account at the foot. A row is
+// shown only when something is behind it.
 test.describe("the sidebar (H7)", () => {
   const label = new Map(registry.apps.map((app) => [app.id, app.label]));
   const defaults = registry.default_apps.map((id) => label.get(id) || id);
@@ -429,11 +429,11 @@ test.describe("the sidebar (H7)", () => {
       expect.soft(row.spread <= 8 && !row.outside, `${row.name} is not one line inside its row`).toBe(true);
       expect.soft(row.icon, `${row.name} draws no icon`).toBe(true);
     }
-    expect(top.slice(0, 5).map((row) => row.name), "the first rows are not Search, Home, Recent, Ontology and Applications")
-      .toEqual(["Search", "Home", "Recent", "Ontology", "Applications"]);
+    expect(top.slice(0, 6).map((row) => row.name.replace(/, [\d,]+ unacknowledged$/, "")), "the first rows are not Search, Home, Notifications, Recent, Ontology and Applications")
+      .toEqual(["Search", "Home", "Notifications", "Recent", "Ontology", "Applications"]);
     await expect(page.locator(".shell-search .shell-hint")).toHaveText("Ctrl J");
     expect(Math.abs(at.gap - 21), `the tools and the section are ${at.gap}px apart, not 21`).toBeLessThanOrEqual(1);
-    for (const name of ["Notifications", "What's New", "Files", "Walkthroughs", "AIP Assist", "Support"]) {
+    for (const name of ["What's New", "Files", "Walkthroughs", "AIP Assist", "Support"]) {
       expect.soft(await page.locator(".sidebar").getByRole("button", { name, exact: true }).or(
         page.locator(".sidebar").getByRole("link", { name, exact: true })).count(),
         `the sidebar shows ${name}, which has nothing behind it`).toBe(0);
@@ -2952,5 +2952,601 @@ test.describe("the launcher (H6)", () => {
           .not.toMatch(/\bfilters\b|promoted|documentation|favou?rite|\brecent/i);
       });
     }
+  });
+});
+
+// H8. Notifications: the row after Home names how many notifications are unacknowledged, from one
+// one-row request per page load; its popover lists the newest unacknowledged, says "Showing 20 of
+// 57", acknowledges in place, and disables what the server would refuse, with the reason.
+test.describe("Notifications (H8)", () => {
+  type Asked = { limit: string; unacknowledged: boolean };
+  const bell = (page: Page) => page.locator(".sidebar").getByRole("button", { name: /^Notifications(, [\d,]+ unacknowledged)?$/ });
+  const popover = (page: Page) => page.getByRole("group", { name: "Notifications", exact: true });
+  const items = (page: Page) => popover(page).locator(".notifications-list li");
+  const note = (page: Page) => popover(page).locator(".notifications-note");
+  const viewAll = (page: Page) => popover(page).getByRole("link", { name: "View all notifications" });
+  const keep = (page: Page) => page.evaluate(() => { (window as unknown as { kept: boolean }).kept = true; });
+  const kept = (page: Page) => page.evaluate(() => Boolean((window as unknown as { kept?: boolean }).kept));
+  const frame = (page: Page) => page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => resolve(null))));
+  const named = (count: number) => `Notifications, ${count.toLocaleString("en-US")} unacknowledged`;
+  const serious = (scan: { violations: Array<{ id: string; impact?: string | null }> }) =>
+    scan.violations.filter((violation) => violation.impact === "critical" || violation.impact === "serious").map((violation) => violation.id);
+  const REASON = "You can read these notifications, but acknowledging one needs edit permission in its project.";
+
+  type Row = { title?: string; app_url?: string | null; can?: boolean };
+  // A mock inbox: `all` notifications, of which `open` are unacknowledged, the newest first. A list asked
+  // with unacknowledged=true holds those alone, as the server's does.
+  function inbox(all: number, open: number, rows: Row[] = [], can = true) {
+    return (limit: number, onlyOpen: boolean) => {
+      const total = onlyOpen ? open : all;
+      const notifications = Array.from({ length: Math.min(limit, total) }, (_, i) => {
+        const n = total - i;
+        const row = rows[i] ?? {};
+        return {
+          id: `h8_${n}`, project_id: "default", severity: "high", title: row.title ?? `Notice ${n}`, message: null, source: "ops",
+          subject_type: null, subject_id: null, status: onlyOpen || i < open ? "UNREAD" : "ACKED", created_at: 1_790_000_000 + n,
+          acknowledged_at: null, app_url: row.app_url ?? null, can_acknowledge: row.can ?? can,
+        };
+      });
+      return { count: notifications.length, limit, total, unacknowledged: open, notifications };
+    };
+  }
+  async function mockInbox(page: Page, answer: (limit: number, onlyOpen: boolean) => unknown, asked: Asked[] = []) {
+    await page.route((url) => url.pathname === "/ops/inbox", (route) => {
+      const url = new URL(route.request().url());
+      const limit = Number(url.searchParams.get("limit") || 50);
+      const onlyOpen = url.searchParams.get("unacknowledged") === "true";
+      asked.push({ limit: String(limit), unacknowledged: onlyOpen });
+      return route.fulfill({ contentType: "application/json", body: JSON.stringify(answer(limit, onlyOpen)) });
+    });
+    return asked;
+  }
+  async function stamp(page: Page, label: string) {
+    const s = `${label}_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+    const made = await page.request.post("/ops/runbooks", { data: { id: `h8_${s}`, display_name: `H8 ${s}`,
+      steps: [{ type: "create_notification", title: `H8 stamp ${s}`, severity: "medium" }] } });
+    expect(made.ok(), await made.text()).toBeTruthy();
+    const ran = await page.request.post(`/ops/runbooks/h8_${s}/execute`, { data: {} });
+    expect(ran.ok(), await ran.text()).toBeTruthy();
+    return `H8 stamp ${s}`;
+  }
+  const unacknowledged = async (page: Page) => ((await (await page.request.get("/ops/inbox?limit=1")).json()) as { unacknowledged: number }).unacknowledged;
+
+  test("Notifications is the row after Home: one request of one row per page load names it with the unacknowledged count, none on a move; the list loads, with its code, only when opened and again on each open; a late count never replaces a newer one", async ({ page }) => {
+    test.setTimeout(90_000);
+    await page.setViewportSize({ width: 1280, height: 800 });
+    let chunks = 0;
+    page.on("request", (request) => { if (/\/assets\/NotificationsPanel-[\w-]+\.js$/.test(new URL(request.url()).pathname)) chunks += 1; });
+    const asked = await mockInbox(page, inbox(5, 3));
+    await page.goto("/workspace/decision");
+    await expect(page.locator("main.workspace").getByRole("heading", { level: 1 })).toBeVisible();
+    await page.waitForLoadState("networkidle", { timeout: 15_000 }).catch(() => {});
+    await expect(bell(page), "the row does not name how many notifications are unacknowledged").toHaveAccessibleName(named(3));
+    await expect(bell(page).locator(".shell-unread"), "the row shows no unread dot while 3 are unacknowledged").toHaveCount(1);
+    const fit = await bell(page).evaluate((row) => {
+      const box = row.getBoundingClientRect();
+      const dot = row.querySelector(".shell-unread")!.getBoundingClientRect();
+      const home = Array.from(row.parentElement!.children).find((child) => child.textContent?.trim() === "Home");
+      return { height: Math.round(box.height), inside: dot.top >= box.top && dot.bottom <= box.bottom && dot.right <= box.right, afterHome: home?.nextElementSibling === row };
+    });
+    expect(fit.height, `Notifications is ${fit.height}px tall`).toBeLessThanOrEqual(32);
+    expect(fit.inside, "the unread dot is not inside Notifications' row").toBe(true);
+    expect(fit.afterHome, "Notifications is not the row after Home").toBe(true);
+    expect(asked.map((each) => each.limit), "the shell asked for more than the count on load").toEqual(["1"]);
+    expect(chunks).toBe(0);
+    expect(await popover(page).count()).toBe(0);
+
+    await page.locator(".sidebar").getByRole("button", { name: "Ontology", exact: true }).click();
+    await expect(page).toHaveURL(/\/workspace\/ontology/);
+    await page.waitForLoadState("networkidle", { timeout: 15_000 }).catch(() => {});
+    expect(asked.map((each) => each.limit), "a move asked for the count again").toEqual(["1"]);
+
+    await bell(page).click();
+    await expect(bell(page)).toHaveAttribute("aria-expanded", "true");
+    await expect(items(page)).toHaveCount(3);
+    expect(chunks, "opening Notifications fetched no NotificationsPanel chunk: its code rode the entry").toBe(1);
+    expect(asked.map((each) => `${each.limit}${each.unacknowledged ? " open" : ""}`), "opening did not ask for the newest 20 unacknowledged").toEqual(["1", "20 open"]);
+    expect(await items(page).locator("strong").allTextContents()).toEqual(["Notice 3", "Notice 2", "Notice 1"]);
+    await expect(note(page)).toHaveText("3 unacknowledged, newest first");
+    await expect(items(page).getByRole("button", { name: "Acknowledge" })).toHaveCount(3);
+    await page.keyboard.press("Escape");
+    await expect(popover(page)).toHaveCount(0);
+    await expect(bell(page)).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(items(page)).toHaveCount(3);
+    expect(asked.length, "opening Notifications again did not ask again").toBe(3);
+    expect(chunks).toBe(1);
+
+    // A count held back is answered after a newer one: it never replaces it.
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    await page.route((url) => url.pathname === "/ops/inbox", async (route) => {
+      const url = new URL(route.request().url());
+      const limit = Number(url.searchParams.get("limit") || 50);
+      if (limit === 1) {
+        await held;
+        await route.fulfill({ contentType: "application/json", body: JSON.stringify(inbox(12, 9)(1, false)) }).catch(() => {});
+        return;
+      }
+      await route.fulfill({ contentType: "application/json", body: JSON.stringify(inbox(5, 3)(limit, url.searchParams.get("unacknowledged") === "true")) });
+    });
+    await page.reload();
+    await expect(page.locator(".sidebar")).toBeVisible();
+    await expect(bell(page), "the row claims a count before any arrived").toHaveAccessibleName("Notifications");
+    await expect(bell(page).locator(".shell-unread")).toHaveCount(0);
+    await bell(page).click();
+    await expect(items(page)).toHaveCount(3);
+    await expect(bell(page)).toHaveAccessibleName(named(3));
+    const late = page.waitForEvent("requestfinished", (request) => new URL(request.url()).searchParams.get("limit") === "1");
+    release();
+    await late;
+    await frame(page);
+    await frame(page);
+    expect(await bell(page).getAttribute("aria-label"), "a late count (9) replaced the newer one (3)").toBe(named(3));
+  });
+
+  test("seed 57: the popover lists the newest 20 unacknowledged and says Showing 20 of 57; View all opens Ops' inbox in this page, closes the popover and gives focus back to the row", async ({ page, context }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await mockInbox(page, inbox(60, 57));
+    await page.goto("/workspace/ops?tab=command");
+    await expect(bell(page)).toHaveAccessibleName(named(57));
+    await bell(page).click();
+    await expect(items(page)).toHaveCount(20);
+    await expect(note(page), "the popover does not say Showing 20 of 57").toHaveText("Showing 20 of 57, newest first");
+    await expect(viewAll(page)).toHaveAttribute("href", "/workspace/ops?tab=inbox");
+    await keep(page);
+    await viewAll(page).click();
+    await expect(page).toHaveURL(/\/workspace\/ops\?tab=inbox$/);
+    await expect(page.locator(".ops-inbox-list")).toBeVisible();
+    await expect(popover(page), "View all left the popover open").toHaveCount(0);
+    await expect(bell(page), "View all left focus on BODY, not on Notifications").toBeFocused();
+    expect(await kept(page), "View all reloaded the page").toBe(true);
+    // From the place already open, it closes too, and focus comes back.
+    await bell(page).click();
+    await viewAll(page).click();
+    await expect(popover(page), "View all to the place already open left the popover open").toHaveCount(0);
+    await expect(bell(page)).toBeFocused();
+    await bell(page).click();
+    const tab = context.waitForEvent("page", { timeout: 5_000 }).catch(() => null);
+    await viewAll(page).click({ modifiers: ["Control"] });
+    const popup = await tab;
+    expect(popup, "a modified click on View all opened no new tab").not.toBeNull();
+    await popup?.close();
+    await expect(popover(page), "a modified click on View all closed the popover").toBeVisible();
+  });
+
+  test("a subject the server links opens in this page; one it does not is text; a modified click keeps the popover", async ({ page, context }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await mockInbox(page, inbox(2, 2, [{ title: "Dataset drift", app_url: "/workspace/data-media?dataset=ds_h8" }, { title: "Runbook finished" }]));
+    await page.goto("/workspace/decision");
+    await bell(page).click();
+    const linked = popover(page).getByRole("link", { name: "Dataset drift" });
+    await expect(linked).toHaveAttribute("href", "/workspace/data-media?dataset=ds_h8");
+    const plain = items(page).filter({ hasText: "Runbook finished" });
+    expect(await plain.getByRole("link").count(), "Runbook finished links somewhere though the server gave it no app_url").toBe(0);
+    await expect(plain.locator("strong")).toHaveText("Runbook finished");
+    await keep(page);
+    await linked.click();
+    await expect(page).toHaveURL(/\/workspace\/data-media\?dataset=ds_h8$/);
+    await expect(popover(page)).toHaveCount(0);
+    await expect(bell(page), "a subject link left focus on BODY").toBeFocused();
+    expect(await kept(page), "a subject link reloaded the page").toBe(true);
+    await page.goBack();
+    await bell(page).click();
+    const tab = context.waitForEvent("page", { timeout: 5_000 }).catch(() => null);
+    await popover(page).getByRole("link", { name: "Dataset drift" }).click({ modifiers: ["Control"] });
+    const popup = await tab;
+    expect(popup, "a modified click on a subject opened no new tab").not.toBeNull();
+    await popup?.close();
+    await expect(popover(page)).toBeVisible();
+  });
+
+  test("Acknowledge lowers the count on the server and on the row, even after the popover has closed; the notification leaves the list, focus stays in the popover, and Escape still closes it", async ({ page }) => {
+    test.setTimeout(90_000);
+    await page.setViewportSize({ width: 1280, height: 800 });
+    const title = await stamp(page, "ack");
+    const counted = page.waitForResponse((response) => new URL(response.url()).pathname === "/ops/inbox" && new URL(response.url()).searchParams.get("limit") === "1");
+    await page.goto("/workspace/decision");
+    const first = (await (await counted).json()) as { unacknowledged: number };
+    await expect(bell(page)).toHaveAccessibleName(named(first.unacknowledged));
+    await bell(page).click();
+    const row = items(page).filter({ hasText: title });
+    await expect(row.getByRole("button", { name: "Acknowledge" })).toBeVisible();
+    const before = await unacknowledged(page);
+    const posts: string[] = [];
+    page.on("request", (request) => { if (request.method() === "POST" && /\/ops\/inbox\/[^/]+\/ack$/.test(new URL(request.url()).pathname)) posts.push(request.url()); });
+    await row.getByRole("button", { name: "Acknowledge" }).focus();
+    await page.keyboard.press("Enter");
+    await expect(popover(page).locator(".notifications-done")).toHaveText(`“${title}” acknowledged.`);
+    await expect(row, "the acknowledged notification stayed in the list of unacknowledged").toHaveCount(0);
+    expect(posts.length, "Acknowledge sent other than one request").toBe(1);
+    expect(await page.evaluate(() => document.activeElement?.getAttribute("aria-label")), "after Acknowledge focus fell to BODY").toBe("Notifications");
+    const after = await unacknowledged(page);
+    expect(after, "the server's count did not fall by one").toBe(before - 1);
+    await expect(bell(page), `Acknowledge left the row at ${named(before)}; the server says ${after}`).toHaveAccessibleName(named(after));
+    await page.keyboard.press("Escape");
+    await expect(popover(page), "Escape after Acknowledge left the popover open").toHaveCount(0);
+    await expect(bell(page)).toBeFocused();
+
+    // An acknowledge that answers after the popover has closed still lowers the row.
+    const second = await stamp(page, "late");
+    await page.reload();
+    await expect(bell(page)).toHaveAccessibleName(/unacknowledged$/);
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    await page.route(/\/ops\/inbox\/[^/]+\/ack$/, async (route) => { await held; await route.continue().catch(() => {}); });
+    await bell(page).click();
+    const waiting = await unacknowledged(page);
+    await items(page).filter({ hasText: second }).getByRole("button", { name: "Acknowledge" }).click();
+    await page.keyboard.press("Escape");
+    await expect(popover(page)).toHaveCount(0);
+    release();
+    await expect.poll(() => bell(page).getAttribute("aria-label"), { message: "an acknowledge that answered after the popover closed left the row's count" })
+      .toBe(named(waiting - 1));
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+  });
+
+  test("without edit permission Acknowledge is disabled and says why, Tab skips it and a forced click sends nothing; a refused acknowledge says so and stays; a second press while one is in flight sends nothing; a refused count hides the row; a failed or misshapen one claims nothing and takes nothing down", async ({ page }) => {
+    test.setTimeout(90_000);
+    await page.setViewportSize({ width: 1280, height: 800 });
+    const posts: string[] = [];
+    page.on("request", (request) => { if (request.method() === "POST" && /\/ops\/inbox\/[^/]+\/ack$/.test(new URL(request.url()).pathname)) posts.push(request.url()); });
+    await mockInbox(page, inbox(5, 3, [], false));
+    await page.goto("/workspace/decision");
+    await bell(page).click();
+    const buttons = items(page).getByRole("button", { name: "Acknowledge" });
+    await expect(buttons).toHaveCount(3);
+    for (let i = 0; i < 3; i += 1) {
+      await expect(buttons.nth(i), "a notification the server says this session may not acknowledge offers Acknowledge").toBeDisabled();
+      await expect(buttons.nth(i), "Acknowledge does not say why it is unavailable").toHaveAccessibleDescription(REASON);
+    }
+    const reasonInside = await popover(page).evaluate((panel) => {
+      const reason = panel.querySelector(".notifications-reason")!.getBoundingClientRect();
+      const box = panel.getBoundingClientRect();
+      return reason.top >= box.top && reason.bottom <= box.bottom;
+    });
+    expect(reasonInside, "the reason Acknowledge is unavailable is not in view").toBe(true);
+    await bell(page).focus();
+    await page.keyboard.press("Tab");
+    await expect(viewAll(page), "Tab stopped on a disabled Acknowledge").toBeFocused();
+    await buttons.first().click({ force: true });
+    await page.waitForTimeout(300);
+    expect(posts.length, "a forced click sent an acknowledge").toBe(0);
+
+    // Refused by the server: it says so, and the notification stays, with focus on its button.
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+    await mockInbox(page, inbox(5, 3));
+    await page.route(/\/ops\/inbox\/[^/]+\/ack$/, (route) => route.fulfill({ status: 403, contentType: "application/json", body: JSON.stringify({ detail: "Permission 'edit' is required" }) }));
+    await page.reload();
+    await bell(page).click();
+    const third = items(page).filter({ hasText: "Notice 3" }).getByRole("button", { name: "Acknowledge" });
+    await third.click();
+    await expect(popover(page).getByRole("alert"), "a refused acknowledge said nothing").toContainText("is still unacknowledged");
+    await expect(third).toBeFocused();
+    await expect(bell(page)).toHaveAccessibleName(named(3));
+
+    // One at a time: a second press while the first is in flight sends nothing.
+    await page.unroute(/\/ops\/inbox\/[^/]+\/ack$/);
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    await page.route(/\/ops\/inbox\/[^/]+\/ack$/, async (route) => { await held; await route.fulfill({ contentType: "application/json", body: "{}" }).catch(() => {}); });
+    posts.length = 0;
+    await page.evaluate(() => {
+      const button = Array.from(document.querySelectorAll<HTMLButtonElement>(".notifications-list button")).find((each) => !each.disabled)!;
+      button.click();
+      button.click();
+    });
+    await page.waitForTimeout(300);
+    release();
+    await page.waitForTimeout(300);
+    expect(posts.length, "a second press sent a second acknowledge").toBe(1);
+
+    // A refused count: nothing is behind the row, so there is none.
+    for (const status of [403, 401]) {
+      await page.unrouteAll({ behavior: "ignoreErrors" });
+      await page.route((url) => url.pathname === "/ops/inbox", (route) => route.fulfill({ status, contentType: "application/json", body: JSON.stringify({ detail: "refused" }) }));
+      await page.reload();
+      await expect(page.locator("main.workspace").getByRole("heading", { level: 1 }), `a ${status}: the refusal took the whole page down`).toBeVisible();
+      await page.waitForTimeout(400);
+      expect(await page.locator(".sidebar").getByRole("button", { name: /^Notifications/ }).count(),
+        `a ${status}: the row shows though the inbox refused this session: nothing is behind it`).toBe(0);
+      // The row drew a hook or two before the refusal and none after: React throws the page away.
+      await expect(page.locator("main.workspace").getByRole("heading", { level: 1 }), `a ${status}: the refusal took the whole page down`).toBeVisible();
+    }
+    // A failed or misshapen count claims nothing and takes nothing down.
+    for (const [what, answer] of [["a 500", { status: 500, contentType: "application/json", body: "{}" }],
+                                  ["an array", { status: 200, contentType: "application/json", body: "[]" }],
+                                  ["an HTML page", { status: 200, contentType: "text/html", body: "<html><body>proxy</body></html>" }]] as const) {
+      await page.unrouteAll({ behavior: "ignoreErrors" });
+      await page.route((url) => url.pathname === "/ops/inbox", (route) => route.fulfill(answer));
+      const answered = page.waitForResponse((response) => new URL(response.url()).pathname === "/ops/inbox");
+      await page.reload();
+      await answered;
+      await frame(page);
+      await frame(page);
+      await expect(page.locator("main.workspace").getByRole("heading", { level: 1 }), `${what}: a count answer of the wrong shape took the whole page down`).toBeVisible();
+      expect(await bell(page).getAttribute("aria-label"), `${what}: the row claims a count after its count failed`).toBe("Notifications");
+      expect(await bell(page).locator(".shell-unread").count()).toBe(0);
+    }
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+    await page.route((url) => url.pathname === "/ops/inbox", (route) => route.fulfill({ status: 500, contentType: "application/json", body: "{}" }));
+    await page.reload();
+    await bell(page).click();
+    await expect(popover(page), "a failed list said nothing").toContainText("Notifications could not be loaded: 500");
+  });
+
+  test("placed beside the row from 1101 up and inside the narrow menu below, where a move closes the menu too; one Escape closes only it; Status and Notifications are one at a time, and Quicksearch gives focus back to the row; axe-clean; forced colours keep its edge; a misshapen list or a failed chunk takes down only the popover", async ({ page }) => {
+    test.setTimeout(120_000);
+    await mockInbox(page, inbox(5, 3));
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto("/workspace/decision");
+    await bell(page).click();
+    await expect(items(page)).toHaveCount(3);
+    const at = await page.evaluate(() => {
+      const row = document.querySelector(".shell-notifications")!.getBoundingClientRect();
+      const panel = document.querySelector(".notifications-popover")!.getBoundingClientRect();
+      return [Math.round(panel.left - row.right), Math.round(panel.top - row.top)];
+    });
+    expect(at, "the popover is not 8px right of Notifications, level with its top").toEqual([8, 0]);
+    expect(serious(await new AxeBuilder({ page }).include(".notifications-popover").withTags(["wcag2a", "wcag2aa", "wcag21aa"]).analyze()),
+      "1280px: axe, with Notifications open").toEqual([]);
+    await page.emulateMedia({ forcedColors: "active" });
+    const edge = await popover(page).evaluate((panel) => ({ style: getComputedStyle(panel).outlineStyle, color: getComputedStyle(panel).outlineColor }));
+    const dot = await bell(page).evaluate((row) => {
+      const probe = document.createElement("span");
+      probe.style.cssText = "forced-color-adjust: none; background: CanvasText";
+      row.appendChild(probe);
+      const text = getComputedStyle(probe).backgroundColor;
+      probe.remove();
+      return { text, dot: getComputedStyle(row.querySelector(".shell-unread")!).backgroundColor };
+    });
+    await page.emulateMedia({ forcedColors: "none" });
+    expect(edge.style === "solid" && edge.color !== "rgba(0, 0, 0, 0)", `with forced colours the popover has no edge: ${JSON.stringify(edge)}`).toBe(true);
+    expect(dot.dot, "with forced colours the unread dot has no colour of its own").toBe(dot.text);
+
+    // Status and Notifications, one at a time; Quicksearch over it gives focus back to the row.
+    const status = page.locator(".sidebar").getByRole("button", { name: "Status", exact: true });
+    await status.click();
+    await expect(page.getByRole("group", { name: "Backend status" })).toBeVisible();
+    await expect(popover(page)).toHaveCount(0);
+    await bell(page).click();
+    await expect(page.getByRole("group", { name: "Backend status" }), "Status stayed open under Notifications").toHaveCount(0);
+    await items(page).getByRole("button", { name: "Acknowledge" }).first().focus();
+    await page.keyboard.press("Control+j");
+    await expect(page.getByRole("dialog", { name: "Quicksearch" })).toBeVisible();
+    await expect(popover(page)).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await expect(bell(page), "closing Quicksearch left focus on BODY, not on Notifications").toBeFocused();
+
+    // A long list: the panel scrolls, and View all stays in sight at its foot.
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+    await mockInbox(page, inbox(60, 57));
+    await page.setViewportSize({ width: 1280, height: 700 });
+    await page.reload();
+    await bell(page).click();
+    await expect(items(page)).toHaveCount(20);
+    const long = await popover(page).evaluate((panel) => {
+      const box = panel.getBoundingClientRect();
+      const foot = panel.querySelector(".notifications-foot a")!.getBoundingClientRect();
+      return { inside: box.top >= 0 && box.bottom <= window.innerHeight, scrolls: panel.scrollHeight > panel.clientHeight,
+               foot: foot.top >= box.top && foot.bottom <= box.bottom };
+    });
+    expect(long.inside, "the popover runs off the screen").toBe(true);
+    expect(long.scrolls, "twenty notifications do not scroll in the popover").toBe(true);
+    expect(long.foot, "View all is out of sight until the list is scrolled").toBe(true);
+    // Tab down from the top, as a keyboard does: each stop it scrolls into view clears the foot.
+    // (The last row alone proves nothing: scrolled to the end, it sits above the foot anyway.)
+    await popover(page).evaluate((panel) => { panel.scrollTop = 0; });
+    await items(page).first().getByRole("button", { name: "Acknowledge" }).focus();
+    let covered = "", stops = 0;
+    for (; stops < 60; stops++) {
+      await page.keyboard.press("Tab");
+      const stop = await popover(page).evaluate((panel) => {
+        const focused = document.activeElement!;
+        if (!panel.contains(focused) || focused.closest(".notifications-foot")) return { end: true, covered: "" };
+        const box = focused.getBoundingClientRect(), foot = panel.querySelector(".notifications-foot")!.getBoundingClientRect();
+        return { end: false, covered: box.bottom > foot.top + 1 ? `${focused.textContent} at ${Math.round(box.bottom)}, the foot at ${Math.round(foot.top)}` : "" };
+      });
+      covered = stop.covered;
+      if (stop.end || covered) break;
+    }
+    expect(stops, "Tab never went past the rows in sight").toBeGreaterThan(8);
+    expect(covered, "the pinned foot covers the Acknowledge Tab brought into view").toBe("");
+
+    // Narrow: inside the menu, below the row; one Escape closes only it; a move closes the menu too.
+    for (const [width, height] of [[1024, 768], [375, 812]] as const) {
+      await page.unrouteAll({ behavior: "ignoreErrors" });
+      await mockInbox(page, inbox(5, 3));
+      await page.setViewportSize({ width, height });
+      await page.goto("/workspace/ops?tab=command");
+      const toggle = page.getByRole("button", { name: "Open workspace navigation" });
+      await toggle.click();
+      await expect(page.locator("#primary-navigation").getByRole("button", { name: /^Notifications/ })).toBeVisible();
+      await bell(page).click();
+      await expect(items(page)).toHaveCount(3);
+      const onScreen = await popover(page).evaluate((panel) => { const box = panel.getBoundingClientRect(); return box.left >= 0 && box.right <= window.innerWidth && box.top >= 0; });
+      expect(onScreen, `${width}px: the popover is off the screen`).toBe(true);
+      expect(serious(await new AxeBuilder({ page }).include(".notifications-popover").withTags(["wcag2a", "wcag2aa", "wcag21aa"]).analyze()),
+        `${width}px: axe, with Notifications open`).toEqual([]);
+      // From the row, where only the popover's own capture keeps the menu's handler from the key.
+      await bell(page).focus();
+      await page.keyboard.press("Escape");
+      await expect(popover(page)).toHaveCount(0);
+      await expect(page.getByRole("button", { name: "Close workspace navigation" }), `${width}px: Escape on Notifications closed the menu with the popover`).toBeVisible();
+      await bell(page).click();
+      await expect(items(page)).toHaveCount(3);
+      await items(page).getByRole("button", { name: "Acknowledge" }).first().focus();
+      await page.keyboard.press("Escape");
+      await expect(popover(page)).toHaveCount(0);
+      await expect(page.getByRole("button", { name: "Close workspace navigation" })).toBeVisible();
+      await expect(bell(page)).toBeFocused();
+      await page.keyboard.press("Escape");
+      await expect(page.getByRole("button", { name: "Open workspace navigation" })).toBeFocused();
+      // View all from the narrow menu closes it, and the toggle takes focus.
+      await page.getByRole("button", { name: "Open workspace navigation" }).click();
+      await bell(page).click();
+      await viewAll(page).click();
+      await expect(page).toHaveURL(/\/workspace\/ops\?tab=inbox$/);
+      await expect(popover(page)).toHaveCount(0);
+      await expect(page.getByRole("button", { name: "Open workspace navigation" }), `${width}px: View all left the narrow menu open, or focus on BODY`).toBeFocused();
+    }
+
+    // A misshapen list, or a chunk that will not load, takes down only the popover.
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+    await mockInbox(page, (limit, onlyOpen) => (onlyOpen ? { count: 1, limit, total: 1, unacknowledged: 1, notifications: 5 } : inbox(5, 3)(limit, false)));
+    await page.goto("/workspace/decision");
+    await bell(page).click();
+    await expect(popover(page).getByRole("alert"), "the wrong shape did not reach the boundary").toContainText("Notifications failed");
+    await expect(page.locator("main.workspace").getByRole("heading", { level: 1 })).toBeVisible();
+    await page.route(/\/assets\/NotificationsPanel-[\w-]+\.js$/, (route) => route.abort());
+    await page.reload();
+    await bell(page).click();
+    await expect(popover(page).getByRole("alert"), "a NotificationsPanel chunk that failed to load said nothing").toContainText("Notifications could not load");
+    expect(await popover(page).getByRole("button", { name: "Try again" }).count(), "a NotificationsPanel chunk that failed to load offered a Try again that cannot help").toBe(0);
+  });
+
+  test("an acknowledge holds until the list asked again drops it, answers land in order, a popover reopened before an acknowledge lands asks again, focus moved on stays, and the acknowledged line is there before it speaks", async ({ page }) => {
+    test.setTimeout(90_000);
+    await page.setViewportSize({ width: 1280, height: 800 });
+    // The server's inbox, kept here: an acknowledge takes one off; any list can be held.
+    let open = ["h8_3", "h8_2", "h8_1"];
+    const holds: Array<() => void> = [];
+    let holdLists = false;
+    let holdAcks = false;
+    const posts: string[] = [];
+    const listOf = (limit: number) => {
+      const notifications = open.slice(0, limit).map((id) => ({ id, project_id: "default", severity: "high", title: `Notice ${id.slice(3)}`, message: null,
+        source: "ops", subject_type: null, subject_id: null, status: "UNREAD", created_at: 1_790_000_000 + Number(id.slice(3)), acknowledged_at: null,
+        app_url: null, can_acknowledge: true }));
+      return { count: notifications.length, limit, total: open.length, unacknowledged: open.length, notifications };
+    };
+    await page.route((url) => url.pathname === "/ops/inbox", async (route) => {
+      const body = JSON.stringify(listOf(Number(new URL(route.request().url()).searchParams.get("limit") || 50)));
+      if (holdLists) await new Promise<void>((resolve) => holds.push(resolve));
+      await route.fulfill({ contentType: "application/json", body }).catch(() => {});
+    });
+    await page.route(/\/ops\/inbox\/[^/]+\/ack$/, async (route) => {
+      const id = new URL(route.request().url()).pathname.split("/").at(-2)!;
+      posts.push(id);
+      if (holdAcks) await new Promise<void>((resolve) => holds.push(resolve));
+      open = open.filter((each) => each !== id);
+      await route.fulfill({ contentType: "application/json", body: "{}" }).catch(() => {});
+    });
+    const releaseAll = () => { while (holds.length) holds.shift()!(); };
+    await page.goto("/workspace/decision");
+    await bell(page).click();
+    await expect(items(page)).toHaveCount(3);
+    await expect(popover(page).locator(".notifications-done"), "the acknowledged line is not there before it speaks").toHaveCount(1);
+    await expect(popover(page).locator(".notifications-done")).toHaveText("");
+
+    // Between the acknowledge and the list asked again, it says Acknowledged and offers nothing.
+    holdLists = true;
+    await items(page).filter({ hasText: "Notice 3" }).getByRole("button", { name: "Acknowledge" }).click();
+    await expect(items(page).filter({ hasText: "Notice 3" }).locator(".notifications-sent"), "an acknowledged notification offered Acknowledge again before the list dropped it").toHaveText("Acknowledged");
+    expect(await items(page).filter({ hasText: "Notice 3" }).getByRole("button").count()).toBe(0);
+    // An older answer never replaces a newer one: acknowledge Notice 2 while Notice 3's re-ask is held.
+    await items(page).filter({ hasText: "Notice 2" }).getByRole("button", { name: "Acknowledge" }).click();
+    await expect(items(page).filter({ hasText: "Notice 2" }).locator(".notifications-sent")).toHaveText("Acknowledged");
+    expect(holds.length, "the two re-asks are not both held").toBe(2);
+    holds.pop()!();          // the newer re-ask answers first: only Notice 1
+    await expect(items(page)).toHaveCount(1);
+    holds.shift()!();        // then the older one, which still holds Notice 2
+    await frame(page);
+    await page.waitForTimeout(300);
+    expect(await items(page).locator("strong").allTextContents(), "an older list replaced the newer one").toEqual(["Notice 1"]);
+    holdLists = false;
+
+    // Focus moved on while an acknowledge is in flight stays where it was put.
+    open = ["h8_6", "h8_5", "h8_4"];
+    await page.keyboard.press("Escape");
+    await bell(page).click();
+    await expect(items(page)).toHaveCount(3);
+    holdAcks = true;
+    await items(page).filter({ hasText: "Notice 6" }).getByRole("button", { name: "Acknowledge" }).click();
+    await viewAll(page).focus();
+    releaseAll();
+    await expect(items(page).filter({ hasText: "Notice 6" })).toHaveCount(0);
+    await expect(viewAll(page), "an acknowledge pulled focus back from View all").toBeFocused();
+
+    // A popover reopened before an acknowledge lands asks again when it does.
+    await items(page).filter({ hasText: "Notice 5" }).getByRole("button", { name: "Acknowledge" }).click();
+    await page.keyboard.press("Escape");
+    await expect(popover(page)).toHaveCount(0);
+    await bell(page).click();
+    await expect(items(page)).toHaveCount(2);
+    holdAcks = false;
+    releaseAll();
+    await expect(items(page), "a popover reopened before an acknowledge landed still offers it").toHaveCount(1);
+    await expect(items(page).locator("strong")).toHaveText(["Notice 4"]);
+    expect(posts.filter((id) => id === "h8_5"), "Notice 5 was acknowledged twice").toHaveLength(1);
+  });
+
+  test("none unacknowledged: no dot, and the popover says so; a refused list keeps the row and says so; a popover acknowledge reaches Ops' inbox on screen; a move after the window grows keeps focus on the row", async ({ page }) => {
+    test.setTimeout(90_000);
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await mockInbox(page, inbox(5, 0));
+    await page.goto("/workspace/decision");
+    await expect(bell(page)).toHaveAccessibleName(named(0));
+    expect(await bell(page).locator(".shell-unread").count(), "the dot shows with none unacknowledged").toBe(0);
+    await bell(page).click();
+    await expect(note(page)).toHaveText("No unacknowledged notifications");
+    expect(await items(page).count()).toBe(0);
+
+    // A refusal on the list, while the popover is open, keeps the row: only the row's own count decides.
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+    await page.route((url) => url.pathname === "/ops/inbox", (route) => (new URL(route.request().url()).searchParams.get("limit") === "1"
+      ? route.fulfill({ contentType: "application/json", body: JSON.stringify(inbox(5, 3)(1, false)) })
+      : route.fulfill({ status: 403, contentType: "application/json", body: JSON.stringify({ detail: "refused" }) })));
+    await page.reload();
+    await bell(page).click();
+    await expect(popover(page), "a refused list said nothing").toContainText("Notifications could not be loaded: 403");
+    await expect(bell(page), "a refused list took the row away from under its popover").toHaveAccessibleName(named(3));
+    const inset = await popover(page).evaluate((panel) => {
+      const box = panel.getBoundingClientRect();
+      const banner = panel.querySelector(".state-block")!.getBoundingClientRect();
+      return Math.round(banner.left - box.left);
+    });
+    expect(inset, `the failure sits ${inset}px from the popover's edge`).toBeGreaterThanOrEqual(8);
+
+    // A move from a narrow menu opened before the window grew: the row keeps focus, not a hidden toggle.
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+    await mockInbox(page, inbox(5, 3));
+    await page.setViewportSize({ width: 375, height: 812 });
+    await page.goto("/workspace/ops?tab=command");
+    await page.getByRole("button", { name: "Open workspace navigation" }).click();
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await bell(page).click();
+    await viewAll(page).click();
+    await expect(page).toHaveURL(/\/workspace\/ops\?tab=inbox$/);
+    await expect(bell(page), "a move after the window grew sent focus to the hidden menu toggle").toBeFocused();
+
+    // An acknowledge in the popover reaches the inbox Operations has on screen.
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+    const title = await stamp(page, "reach");
+    await page.goto("/workspace/ops?tab=inbox");
+    const opsRow = page.locator(".ops-inbox-list article").filter({ hasText: title });
+    await expect(opsRow.getByRole("button", { name: "Acknowledge" })).toBeEnabled();
+    await bell(page).click();
+    await items(page).filter({ hasText: title }).getByRole("button", { name: "Acknowledge" }).click();
+    await expect(popover(page).locator(".notifications-done")).toHaveText(`“${title}” acknowledged.`);
+    await expect(opsRow.getByRole("button", { name: "Acknowledged" }), "Ops' inbox on screen still offers what the popover acknowledged").toBeDisabled();
+  });
+
+  test("acknowledging in Ops' inbox lowers the row's count without a request of its own", async ({ page }) => {
+    test.setTimeout(90_000);
+    await page.setViewportSize({ width: 1280, height: 800 });
+    const title = await stamp(page, "ops");
+    const asked: string[] = [];
+    page.on("request", (request) => { const url = new URL(request.url()); if (url.pathname === "/ops/inbox") asked.push(url.searchParams.get("limit") || ""); });
+    await page.goto("/workspace/ops?tab=inbox");
+    await expect(page.locator(".ops-inbox-list article").filter({ hasText: title })).toBeVisible();
+    await expect(bell(page)).toHaveAccessibleName(/unacknowledged$/);
+    const before = await unacknowledged(page);
+    await page.locator(".ops-inbox-list article").filter({ hasText: title }).getByRole("button", { name: "Acknowledge" }).click();
+    await expect(page.locator(".inline-success")).toBeVisible();
+    await expect.poll(() => bell(page).getAttribute("aria-label"), { message: "Ops acknowledged one and the row still says the count before" }).toBe(named(before - 1));
+    expect(asked.filter((limit) => limit === "1"), "the row asked for its count again").toHaveLength(1);
   });
 });

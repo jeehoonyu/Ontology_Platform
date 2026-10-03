@@ -6,14 +6,15 @@ import { RECENT_KIND_LABEL, useRecents, type Recent } from "../../lib/recents";
 import { classNames } from "../../utils/format";
 import { navigate, navigateHref } from "../../utils/navigation";
 import { Account, KeyboardShortcuts } from "./Account";
+import { Notifications } from "./Notifications";
 import { Status } from "./Status";
 
 /**
  * The shell's sidebar (GOAL_HOME H7): the original's grouped single-line rows. Search, which
- * opens Quicksearch (H2); then Home (H4), Recent, Ontology and Applications, which opens the
- * launcher (H6); an APPLICATIONS section of the current app and the registry's default apps; the
- * backend's Status (H9) and the Account menu (H10) at the foot. A row is shown only when something
- * is behind it, so Notifications and the rest arrive with the conditions that build them. Below
+ * opens Quicksearch (H2); then Home (H4), Notifications (H8), Recent, Ontology and Applications,
+ * which opens the launcher (H6); an APPLICATIONS section of the current app and the registry's
+ * default apps; the backend's Status (H9) and the Account menu (H10) at the foot. A row is shown only
+ * when something is behind it, so the rest arrive with the conditions that build them. Below
  * 1101 the rows fold into the bar's menu, which lists every app by category with the recents and
  * the account.
  */
@@ -53,6 +54,16 @@ export function Sidebar({ view, session, onSearch, onApplications }: {
   function openRecent(entry: Recent) {
     navigateHref(entry.href);
     setNavigationOpen(false);
+  }
+
+  // A move from Notifications' popover closes the narrow menu too, and gives focus to its toggle,
+  // since the row it came from folds away with it; from 1101 up, where the toggle is hidden (a menu
+  // opened before the window grew still reads as open), the row keeps focus.
+  function moveFromPopover(href: string) {
+    const folded = navigationOpen && window.matchMedia("(max-width: 1100px)").matches;
+    navigateHref(href);
+    setNavigationOpen(false);
+    return folded ? toggle.current : null;
   }
 
   // Escape closes the narrow menu and gives focus back to its toggle, whichever row had it:
@@ -101,6 +112,7 @@ export function Sidebar({ view, session, onSearch, onApplications }: {
               <House size={16} aria-hidden="true" />
               <span className="shell-label">Home</span>
             </button>
+            <Notifications view={view} onMove={moveFromPopover} />
             <button type="button" className="shell-item" aria-expanded={recentOpen} aria-controls={recentOpen ? recentId : undefined}
                     onClick={() => setRecentOpen((open) => !open)}>
               <History size={16} aria-hidden="true" />
