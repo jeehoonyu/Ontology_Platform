@@ -1,7 +1,7 @@
 # Resume here — the Foundry look work
 
 Started 2026-09-24 and updated at the end of each working session. The last update was
-2026-10-03, after GOAL_HOME H3. Read this first, then the goal. Check `git status` and `git log` against
+2026-10-03, after GOAL_HOME H4. Read this first, then the goal. Check `git status` and `git log` against
 it before trusting it.
 
 ## Where things stand
@@ -92,13 +92,15 @@ it before trusting it.
 | `0933ef9` | **H2**, Quicksearch: `components/shell/Quicksearch.tsx` on Ctrl+J and the Search row (a lazy body in App's Dialog; chips; links; "Showing 25 of 30"); Ctrl+K stays the palette; Dialog locks the page, is React Flow's no-key zone, leaves a composing Escape alone and falls back to a menu's button; route payload re-baselined; spec, critique and review in `look-census/specs/h2_*` |
 | `3827baa` | This note, updated |
 | `77abe23` | **H3**, the search page: `workspaces/Search.tsx` at `/workspace/search?q=&kind=`, a lazy shell view (`apps.json` `views`, decision CM); kinds counted by one request, a kind asking for itself, "Showing 250 of 1,234 ... there is no next page" (no offset, CP); Quicksearch's All results; navigation's `isOpen`; route payload re-baselined; spec, critique and review in `look-census/specs/h3_*` |
+| `965eb55` | This note, updated |
+| `5e11784` | **H4**, Home: `workspaces/Home.tsx` at `/workspace` and `/workspace/home`, a lazy shell view (decision CV); "Welcome back, *name*", the search pill, Get started, Recently opened (Files and Projects), Apps "8 of 23" with View all; the sidebar's Home row; sign-in lands on `/workspace`; Command Center last in the registry; **H5 Met**; route payload re-baselined, home and search route-cost ceilings added by hand; spec, critique and review in `look-census/specs/h4_*` |
 
 GOAL_LOOK: **Met, U1–U11.** Never push tags; this session has pushed nothing (`7c4c25d` reached
 GitHub from another session). [`GOAL_FOUNDATIONS_2026-09-25.md`](GOAL_FOUNDATIONS_2026-09-25.md):
 A1–A6, A8 and A9 are Met; A7 is Open only as an owner of `raw_colour_ceiling`, which GOAL_HOME H7
 now also owns, so A7 can be marked Met on the owner's word. The work is in
 [`GOAL_HOME_2026-10-01.md`](GOAL_HOME_2026-10-01.md): H1 and H16 are Met; H11 (sidebar half), H6
-(registry half), H5 (sidebar half), H7 (the rows), H2a (search's server half), H2 (Quicksearch, Met on the owner's BV) and H3 (the search page, Met on BV and CP) are in, and H9, H10 and H11 are Met; the rest is Open. H7 cannot be Met
+(registry half), H7 (the rows), H2a (search's server half), H2 (Quicksearch, Met on the owner's BV), H3 (the search page, Met on BV and CP) and H4 (Home, Met on CX, DA and DE) are in, and H5, H9, H10 and H11 are Met; the rest is Open. H7 cannot be Met
 until the owner settles decision H: the goal assumed (b), 230px, where the owner decided (a), 286px.
 
 **Decided 2026-09-26:** N (a), tabs and menus stay buttons; and for A5, existing media sets stay
@@ -123,30 +125,32 @@ I, M and N are still undecided, and the goal assumes their option (a).
    | --- | --- |
    | `python oms/verify.py --fast` | 25 of 25 |
    | `python oms/test_style_tokens_audit.py` | 51 assertions (0 undefined names, 0 references, 534 raw colours, no alias used or defined) |
-   | `python oms/test_route_payload_audit.py` | 41 assertions, shared closure 553 KB |
-   | `python oms/audit_route_payload.py` | 18 routes, shared 553 KB against a 565,997 B record (re-baselined at `77abe23`) |
+   | `python oms/test_route_payload_audit.py` | 41 assertions, shared closure 556 KB |
+   | `python oms/audit_route_payload.py` | 19 routes, shared 556 KB against a 569,179 B record (re-baselined at `5e11784`) |
    | `python oms/audit_route_cost.py` | passes; no route issues more requests than it did |
    | `python oms/audit_frontier.py` | every gap owned; the largest is `raw_colour_ceiling` 534, held by GOAL_FOUNDATIONS A7 and GOAL_HOME H7 |
    | `python oms/audit_ratchet_motion.py` | 0 ≤ 0 |
-   | `python oms/test_workspace_registry.py` | 115 assertions (23 apps, 3 legacy-only views, the search view) |
+   | `python oms/test_workspace_registry.py` | 120 assertions (23 apps, 2 legacy-only views, the search and Home views) |
    | `python oms/test_search_totals.py` | 178 assertions (search's totals, counts, kinds, scope and ranking) |
-   | `cd frontend && PYTHON_BIN=python npx playwright test look.spec.ts home.spec.ts --project=desktop-1280` | all pass (needs a current build); `home.spec.ts` holds H1, H16, H11, H6a, H5, H7, H9, H10, H2 and H3 |
+   | `cd frontend && PYTHON_BIN=python npx playwright test look.spec.ts home.spec.ts --project=desktop-1280` | all pass (needs a current build); `home.spec.ts` holds H1, H16, H11, H6a, H5, H7, H9, H10, H2, H3 and H4 |
 
 3. If `frontend/dist` is stale, rebuild it with `python oms/measure_browser_evidence.py --build`.
    Check first that port 8010 is free, since another session may be serving it.
 
-## Next: GOAL_HOME stage 5, Home and the launcher
+## Next: GOAL_HOME stage 5, the launcher
 
-1. **H4**, Home as the default route: "Welcome back, *name*" (a level-1 heading), the search pill,
-   a "Get started" card, "Recently opened", and an "Apps · 8 of N · View all" grid. Then H6, the
-   Applications launcher. Stage 4 (search) is in: H2a, H2 and H3, Met on the owner's BV and CP.
-   Stage 3 is done but for H7b, which waits on the owner's decision H.
+1. **H6**, the Applications launcher: search, categories with counts, rows with icon, name and
+   description, a details pane with Open (and Create new only where an app reads a create
+   intent); "All apps N" equals the registry's length. Home's View all, which expands in place
+   (decision DB), can then open it. H4 (Home) is in, Met on the owner's CX, DA and DE, and H5 is
+   Met. Stage 4 (search) is in, Met on BV and CP. Stage 3 is done but for H7b (decision H).
 2. **Decisions assumed, not decided:** U–X (the plan's table), and GOAL_HOME's H (b) as H7b, T,
    X (b), Z (Home is the default route), AA (the nine categories, our own; reading the
    original's needs the owner's Chrome), AB–AR (how the sidebar's rows read, at H7) and AS–BA
    (Status and the banner, at H9), BB–BL (the Account menu, at H10), BN–BU (search, at H2a) and
-   BW–CL (Quicksearch, at H2) and CM–CU (the search page, at H3). BA, BM, BN, BV and CP are the
-   owner's outright; H2 is Met on BV, H3 on BV and CP. CP: no offset, so matches past the best 250
+   BW–CL (Quicksearch, at H2), CM–CU (the search page, at H3) and CV–DF (Home, at H4). BA, BM, BN,
+   BV and CP are the owner's outright, and CX, DA and DE are the owner's look and wording calls;
+   H2 is Met on BV, H3 on BV and CP, H4 on CX, DA and DE. CP: no offset, so matches past the best 250
    of one kind for one text are reachable only by narrowing; H3b would add one to `_search`. BN: automations, workbooks and Vertex graphs are
    held out of search until each has a project and a screen, though the goal named them. BV:
    object rows match on, and show, properties a type marks masked, as before, and the plan makes
@@ -299,9 +303,9 @@ I, M and N are still undecided, and the goal assumes their option (a).
 
 | Measure | Value after U11 |
 | --- | --- |
-| Route payload | re-baselined at `77abe23`: shared 565,997 B (H3's styles, All results, the lazy stub, the views row and `isOpen` about 3.2 KB; the page is a 4,234 B lazy chunk that imports Quicksearch's 4,785 B); at `0933ef9` 562,751 B (H2's styles, overlay and Dialog about 4.9 KB; Quicksearch's body is a 4,368 B lazy chunk); at `dbcd351` 557,821 B (H10's `Menu`, hotkey tables and Account about 7.4 KB); at `7af8cc3` 550,382 B (H7's sidebar about 6.4 KB, H9's status 3.8 KB); at `743a293` 540,188 B; earlier at `ac32af8` and `f951fda` |
+| Route payload | re-baselined at `5e11784`: shared 569,179 B (H4's styles, the Home row and its icon, the lazy stub, the views row and navigation's drawn views about 3.2 KB; Home is a 4,569 B lazy chunk); at `77abe23` 565,997 B (H3's styles, All results, the lazy stub, the views row and `isOpen` about 3.2 KB; the page is a 4,234 B lazy chunk that imports Quicksearch's 4,785 B); at `0933ef9` 562,751 B (H2's styles, overlay and Dialog about 4.9 KB; Quicksearch's body is a 4,368 B lazy chunk); at `dbcd351` 557,821 B (H10's `Menu`, hotkey tables and Account about 7.4 KB); at `7af8cc3` 550,382 B (H7's sidebar about 6.4 KB, H9's status 3.8 KB); at `743a293` 540,188 B; earlier at `ac32af8` and `f951fda` |
 | Route cost | 266 requests on open across 16 routes. One reading taken straight after a full run once gave Automate 8, and it read 13 when measured again |
-| Six-project run | 551 passed at `77abe23`, none flaky; 538 at `0933ef9`; 528 at `dbcd351`; 520 at `7af8cc3`; 512 at `1893593`; 504 at `743a293`, with the evaluator sweep's 16 known failures (another session's). 483 passed at `98d896d`. 432 passed at `67427c8`, 0 failed, none flaky. Earlier: 399 passed, 1,239 skipped, 0 failed; baseline re-recorded at A5, migration head `0048` (1,638 entries). The Platform Graph test at 1366 usually retries once | Known single retries under full-run load: movement-contract, the evaluator's Ctrl+K, the map's feature count, and `net::ERR_NO_BUFFER_SPACE` on a reload. Each was clean when repeated |
+| Six-project run | 564 passed at `5e11784`, none flaky; 551 at `77abe23`; 538 at `0933ef9`; 528 at `dbcd351`; 520 at `7af8cc3`; 512 at `1893593`; 504 at `743a293`, with the evaluator sweep's 16 known failures (another session's). 483 passed at `98d896d`. 432 passed at `67427c8`, 0 failed, none flaky. Earlier: 399 passed, 1,239 skipped, 0 failed; baseline re-recorded at A5, migration head `0048` (1,638 entries). The Platform Graph test at 1366 usually retries once | Known single retries under full-run load: movement-contract, the evaluator's Ctrl+K, the map's feature count, and `net::ERR_NO_BUFFER_SPACE` on a reload. Each was clean when repeated |
 | Style tokens | 0 undefined names and references; 0 legacy alias uses (the block is gone) |
 | Raw colours outside `tokens.css` | 534 after H9, 546 after H7, 551 after H1 (661 at U1's census); held by GOAL_FOUNDATIONS A7 and GOAL_HOME H7 |
 | Raw empty states | 7 (`audit_ui_states`), from 32 |
