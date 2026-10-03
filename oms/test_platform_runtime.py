@@ -179,6 +179,41 @@ assert oidc_note("inbox_editor")[1]["can_acknowledge"] is True, "an OIDC editor 
 passed += 5
 client.cookies.clear()
 
+# Approvals through OIDC sessions (GOAL_HOME A10a): the server says per row who may decide, by both
+# of the decision route's gates. A viewer may not, and is refused; edit is not approve, so an editor
+# may not either; an approver in the approval's project may.
+from app import models, models_action  # noqa: E402
+
+with SessionLocal() as db:
+    now = int(time.time())
+    db.add(models.ActionType(id="oidc_action", project_id="default", display_name="OIDC action", description=None,
+                             parameters={}, rules={"requires_approval": True}))
+    db.flush()
+    db.add(models_action.ApprovalRequest(id="oidc_approval", project_id="default", action_type_id="oidc_action",
+                                         requester="oidc-requester", parameters={}, status="PENDING", created_at=now))
+    db.add(AuthSession(id="approvals_approver", principal_id="approvals_approver@example.test", email="approvals_approver@example.test",
+                       display_name="approvals_approver", roles=["approver"], claims={"project_ids": ["default"]},
+                       created_at=now, expires_at=now + 300, last_seen_at=now))
+    db.commit()
+
+
+def oidc_approval(session_id):
+    client.cookies.clear()
+    client.cookies.set(SESSION_COOKIE, session_id)
+    page = ok(client.get("/approvals?status=PENDING&limit=500"), f"{session_id}'s open approvals")
+    return page, next(row for row in page["approvals"] if row["id"] == "oidc_approval")
+
+
+page, row = oidc_approval("inbox_viewer")
+assert row["can_decide"] is False, "an OIDC viewer is offered Approve"
+refused = client.post("/approvals/oidc_approval/decision", json={"actor": "x", "decision": "APPROVED"})
+assert refused.status_code == 403 and "Permission 'approve' is required" in refused.text, f"the OIDC viewer's decision answered {refused.status_code} {refused.text[:200]}"
+assert oidc_approval("inbox_viewer")[0]["total"] == page["total"], "a refused decision lowered the count"
+assert oidc_approval("inbox_editor")[1]["can_decide"] is False, "an OIDC editor is offered Approve"
+assert oidc_approval("approvals_approver")[1]["can_decide"] is True, "an OIDC approver is refused Approve"
+passed += 5
+client.cookies.clear()
+
 # The Account menu's two sign-outs (GOAL_HOME H10): one ends the session it is sent
 # with, and all_sessions ends every session of that principal.
 def seed_session(session_id):

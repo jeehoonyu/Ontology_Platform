@@ -73,7 +73,7 @@ run = ok(client.post("/actions/execute", json={
     "approval_request_id": approval_id,
 }), "run the approved action")
 check(run["status"] == "SUCCESS", "the approved action did not run", run)
-listed = next(row for row in ok(client.get("/approvals"), "approvals") if row["id"] == approval_id)
+listed = next(row for row in ok(client.get("/approvals"), "approvals")["approvals"] if row["id"] == approval_id)
 check(listed["consumed_at"] and listed["consumed_by_outbox_event_id"] == run["outbox_event_id"],
       "the approval does not say which run consumed it", listed)
 check(listed["status"] == "APPROVED", "consumption changed the approval's decision", listed)

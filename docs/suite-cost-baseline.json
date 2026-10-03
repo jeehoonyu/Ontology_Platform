@@ -5,7 +5,7 @@
     "stale_after": "migration head"
   },
   "repeat_ceiling": 6,
-  "note": "Worst observation per route+method from a full suite census. worst_repeat is gated; queries is reported only, because two censuses agreed on repeats for 695/695 pairs and on statements for 692/695. Two rows were raised by hand at GOAL_HOME H8a (2026-10-03), named, from a full census whose other rows held: GET /ops/inbox 0 -> 2, since the new OIDC test reads it as a session and an OIDC request reads its session twice, in the middleware and in the dependency, as GET /artifacts already records; GET /project/readiness 22 -> 33, its repeated statement now the system migration records' insert, since fe4ca45 reworked readiness after this baseline was taken.",
+  "note": "Worst observation per route+method from a full suite census. worst_repeat is gated; queries is reported only, because two censuses agreed on repeats for 695/695 pairs and on statements for 692/695. Two rows were raised by hand at GOAL_HOME H8a (2026-10-03), named, from a full census whose other rows held: GET /ops/inbox 0 -> 2, since the new OIDC test reads it as a session and an OIDC request reads its session twice, in the middleware and in the dependency, as GET /artifacts already records; GET /project/readiness 22 -> 33, its repeated statement now the system migration records' insert, since fe4ca45 reworked readiness after this baseline was taken. One row was raised by hand at GOAL_HOME A10a (2026-10-03), from a full census whose other rows held: GET /approvals 0 -> 2, since the new OIDC test reads it as a session, which an OIDC request reads twice, and test_approvals_window's split approver reaches two projects, one by membership, and reads its membership once per project.",
   "routes": {
     "DELETE /ontology/object-types/{object_type_id}/properties/{property_name}": {
       "worst_repeat": 2,
@@ -308,7 +308,7 @@
       "calls": 2
     },
     "GET /approvals": {
-      "worst_repeat": 0,
+      "worst_repeat": 2,
       "queries": 4,
       "calls": 12
     },

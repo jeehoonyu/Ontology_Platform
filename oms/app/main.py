@@ -1,6 +1,7 @@
-from fastapi import FastAPI, Depends, HTTPException, Request
+from fastapi import FastAPI, Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 from typing import List, Optional
 from pathlib import Path
@@ -1719,19 +1720,33 @@ def execute_action(request: schemas.ActionExecutionRequest, db: Session = Depend
     )
 
 
-@app.get("/approvals", response_model=List[schemas.ApprovalRequest])
-def list_approvals(status: Optional[str] = None, project_id: Optional[str] = None, principal: production_auth.Principal = Depends(production_auth.require_permission("view")), db: Session = Depends(get_db)):
-    query = db.query(models_action.ApprovalRequest)
+@app.get("/approvals")
+def list_approvals(status: Optional[str] = None, project_id: Optional[str] = None,
+                   limit: int = Query(50, ge=1, le=500),
+                   principal: production_auth.Principal = Depends(production_auth.require_permission("view")),
+                   db: Session = Depends(get_db)):
+    """The newest approvals, at most `limit`, with how many match before the cut (GOAL_HOME A10a).
+    Each row says whether this caller may decide it, by both of the decision route's gates, so a
+    screen disables what the server would refuse."""
+    Approval = models_action.ApprovalRequest
     if project_id:
         tenancy.assert_project_permission(db, principal, project_id, "view")
-        query = query.filter(models_action.ApprovalRequest.project_id == project_id)
-    else:
-        accessible = tenancy.accessible_project_ids(db, principal, "view")
-        if accessible is not None:
-            query = query.filter(models_action.ApprovalRequest.project_id.in_(accessible)) if accessible else query.filter(models_action.ApprovalRequest.id == "__none__")
+    query = semantic_scope.accessible_query(db, principal, Approval)
+    if project_id:
+        query = query.filter(Approval.project_id == project_id)
     if status:
-        query = query.filter(models_action.ApprovalRequest.status == status.upper())
-    return query.order_by(models_action.ApprovalRequest.created_at.desc()).all()
+        query = query.filter(Approval.status == status.upper())
+    # Counted in the page's own statement, over every match before the LIMIT, as the inbox counts
+    # (H8a): one snapshot, so the total cannot disagree with its rows. Equal times fall back to the id.
+    page = query.add_columns(func.count().over()).order_by(Approval.created_at.desc(), Approval.id.desc()).limit(limit).all()
+    rows = [row[0] for row in page]
+    actor = semantic_scope.effective_principal(principal)
+    # Both of the decision route's gates: approve everywhere, and approve in the row's project.
+    approvable = tenancy.accessible_project_ids(db, actor, "approve") if actor.allows("approve") else set()
+    return {"count": len(rows), "limit": limit, "total": int(page[0][1]) if page else 0,
+            "approvals": [{**schemas.ApprovalRequest.model_validate(row).model_dump(),
+                           "can_decide": row.status == models_action.ApprovalStatus.PENDING.value
+                                         and (approvable is None or row.project_id in approvable)} for row in rows]}
 
 
 @app.post("/approvals/{approval_id}/decision", response_model=schemas.ApprovalRequest)

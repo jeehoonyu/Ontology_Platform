@@ -99,7 +99,7 @@ runbook = ok(client.post("/ops/runbooks", json={
 }), "create runbook")
 execution = ok(client.post(f"/ops/runbooks/{runbook['id']}/execute", json={"incident_id": incident["id"], "actor": "test"}), "execute runbook")
 assert execution["status"] == "SUCCESS", execution
-approvals = ok(client.get("/approvals"), "approval queue")
+approvals = ok(client.get("/approvals"), "approval queue")["approvals"]
 assert approvals and approvals[0]["action_type_id"] == "escalate_asset", approvals
 inbox = ok(client.get("/ops/inbox"), "ops inbox")["notifications"]
 assert inbox, inbox

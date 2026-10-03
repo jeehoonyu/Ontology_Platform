@@ -846,7 +846,8 @@ def _open_alerts(db: Session, principal: production_auth.Principal, *, project_i
 
 def _open_approvals(db: Session, principal: production_auth.Principal) -> Tuple[List[Dict[str, Any]], int]:
     query = semantic_scope.accessible_query(db, principal, models_action.ApprovalRequest).filter(models_action.ApprovalRequest.status == models_action.ApprovalStatus.PENDING.value)
-    rows = query.order_by(models_action.ApprovalRequest.created_at.desc()).limit(20).all()
+    # Equal times fall back to the id, as GET /approvals orders, so "the newest" is the inbox's first row.
+    rows = query.order_by(models_action.ApprovalRequest.created_at.desc(), models_action.ApprovalRequest.id.desc()).limit(20).all()
     return [_approval_dict(row) for row in rows], (len(rows) if len(rows) < 20 else query.count())
 
 

@@ -1116,7 +1116,8 @@ test.describe("a list the gate cannot see says what it is not showing", () => {
     }
     // The routes that list every row, so the true counts are known whatever ran before.
     const openAlerts = (await settled(await page.request.get("/ops/alerts?status=OPEN"), "open alerts") as unknown[]).length;
-    const openApprovals = (await settled(await page.request.get("/approvals?status=PENDING"), "pending approvals") as unknown[]).length;
+    // GOAL_HOME A10a: the approvals list counts every match before it cuts; one row, so a length would undercount.
+    const openApprovals = (await settled(await page.request.get("/approvals?status=PENDING&limit=1"), "pending approvals") as { total: number }).total;
     const incidents = await settled(await page.request.get("/ops/incidents"), "incidents") as Array<{ status: string }>;
     const openIncidents = incidents.filter((incident) => incidentIsOpen(incident.status)).length;
     for (const [label, count] of [["alerts", openAlerts], ["approvals", openApprovals], ["incidents", openIncidents]] as const) {

@@ -296,7 +296,7 @@ The core runtime is available from Swagger at `http://127.0.0.1:8000/docs`.
 - `POST /data-assets/{asset_id}/expectations/run`: run Data Health expectations against a registered dataset.
 - `POST /pipelines`, `POST /pipelines/{pipeline_id}/run`: clean, enrich, classify, summarize, and hydrate datasets into ontology objects.
 - `POST /actions/execute`: validate parameters, stage high-risk actions for approval, mutate objects, write outbox events, and cache idempotent responses.
-- `GET /approvals`, `POST /approvals/{approval_id}/decision`: approve or reject high-impact action requests.
+- `GET /approvals`, `POST /approvals/{approval_id}/decision`: approve or reject high-impact action requests. `GET /approvals` takes `limit` (50 by default, at most 500) and answers `{count, limit, total, approvals}`, newest first, with `total` counted before the cut and `can_decide` per row; this changed `/api/v1/approvals` from an array of every row (GOAL_HOME A10a).
 - `POST /agents`, `POST /agents/{agent_id}/sessions`: create scoped ontology-grounded agents and generate context/action plans.
 - `GET /aip/tools`: inspect the implemented local equivalents of public AIP tools.
 - `POST /aip/assist/query`: context-aware local AIP Assist equivalent.
