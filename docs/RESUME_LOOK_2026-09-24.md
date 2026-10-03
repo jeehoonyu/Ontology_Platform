@@ -1,7 +1,7 @@
 # Resume here — the Foundry look work
 
 Started 2026-09-24 and updated at the end of each working session. The last update was
-2026-10-03, after GOAL_HOME H8. Read this first, then the goal. Check `git status` and `git log` against
+2026-10-03, after GOAL_HOME A10a. Read this first, then the goal. Check `git status` and `git log` against
 it before trusting it.
 
 ## Where things stand
@@ -100,6 +100,8 @@ it before trusting it.
 | `4d832fd` | **H8a**, the inbox bounded and counting: `GET /ops/inbox` takes `limit`, counts `total` and `unacknowledged` before the cut, lists `unacknowledged=true`, and says per row `app_url` and `can_acknowledge`; `tenancy` reads memberships once for every permission; Ops' inbox states its cut and disables a refused Acknowledge; `oms/test_ops_inbox_window.py`; suite cost raised by hand for two rows, named; spec and review in `look-census/specs/h8*` |
 | `341bfd4` | This note, updated |
 | `fb30eef` | **H8**, the Notifications popover: the row after Home, "Notifications, 3 unacknowledged", with the unread dot, one count per page load (decision DX: nothing polls); `lib/inbox.ts`, one store every inbox answer feeds in turn; the popover, Status's mechanics lifted into `components/shell/popover.ts`, a lazy list of the newest 20 unacknowledged, "Showing 20 of 57", subject links, Acknowledge (disabled with its reason where refused), View all to Ops' inbox; Ops' inbox and the popover ask again after either acknowledges; the OIDC tier's viewer step written, not run (ED); spec and review in `look-census/specs/h8_*` |
+| `5bab667` | This note, updated |
+| `b7482bf` | **A10a**, the approvals list bounded and totalling: `GET /approvals` takes `limit`, counts `total` before the cut, and says per row `can_decide` by the decision route's two gates (approve, not edit); `/ops/summary` counts pending approvals in SQL; Command Center's newest breaks ties by id; `/api/v1/approvals` changed with it (named); `oms/test_approvals_window.py`; suite cost raised by hand for one row, named; spec and review in `look-census/specs/a10*` |
 
 GOAL_LOOK: **Met, U1–U11.** Never push tags; this session has pushed nothing (`7c4c25d` reached
 GitHub from another session). [`GOAL_FOUNDATIONS_2026-09-25.md`](GOAL_FOUNDATIONS_2026-09-25.md):
@@ -139,6 +141,7 @@ I, M and N are still undecided, and the goal assumes their option (a).
    | `python oms/test_workspace_registry.py` | 124 assertions (23 apps, 2 legacy-only views, the search and Home views, the launcher) |
    | `python oms/test_search_totals.py` | 178 assertions (search's totals, counts, kinds, scope and ranking) |
    | `python oms/test_ops_inbox_window.py` | 57 assertions (the inbox's bound, counts, order, scope, who may acknowledge, links) |
+   | `python oms/test_approvals_window.py` | 68 assertions (the approvals list's bound, total, order, scope, who may decide, the three counts agreeing) |
    | `cd frontend && PYTHON_BIN=python npx playwright test look.spec.ts home.spec.ts --project=desktop-1280` | all pass (needs a current build); `home.spec.ts` holds H1, H16, H11, H6a, H5, H7, H9, H10, H2, H3, H4, H6 and H8 |
 
 3. If `frontend/dist` is stale, rebuild it with `python oms/measure_browser_evidence.py --build`.
@@ -146,8 +149,9 @@ I, M and N are still undecided, and the goal assumes their option (a).
 
 ## Next: GOAL_HOME stage 6, notifications and approvals
 
-1. **A10a** and **A10**, the approvals inbox as Ops' `?tab=approvals`: GOAL_FOUNDATIONS' A10,
-   its server half first, as H8a was for H8. H8 is in at `fb30eef` (Met on ED: run the OIDC tier's
+1. **A10**, the approvals inbox as Ops' `?tab=approvals` (A10a, its server half, is in at
+   `b7482bf`; the spec is `look-census/specs/a10_spec.md` section 2 with its critiques taken, and a
+   draft browser spec in this session's scratchpad). H8 is in at `fb30eef` (Met on ED: run the OIDC tier's
    new viewer step, which needs Keycloak). Then stage 7, H12–H15. Stage 5 is in: H4 (Met on CX,
    DA and DE) and H6, Met. Stage 3 is done but for H7b (decision H).
 2. **Decisions assumed, not decided:** U–X (the plan's table), and GOAL_HOME's H (b) as H7b, T,
