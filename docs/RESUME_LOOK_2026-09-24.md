@@ -1,7 +1,8 @@
 # Resume here — the Foundry look work
 
 Started 2026-09-24 and updated at the end of each working session. The last update was
-2026-10-03, after GOAL_HOME A10. Read this first, then the goal. Check `git status` and `git log` against
+2026-10-03, after GOAL_HOME A10, stopped at the owner's word with H12's spec drafted and nothing of it
+built. Read this first, then the goal. Check `git status` and `git log` against
 it before trusting it.
 
 ## Where things stand
@@ -149,13 +150,36 @@ I, M and N are still undecided, and the goal assumes their option (a).
 3. If `frontend/dist` is stale, rebuild it with `python oms/measure_browser_evidence.py --build`.
    Check first that port 8010 is free, since another session may be serving it.
 
-## Next: GOAL_HOME stage 6, notifications and approvals
+## Next: GOAL_HOME stage 7, starting with H12
 
-1. **Stage 7**, H12 (the walkthrough panel fed by the server), H13 (favorites that survive a
-   reload and a second browser; it adds a migration, so the four baselines are re-recorded after it),
-   H14 (the rail) and H15 (Assist's sources), each separable. Stage 6 is in: H8 at `fb30eef` (Met on
-   ED) and A10 at `513e7bd` (Met on EQ: run the OIDC tier's new viewer steps, which need Keycloak).
-   Stage 5 is in: H4 (Met on CX, DA and DE) and H6, Met. Stage 3 is done but for H7b (decision H).
+1. **H12, the walkthrough panel, is mid-spec; nothing of it is built and the tree is clean.** The
+   spec workflow was stopped on 2026-10-03 after its three readers, its spec and one of its three
+   critiques. What it wrote is in the local, git-excluded `look-census/specs/`:
+   - `h12_spec.md`, the spec. It splits the step in two, as H8a/H8 and A10a/A10 were: **H12a** on the
+     server (a new `GET /ui-state/walkthrough` returning the steps alone, from one `_workflow_steps`
+     that `/ui-state/command-center` also uses; each step's `href`, `run` and a `reason` from the
+     route's own gates; true statuses; scoped reads and id tiebreaks), then **H12** in the frontend
+     (the dark 450px panel between the sidebar and the app, opened from Home's Get started and a
+     "Walkthrough" row in the sidebar's foot; a run confirms first; links open in this page).
+     Its decisions continue from ES.
+   - `h12_reports.md`, the three readers' maps (server, frontend, tests).
+   - `h12_critique_partial.json`, lens 2 (goal fidelity and simplicity) only: six findings, one
+     major, that the canvas-widest proof from 1101 to 1499 and at 1100 and below measures panes the
+     panel covers. **Lenses 0 (code truth) and 1 (tests and gates) never ran.**
+
+   To restart: run the two missing critiques against `h12_spec.md`. The workflow that wrote it is
+   `look-census/tools/spec_workflow_h12.js`, with all three lenses' wording in its Critique phase;
+   a two-agent workflow over its `LENSES[0]` and `LENSES[1]` with the saved spec in the prompt does
+   it (`review_workflow_example.js` is A10's review, for after the build). Take what holds, then
+   H12a and H12 in the step loop below. Workflow scripts must be LF.
+
+   After H12: H13 (favorites that survive a reload and a second browser; it adds a migration, so
+   the four baselines are re-recorded after it), H14 (the rail) and H15 (Assist's sources), each
+   separable.
+
+   Stage 6 is in: H8 at `fb30eef` (Met on ED) and A10 at `513e7bd` (Met on EQ: run the OIDC tier's
+   new viewer steps, which need Keycloak). Stage 5 is in: H4 (Met on CX, DA and DE) and H6, Met.
+   Stage 3 is done but for H7b (decision H).
 2. **Decisions assumed, not decided:** U–X (the plan's table), and GOAL_HOME's H (b) as H7b, T,
    X (b), Z (Home is the default route), AA (the nine categories, our own; reading the
    original's needs the owner's Chrome), AB–AR (how the sidebar's rows read, at H7) and AS–BA
@@ -209,6 +233,41 @@ I, M and N are still undecided, and the goal assumes their option (a).
   (U5), take the before set twice just before the change and mask what moves between the two.
 - **Negative runs rebuild dist:** fix, see green, break, build, see red, restore, build, see
   green. Check that the restored files are byte-identical and that the source hash matches.
+- **The step loop and its tools.** The harness scripts are kept in the local, git-excluded
+  `look-census/tools/` (copied there from the session scratchpad at the stop, since a new session
+  gets a new scratchpad):
+  - `negrun2.py <mutations.py>`: each mutation applied, the frontend built, the named tests run,
+    every file restored byte for byte, and the tree's hash checked at the end. A mutations file
+    defines `MUTATIONS = [(label, [(relpath, old, new), ...], spec, grep)]`; see
+    `example_browser_mutations.py` (A10's 47). Run it in the background with `NEG_BATCH=-1`, and
+    never edit `frontend/src`, `frontend/tests` or `oms` while it runs.
+  - `neg_repair.py <mutations.py> [--fix]`: after a harness was stopped, finds a mutation left in
+    the tree.
+  - `example_python_mutations.py` (A10a's 23): the same for a pytest, restoring each file itself.
+  - `fullrun.py <step>` then `fullcheck.py <step>`: the six-project run on port 8021 into
+    `look-census/<step>/`, compared with the evaluator sweep's sixteen known failures.
+  - `example_docs_note.py` and `example_resume_update.py`: how a step's GOAL_HOME note, decisions
+    row and this note were written, by anchored edits that keep each file's line endings.
+  - `spec_workflow_h12.js` and `review_workflow_example.js`: the spec and review workflows, to
+    adapt for each step.
+
+  One step, as H8, A10a and A10 were done:
+  1. A spec workflow (three readers, a spec, three critiques), its output saved to
+     `look-census/specs/<step>_*`; take most critiques.
+  2. Implement, `npm run build`, then the targeted tests: `cd frontend && PYTHON_BIN=python
+     PW_PORT=8021 npx playwright test -c pw.local.config.ts <spec> --project=desktop-1280
+     --reporter=line --retries=0 -g "..."`.
+  3. Every claim run once failing with its part removed (`negrun2.py`, or a Python harness).
+  4. An adversarial review workflow (lenses, each finding put to two refuters) on a snapshot of
+     the changed files taken when no harness is running; fix what it confirms, with a mutation
+     for each fix.
+  5. Gates: `measure_browser_evidence.py --build`; truncation, inert controls and style tokens with
+     `--write`; style scope `--set-baseline`; primitives, UI states, pane layout, tenancy; payload
+     (re-baselined when it moves past the tolerance, by name); route cost measured and audited;
+     suite cost after a backend change; the fast tier.
+  6. The six-project run and the default tier (`python oms/verify.py`, about 27 minutes; they can
+     run together). Docs (the GOAL_HOME note and decisions row, the plan's row), the commit, this
+     note in its own commit, and memory.
 
 ## House rules this work follows
 
@@ -287,8 +346,8 @@ I, M and N are still undecided, and the goal assumes their option (a).
 - **Start long runs with the tool's background option**, not `&`: a backgrounded `&` gives no
   completion notice.
 - **A negative-run batch longer than ten minutes** moves to the background, and a background task
-  is stopped at thirty: split a long batch, and after any stop run the scratchpad's
-  `neg_repair.py <mutations>` to find a mutation left in the tree.
+  is stopped at thirty: split a long batch, and after any stop run
+  `look-census/tools/neg_repair.py <mutations>` to find a mutation left in the tree.
 - **Stopping a negative-run harness mid-mutation leaves the mutation in the tree.** An inserted
   line keeps its anchor, so a check for the old text misses it; `neg_repair.py` now looks for the
   new text when the old is inside it. Run it after any stop, and before trusting a later batch.
@@ -303,7 +362,9 @@ I, M and N are still undecided, and the goal assumes their option (a).
   in a default tier while other sessions ran, and passed alone three times and in the next tier.
 - **A review that reads the tree must not overlap a negative-run harness**, which mutates it.
   Snapshot the clean files (and `git diff HEAD`) to the scratchpad and point the reviewers there,
-  as at H10; and never mutate a file by hand while a harness is running.
+  as at H10; and never mutate a file by hand while a harness is running. A snapshot taken while a
+  harness runs can hold its mutation: A10's held one, an inserted line whose anchor stayed, and three
+  reviewers duly reported it. Take the snapshot before the harness starts or after it ends.
 - **Workflow script files must be LF.** Python's `write_text` on Windows writes CRLF, and the
   Workflow tool refuses the CRs as hidden control characters.
 - **An Escape from a control that unmounts does not bubble on.** React unmounts it in the
