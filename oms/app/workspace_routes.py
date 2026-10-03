@@ -24,6 +24,7 @@ VIEWS: Dict[str, Dict[str, Any]] = {
     "entity-resolution": {"params": ["artifact"]},
     "object-explorer": {"params": ["type", "q", "object"], "filters": ["q"]},
     "ontology": {"params": ["type", "section", "page"], "defaults": {"section": "overview"}},
+    "search": {"params": ["q", "kind"], "filters": ["kind"]},
 }
 KINDS: Dict[str, Dict[str, Any]] = {
     "dataset": {"view": "data-media", "param": "dataset"},

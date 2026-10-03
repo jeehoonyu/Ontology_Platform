@@ -15,8 +15,11 @@ import { openApp } from "./shell";
 const registry = JSON.parse(readFileSync(new URL("../src/apps.json", import.meta.url), "utf-8")) as {
   categories: Array<{ id: string; label: string }>;
   apps: Array<{ id: string; label: string; description: string; category: string; icon: string }>;
+  views: Array<{ id: string; label: string }>;
   default_apps: string[];
 };
+// Every page the shell draws: the apps, and the views that are not launcher apps (GOAL_HOME H3).
+const VIEWS = [...registry.apps, ...registry.views];
 
 const STAGES = ["Import", "Ontology", "Pipeline", "Risk", "Approval", "Report"];
 
@@ -29,7 +32,7 @@ test.beforeEach(({}, testInfo) => {
 // panel's (H12), fed by the server's real step statuses.
 test("no workspace shows a workflow strip", async ({ page }) => {
   test.setTimeout(120_000);
-  for (const app of registry.apps) {
+  for (const app of VIEWS) {
     await test.step(app.id, async () => {
       await page.goto(`/workspace/${app.id}`);
       // The strip was the shell's, drawn with the sidebar and outside the screen's
@@ -52,7 +55,7 @@ test("no workspace shows a workflow strip", async ({ page }) => {
 // apart; and the shell no longer calls itself a "React evaluator shell".
 test("every view names itself in the tab", async ({ page }) => {
   test.setTimeout(120_000);
-  for (const app of registry.apps) {
+  for (const app of VIEWS) {
     await test.step(app.id, async () => {
       await page.goto(`/workspace/${app.id}`);
       await expect(page.locator(".sidebar")).toBeVisible();
@@ -575,7 +578,7 @@ test.describe("Status and the offline banner (H9)", () => {
     test.setTimeout(240_000);
     for (const [width, height] of [[1280, 800], [768, 1024]] as const) {
       await page.setViewportSize({ width, height });
-      for (const app of registry.apps) {
+      for (const app of VIEWS) {
         await test.step(`${width}px ${app.id}`, async () => {
           await page.goto(`/workspace/${app.id}`);
           await expect(page.locator("main.workspace > .loading-state")).toHaveCount(0);
@@ -1119,7 +1122,7 @@ test.describe("the Account menu (H10) and the legacy shell's one way in (H11b)",
     test.setTimeout(180_000);
     await page.setViewportSize({ width: 1280, height: 800 });
     const main = page.locator("main.workspace");
-    for (const app of registry.apps) {
+    for (const app of VIEWS) {
       await test.step(app.id, async () => {
         await page.goto(`/workspace/${app.id}`);
         await expect(page.locator("main.workspace > .loading-state")).toHaveCount(0);
@@ -1170,7 +1173,9 @@ test.describe("Quicksearch (H2)", () => {
   };
   const mockRow = (kind: string, id: string, title: string) => ({ kind, id, title, subtitle: "", url: `/x/${id}`, app_url: hrefOf[kind](id),
                                                                     project_id: "default", score: 10 });
-  const answer = (rows: unknown[], total = rows.length) => ({ query: "", count: rows.length, total, counts: {}, results: rows });
+  const answer = (rows: unknown[], total = rows.length, counts: Record<string, number> = {}) =>
+    ({ query: "", count: rows.length, total, counts, results: rows });
+  const allResults = (page: Page) => qs(page).getByRole("link", { name: /^All results/ });
   async function seed(page: Page, w: string, n: number) {
     for (let start = 1; start <= n; start += 10) {
       const batch = Array.from({ length: Math.min(10, n - start + 1) }, (_, offset) => String(start + offset).padStart(2, "0"));
@@ -1283,7 +1288,7 @@ test.describe("Quicksearch (H2)", () => {
       return kind.left >= name.right && Math.abs((kind.top + kind.bottom) / 2 - (name.top + name.bottom) / 2) < name.height;
     });
     expect(layout, "the kind sits under the icon, not beside the name").toBe(true);
-    expect(await qs(page).getByText(/All results/).count(), "Quicksearch offers All results, which has no page until H3").toBe(0);
+    await expect(allResults(page), "a cut answer offers no All results").toHaveAttribute("href", `/workspace/search?q=${w}`);
 
     // The arrows move focus between the field and the rows, and scroll nothing on their own.
     const list = qs(page).locator(".quicksearch-results");
@@ -1298,7 +1303,11 @@ test.describe("Quicksearch (H2)", () => {
     for (let press = 0; press < 25; press += 1) await page.keyboard.press("ArrowDown");
     await expect(rowLinks(page).nth(24)).toBeFocused();
     await page.keyboard.press("ArrowDown");
-    await expect(rowLinks(page).nth(24), "ArrowDown on the last row moved off it").toBeFocused();
+    await expect(allResults(page), "ArrowDown on the last row did not reach All results").toBeFocused();
+    await page.keyboard.press("ArrowDown");
+    await expect(allResults(page), "ArrowDown on All results moved off it").toBeFocused();
+    await page.keyboard.press("ArrowUp");
+    await expect(rowLinks(page).nth(24), "ArrowUp on All results did not go back to the last row").toBeFocused();
     const seen = await qs(page).evaluate((dialog) => {
       const box = dialog.querySelector(".quicksearch-results")!;
       const listBox = box.getBoundingClientRect();
@@ -1555,6 +1564,10 @@ test.describe("Quicksearch (H2)", () => {
             box.left >= outer.left - 0.5 && box.top >= outer.top - 0.5 && box.right <= outer.right + 0.5 && box.bottom <= outer.bottom + 0.5;
           const screen = { left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight };
           const list = dialog.querySelector(".quicksearch-results") as HTMLElement;
+          // All results sits under the list, outside its scroll: in sight with the list at its top.
+          list.scrollTop = 0;
+          const more = dialog.querySelector(".quicksearch-all");
+          const all = Boolean(more) && !list.contains(more) && inside(more!.getBoundingClientRect(), frame) && inside(more!.getBoundingClientRect(), screen);
           list.scrollTop = list.scrollHeight;
           const last = Array.from(dialog.querySelectorAll("a.quicksearch-row")).at(-1)!.getBoundingClientRect();
           return {
@@ -1562,12 +1575,14 @@ test.describe("Quicksearch (H2)", () => {
             sideways: dialog.scrollWidth > dialog.clientWidth || list.scrollWidth > list.clientWidth,
             chips: Array.from(dialog.querySelectorAll(".quicksearch-chips button")).every((button) => inside(button.getBoundingClientRect(), frame)),
             last: inside(last, list.getBoundingClientRect()) && inside(last, frame),
+            all,
           };
         });
         expect(fit.onScreen, `${width}px: Quicksearch runs off the screen`).toBe(true);
         expect(fit.sideways, `${width}px: Quicksearch scrolls sideways`).toBe(false);
         expect(fit.chips, `${width}px: a chip spills out of Quicksearch`).toBe(true);
         expect(fit.last, `${width}px: the last row cannot be scrolled into sight`).toBe(true);
+        expect(fit.all, `${width}px: All results is out of sight, or inside the list's scroll`).toBe(true);
         expect(serious(await new AxeBuilder({ page }).include(".quicksearch").withTags(["wcag2a", "wcag2aa", "wcag21aa"]).analyze()),
           `${width}px: axe, with Quicksearch open`).toEqual([]);
         if (width === 1024) {
@@ -1586,9 +1601,9 @@ test.describe("Quicksearch (H2)", () => {
         if (width === 1280) {
           await field(page).focus();
           await page.keyboard.press("Shift+Tab");
-          await expect(rowLinks(page).last(), "Shift+Tab from the field left Quicksearch").toBeFocused();
+          await expect(allResults(page), "Shift+Tab from the field left Quicksearch").toBeFocused();
           await page.keyboard.press("Tab");
-          await expect(field(page), "Tab from the last row did not come back to the field").toBeFocused();
+          await expect(field(page), "Tab from All results did not come back to the field").toBeFocused();
         }
         await page.keyboard.press("Escape");
         await expect(qs(page)).toHaveCount(0);
@@ -1651,5 +1666,489 @@ test.describe("Quicksearch (H2)", () => {
     }
     await page.keyboard.press("Escape");
     await expect(qs(page)).toHaveCount(0);
+  });
+
+  // H3. The search page: every match for a text on a page with a URL. Its kinds count what the
+  // server counted, each row links to its route, and Quicksearch's All results opens it.
+  test.describe("Search page (H3)", () => {
+    const main = (page: Page) => page.locator("main.workspace");
+    const box = (page: Page) => main(page).getByRole("searchbox", { name: "Search" });
+    const kinds = (page: Page) => main(page).getByRole("navigation", { name: "Kinds" });
+    const pageRows = (page: Page) => main(page).locator("a.search-page-row");
+    const pageNote = (page: Page) => main(page).locator(".search-page-note");
+    // The page's own alert: the offline banner is an alert in the workspace too.
+    const pageAlert = (page: Page) => main(page).locator(".search-page-body [role=alert]");
+    const facetLink = (page: Page, label: string) =>
+      kinds(page).getByRole("link").filter({ has: page.getByText(label, { exact: true }) });
+    const facetCounts = (page: Page) => kinds(page).getByRole("link").evaluateAll((links) =>
+      links.map((link) => [link.querySelector("span")!.textContent!.trim(), link.querySelector(".search-page-count")!.textContent!.trim()]));
+    // The labels a kind is shown by: constants here, so a label bound to the wrong kind fails.
+    const LABEL: Record<string, string> = {
+      dataset: "Dataset", pipeline_graph: "Pipeline", workshop: "Workshop module", aip_logic: "AIP Logic",
+      investigation_graph: "Investigation", entity_resolution: "Entity resolution", object: "Object", object_type: "Object type",
+    };
+    const keep = (page: Page) => page.evaluate(() => { (window as unknown as { kept: boolean }).kept = true; });
+    const kept = (page: Page) => page.evaluate(() => Boolean((window as unknown as { kept?: boolean }).kept));
+    async function post(page: Page, path: string, data: unknown) {
+      const response = await page.request.post(path, { data });
+      expect(response.ok(), `${path}: ${response.status()} ${await response.text()}`).toBeTruthy();
+    }
+    // A route that answers /search by its text and kinds, from a table of answers.
+    async function answers(page: Page, table: (q: string, kinds: string[]) => unknown | Promise<unknown>) {
+      await page.route((url) => url.pathname === "/search", async (route) => {
+        const url = new URL(route.request().url());
+        const body = await table(url.searchParams.get("q") || "", url.searchParams.getAll("kind").sort());
+        await route.fulfill({ contentType: "application/json", body: JSON.stringify(body) }).catch(() => {});
+      });
+    }
+
+    test("the search page counts each kind as the server does, hides a kind with none, links every row to its route, and a kind asks the server for itself", async ({ page, context }) => {
+      test.setTimeout(120_000);
+      await page.setViewportSize({ width: 1280, height: 800 });
+      const w = word();
+      const source = `searchsrc_${Date.now().toString(36)}`;
+      await post(page, "/data-assets", { id: source, display_name: source, kind: "dataset", asset_schema: {}, records: [] });
+      await post(page, "/object-types", { id: `${w}_type`, display_name: `${w}_type`, description: "", properties: { name: { type: "string" } } });
+      for (const n of [1, 2, 3, 4]) {
+        await post(page, "/objects", { id: `${w}_o${n}`, object_type_id: `${w}_type`, source_asset_id: source, properties: { name: `${w} object ${n}` } });
+      }
+      await seed(page, w, 6);
+      for (const n of [1, 2]) await post(page, "/pipeline-builder/graphs", { id: `${w}_g${n}`, display_name: `${w} graph ${n}` });
+      for (const n of [1, 2, 3]) await post(page, "/artifacts", { id: `${w}_a${n}`, artifact_type: "aip_logic", display_name: `${w} logic ${n}` });
+      for (const n of [1, 2, 3, 4, 5]) await post(page, "/artifacts", { id: `${w}_w${n}`, artifact_type: "workshop", display_name: `${w} module ${n}` });
+      const expected = { dataset: 6, pipeline_graph: 2, workshop: 5, aip_logic: 3, investigation_graph: 0, entity_resolution: 0, object: 4, object_type: 1 };
+      const truth = await (await page.request.get(`/search?q=${w}&${routed.map((kind) => `kind=${kind}`).join("&")}&limit=250`)).json() as
+        { total: number; counts: Record<string, number>; results: Array<{ kind: string; title: string; app_url: string }> };
+      expect(truth.counts, `seeding made rows of another kind: ${JSON.stringify(truth.counts)}`).toEqual(expected);
+
+      const searches: Request[] = [];
+      page.on("request", (request) => { if (isSearch(request)) searches.push(request); });
+      const answered = page.waitForResponse((response) => isSearch(response.request()) && qOf(response.request()) === w);
+      await page.goto(`/workspace/search?q=${w}`);
+      await answered;
+      await expect(pageNote(page)).toHaveText("21 results");
+      await page.waitForTimeout(400);
+      expect(searches.length, `the page asked /search ${searches.length} times, not once`).toBe(1);
+      expect(kindsOf(searches[0]), `the page asked /search for kinds ${JSON.stringify(kindsOf(searches[0]))}, not routes.json's eight`).toEqual([...routed].sort());
+      expect(new URL(searches[0].url()).searchParams.get("limit")).toBe("250");
+      const listed = [["All kinds", "21"], ...routed.filter((kind) => expected[kind as keyof typeof expected] > 0)
+        .map((kind) => [LABEL[kind], String(expected[kind as keyof typeof expected])])];
+      expect(await facetCounts(page), "the kinds do not count what the server counted, or a kind with nothing behind it is shown").toEqual(listed);
+      await expect(facetLink(page, "All kinds")).toHaveAttribute("aria-current", "page");
+      expect(await pageRows(page).evaluateAll((links) => links.map((link) => link.getAttribute("href"))),
+        "the rows do not link to their routes, in the server's order").toEqual(truth.results.map((row) => row.app_url));
+      expect(await pageRows(page).locator(".search-page-kind").allTextContents()).toEqual(truth.results.map((row) => LABEL[row.kind]));
+
+      // A row opens its place in this tab; a modified click keeps the link's own new tab.
+      const first = pageRows(page).filter({ hasText: `${w}-01` });
+      const tab = context.waitForEvent("page", { timeout: 5_000 }).catch(() => null);
+      await first.click({ modifiers: ["Control"] });
+      const popup = await tab;
+      expect(popup, "a modified click on a row opened no new tab").not.toBeNull();
+      await popup?.close();
+      expect(new URL(page.url()).search, "a modified click on a row moved this tab").toBe(`?q=${w}`);
+      const href = await first.getAttribute("href");
+      await keep(page);
+      await first.click();
+      await expect(page.getByRole("heading", { name: `Records — ${w}-01` })).toBeVisible();
+      expect(new URL(page.url()).pathname + new URL(page.url()).search, "a row opened something other than its route").toBe(href);
+      expect(await kept(page), "opening a row reloaded the page").toBe(true);
+      await page.goBack();
+      await expect(page).toHaveURL(new RegExp(`/workspace/search\\?q=${w}$`));
+      await expect(box(page)).toHaveValue(w);
+      await expect(pageNote(page)).toHaveText("21 results");
+
+      // A kind asks the server for itself; the counts beside it stay the server's.
+      const before = searches.length;
+      await facetLink(page, "Dataset").click();
+      await expect.poll(() => searches.length, { timeout: 3_000, message: "pressing Dataset did not ask once, for [dataset]" }).toBe(before + 1);
+      expect(kindsOf(searches.at(-1)!), "pressing a kind asked for every kind again").toEqual(["dataset"]);
+      await expect(pageNote(page)).toHaveText("6 results");
+      expect(await pageRows(page).locator(".search-page-kind").allTextContents()).toEqual(Array(6).fill("Dataset"));
+      await expect(facetLink(page, "Dataset")).toHaveAttribute("aria-current", "page");
+      await expect(facetLink(page, "Dataset"), "choosing a kind took focus from it").toBeFocused();
+      expect(await facetCounts(page), "pressing Dataset changed the other kinds' counts").toEqual(listed);
+      const asked = searches.length;
+      await facetLink(page, "All kinds").click();
+      await expect(pageRows(page)).toHaveCount(21);
+      await page.waitForTimeout(400);
+      expect(searches.length, "All kinds asked again: the counts answer for this text was not kept").toBe(asked);
+    });
+
+    test("Quicksearch's All results opens the search page with the typed text, which lists every match, and gives focus to its field", async ({ page }) => {
+      test.setTimeout(90_000);
+      await page.setViewportSize({ width: 1280, height: 800 });
+      const w = word();
+      await seed(page, w, 30);
+      const searches: Request[] = [];
+      page.on("request", (request) => { if (isSearch(request)) searches.push(request); });
+      await page.goto("/workspace/ops");
+      await searchRow(page).click();
+      await field(page).fill(w);
+      await expect(note(page)).toHaveText("Showing 25 of 30");
+      await expect(allResults(page), "All results links to the page for other text").toHaveAttribute("href", `/workspace/search?q=${w}`);
+      await keep(page);
+      await allResults(page).click();
+      await expect(qs(page), "Quicksearch stayed open over the search page").toHaveCount(0);
+      await expect(page, "All results opened another page").toHaveURL(new RegExp(`/workspace/search\\?q=${w}$`));
+      expect(await kept(page), "All results reloaded the page").toBe(true);
+      await expect(main(page).getByRole("heading", { level: 1, name: "Search" }), "All results opened Command Center, not the search page").toBeVisible();
+      await expect(box(page), "the search page's field does not hold the typed text").toHaveValue(w);
+      await expect(box(page), "the search page's field does not have focus").toBeFocused();
+      await expect(pageNote(page), "the page does not list all 30 matches").toHaveText("30 results");
+      expect(await pageRows(page).locator("strong").allTextContents())
+        .toEqual(Array.from({ length: 30 }, (_, i) => `${w}-${String(i + 1).padStart(2, "0")}`));
+      expect(new URL(searches.at(-1)!.url()).searchParams.get("limit")).toBe("250");
+      expect(await facetCounts(page)).toEqual([["All kinds", "30"], ["Dataset", "30"]]);
+
+      // From the page already open for that text, All results would open nothing: it is not offered.
+      await page.keyboard.press("Control+j");
+      await field(page).fill(w);
+      await expect(note(page)).toHaveText("Showing 25 of 30");
+      expect(await allResults(page).count(), "All results offered the page already open").toBe(0);
+      await page.keyboard.press("Escape");
+
+      // With the code cached, in the same document: typed spaces are not carried, and Enter on All
+      // results gives the page's field focus, after Quicksearch has handed it back to its opener.
+      await page.goBack();
+      await expect(page).toHaveURL(/\/workspace\/ops$/);
+      await searchRow(page).click();
+      await field(page).fill(`  ${w}  `);
+      await expect(allResults(page), "All results carries the typed spaces").toHaveAttribute("href", `/workspace/search?q=${w}`);
+      await allResults(page).focus();
+      await page.keyboard.press("Enter");
+      await expect(page).toHaveURL(new RegExp(`/workspace/search\\?q=${w}$`));
+      await expect(box(page), "with its code cached, the page's field did not take focus").toBeFocused();
+      expect(await kept(page), "a history step or All results reloaded the page").toBe(true);
+
+      // From the search page itself, for other text: the page stays, and its field takes focus.
+      await box(page).fill(`${w}none`);
+      await box(page).press("Enter");
+      await expect(pageNote(page)).toHaveText("No results");
+      await searchRow(page).click();
+      await field(page).fill(w);
+      await allResults(page).focus();
+      await page.keyboard.press("Enter");
+      await expect(page).toHaveURL(new RegExp(`/workspace/search\\?q=${w}$`));
+      await expect(pageNote(page)).toHaveText("30 results");
+      await expect(box(page), "All results from the search page left focus on Quicksearch's opener").toBeFocused();
+      // From a kind of that text, All results drops the kind, and the field takes focus too.
+      await facetLink(page, "Dataset").click();
+      await expect(page).toHaveURL(new RegExp(`/workspace/search\\?q=${w}&kind=dataset$`));
+      await searchRow(page).click();
+      await field(page).fill(w);
+      await allResults(page).click();
+      await expect(page).toHaveURL(new RegExp(`/workspace/search\\?q=${w}$`));
+      await expect(box(page), "All results from a kind of the same text left focus on Quicksearch's opener").toBeFocused();
+      // The page open for that text, however its URL spells it, is not offered either.
+      await page.goto(`/workspace/search?kind=&q=${w}&utm=x`);
+      await expect(pageNote(page)).toHaveText("30 results");
+      await page.keyboard.press("Control+j");
+      await field(page).fill(w);
+      await expect(note(page)).toHaveText("Showing 25 of 30");
+      expect(await allResults(page).count(), "All results offered the page already open, spelled another way").toBe(0);
+    });
+
+    test("a cut is stated: the search page says Showing 250 of 1,234 and that there is no next page, its kinds count what the server counted, and Quicksearch offers All results only for a cut answer of its own", async ({ page }) => {
+      test.setTimeout(90_000);
+      await page.setViewportSize({ width: 1280, height: 800 });
+      const rows = (kind: string, n: number, prefix: string) => Array.from({ length: n }, (_, i) => mockRow(kind, `${prefix}${i}`, `${prefix}${i}`));
+      let release: () => void = () => {};
+      const held = new Promise<void>((resolve) => { release = resolve; });
+      await answers(page, async (q, asked) => {
+        if (q === "cut" && asked.length > 1) return answer(rows("dataset", 250, "cut"), 1234, { dataset: 1200, workshop: 34 });
+        if (q === "cut" && asked[0] === "dataset") return answer(rows("dataset", 250, "cutd"), 1200, { dataset: 1200 });
+        if (q === "cut" && asked[0] === "workshop") return answer(rows("workshop", 34, "cutw"), 34, { workshop: 34 });
+        if (q === "edge25") return answer(rows("dataset", 25, "e"), 25, { dataset: 25 });
+        if (q === "edge26") return answer(rows("dataset", 25, "f"), 26, { dataset: 26 });
+        if (q === "held") { await held; return answer(rows("dataset", 25, "h"), 26, { dataset: 26 }); }
+        return answer([], 0);
+      });
+      await page.goto("/workspace/search?q=cut");
+      await expect(pageNote(page), "a cut answer did not say Showing 250 of 1,234 and that there is no next page")
+        .toHaveText("Showing 250 of 1,234, best matches first. Choose a kind or add a word to narrow them; there is no next page.");
+      await expect(pageRows(page)).toHaveCount(250);
+      expect(await facetCounts(page), "the kinds were counted from the rows sent, not the server's counts")
+        .toEqual([["All kinds", "1,234"], ["Dataset", "1,200"], ["Workshop module", "34"]]);
+      await facetLink(page, "Dataset").click();
+      await expect(pageNote(page)).toHaveText("Showing 250 of 1,200, best matches first. Add a word to narrow them; there is no next page.");
+      await facetLink(page, "Workshop module").click();
+      await expect(pageNote(page)).toHaveText("34 results");
+      await expect(pageRows(page)).toHaveCount(34);
+
+      await page.keyboard.press("Control+j");
+      await field(page).fill("edge25");
+      await expect(note(page)).toHaveText("25 results");
+      expect(await allResults(page).count(), "All results is offered for an answer that was not cut").toBe(0);
+      await field(page).fill("edge26");
+      await expect(allResults(page), "a cut answer offers no All results").toBeVisible();
+      await chip(page, "Apps").click();
+      await expect(allResults(page), "All results stayed under the Apps chip").toHaveCount(0);
+      await chip(page, "Apps").click();
+      await expect(allResults(page)).toBeVisible();
+      await field(page).fill("held");
+      await page.waitForTimeout(400);
+      expect(await allResults(page).count(), "All results stayed while a newer answer was awaited: it would open text left from before").toBe(0);
+      release();
+      await field(page).fill("edge26");
+      await expect(note(page)).toHaveText("Showing 25 of 26");
+      const first = await rowLinks(page).first().getAttribute("href");
+      await field(page).focus();
+      await page.keyboard.press("Enter");
+      await expect(qs(page)).toHaveCount(0);
+      expect(new URL(page.url()).pathname + new URL(page.url()).search, "Enter in the field opened All results, not the first row (CE)").toBe(first);
+    });
+
+    test("the bare search page asks nothing and loads only when opened; a kind no screen opens is named and never sent; a refused search shows the server's reason; a failure, no backend or no match says so, and Search asks again", async ({ page }) => {
+      test.setTimeout(90_000);
+      await page.setViewportSize({ width: 1280, height: 800 });
+      const searches: Request[] = [];
+      const chunks: string[] = [];
+      page.on("request", (request) => {
+        if (isSearch(request)) searches.push(request);
+        if (/\/assets\/Search-[\w-]+\.js$/.test(new URL(request.url()).pathname)) chunks.push(request.url());
+      });
+      await page.goto("/workspace/decision");
+      await page.waitForLoadState("networkidle", { timeout: 15_000 }).catch(() => {});
+      expect(chunks, "the search page's code rode another route").toEqual([]);
+      await page.goto("/workspace/search");
+      await expect(main(page).getByRole("heading", { level: 1, name: "Search" })).toBeVisible();
+      await expect(page).toHaveTitle("Search · Ontology AIP");
+      expect(chunks.length, "/workspace/search fetched no Search chunk: its code rode the entry").toBe(1);
+      await page.waitForLoadState("networkidle", { timeout: 15_000 }).catch(() => {});
+      expect(searches.length, "the bare page asked /search").toBe(0);
+      await expect(box(page)).toBeFocused();
+      await expect(main(page).getByText("Search every resource")).toBeVisible();
+      expect(await kinds(page).count(), "the bare page lists kinds with nothing behind them").toBe(0);
+      const recents = await page.evaluate(() => window.localStorage.getItem("ontology.recents") || "[]");
+      expect(recents.includes('"search"'), "the search page was recorded as a recent").toBe(false);
+      expect(await page.locator(".sidebar [aria-current]").count(), "a sidebar row is marked current on the search page").toBe(0);
+
+      await answers(page, (q, asked) => {
+        if (q === "qsevent") return answer([mockRow("dataset", "ev1", "ev1"), mockRow("dataset", "ev2", "ev2")], 2, { dataset: 2 });
+        if (q === "qsfacet" && asked.length === 1) throw new Error("held back");
+        if (q === "qsfacet") return answer([mockRow("dataset", "fa1", "fa1")], 1, { dataset: 1 });
+        return answer([], 0);
+      });
+      await page.goto("/workspace/search?q=qsevent&kind=event");
+      await expect(main(page).getByText('Search has no kind named "event"')).toBeVisible();
+      await expect(facetLink(page, "All kinds")).toHaveAttribute("href", "/workspace/search?q=qsevent");
+      await expect(main(page).getByRole("link", { name: "Search every kind" }), "a kind no screen opens offers no way to every kind")
+        .toHaveAttribute("href", "/workspace/search?q=qsevent");
+      await page.waitForTimeout(400);
+      const asked = searches.filter((request) => qOf(request) === "qsevent");
+      expect(asked.length, `the page asked ${asked.length} times for an unknown kind, not once`).toBe(1);
+      expect(kindsOf(asked[0]), "the page sent kind=event to /search").toEqual([...routed].sort());
+      expect(await kinds(page).locator("[aria-current]").count(), "a kind is marked current for one no screen opens").toBe(0);
+      await box(page).press("Enter");
+      await expect(page, "a search kept the kind no screen opens").toHaveURL(/\/workspace\/search\?q=qsevent$/);
+      await page.goto("/workspace/search?q=qsempty");
+      await expect(pageNote(page)).toHaveText("No results");
+      await expect(main(page).getByText('No results for "qsempty"')).toBeVisible();
+      expect(await kinds(page).count(), "a text that matches nothing lists kinds with nothing behind them").toBe(0);
+      await page.goto("/workspace/search?q=qsempty&kind=dataset");
+      await expect(main(page).getByText("Check the spelling, or try another word.")).toBeVisible();
+      // A kind no screen opens, for text that matches nothing, lists no kinds and still has its way out.
+      await page.goto("/workspace/search?q=qsempty&kind=event");
+      await expect(main(page).getByText('Search has no kind named "event"')).toBeVisible();
+      expect(await kinds(page).count()).toBe(0);
+      await expect(main(page).getByRole("link", { name: "Search every kind" }), "a kind no screen opens, for text that matches nothing, has no way out")
+        .toHaveAttribute("href", "/workspace/search?q=qsempty");
+      // A failed kind request keeps the kinds beside it, so All kinds is still a way out.
+      await page.unrouteAll({ behavior: "ignoreErrors" });
+      await page.route((url) => url.pathname === "/search", (route) => {
+        const asked = new URL(route.request().url()).searchParams.getAll("kind");
+        return asked.length === 1
+          ? route.fulfill({ status: 500, body: "held back" })
+          : route.fulfill({ contentType: "application/json", body: JSON.stringify(answer([mockRow("dataset", "fa1", "fa1")], 1, { dataset: 1 })) });
+      });
+      await page.goto("/workspace/search?q=qsfacet&kind=dataset");
+      await expect(pageAlert(page)).toContainText("Search failed: 500");
+      await expect(kinds(page), "a failed kind request took the kinds with it").toBeVisible();
+      await page.unrouteAll({ behavior: "ignoreErrors" });
+
+      const words = Array.from({ length: 33 }, (_, n) => `w${n}`).join(" ");
+      const message = ((await (await page.request.get(`/search?q=${encodeURIComponent(words)}`)).json()) as { detail: { message: string } }).detail.message;
+      await page.goto(`/workspace/search?q=${encodeURIComponent(words)}`);
+      await expect(pageAlert(page), "the 422 did not show the server's reason").toHaveText(message);
+      await page.route((url) => url.pathname === "/search", (route) => route.fulfill({ status: 500, body: "held back" }));
+      await page.goto("/workspace/search?q=qsfail");
+      await expect(pageAlert(page), "a 500 was not called a failure").toHaveText("Search failed: 500 Internal Server Error");
+      await page.unrouteAll({ behavior: "ignoreErrors" });
+      await page.route((url) => url.pathname === "/search", (route) => route.abort());
+      await page.goto("/workspace/search?q=qsnone");
+      await expect(pageAlert(page), "a request that never reached the backend was not called so").toHaveText("Search could not reach the backend.");
+      await page.unrouteAll({ behavior: "ignoreErrors" });
+      await answers(page, () => answer([mockRow("dataset", "back", "back")], 1, { dataset: 1 }));
+      await main(page).getByRole("button", { name: "Search" }).click();
+      await expect(pageRows(page), "after a failure, Search did not ask again").toHaveCount(1);
+      // On a kind no screen opens, the same text drops the kind and still asks again.
+      await page.unrouteAll({ behavior: "ignoreErrors" });
+      await page.route((url) => url.pathname === "/search", (route) => route.abort());
+      await page.goto("/workspace/search?q=qsnone&kind=event");
+      await expect(pageAlert(page)).toHaveText("Search could not reach the backend.");
+      await page.unrouteAll({ behavior: "ignoreErrors" });
+      await answers(page, () => answer([mockRow("dataset", "back", "back")], 1, { dataset: 1 }));
+      await main(page).getByRole("button", { name: "Search" }).click();
+      await expect(page).toHaveURL(/\/workspace\/search\?q=qsnone$/);
+      await expect(pageRows(page), "after a failure on a kind no screen opens, Search did not ask again").toHaveCount(1);
+    });
+
+    test("a late answer never replaces a newer one, for a kind or a search, rows from before never show, not even an earlier request's for the same place, a kind with no match stays listed, and a history step that takes the row with focus gives focus to the field", async ({ page }) => {
+      await page.setViewportSize({ width: 1280, height: 800 });
+      let lateAll = 0;
+      let lateDataset = 0;
+      let releaseDataset: () => void = () => {};
+      const datasetHeld = new Promise<void>((resolve) => { releaseDataset = resolve; });
+      let releaseLate: () => void = () => {};
+      const lateHeld = new Promise<void>((resolve) => { releaseLate = resolve; });
+      let releaseWorkshop: () => void = () => {};
+      const workshopHeld = new Promise<void>((resolve) => { releaseWorkshop = resolve; });
+      let releaseSlow: () => void = () => {};
+      const slowHeld = new Promise<void>((resolve) => { releaseSlow = resolve; });
+      let slowAsked = 0;
+      const searches: Request[] = [];
+      page.on("request", (request) => { if (isSearch(request)) searches.push(request); });
+      await answers(page, async (q, asked) => {
+        if (q === "late" && asked.length > 1) {
+          lateAll += 1;
+          if (lateAll === 2) await lateHeld;
+          return answer([mockRow("dataset", "late-dataset", "late-dataset"), mockRow("workshop", "late-workshop", "late-workshop")], 2, { dataset: 1, workshop: 1 });
+        }
+        if (q === "late" && asked[0] === "workshop") { await workshopHeld; return answer([mockRow("workshop", "late-workshop", "late-workshop")], 1, { workshop: 1 }); }
+        if (q === "late" && asked[0] === "dataset") {
+          lateDataset += 1;
+          if (lateDataset === 2) await datasetHeld;
+          return answer([mockRow("dataset", "late-dataset", "late-dataset")], 1, { dataset: 1 });
+        }
+        if (q === "late" && asked[0] === "pipeline_graph") return answer([], 0);
+        if (q === "slow") {
+          slowAsked += 1;
+          if (slowAsked === 1) await slowHeld;
+          return answer([mockRow("dataset", "slow-1", "slow-1"), mockRow("dataset", "slow-2", "slow-2"), mockRow("dataset", "slow-3", "slow-3")], 3, { dataset: 3 });
+        }
+        if (q === "fast") return answer(Array.from({ length: 5 }, (_, i) => mockRow("workshop", `fast-${i}`, `fast-${i}`)), 5, { workshop: 5 });
+        return answer([], 0);
+      });
+      await page.goto("/workspace/search?q=late");
+      await expect(facetLink(page, "Workshop module")).toBeVisible();
+      await facetLink(page, "Workshop module").click();
+      await expect(main(page).getByText("Searching..."), "rows left from before showed while a newer answer was awaited").toBeVisible();
+      expect(await pageRows(page).count()).toBe(0);
+      await facetLink(page, "Dataset").click();
+      await expect(pageRows(page).locator("strong")).toHaveText(["late-dataset"]);
+      releaseWorkshop();
+      await page.waitForTimeout(300);
+      expect(await pageRows(page).locator("strong").allTextContents(), "an older kind's answer replaced the rows for the kind chosen").toEqual(["late-dataset"]);
+      await expect(facetLink(page, "Dataset")).toHaveAttribute("aria-current", "page");
+      const before = searches.length;
+      await facetLink(page, "All kinds").click();
+      await expect(pageRows(page)).toHaveCount(2);
+      await page.waitForTimeout(400);
+      expect(searches.length, "All kinds asked again").toBe(before);
+      // An earlier request's rows for this kind never show while its new answer is awaited.
+      await facetLink(page, "Dataset").click();
+      await expect(main(page).getByText("Searching..."), "an earlier request's rows for this kind showed while its new answer was awaited").toBeVisible();
+      expect(await pageRows(page).count()).toBe(0);
+      releaseDataset();
+      await expect(pageRows(page).locator("strong")).toHaveText(["late-dataset"]);
+      // Nor an earlier search's: from the bare page, Back asks again and shows nothing until it answers.
+      await facetLink(page, "All kinds").click();
+      await expect(pageRows(page)).toHaveCount(2);
+      await box(page).fill("");
+      await box(page).press("Enter");
+      await expect(page).toHaveURL(/\/workspace\/search$/);
+      await page.goBack();
+      await expect(page).toHaveURL(/\/workspace\/search\?q=late$/);
+      await expect(main(page).getByText("Searching..."), "an earlier search's rows showed while its new answer was awaited").toBeVisible();
+      expect(await pageRows(page).count()).toBe(0);
+      releaseLate();
+      await expect(pageRows(page)).toHaveCount(2);
+
+      await box(page).fill("slow");
+      await box(page).press("Enter");
+      await expect.poll(() => slowAsked).toBe(1);
+      await box(page).fill("fast");
+      await box(page).press("Enter");
+      await expect.poll(() => facetCounts(page)).toEqual([["All kinds", "5"], ["Workshop module", "5"]]);
+      releaseSlow();
+      await page.waitForTimeout(300);
+      expect(await facetCounts(page), "an older search's counts replaced the newer one's").toEqual([["All kinds", "5"], ["Workshop module", "5"]]);
+      await pageRows(page).first().focus();
+      await page.goBack();
+      await expect(page).toHaveURL(/\/workspace\/search\?q=slow$/);
+      await expect(pageRows(page).locator("strong")).toHaveText(["slow-1", "slow-2", "slow-3"]);
+      await expect(box(page), "a history step took the row with focus, and left focus off the field").toBeFocused();
+
+      // A kind chosen with no match, beside kinds with some: it stays listed and chosen, and points at All kinds.
+      await page.goto("/workspace/search?q=late&kind=pipeline_graph");
+      await expect(main(page).getByText("Choose All kinds to see its 2 results."), "a kind with no match did not point at All kinds").toBeVisible();
+      expect(await facetCounts(page), "the kind chosen, with no match, dropped out of the kinds").toContainEqual(["Pipeline", "0"]);
+      await expect(facetLink(page, "Pipeline")).toHaveAttribute("aria-current", "page");
+    });
+
+    test("the search page at 1280, 1024, 375 and on a landscape phone: kinds beside the list from 1101 and above it below, no sideways scroll, not even for one long word, axe-clean with results showing, and a kind pointed at legible", async ({ page }) => {
+      test.setTimeout(90_000);
+      const kindsUsed = ["dataset", "pipeline_graph", "workshop", "aip_logic", "object", "object_type"];
+      const rows = Array.from({ length: 30 }, (_, i) => mockRow(kindsUsed[i % kindsUsed.length], `r${i}`, `R${i}_${"x".repeat(80)}`));
+      const counts = Object.fromEntries(kindsUsed.map((kind) => [kind, rows.filter((row) => row.kind === kind).length]));
+      await answers(page, (q) => (q === "long" ? answer(rows, 30, counts) : answer([], 0)));
+      for (const [width, height] of [[1280, 800], [1024, 768], [375, 812], [812, 375]] as const) {
+        await test.step(`${width}x${height}`, async () => {
+          await page.setViewportSize({ width, height });
+          await page.goto("/workspace/search?q=long");
+          await expect(pageRows(page)).toHaveCount(30);
+          const at = await main(page).evaluate((node) => {
+            const facets = node.querySelector(".search-page-facets")!.getBoundingClientRect();
+            const list = node.querySelector(".search-page-results")!.getBoundingClientRect();
+            const button = node.querySelector(".search-page-form button")!.getBoundingClientRect();
+            return {
+              facetWidth: Math.round(facets.width), beside: facets.right <= list.left + 0.5, above: facets.bottom <= list.top + 0.5,
+              sideways: Math.max(node.scrollWidth - node.clientWidth, document.documentElement.scrollWidth - window.innerWidth),
+              button: button.left >= 0 && button.right <= window.innerWidth,
+            };
+          });
+          if (width > 1100) {
+            expect(Math.abs(at.facetWidth - 250), `${width}px: the kinds are ${at.facetWidth}px wide, not 250`).toBeLessThanOrEqual(1);
+            expect(at.beside, `${width}px: the kinds do not sit beside the list`).toBe(true);
+          } else {
+            expect(at.above, `${width}px: the kinds do not sit above the list`).toBe(true);
+          }
+          expect(at.sideways, `${width}px: the search page scrolls sideways`).toBeLessThanOrEqual(2);
+          expect(at.button, `${width}px: the Search button is off the screen`).toBe(true);
+          expect(serious(await new AxeBuilder({ page }).include("main.workspace").withTags(["wcag2a", "wcag2aa", "wcag21aa"]).analyze()),
+            `${width}px: axe, with results showing`).toEqual([]);
+          if (width === 1280) {
+            // A kind pointed at keeps its count legible on the hover fill. axe leaves a translucent
+            // fill to review, so the ratio is worked out here: the fills blended up from the page.
+            await facetLink(page, "Dataset").hover();
+            const ratio = await facetLink(page, "Dataset").evaluate((link) => {
+              const rgba = (value: string) => (value.match(/[\d.]+/g) ?? []).map(Number);
+              const layers: number[][] = [];
+              for (let node: Element | null = link; node; node = node.parentElement) layers.push(rgba(getComputedStyle(node).backgroundColor));
+              let [r, g, b] = [255, 255, 255];
+              for (const [lr, lg, lb, la = 1] of layers.reverse()) [r, g, b] = [lr * la + r * (1 - la), lg * la + g * (1 - la), lb * la + b * (1 - la)];
+              const luminance = (rgb: number[]) => rgb.slice(0, 3).map((c) => (c / 255 <= 0.03928 ? c / 255 / 12.92 : ((c / 255 + 0.055) / 1.055) ** 2.4))
+                .reduce((sum, c, i) => sum + c * [0.2126, 0.7152, 0.0722][i], 0);
+              const text = luminance(rgba(getComputedStyle(link.querySelector(".search-page-count")!).color));
+              const fill = luminance([r, g, b]);
+              return (Math.max(text, fill) + 0.05) / (Math.min(text, fill) + 0.05);
+            });
+            expect(ratio, `a kind pointed at: its count is ${ratio.toFixed(2)}:1 on the hover fill, under AA's 4.5`).toBeGreaterThanOrEqual(4.5);
+          }
+        });
+      }
+      await test.step("375x812, one long word that matches nothing, or a long kind", async () => {
+        await page.setViewportSize({ width: 375, height: 812 });
+        const long = "customer_orders_daily_snapshot_v2_final_copy";
+        for (const [href, title] of [[`/workspace/search?q=${long}`, `No results for "${long}"`],
+                                     [`/workspace/search?q=long&kind=${long}`, `Search has no kind named "${long}"`]]) {
+          await page.goto(href);
+          await expect(main(page).getByText(title)).toBeVisible();
+          const sideways = await main(page).evaluate((node) => Math.max(node.scrollWidth - node.clientWidth, document.documentElement.scrollWidth - window.innerWidth));
+          expect(sideways, `375px: '${title}' scrolls the page sideways`).toBeLessThanOrEqual(2);
+        }
+      });
+    });
   });
 });

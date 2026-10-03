@@ -5790,7 +5790,8 @@ pre {
 }
 
 .quicksearch-field svg,
-.quicksearch-row svg {
+.quicksearch-row svg,
+.quicksearch-all svg {
   flex: none;
   color: var(--dark-text-muted);
 }
@@ -5895,25 +5896,29 @@ pre {
   text-decoration: none;
 }
 
-.quicksearch-row strong {
+.quicksearch-row strong,
+.quicksearch-all strong {
   display: block;
   font-weight: var(--font-weight-bold);
   overflow-wrap: anywhere;
 }
 
-.quicksearch-row small {
+.quicksearch-row small,
+.quicksearch-all small {
   display: block;
   color: var(--dark-text-muted);
   font-size: var(--font-size-small);
   overflow-wrap: anywhere;
 }
 
-.quicksearch-row:hover {
+.quicksearch-row:hover,
+.quicksearch-all:hover {
   background: var(--dark-surface-raised);
 }
 
 /* The ring drawn inside the row: --focus-color is 2.28:1 on the raised fill, the input ring 3.36:1. */
-.quicksearch-row:focus-visible {
+.quicksearch-row:focus-visible,
+.quicksearch-all:focus-visible {
   background: var(--dark-surface-raised);
   outline: var(--focus-width) solid var(--focus-input-border);
   outline-offset: calc(-1 * var(--focus-width));
@@ -5932,6 +5937,21 @@ pre {
   background: var(--tag-bg-minimal);
   font-size: var(--font-size-small);
   white-space: nowrap;
+}
+
+/* All results (H3): under the list, outside its scroll, so it is always in sight; 1px in from the
+   dialog's edge ring, as the rows are. */
+.quicksearch-all {
+  flex: none;
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr);
+  align-items: center;
+  column-gap: calc(3 * var(--space));
+  margin: 0 1px 1px;
+  padding: calc(2 * var(--space)) calc(4 * var(--space));
+  border-top: 1px solid var(--dark-divider);
+  color: var(--dark-text);
+  text-decoration: none;
 }
 
 .quicksearch-loading {
@@ -5953,6 +5973,147 @@ pre {
 
   .dialog.quicksearch {
     max-height: calc(100dvh - 32px);
+  }
+}
+
+/* Search (GOAL_HOME H3): every match for a text on a page with a URL. The kinds sit in UI_CONFIG's
+   250px facet column from 1101 up and wrap above the list below it; a row is the Files table's
+   name over path. */
+.search-page-form {
+  display: flex;
+  gap: calc(2 * var(--space));
+  margin-bottom: calc(4 * var(--space));
+}
+
+.search-page-form input {
+  flex: 1;
+  min-width: 0;
+}
+
+.search-page {
+  display: grid;
+  gap: calc(4 * var(--space));
+  align-items: start;
+}
+
+.search-page:has(> .search-page-facets) {
+  grid-template-columns: var(--shell-facet-panel-width) minmax(0, 1fr);
+}
+
+.search-page-body {
+  min-width: 0;
+}
+
+.search-page-facets ul,
+.search-page-results {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.search-page-facets a {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: calc(2 * var(--space));
+  min-height: var(--menu-item-height);
+  padding: 0 calc(2 * var(--space));
+  border-radius: var(--radius);
+  color: var(--text-rest);
+  text-decoration: none;
+}
+
+.search-page-facets a:hover {
+  background: var(--surface-minimal-hover);
+}
+
+.search-page-facets a[aria-current="page"] {
+  background: var(--surface-selected);
+  color: var(--text-selected);
+  font-weight: var(--font-weight-bold);
+}
+
+.search-page-count {
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Muted is 4.46:1 on the selected tint and 4.44:1 on the hover fill: the count takes its
+   kind's text colour there. */
+.search-page-facets a:hover .search-page-count,
+.search-page-facets a[aria-current="page"] .search-page-count {
+  color: inherit;
+}
+
+/* The text searched, or a kind's name from the URL, can be one long word: it wraps in the card. */
+.search-page-body .empty-state-card strong {
+  overflow-wrap: anywhere;
+}
+
+.search-page-note {
+  margin: 0 0 calc(2 * var(--space));
+  color: var(--text-muted);
+  font-size: var(--font-size-small);
+}
+
+.search-page-row {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: calc(3 * var(--space));
+  min-height: var(--table-row-height-two-line);
+  padding: calc(2 * var(--space)) calc(3 * var(--space));
+  box-shadow: var(--table-row-rule);
+  color: var(--text-rest);
+  text-decoration: none;
+}
+
+.search-page-row:hover {
+  background: var(--table-row-hover);
+}
+
+.search-page-row svg {
+  color: var(--text-muted);
+}
+
+.search-page-row strong,
+.search-page-row small {
+  display: block;
+  overflow-wrap: anywhere;
+}
+
+.search-page-row strong {
+  font-weight: var(--font-weight-bold);
+}
+
+.search-page-row small {
+  color: var(--text-muted);
+  font-size: var(--font-size-small);
+}
+
+.search-page-facets a:focus-visible,
+.search-page-row:focus-visible {
+  outline: var(--focus-width) solid var(--focus-color);
+  outline-offset: calc(-1 * var(--focus-width));
+}
+
+.search-page-kind {
+  padding: var(--tag-padding);
+  border-radius: var(--tag-radius);
+  background: var(--tag-bg-minimal);
+  font-size: var(--font-size-small);
+  white-space: nowrap;
+}
+
+@media (max-width: 1100px) {
+  .search-page:has(> .search-page-facets) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .search-page-facets ul {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space);
   }
 }
 

@@ -15,9 +15,11 @@ import { pathToFileURL } from "node:url";
 const registry = JSON.parse(readFileSync(new URL("../src/apps.json", import.meta.url), "utf-8")) as {
   categories: { id: string; label: string }[];
   apps: { id: string; label: string; category: string }[];
+  views: { id: string; label: string }[];
 };
 const EXCLUDED: Record<string, string> = {};
-const routes = registry.apps.map((app) => app.id).filter((id) => !(id in EXCLUDED));
+// The apps, and the views the shell draws that are not launcher apps (the search page, GOAL_HOME H3).
+const routes = [...registry.apps, ...registry.views].map((app) => app.id).filter((id) => !(id in EXCLUDED));
 
 /**
  * How far `main.workspace` scrolls sideways, and what widens it. The workspace is

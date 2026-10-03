@@ -41,8 +41,15 @@ def check(condition, message):
 registry = json.loads((SRC / "apps.json").read_text(encoding="utf-8"))
 ids = [app["id"] for app in registry["apps"]]
 legacy = registry["legacy_only"]
+# Pages the shell draws that are not launcher apps (GOAL_HOME H3).
+views = [view["id"] for view in registry.get("views", [])]
 check(len(ids) == len(set(ids)), f"an app is listed twice: {sorted(i for i in ids if ids.count(i) > 1)}")
 check(not set(ids) & set(legacy), f"a view is both an app and legacy-only: {sorted(set(ids) & set(legacy))}")
+for view in registry.get("views", []):
+    check(all(isinstance(view.get(key), str) and view[key] for key in ("id", "label")), f"a shell view needs an id and a label: {view}")
+check(not set(views) & (set(ids) | set(legacy)),
+      f"a shell view is also an app or legacy-only: {sorted(set(views) & (set(ids) | set(legacy)))}")
+check("search" in views and "search" not in ids, "search is a shell view, not a launcher app (decision CM)")
 for app in registry["apps"]:
     check(all(isinstance(app.get(key), str) and app[key] for key in ("id", "label", "description")),
           f"an app needs an id, a label and a description: {app}")
@@ -89,7 +96,7 @@ sidebar_tsx = (SRC / "components" / "shell" / "Sidebar.tsx").read_text(encoding=
 check("DEFAULT_APPS" in sidebar_tsx and not any(f'"{app_id}"' in sidebar_tsx for app_id in default_apps),
       "the sidebar names the default apps itself instead of reading DEFAULT_APPS")
 
-served = set(ids) | set(legacy)
+served = set(ids) | set(views) | set(legacy)
 check(WORKSPACE_VIEWS == served,
       f"the server's view list is not the registry's: serves {sorted(WORKSPACE_VIEWS - served)} it does not list, "
       f"and lacks {sorted(served - WORKSPACE_VIEWS)}")
@@ -98,9 +105,9 @@ app_tsx = (SRC / "App.tsx").read_text(encoding="utf-8")
 check('from "./lib/apps"' in app_tsx and 'from "../apps.json"' in apps_ts,
       "App.tsx reads the registry, through lib/apps.ts")
 screens = set(re.findall(r'\{view === "([a-z-]+)" &&', app_tsx))
-check(screens == set(ids),
-      f"App.tsx's screen switch is not the registry: screens {sorted(screens - set(ids))} it does not list, "
-      f"and no screen for {sorted(set(ids) - screens)}")
+check(screens == set(ids) | set(views),
+      f"App.tsx's screen switch is not the registry: screens {sorted(screens - set(ids) - set(views))} it does not list, "
+      f"and no screen for {sorted((set(ids) | set(views)) - screens)}")
 
 # Nothing else in the client lists the apps: no second literal of ten or more view ids.
 for path in sorted(SRC.rglob("*.ts*")):

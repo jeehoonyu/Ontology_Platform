@@ -9,7 +9,8 @@
     "investigations": { "params": ["artifact"] },
     "entity-resolution": { "params": ["artifact"] },
     "object-explorer": { "params": ["type", "q", "object"], "filters": ["q"] },
-    "ontology": { "params": ["type", "section", "page"], "defaults": { "section": "overview" } }
+    "ontology": { "params": ["type", "section", "page"], "defaults": { "section": "overview" } },
+    "search": { "params": ["q", "kind"], "filters": ["kind"] }
   },
   "kinds": {
     "dataset": { "view": "data-media", "param": "dataset" },

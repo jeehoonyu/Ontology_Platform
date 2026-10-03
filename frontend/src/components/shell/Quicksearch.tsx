@@ -3,7 +3,7 @@ import { Search } from "lucide-react";
 import { api } from "../../api";
 import { APP_ICONS, APPS, appsMatching, categoryLabel } from "../../lib/apps";
 import { RECENT_KIND_LABEL } from "../../lib/recents";
-import { navigateHref, RESOURCE_KINDS, type ResourceKind } from "../../utils/navigation";
+import { hrefFor, isOpen, navigateHref, RESOURCE_KINDS, type ResourceKind } from "../../utils/navigation";
 
 /**
  * Quicksearch (GOAL_HOME H2): Ctrl+J, or the sidebar's Search row, finds any resource a screen
@@ -14,6 +14,8 @@ import { navigateHref, RESOURCE_KINDS, type ResourceKind } from "../../utils/nav
  * The rows are links. The arrow keys move between the field and them; Enter on a row, or a
  * plain click, opens it in this tab, and a modified click keeps the link's own new tab. Enter in
  * the field opens the first row of the answer for what is typed, never one left from before.
+ * When the server holds more than the rows shown, All results under the list opens the search
+ * page with the typed text (H3).
  * The body loads lazily inside App's Dialog, which owns Escape, the focus trap and the opener.
  */
 
@@ -35,9 +37,10 @@ const CHIPS: Array<{ id: ChipId; label: string; name?: string }> = [
 const ROWS = 25;
 const WAIT_MS = 200;
 
-// Quicksearch asks only for kinds a screen opens, so every row has an app_url (decision BQ).
-interface SearchRow { kind: ResourceKind; id: string; title: string; app_url: string; project_id: string }
-interface SearchAnswer { count: number; total: number; results: SearchRow[] }
+// Quicksearch and the search page ask only for kinds a screen opens, so every row has an app_url
+// (decision BQ).
+export interface SearchRow { kind: ResourceKind; id: string; title: string; app_url: string; project_id: string }
+export interface SearchAnswer { count: number; total: number; counts: Partial<Record<ResourceKind, number>>; results: SearchRow[] }
 interface Shown { asked: string; answer?: SearchAnswer; error?: string }
 interface Row { key: string; href: string; title: string; path: string; kind: string; icon?: string }
 
@@ -47,7 +50,7 @@ function searchResources(text: string, kinds: readonly ResourceKind[], signal: A
 }
 
 /** The server's own words for a refusal; anything that is not an answer is the network. */
-function reason(error: unknown): string {
+export function reason(error: unknown): string {
   const answered = /^(\d{3}) ([^:]*): ([\s\S]*)$/.exec(error instanceof Error ? error.message : String(error));
   if (!answered) return "Search could not reach the backend.";
   if (answered[1] === "422") {
@@ -62,7 +65,7 @@ function reason(error: unknown): string {
 }
 
 /** The registry icon of the app a link opens, so the icon says where the row goes. */
-function iconOf(href: string): string | undefined {
+export function iconOf(href: string): string | undefined {
   const view = href.match(/^\/workspace\/([^/?#]+)/)?.[1];
   return APPS.find((app) => app.id === view)?.icon;
 }
@@ -71,6 +74,7 @@ export function Quicksearch({ onClose }: { onClose: () => void }) {
   const noteId = useId();
   const field = useRef<HTMLInputElement>(null);
   const list = useRef<HTMLUListElement>(null);
+  const more = useRef<HTMLAnchorElement>(null);
   const [text, setText] = useState("");
   const [chip, setChip] = useState<ChipId | null>(null);
   const [shown, setShown] = useState<Shown | null>(null);
@@ -119,7 +123,12 @@ export function Quicksearch({ onClose }: { onClose: () => void }) {
                                                        path: row.project_id, kind: RECENT_KIND_LABEL[row.kind] ?? row.kind,
                                                        icon: iconOf(row.app_url) }))
       : [];
-  const links = () => Array.from(list.current?.querySelectorAll<HTMLAnchorElement>("a.quicksearch-row") ?? []);
+  const links = () => [...Array.from(list.current?.querySelectorAll<HTMLAnchorElement>("a.quicksearch-row") ?? []),
+                       ...(more.current ? [more.current] : [])];
+  // All results: only for a cut answer of the text typed now, and never to the page already open,
+  // however its URL spells it.
+  const allHref = hrefFor("search", { q: query });
+  const offerAll = Boolean(answer && answer.total > answer.count) && !isOpen("search", { q: query });
 
   function openHref(href: string) {
     navigateHref(href);
@@ -146,7 +155,7 @@ export function Quicksearch({ onClose }: { onClose: () => void }) {
     }
   }
 
-  function rowKeys(event: KeyboardEvent<HTMLUListElement>) {
+  function rowKeys(event: KeyboardEvent<HTMLElement>) {
     if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
     const all = links();
     const at = all.indexOf(document.activeElement as HTMLAnchorElement);
@@ -197,6 +206,12 @@ export function Quicksearch({ onClose }: { onClose: () => void }) {
           );
         })}
       </ul>
+      {offerAll ? (
+        <a ref={more} className="quicksearch-all" href={allHref} onClick={(event) => open(event, allHref)} onKeyDown={rowKeys}>
+          <Search size={16} aria-hidden="true" />
+          <span><strong>All results</strong><small>for {"\u201c"}{query}{"\u201d"}</small></span>
+        </a>
+      ) : null}
     </>
   );
 }

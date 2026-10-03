@@ -974,3 +974,50 @@ test("object-explorer filter: a search from the bare view is replaced and writes
   await expect(page, "a search from the bare view wrote the adopted type, or no search").toHaveURL(new RegExp(`/workspace/object-explorer\\?q=needle_${s}$`));
   expect(await page.evaluate(() => history.length), "a search from the bare view pushed a history entry").toBe(entries);
 });
+
+test("search: ?q= opens the page with its text, ?kind= narrows it and is replaced, a new search is pushed and keeps the kind, and Back brings the last one back", async ({ page }, testInfo) => {
+  desktopOnly(testInfo);
+  const asked: string[] = [];
+  await page.route((url) => url.pathname === "/search", (route) => {
+    const url = new URL(route.request().url());
+    const q = url.searchParams.get("q") || "";
+    asked.push(q);
+    const row = (kind: string, id: string) => ({ kind, id, title: `${q}-${id}`, subtitle: "", url: `/x/${id}`,
+      app_url: kind === "dataset" ? `/workspace/data-media?dataset=${id}` : `/workspace/workshop?artifact=${id}`, project_id: "default", score: 10 });
+    const kinds = url.searchParams.getAll("kind");
+    const rows = kinds.length === 1 ? (kinds[0] === "dataset" ? [row("dataset", "d1"), row("dataset", "d2")] : [row("workshop", "w1")])
+      : [row("dataset", "d1"), row("dataset", "d2"), row("workshop", "w1")];
+    return route.fulfill({ contentType: "application/json", body: JSON.stringify({ query: q, count: rows.length, total: rows.length,
+      counts: { dataset: 2, workshop: 1 }, results: rows }) });
+  });
+  const box = page.locator("main.workspace").getByRole("searchbox", { name: "Search" });
+  const kinds = page.locator("main.workspace").getByRole("navigation", { name: "Kinds" });
+
+  await page.goto("/workspace/search?q=alpha");
+  await expect(box).toHaveValue("alpha");
+  await expect(kinds.getByRole("link")).toHaveCount(3);
+  expect(asked, "the page did not search the URL's text").toContain("alpha");
+  await markDocument(page);
+  const entries = await page.evaluate(() => history.length);
+
+  await kinds.getByRole("link").filter({ hasText: "Dataset" }).click();
+  await expect(page).toHaveURL(/\/workspace\/search\?q=alpha&kind=dataset$/);
+  expect(await page.evaluate(() => history.length), "a kind pushed a history entry").toBe(entries);
+  await expectSameDocument(page, "a kind");
+
+  await box.fill("beta");
+  await box.press("Enter");
+  await expect(page, "a new search dropped the kind chosen").toHaveURL(/\/workspace\/search\?q=beta&kind=dataset$/);
+  expect(await page.evaluate(() => history.length), "a new search replaced the entry: Back cannot return to the last one").toBe(entries + 1);
+
+  await page.goBack();
+  await expect(page).toHaveURL(/\/workspace\/search\?q=alpha&kind=dataset$/);
+  await expect(box, "a history step left another search in the field").toHaveValue("alpha");
+  await expectSameDocument(page, "Back");
+
+  await kinds.getByRole("link").filter({ hasText: "All kinds" }).click();
+  await expect(page).toHaveURL(/\/workspace\/search\?q=alpha$/);
+  // A push would have dropped the search ahead of it: Forward still reaches it.
+  await page.goForward();
+  await expect(page, "All kinds pushed a history entry, dropping the search ahead").toHaveURL(/\/workspace\/search\?q=beta&kind=dataset$/);
+});

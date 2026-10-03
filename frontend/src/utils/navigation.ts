@@ -42,8 +42,12 @@ export function useRouteParams(view: string): Readonly<Record<string, string>> {
   return useMemo(() => paramsOf(view, search), [view, search]);
 }
 
-/** A place's one spelling: declared params only, in the table's order, empty values and defaults left out, no bare "?". */
-function hrefFor(view: string, params: RouteParams = {}): string {
+/**
+ * A place's one spelling: declared params only, in the table's order, empty values and defaults
+ * left out, no bare "?". Exported for a link to a view: the search page's kinds and Quicksearch's
+ * All results (GOAL_HOME H3).
+ */
+export function hrefFor(view: string, params: RouteParams = {}): string {
   const route = VIEWS[view];
   const query = new URLSearchParams();
   for (const name of route?.params ?? []) {
@@ -63,11 +67,9 @@ function hrefFor(view: string, params: RouteParams = {}): string {
  * (main.tsx runs StrictMode, which would run an effect's write twice).
  */
 export function navigate(view: string, params: RouteParams = {}): void {
+  if (isOpen(view, params)) return;
   const href = hrefFor(view, params);
-  // The place already open, however its URL spells it (?tab=command from an old link, a param
-  // no screen reads), is the same place: read back through the table, it is this href.
   const open = window.location.pathname.match(/^\/workspace\/([^/]+)$/)?.[1];
-  if (href === here() || (open === view && href === hrefFor(view, paramsOf(view, window.location.search)))) return;
   const route = VIEWS[view];
   const before = open === view ? paramsOf(view, window.location.search) : null;
   const after = paramsOf(view, new URL(href, window.location.origin).search);
@@ -76,6 +78,17 @@ export function navigate(view: string, params: RouteParams = {}): void {
   if (onlyFilters) window.history.replaceState({}, "", href);
   else window.history.pushState({}, "", href);
   window.dispatchEvent(new PopStateEvent("popstate"));
+}
+
+/**
+ * Whether a place is the one already open, where navigate adds nothing. However its URL spells
+ * it (?tab=command from an old link, a param no screen reads, %20 for a space), it is the same
+ * place: read back through the table, it is this href.
+ */
+export function isOpen(view: string, params: RouteParams = {}): boolean {
+  const href = hrefFor(view, params);
+  const open = window.location.pathname.match(/^\/workspace\/([^/]+)$/)?.[1];
+  return href === here() || (open === view && href === hrefFor(view, paramsOf(view, window.location.search)));
 }
 
 /** The params that open one resource: its kind's param, and what else its URL requires. */
@@ -91,6 +104,9 @@ export const viewOf = (kind: ResourceKind): string => KINDS[kind].view;
 
 /** Every kind of resource the table names. */
 export const RESOURCE_KINDS = Object.keys(KINDS) as ResourceKind[];
+
+/** Whether a string from a URL names one of those kinds. */
+export const isKind = (value: string): value is ResourceKind => (RESOURCE_KINDS as readonly string[]).includes(value);
 
 /** The params of `view` that name a resource: a URL with one of these opens that resource. */
 export const resourceParamsOf = (view: string): string[] =>

@@ -11,13 +11,13 @@ Seven workspaces hand-rolled their empty states while `EmptyState` sat in
 | Primitive | Defined in | Used by |
 | --- | --- | --- |
 | `StatusBadge` | `components/data/DataDisplay.tsx` | **23** — App, AgentRuntimePanel, Analytics, Automate, and 19 more |
+| `EmptyState` | `components/data/DataDisplay.tsx` | **21** — App, Analytics, Automate, ControlPanel, and 17 more |
 | `Panel` | `components/data/DataDisplay.tsx` | **21** — App, Analytics, Automate, ControlPanel, and 17 more |
-| `EmptyState` | `components/data/DataDisplay.tsx` | **20** — App, Analytics, Automate, ControlPanel, and 16 more |
-| `ErrorBanner` | `components/data/DataDisplay.tsx` | **17** — App, AgentRuntimePanel, Analytics, Automate, and 13 more |
+| `ErrorBanner` | `components/data/DataDisplay.tsx` | **18** — App, AgentRuntimePanel, Analytics, Automate, and 14 more |
 | `KeyValueGrid` | `components/data/DataDisplay.tsx` | **17** — App, Analytics, Automate, ControlPanel, and 13 more |
-| `LoadingState` | `components/data/DataDisplay.tsx` | **16** — App, Analytics, Automate, ControlPanel, and 12 more |
+| `LoadingState` | `components/data/DataDisplay.tsx` | **17** — App, Analytics, Automate, ControlPanel, and 13 more |
 | `DataTable` | `components/data/DataDisplay.tsx` | **14** — App, AgentRuntimePanel, Analytics, Automate, and 10 more |
-| `Page` | `components/workbench/Workbench.tsx` | **13** — App, Analytics, Automate, ControlPanel, and 9 more |
+| `Page` | `components/workbench/Workbench.tsx` | **14** — App, Analytics, Automate, ControlPanel, and 10 more |
 | `Metric` | `components/data/DataDisplay.tsx` | **12** — App, Analytics, Automate, ControlPanel, and 8 more |
 | `Tabs` | `components/layout/Tabs.tsx` | **6** — ControlPanel, DecisionWorkspace, Delivery, ModelOps, and 2 more |
 | `UnknownResource` | `components/data/DataDisplay.tsx` | **6** — DataMedia, ObjectExplorer, OntologyManager, OpsWorkspace, and 2 more |

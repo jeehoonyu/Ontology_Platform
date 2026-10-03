@@ -1229,6 +1229,10 @@ WINDOWS: Dict[str, Dict[str, Any]] = {
         "claims": ["request:components/shell/Quicksearch.tsx::searchResources::GET /search::limit"],
         "screen": "components/shell/Quicksearch.tsx", "note": "Showing {answer.count} of {answer.total.toLocaleString()}",
         "state": {"stated": "home.spec.ts::Ctrl+J opens Quicksearch, which asks for the routed kinds by name, shows a dataset under Datasets, opens it on Enter, and says Showing 25 of 30"}},
+    "search-page": {
+        "claims": ["request:workspaces/Search.tsx::searchPage::GET /search::limit"],
+        "screen": "workspaces/Search.tsx", "note": "Showing {answer.count} of {answer.total.toLocaleString()}",
+        "state": {"stated": "home.spec.ts::a cut is stated: the search page says Showing 250 of 1,234 and that there is no next page, its kinds count what the server counted, and Quicksearch offers All results only for a cut answer of its own"}},
     "vertex-seeds": {
         "claims": ["request:api/vertexApi.ts::searchSeedObjects::POST /object-sets/search::limit"],
         "screen": "workspaces/Vertex.tsx", "note": "of {seedTotal.toLocaleString()} objects",

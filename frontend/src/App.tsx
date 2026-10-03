@@ -34,7 +34,7 @@ import { asRows, asString, classNames } from "./utils/format";
 import { currentWorkspaceView, navigate, navigateHref, resourceParamsOf, useRouteParams } from "./utils/navigation";
 import { recordApp } from "./lib/recents";
 import { PALETTE_HOTKEY, QUICKSEARCH_HOTKEY } from "./lib/hotkeys";
-import { APP_ICONS, APPS, appsMatching, categoryLabel, type AppEntry } from "./lib/apps";
+import { APP_ICONS, APPS, appsMatching, categoryLabel, SHELL_VIEWS, type AppEntry } from "./lib/apps";
 import { getAuthSession, type AuthSession } from "./api/authApi";
 import { getJob } from "./api/jobApi";
 import {
@@ -65,7 +65,7 @@ import type {
   WorkflowState
 } from "./types";
 
-const CORE_VIEWS = new Set(APPS.map((app) => app.id));
+const CORE_VIEWS = new Set([...APPS, ...SHELL_VIEWS].map((entry) => entry.id));
 const OntologyManager = lazy(() => import("./workspaces/OntologyManager").then((module) => ({ default: module.OntologyManager })));
 const PipelineBuilder = lazy(() => import("./workspaces/PipelineBuilder").then((module) => ({ default: module.PipelineBuilder })));
 const ObjectExplorer = lazy(() => import("./workspaces/ObjectExplorer").then((module) => ({ default: module.ObjectExplorer })));
@@ -94,6 +94,8 @@ const Quicksearch = lazy<ComponentType<{ onClose: () => void }>>(() => import(".
       </p>
     ),
   })));
+// The search page (GOAL_HOME H3) loads when opened, with Quicksearch's chunk, whose helpers it shares.
+const SearchPage = lazy(() => import("./workspaces/Search").then((module) => ({ default: module.SearchPage })));
 const MODAL = '[role="dialog"][aria-modal="true"]';
 // A live dnd-kit drag marks what it holds; keys typed into a dialog would still drive it.
 const DRAGGING = '[aria-roledescription][aria-pressed="true"]';
@@ -223,7 +225,7 @@ export function App() {
   }, []);
   // The tab says which app this is (GOAL_HOME H16): the registry's label, so a renamed app
   // renames its tab, and a person with six tabs open can tell them apart.
-  const viewLabel = APPS.find((app) => app.id === view)?.label;
+  const viewLabel = [...APPS, ...SHELL_VIEWS].find((entry) => entry.id === view)?.label;
   useEffect(() => {
     document.title = viewLabel ? `${viewLabel} · Ontology AIP` : "Ontology AIP";
   }, [viewLabel]);
@@ -258,6 +260,7 @@ export function App() {
           {view === "fusion" && <Fusion />}
           {view === "analytics" && <Analytics />}
           {view === "delivery" && <Delivery />}
+          {view === "search" && <SearchPage />}
         </Suspense>
         </ScreenBoundary>
       </main>

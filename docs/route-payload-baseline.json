@@ -1,28 +1,29 @@
 {
   "provenance": {
     "stale_after": "recomputed each run",
-    "recorded_at": "2026-10-03T02:37:14Z"
+    "recorded_at": "2026-10-03T05:24:57Z"
   },
   "note": "Bytes a browser downloads to render each workspace route from cold: the entry closure plus that route's lazy chunk closure. May fall, must never rise beyond the tolerance.",
   "tolerance_kb": 8,
-  "shared_closure_bytes": 562751,
+  "shared_closure_bytes": 565997,
   "routes": {
-    "Analytics": 573318,
-    "Automate": 570167,
-    "ControlPanel": 684154,
-    "DataMedia": 647632,
-    "DecisionWorkspace": 587821,
-    "Delivery": 575717,
-    "Fusion": 573163,
-    "MapWorkspace": 743847,
-    "ModelOps": 588370,
-    "ObjectExplorer": 575892,
-    "OntologyManager": 899980,
-    "OpsWorkspace": 651068,
-    "PipelineBuilder": 687380,
-    "PlatformGraph": 763451,
-    "Security": 588239,
-    "Vertex": 583266,
-    "VisualBuilder": 810614
+    "Analytics": 576564,
+    "Automate": 573413,
+    "ControlPanel": 687400,
+    "DataMedia": 650878,
+    "DecisionWorkspace": 591067,
+    "Delivery": 578963,
+    "Fusion": 576409,
+    "MapWorkspace": 747093,
+    "ModelOps": 591616,
+    "ObjectExplorer": 579138,
+    "OntologyManager": 903226,
+    "OpsWorkspace": 654314,
+    "PipelineBuilder": 690626,
+    "PlatformGraph": 766697,
+    "Search": 575016,
+    "Security": 591485,
+    "Vertex": 586512,
+    "VisualBuilder": 813860
   }
 }
