@@ -1,8 +1,8 @@
 {
   "audit_auth_coverage": {
-    "at": 1790228136,
+    "at": 1790945811,
     "environment": "local",
-    "migration_head": "0047_approval_consumption",
+    "migration_head": "0048_media_set_project",
     "verdict": "PASS"
   },
   "audit_browser_evidence": {
@@ -12,31 +12,31 @@
     "verdict": "FAIL"
   },
   "audit_check_coverage": {
-    "at": 1790941869,
+    "at": 1790986546,
     "environment": "local",
     "migration_head": "0048_media_set_project",
     "verdict": "PASS"
   },
   "audit_dependency_provenance": {
-    "at": 1790941870,
+    "at": 1790986320,
     "environment": "local",
     "migration_head": "0048_media_set_project",
     "verdict": "PASS"
   },
   "audit_drag_affordances": {
-    "at": 1790941879,
+    "at": 1790986328,
     "environment": "local",
     "migration_head": "0048_media_set_project",
     "verdict": "PASS"
   },
   "audit_evidence_corpus": {
-    "at": 1790941869,
+    "at": 1790986320,
     "environment": "local",
     "migration_head": "0048_media_set_project",
     "verdict": "PASS"
   },
   "audit_extensibility": {
-    "at": 1790941870,
+    "at": 1790986320,
     "environment": "local",
     "migration_head": "0048_media_set_project",
     "verdict": "PASS"
@@ -48,19 +48,19 @@
     "verdict": "PASS"
   },
   "audit_graph_editor": {
-    "at": 1790941881,
+    "at": 1790986330,
     "environment": "local",
     "migration_head": "0048_media_set_project",
     "verdict": "PASS"
   },
   "audit_inert_controls": {
-    "at": 1790941879,
+    "at": 1790986328,
     "environment": "local",
     "migration_head": "0048_media_set_project",
     "verdict": "PASS"
   },
   "audit_iteration_state": {
-    "at": 1790941869,
+    "at": 1790987958,
     "environment": "local",
     "migration_head": "0048_media_set_project",
     "verdict": "PASS"
@@ -72,7 +72,7 @@
     "verdict": "PASS"
   },
   "audit_movement_contract": {
-    "at": 1790941881,
+    "at": 1790986330,
     "environment": "local",
     "migration_head": "0048_media_set_project",
     "verdict": "PASS"
@@ -84,13 +84,13 @@
     "verdict": "PASS"
   },
   "audit_pane_layout": {
-    "at": 1790941879,
+    "at": 1790986328,
     "environment": "local",
     "migration_head": "0048_media_set_project",
     "verdict": "PASS"
   },
   "audit_query_bounds": {
-    "at": 1790941873,
+    "at": 1790986546,
     "environment": "local",
     "migration_head": "0048_media_set_project",
     "verdict": "PASS"
@@ -102,85 +102,85 @@
     "verdict": "PASS"
   },
   "audit_request_cost": {
-    "at": 1790440333,
+    "at": 1790984506,
     "environment": "local",
     "migration_head": "0048_media_set_project",
     "verdict": "PASS"
   },
   "audit_route_cost": {
-    "at": 1790941878,
+    "at": 1790986328,
     "environment": "local",
     "migration_head": "0048_media_set_project",
     "verdict": "PASS"
   },
   "audit_route_coverage": {
-    "at": 1790941876,
+    "at": 1790986325,
     "environment": "local",
     "migration_head": "0048_media_set_project",
     "verdict": "PASS"
   },
   "audit_route_payload": {
-    "at": 1790941878,
+    "at": 1790986328,
     "environment": "local",
     "migration_head": "0048_media_set_project",
     "verdict": "PASS"
   },
   "audit_snapshot_scope": {
-    "at": 1790941878,
+    "at": 1790986327,
     "environment": "local",
     "migration_head": "0048_media_set_project",
     "verdict": "PASS"
   },
   "audit_style_scope": {
-    "at": 1790941878,
+    "at": 1790986328,
     "environment": "local",
     "migration_head": "0048_media_set_project",
     "verdict": "PASS"
   },
   "audit_style_tokens": {
-    "at": 1790941881,
+    "at": 1790986330,
     "environment": "local",
     "migration_head": "0048_media_set_project",
     "verdict": "PASS"
   },
   "audit_suite_cost": {
-    "at": 1790445293,
+    "at": 1790947233,
     "environment": "local",
     "migration_head": "0048_media_set_project",
-    "verdict": "PASS"
+    "verdict": "FAIL"
   },
   "audit_table_truncation": {
-    "at": 1790941880,
+    "at": 1790986330,
     "environment": "local",
     "migration_head": "0048_media_set_project",
     "verdict": "PASS"
   },
   "audit_tenancy_scope": {
-    "at": 1790934589,
+    "at": 1790984513,
     "environment": "local",
     "migration_head": "0048_media_set_project",
     "verdict": "PASS"
   },
   "audit_tenant_orphans": {
-    "at": 1790440236,
+    "at": 1790984518,
     "environment": "local",
     "migration_head": "0048_media_set_project",
     "verdict": "PASS"
   },
   "audit_tier_a": {
-    "at": 1790486038,
+    "at": 1790987958,
     "environment": "local",
     "migration_head": "0048_media_set_project",
     "verdict": "PASS"
   },
   "audit_ui_primitives": {
-    "at": 1790941878,
+    "at": 1790986328,
     "environment": "local",
     "migration_head": "0048_media_set_project",
     "verdict": "PASS"
   },
   "audit_ui_states": {
-    "at": 1790941878,
+    "at": 1790986328,
     "environment": "local",
     "migration_head": "0048_media_set_project",
     "verdict": "PASS"
@@ -192,25 +192,25 @@
     "verdict": "PASS"
   },
   "validate_docs_conformance": {
-    "at": 1790941881,
+    "at": 1790987957,
     "environment": "local",
     "migration_head": "0048_media_set_project",
     "verdict": "PASS"
   },
   "validate_external_evaluations": {
-    "at": 1790941881,
+    "at": 1790986917,
     "environment": "local",
     "migration_head": "0048_media_set_project",
-    "verdict": "FAIL"
+    "verdict": "PASS"
   },
   "validate_schema_freeze": {
-    "at": 1790941881,
+    "at": 1790986330,
     "environment": "local",
     "migration_head": "0048_media_set_project",
     "verdict": "PASS"
   },
   "validate_tier_b_evidence": {
-    "at": 1790941881,
+    "at": 1790986547,
     "environment": "local",
     "migration_head": "0048_media_set_project",
     "verdict": "FAIL"

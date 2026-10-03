@@ -9,18 +9,19 @@ global search.
 """
 from __future__ import annotations
 
-import json
+import functools
 import os
 import time
 import uuid
 from collections import Counter
-from typing import Any, Dict, List, Optional
+from dataclasses import dataclass
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
-from sqlalchemy import Boolean, Integer, JSON, String
+from sqlalchemy import Boolean, Integer, JSON, String, Text, case, cast, func, literal, or_
 from sqlalchemy.exc import OperationalError
-from sqlalchemy.orm import Mapped, Session, mapped_column
+from sqlalchemy.orm import Mapped, Session, defer, mapped_column
 
 from . import models, models_action, ops_control, production_auth, semantic_scope, tenancy, workspace_routes
 from .database import Base, get_db
@@ -327,122 +328,259 @@ def _matches_event_filters(event: Dict[str, Any], filters: Dict[str, Any]) -> bo
     return _matches_expression(event, filters.get("expression") or {})
 
 
-def _resource_text(*parts: Any) -> str:
-    return " ".join(json.dumps(part, default=str, sort_keys=True) if isinstance(part, (dict, list)) else str(part or "") for part in parts)
+# Search (GOAL_HOME H2a). Every kind is a table read through the project scope, then matched,
+# scored, ordered and cut in SQL, and counted before the cut: `total` and `counts` are the
+# matches there are, not the rows that came back. The ranking is what it was. Per term, a row
+# scores 10 when it holds the term and 5 more when its kind's name starts with it. Terms are
+# ORed, and ties go to kind, title, then id. A term is matched against the String and JSON
+# columns the old text was built from, as stored, and the title a row shows. Words that only the
+# old wrapper keys and subtitles held ("schema", "records", "objective"...) no longer match.
+
+SEARCH_TERMS_MAX = 32
+SEARCH_TERM_LENGTH_MAX = 256
+
+# Kinds a caller may name that search does not answer, and why. Each becomes a table row once
+# it has a project to scope it by and a screen that opens it by URL (decision BN, assumed; the
+# owner's).
+_SEARCH_HELD_OUT = {
+    "automation": "Automate's automations have no project to scope them by, and no screen opens one by URL",
+    "workbook": "Fusion's workbooks have no project to scope them by, and no screen opens one by URL",
+    "vertex_graph": "Vertex graphs have no project to scope them by, and no screen opens one by URL",
+    "media_set": "no screen opens a media set by URL yet",
+}
 
 
-def _search_score(text: str, query: str) -> int:
-    if not query:
-        return 1
-    text_l = text.lower()
-    terms = [term for term in query.lower().split() if term]
+@dataclass(frozen=True)
+class _SearchTable:
+    model: Any
+    kinds: Tuple[str, ...]           # the kinds this table answers, in the registry's order
+    fields: Tuple[Any, ...]          # what a term is matched against, as stored text
+    title: Any                       # SQL; the merge sorts on what SQL returned
+    shape: Callable[[Any, str, Any], Tuple[str, str, Dict[str, Any]]]  # (row, kind, extra) -> subtitle, url, payload
+    kind_column: Any = None          # the artifacts' type; None when the table is one kind
+    extra: Any = None                # a column the subtitle needs that the row does not load
+    options: Tuple[Any, ...] = ()
+
+
+def _named(model: Any) -> Any:
+    return func.coalesce(func.nullif(model.display_name, ""), model.id)
+
+
+@functools.lru_cache(maxsize=None)
+def _search_tables() -> Tuple[_SearchTable, ...]:
+    from . import investigations, modeling, pipeline_builder_ops, platform_runtime
+
+    o_type, obj, asset, pipe = models.ObjectType, models.ObjectInstance, models.DataAsset, models.PipelineDefinition
+    action, logic, agent = models.ActionType, models.LogicFunction, models.AgentDefinition
+    event, incident = ops_control.OpsEvent, ops_control.Incident
+    inquiry, objective = investigations.InvestigationWorkspace, modeling.ModelingObjective
+    graph, artifact = pipeline_builder_ops.PipelineBuilderGraph, platform_runtime.PlatformArtifact
+    # The object's own name, as text whatever JSON type it was stored as, or its id. It is
+    # matched too: the stored JSON escapes a non-ASCII name, quotes and backslashes, and the
+    # name is the one thing an object is looked for by.
+    object_title = cast(func.coalesce(func.nullif(obj.properties["name"].as_string(), ""),
+                                      func.nullif(obj.properties["title"].as_string(), ""), obj.id), Text)
+    tables = (
+        _SearchTable(o_type, ("object_type",), (o_type.id, o_type.display_name, o_type.description, o_type.properties),
+                     _named(o_type), lambda row, kind, extra: (
+                         row.description or "Ontology object type",
+                         workspace_routes.workspace_href("object-explorer", type=row.id),
+                         {"properties": row.properties or {}})),
+        _SearchTable(obj, ("object",), (obj.id, obj.object_type_id, obj.properties, object_title), object_title,
+                     lambda row, kind, extra: (
+                         f"{row.object_type_id} object", f"/objects/{row.object_type_id}/{row.id}/profile",
+                         {"object_type_id": row.object_type_id, "properties": row.properties or {}})),
+        _SearchTable(asset, ("dataset",), (asset.id, asset.display_name, asset.kind, asset.asset_schema), _named(asset),
+                     lambda row, kind, extra: (
+                         f"{row.kind} - {extra} records", f"/data-assets/{row.id}", {"schema": row.asset_schema or {}}),
+                     extra=func.coalesce(func.json_array_length(asset.records), 0), options=(defer(asset.records),)),
+        _SearchTable(pipe, ("pipeline",), (pipe.id, pipe.display_name, pipe.mode, pipe.input_asset_id, pipe.output_asset_id,
+                                           pipe.steps), _named(pipe),
+                     lambda row, kind, extra: (
+                         f"{row.mode} pipeline", f"/pipelines/{row.id}",
+                         {"input_asset_id": row.input_asset_id, "output_asset_id": row.output_asset_id, "steps": row.steps or []})),
+        _SearchTable(action, ("action",), (action.id, action.display_name, action.description, action.parameters, action.rules),
+                     _named(action), lambda row, kind, extra: (
+                         row.description or "Governed action type", f"/action-types/{row.id}",
+                         {"parameters": row.parameters or {}, "rules": row.rules or {}})),
+        _SearchTable(logic, ("logic",), (logic.id, logic.display_name, logic.description, logic.blocks), _named(logic),
+                     lambda row, kind, extra: (
+                         row.description or "AIP Logic function", f"/logic-functions/{row.id}", {"blocks": row.blocks or []})),
+        _SearchTable(agent, ("agent",), (agent.id, agent.display_name, agent.description, agent.allowed_object_types,
+                                         agent.allowed_actions), _named(agent),
+                     lambda row, kind, extra: (
+                         row.description or "Agent", f"/agents/{row.id}",
+                         {"allowed_object_types": row.allowed_object_types or [], "allowed_actions": row.allowed_actions or []})),
+        # Events and incidents are scoped like every other kind, by the project the row is
+        # filed under, not a project named in the payload (GOAL_FOUNDATIONS A5).
+        _SearchTable(event, ("event",), (event.id, event.project_id, event.source, event.event_type, event.severity,
+                                         event.status, event.title, event.message, event.subject_type, event.subject_id,
+                                         event.object_type_id, event.object_id, event.payload),
+                     func.coalesce(event.title, ""), lambda row, kind, extra: (
+                         f"{row.source} {row.event_type} {row.severity}", f"/events/{row.id}", _event_dict(row))),
+        _SearchTable(incident, ("incident",), (incident.id, incident.project_id, incident.display_name, incident.description,
+                                               incident.severity, incident.status, incident.owner, incident.linked_objects,
+                                               incident.alert_ids, incident.approval_ids, incident.runbook_execution_ids,
+                                               incident.timeline),
+                     func.coalesce(incident.display_name, ""), lambda row, kind, extra: (
+                         f"{row.severity} {row.status}", f"/ops/incidents/{row.id}", ops_control._incident_dict(row))),
+        _SearchTable(inquiry, ("investigation",), (inquiry.id, inquiry.display_name, inquiry.status, inquiry.object_refs),
+                     func.coalesce(inquiry.display_name, ""), lambda row, kind, extra: (
+                         f"{row.status} investigation", f"/investigations/{row.id}", {"object_refs": row.object_refs or []})),
+        _SearchTable(objective, ("model",), (objective.id, objective.display_name, objective.problem_type,
+                                             objective.target_field, objective.feature_fields),
+                     func.coalesce(objective.display_name, ""), lambda row, kind, extra: (
+                         f"{row.problem_type} objective", f"/modeling/objectives/{row.id}",
+                         {"target_field": row.target_field, "feature_fields": row.feature_fields or []})),
+        _SearchTable(graph, ("pipeline_graph",), (graph.id, graph.display_name, graph.description, graph.status),
+                     _named(graph), lambda row, kind, extra: (
+                         f"{row.status} pipeline graph", f"/pipeline-builder/graphs/{row.id}", {"status": row.status})),
+        # The builders' artifacts that have a screen, in one statement. The types with none
+        # (pipeline, ontology, platform_graph) are never read.
+        _SearchTable(artifact, ("aip_logic", "entity_resolution", "investigation_graph", "workshop"),
+                     (artifact.id, artifact.display_name, artifact.description, artifact.status), _named(artifact),
+                     lambda row, kind, extra: (
+                         f"{row.status} {kind.replace('_', ' ')}", f"/artifacts/{row.id}",
+                         {"artifact_type": row.artifact_type, "status": row.status}),
+                     kind_column=artifact.artifact_type),
+    )
+    for table in tables:
+        if not hasattr(table.model, "project_id"):
+            raise RuntimeError(f"search kinds {table.kinds} read {table.model.__name__}, which has no project_id")
+    return tables
+
+
+def _search_kinds() -> Tuple[str, ...]:
+    return tuple(kind for table in _search_tables() for kind in table.kinds)
+
+
+def _asked_kinds(kinds: List[str]) -> List[str]:
+    wanted = {kind.strip().lower() for kind in kinds if kind and kind.strip()}
+    known = _search_kinds()
+    unknown = sorted(wanted - set(known))
+    if unknown:
+        named = [f"{kind} ({_SEARCH_HELD_OUT[kind]})" if kind in _SEARCH_HELD_OUT else kind for kind in unknown]
+        raise HTTPException(status_code=422, detail={
+            "message": f"search does not answer kind(s): {'; '.join(named)}", "unknown": unknown})
+    return [kind for kind in known if not wanted or kind in wanted]
+
+
+def _search_app_url(kind: str, row: Any) -> Optional[str]:
+    # Search opens an object type in Object Explorer, to its objects: routes.json's one
+    # recorded exception. A kind no screen opens by URL has none.
+    if kind == "object_type":
+        return workspace_routes.workspace_href("object-explorer", type=row.id)
+    if kind not in workspace_routes.KINDS:
+        return None
+    return workspace_routes.app_url(kind, row.id, **({"type": row.object_type_id} if kind == "object" else {}))
+
+
+def _holds(field: Any, term: str, sqlite: bool) -> Any:
+    """The field holds the (lowered) term, folded as Python folds it on both sides."""
+    if sqlite:
+        pattern = "%" + term.replace("/", "//").replace("%", "/%").replace("_", "/_") + "%"
+        return func.search_fold(cast(field, Text)).like(pattern, escape="/")
+    return cast(field, Text).icontains(term, autoescape=True)
+
+
+def _search_score(table: _SearchTable, asked: List[str], terms: Counter, sqlite: bool) -> Tuple[Any, Any]:
+    """The row's score and the predicate a row must meet, in SQL: the old formula, per term."""
     if not terms:
-        return 1
-    score = 0
-    for term in terms:
-        if term in text_l:
-            score += 10
-        if text_l.startswith(term):
-            score += 5
-    return score
+        return literal(1, Integer), None
+    constant, parts, matches, always = 0, [], [], False
+    for term, times in terms.items():
+        hit = or_(*(_holds(field, term, sqlite) for field in table.fields))
+        if table.kind_column is None:
+            kind = table.kinds[0]
+            if term in kind:
+                # The kind's name was in the old text, so every row holds the term.
+                constant += times * (10 + (5 if kind.startswith(term) else 0))
+                always = True
+            else:
+                parts.append(case((hit, 10 * times), else_=0))
+                matches.append(hit)
+            continue
+        named = [kind for kind in asked if term in kind]
+        starts = [kind for kind in asked if kind.startswith(term)]
+        held = or_(table.kind_column.in_(named), hit) if named else hit
+        parts.append(case((held, 10 * times), else_=0))
+        if starts:
+            parts.append(case((table.kind_column.in_(starts), 5 * times), else_=0))
+        matches.append(held)
+    score = literal(constant, Integer)
+    for part in parts:
+        score = score + part
+    return score, None if always else or_(*matches)
 
 
-def _add_search_result(results: List[Dict[str, Any]], *, kind: str, resource_id: str, title: str, subtitle: str, url: str, query: str, payload: Optional[Dict[str, Any]] = None, include_payload: bool = False) -> None:
-    text = _resource_text(kind, resource_id, title, subtitle, payload or {})
-    score = _search_score(text, query)
-    if query and score == 0:
-        return
-    row = {
-        "kind": kind,
-        "id": resource_id,
-        "title": title,
-        "subtitle": subtitle,
-        "url": url,
-        "score": score,
-    }
-    if include_payload:
-        row["payload"] = payload or {}
-    results.append(row)
-
-
-def _safe_all(db: Session, model, principal: production_auth.Principal) -> List[Any]:
-    try:
-        if hasattr(model, "project_id"):
-            return semantic_scope.accessible_query(db, principal, model).all()
-        return db.query(model).all()
-    except OperationalError:
-        db.rollback()
-        return []
-
-
-def _search_resources(db: Session, query: str, kinds: List[str], limit: int, include_payload: bool,
-                      principal: production_auth.Principal) -> List[Dict[str, Any]]:
-    kind_filter = {kind.lower() for kind in kinds if kind}
-    results: List[Dict[str, Any]] = []
-
-    def allowed(kind: str) -> bool:
-        return not kind_filter or kind in kind_filter
-
-    if allowed("object_type"):
-        for row in _safe_all(db, models.ObjectType, principal):
-            _add_search_result(results, kind="object_type", resource_id=row.id, title=row.display_name or row.id, subtitle=row.description or "Ontology object type", url=workspace_routes.workspace_href("object-explorer", type=row.id), query=query, payload={"properties": row.properties or {}}, include_payload=include_payload)
-
-    if allowed("object"):
-        for row in _safe_all(db, models.ObjectInstance, principal):
-            title = (row.properties or {}).get("name") or (row.properties or {}).get("title") or row.id
-            _add_search_result(results, kind="object", resource_id=row.id, title=str(title), subtitle=f"{row.object_type_id} object", url=f"/objects/{row.object_type_id}/{row.id}/profile", query=query, payload={"object_type_id": row.object_type_id, "properties": row.properties or {}}, include_payload=include_payload)
-
-    if allowed("dataset"):
-        for row in _safe_all(db, models.DataAsset, principal):
-            _add_search_result(results, kind="dataset", resource_id=row.id, title=row.display_name or row.id, subtitle=f"{row.kind} - {len(row.records or [])} records", url=f"/data-assets/{row.id}", query=query, payload={"schema": row.asset_schema or {}}, include_payload=include_payload)
-
-    if allowed("pipeline"):
-        for row in _safe_all(db, models.PipelineDefinition, principal):
-            _add_search_result(results, kind="pipeline", resource_id=row.id, title=row.display_name or row.id, subtitle=f"{row.mode} pipeline", url=f"/pipelines/{row.id}", query=query, payload={"input_asset_id": row.input_asset_id, "output_asset_id": row.output_asset_id, "steps": row.steps or []}, include_payload=include_payload)
-
-    if allowed("action"):
-        for row in _safe_all(db, models.ActionType, principal):
-            _add_search_result(results, kind="action", resource_id=row.id, title=row.display_name or row.id, subtitle=row.description or "Governed action type", url=f"/action-types/{row.id}", query=query, payload={"parameters": row.parameters or {}, "rules": row.rules or {}}, include_payload=include_payload)
-
-    if allowed("logic"):
-        for row in _safe_all(db, models.LogicFunction, principal):
-            _add_search_result(results, kind="logic", resource_id=row.id, title=row.display_name or row.id, subtitle=row.description or "AIP Logic function", url=f"/logic-functions/{row.id}", query=query, payload={"blocks": row.blocks or []}, include_payload=include_payload)
-
-    if allowed("agent"):
-        for row in _safe_all(db, models.AgentDefinition, principal):
-            _add_search_result(results, kind="agent", resource_id=row.id, title=row.display_name or row.id, subtitle=row.description or "Agent", url=f"/agents/{row.id}", query=query, payload={"allowed_object_types": row.allowed_object_types or [], "allowed_actions": row.allowed_actions or []}, include_payload=include_payload)
-
-    # Events and incidents are scoped like every other kind, by the project the row is
-    # filed under. Events were filtered by their payload's project_id, which the column
-    # can disagree with, and incidents not at all (GOAL_FOUNDATIONS A5).
-    if allowed("event"):
+def _search(db: Session, q: str, kinds: List[str], limit: int, include_payload: bool,
+            principal: production_auth.Principal, ensure_ops: bool) -> Dict[str, Any]:
+    asked = _asked_kinds(kinds)
+    terms = Counter(q.lower().split())
+    if len(terms) > SEARCH_TERMS_MAX:
+        raise HTTPException(status_code=422, detail={
+            "message": f"q has {len(terms)} different words; search reads at most {SEARCH_TERMS_MAX}"})
+    longest = max((len(term) for term in terms), default=0)
+    if longest > SEARCH_TERM_LENGTH_MAX:
+        raise HTTPException(status_code=422, detail={
+            "message": f"a word in q is {longest} characters; search reads words of at most {SEARCH_TERM_LENGTH_MAX}"})
+    limit = max(1, min(limit, 250))
+    if ensure_ops and {"event", "incident"} & set(asked):
         ops_control._ensure_tables(db)
-        for row in _safe_all(db, ops_control.OpsEvent, principal):
-            _add_search_result(results, kind="event", resource_id=row.id, title=row.title, subtitle=f"{row.source} {row.event_type} {row.severity}", url=f"/events/{row.id}", query=query, payload=_event_dict(row), include_payload=include_payload)
+    # Postgres sorts text by its locale; the merge below sorts by code point, as SQLite does.
+    dialect = db.get_bind().dialect.name
+    collate, sqlite = dialect == "postgresql", dialect == "sqlite"
 
-    if allowed("incident"):
-        ops_control._ensure_tables(db)
-        for row in _safe_all(db, ops_control.Incident, principal):
-            _add_search_result(results, kind="incident", resource_id=row.id, title=row.display_name, subtitle=f"{row.severity} {row.status}", url=f"/ops/incidents/{row.id}", query=query, payload=ops_control._incident_dict(row), include_payload=include_payload)
+    def sort(column: Any) -> Any:
+        return column.collate("C") if collate else column
 
-    try:
-        from . import investigations
-        if allowed("investigation"):
-            for row in _safe_all(db, investigations.InvestigationWorkspace, principal):
-                _add_search_result(results, kind="investigation", resource_id=row.id, title=row.display_name, subtitle=f"{row.status} investigation", url=f"/investigations/{row.id}", query=query, payload={"object_refs": row.object_refs or []}, include_payload=include_payload)
-    except OperationalError:
-        db.rollback()
-
-    try:
-        from . import modeling
-        if allowed("model"):
-            for row in _safe_all(db, modeling.ModelingObjective, principal):
-                _add_search_result(results, kind="model", resource_id=row.id, title=row.display_name, subtitle=f"{row.problem_type} objective", url=f"/modeling/objectives/{row.id}", query=query, payload={"target_field": row.target_field, "feature_fields": row.feature_fields or []}, include_payload=include_payload)
-    except OperationalError:
-        db.rollback()
-
-    results.sort(key=lambda item: (-item["score"], item["kind"], item["title"]))
-    return results[: max(1, min(limit, 250))]
+    counts: Dict[str, int] = {kind: 0 for kind in asked}
+    rows: List[Dict[str, Any]] = []
+    for table in _search_tables():
+        here = [kind for kind in table.kinds if kind in counts]
+        if not here:
+            continue
+        score, match = _search_score(table, here, terms, sqlite)
+        score = score.label("score")
+        # Counted in the page's own statement, over every match before the LIMIT: the same
+        # snapshot as the rows, so a total can never be less than the rows it came with.
+        if table.kind_column is None:
+            tallies = [func.count().over().label("matched")]
+        else:
+            tallies = [func.sum(case((table.kind_column == kind, 1), else_=0)).over().label(f"matched_{n}")
+                       for n, kind in enumerate(here)]
+        try:
+            base = semantic_scope.accessible_query(db, principal, table.model)
+            if table.kind_column is not None:
+                base = base.filter(table.kind_column.in_(here))
+            if match is not None:
+                base = base.filter(match)
+            order = [score.desc(), *([sort(table.kind_column)] if table.kind_column is not None else []),
+                     sort(table.title), sort(table.model.id)]
+            extra = [table.extra] if table.extra is not None else []
+            columns = [score, table.title.label("title"), *extra, *tallies]
+            page = base.options(*table.options).add_columns(*columns).order_by(*order).limit(limit).all()
+            if page:
+                for kind, matched in zip(here, page[0][3 + len(extra):]):
+                    counts[kind] = int(matched or 0)
+        except OperationalError as error:
+            # A table this database has not created holds nothing. Anything else is an error,
+            # not a zero: a count that hid one would be the untruth this replaced.
+            db.rollback()
+            if "no such table" not in str(error.orig).lower():
+                raise
+            continue
+        for item in page:
+            entity, kind = item[0], (item[0].artifact_type if table.kind_column is not None else here[0])
+            subtitle, url, payload = table.shape(entity, kind, item[3] if table.extra is not None else None)
+            row = {"kind": kind, "id": entity.id, "title": str(item[2]), "subtitle": subtitle, "url": url,
+                   "app_url": _search_app_url(kind, entity), "project_id": entity.project_id, "score": int(item[1])}
+            if include_payload:
+                row["payload"] = payload
+            rows.append(row)
+    rows.sort(key=lambda row: (-row["score"], row["kind"], row["title"], row["id"]))
+    results = rows[:limit]
+    return {"query": q, "count": len(results), "total": sum(counts.values()), "counts": counts, "results": results}
 
 
 def _policy_matches(rule: PolicyRule, req: PolicyEvaluateRequest) -> bool:
@@ -858,16 +996,16 @@ def evaluate_event_subscription(subscription_id: str, limit: int = Query(100, ge
 def search_query(body: SearchRequest, db: Session = Depends(get_db),
                  principal: production_auth.Principal = Depends(production_auth.require_permission("view"))):
     _ensure_tables(db)
-    results = _search_resources(db, body.q.strip(), body.kinds, body.limit, body.include_payload, principal)
-    return {"query": body.q, "count": len(results), "results": results}
+    return _search(db, body.q, body.kinds, body.limit, body.include_payload, principal, ensure_ops=False)
 
 
 @router.get("/search")
-def search_get(q: str = "", kind: Optional[str] = None, limit: int = Query(25, ge=1, le=250), db: Session = Depends(get_db),
+def search_get(q: str = "", kind: List[str] = Query(default=[]), limit: int = Query(25, ge=1, le=250),
+               db: Session = Depends(get_db),
                principal: production_auth.Principal = Depends(production_auth.require_permission("view"))):
-    kinds = [kind] if kind else []
-    results = _search_resources(db, q.strip(), kinds, limit, False, principal)
-    return {"query": q, "count": len(results), "results": results}
+    """`count` is the rows returned; `total` and `counts` are every match, counted before the cut.
+    `kind` repeats (`?kind=dataset&kind=object`), and a kind search does not answer is a 422."""
+    return _search(db, q, kind, limit, False, principal, ensure_ops=True)
 
 
 @router.get("/search/commands")

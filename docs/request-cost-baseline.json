@@ -1,6 +1,6 @@
 {
   "provenance": {
-    "recorded_at": "2026-10-01T22:51:55Z",
+    "recorded_at": "2026-10-02T12:57:14Z",
     "stale_after": "migration head",
     "migration_head": "0048_media_set_project"
   },
@@ -663,9 +663,9 @@
       "worst_repeat": 0
     },
     "/search": {
-      "distinct_shapes": 19,
-      "queries": 27,
-      "worst_repeat": 2
+      "distinct_shapes": 21,
+      "queries": 21,
+      "worst_repeat": 0
     },
     "/search/commands": {
       "distinct_shapes": 0,

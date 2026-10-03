@@ -5,8 +5,8 @@
 holds it equal to the JSON, as `test_workspace_registry.py` does for `WORKSPACE_VIEWS`. Every
 workspace link the server writes with a query is built here, so a link and the screen that
 reads it cannot spell a param two ways. Before A6 the server spelled one id as `object_type`,
-`object_type_id` and `objectType`, and no screen read any of them. Search's `app_url` (H2) and
-the resource index (Q4) use it when they land.
+`object_type_id` and `objectType`, and no screen read any of them. Search's `app_url` uses it
+(GOAL_HOME H2a), and the resource index (Q4) will.
 """
 from __future__ import annotations
 

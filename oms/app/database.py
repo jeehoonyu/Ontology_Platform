@@ -16,9 +16,16 @@ _engine_options = {
 engine = create_engine(DATABASE_URL, **_engine_options)
 
 
+def search_fold(value):
+    """Python's lower(), for search on SQLite (GOAL_HOME H2a). SQLite's own lower() and LIKE
+    fold ASCII alone, so "École" would not find "école", and search folds a term in Python."""
+    return value.lower() if isinstance(value, str) else value
+
+
 if _sqlite:
     @event.listens_for(engine, "connect")
     def _configure_sqlite(dbapi_connection, _connection_record):
+        dbapi_connection.create_function("search_fold", 1, search_fold, deterministic=True)
         cursor = dbapi_connection.cursor()
         cursor.execute("PRAGMA journal_mode=WAL")
         cursor.execute("PRAGMA synchronous=NORMAL")
