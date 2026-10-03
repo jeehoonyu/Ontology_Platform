@@ -14,7 +14,7 @@ import { hrefFor, navigateHref } from "../utils/navigation";
  * so nothing here asks for it; and a shell view is never a recent, so opening Home records
  * nothing. Search opens Quicksearch; Get started opens Command Center until the walkthrough
  * (H12); Recently opened lists the files this browser opened, or the projects; Apps, the
- * registry's first eight, and every one on request until the launcher (H6).
+ * registry's first eight, and every one here on request (decision DB, kept at H6: DO).
  */
 
 // The registry's first apps, in its order: View all shows every one here.
@@ -147,7 +147,7 @@ function ProjectList() {
   );
 }
 
-/** The registry's first eight apps, and every one on request (until the launcher, H6). */
+/** The registry's first eight apps, and every one on request, here (DB, kept at H6: DO). */
 function AppGrid() {
   const [allApps, setAllApps] = useState(false);
   const shownApps = allApps ? APPS : APPS.slice(0, APPS_SHOWN);

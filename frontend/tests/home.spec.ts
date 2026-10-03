@@ -14,7 +14,7 @@ import { openApp } from "./shell";
 
 const registry = JSON.parse(readFileSync(new URL("../src/apps.json", import.meta.url), "utf-8")) as {
   categories: Array<{ id: string; label: string }>;
-  apps: Array<{ id: string; label: string; description: string; category: string; icon: string }>;
+  apps: Array<{ id: string; label: string; description: string; category: string; icon: string; create?: string }>;
   views: Array<{ id: string; label: string }>;
   default_apps: string[];
 };
@@ -48,8 +48,8 @@ async function makePipeline(page: Page, s: string) {
 
 // The contrast of an element's text on its fill. axe leaves a translucent fill to review, so the
 // ratio is worked out here: the fills blended up from the page.
-function ratioOnFill(element: Locator, textSelector: string): Promise<number> {
-  return element.evaluate((node, selector) => {
+function ratioOnFill(element: Locator, textSelector: string | null, property: "color" | "outlineColor" = "color"): Promise<number> {
+  return element.evaluate((node, [selector, which]) => {
     const rgba = (value: string) => (value.match(/[\d.]+/g) ?? []).map(Number);
     const layers: number[][] = [];
     for (let at: Element | null = node; at; at = at.parentElement) layers.push(rgba(getComputedStyle(at).backgroundColor));
@@ -57,10 +57,11 @@ function ratioOnFill(element: Locator, textSelector: string): Promise<number> {
     for (const [lr, lg, lb, la = 1] of layers.reverse()) [r, g, b] = [lr * la + r * (1 - la), lg * la + g * (1 - la), lb * la + b * (1 - la)];
     const luminance = (rgb: number[]) => rgb.slice(0, 3).map((c) => (c / 255 <= 0.03928 ? c / 255 / 12.92 : ((c / 255 + 0.055) / 1.055) ** 2.4))
       .reduce((sum, c, i) => sum + c * [0.2126, 0.7152, 0.0722][i], 0);
-    const text = luminance(rgba(getComputedStyle(node.querySelector(selector)!).color));
+    const target = selector ? node.querySelector(selector)! : node;
+    const text = luminance(rgba(getComputedStyle(target)[which as "color" | "outlineColor"]));
     const fill = luminance([r, g, b]);
     return (Math.max(text, fill) + 0.05) / (Math.min(text, fill) + 0.05);
-  }, textSelector);
+  }, [textSelector, property] as const);
 }
 
 const STAGES = ["Import", "Ontology", "Pipeline", "Risk", "Approval", "Report"];
@@ -463,30 +464,6 @@ test.describe("the sidebar (H7)", () => {
     await expect(section.locator(".shell-item", { hasText: defaults[1] }), "the current mark did not move").toHaveAttribute("aria-current", "page");
   });
 
-  test("Applications lists every app by category, opens one, and gives focus back", async ({ page }) => {
-    await page.goto("/workspace/decision");
-    const opener = page.locator(".sidebar").getByRole("button", { name: "Applications", exact: true });
-    await opener.click();
-    const dialog = page.getByRole("dialog", { name: "Applications" });
-    await expect(dialog).toBeVisible();
-    const directory = dialog.getByRole("navigation", { name: "Workspaces" });
-    expect(await groupsOf(directory), "the directory is not every app under the registry's categories, in order").toEqual(byCategory);
-    await expect(directory.getByRole("button", { name: "Decision Intelligence", exact: true })).toHaveAttribute("aria-current", "page");
-    expect(await dialog.evaluate((node) => node.contains(document.activeElement)), "focus is not inside the dialog").toBe(true);
-    const scan = await new AxeBuilder({ page }).include("[role=dialog]").withTags(["wcag2a", "wcag2aa", "wcag21aa"]).analyze();
-    expect(scan.violations.filter((violation) => violation.impact === "critical" || violation.impact === "serious").map((violation) => violation.id),
-      "axe, with Applications open").toEqual([]);
-    await page.keyboard.press("Escape");
-    await expect(dialog).toBeHidden();
-    await expect(opener, "Escape did not give focus back to Applications").toBeFocused();
-
-    await opener.click();
-    await dialog.getByRole("button", { name: "Vertex", exact: true }).click();
-    await expect(dialog, "the dialog stayed open over Vertex").toBeHidden();
-    await expect(page).toHaveURL(/\/workspace\/vertex$/);
-    await expect(page).toHaveTitle("Vertex · Ontology AIP");
-  });
-
   test("below 1101 the menu holds every app by category, the recents and the account", async ({ page }) => {
     for (const [width, height] of [[1024, 768], [768, 1024], [375, 812]] as const) {
       await page.setViewportSize({ width, height });
@@ -556,13 +533,21 @@ test.describe("the sidebar (H7), what its review found", () => {
     await other.close();
   });
 
-  test("Ctrl+K opens no palette over the Applications dialog", async ({ page }) => {
+  // The Applications launcher is App's own overlay since H6; Keyboard shortcuts, the Account menu's,
+  // is a dialog App does not own, so only blocked()'s check for an open modal keeps the keys out.
+  test("Ctrl+K and Ctrl+J open nothing over Keyboard shortcuts, a dialog the shell's overlays do not own", async ({ page }) => {
     await page.goto("/workspace/decision");
-    await page.locator(".sidebar").getByRole("button", { name: "Applications", exact: true }).click();
-    await expect(page.getByRole("dialog", { name: "Applications" })).toBeVisible();
+    await expect(page.locator(".sidebar .auth-identity")).not.toContainText("Checking session");
+    await page.locator(".sidebar .auth-identity").click();
+    await page.getByRole("group", { name: "Account" }).getByRole("button", { name: "Keyboard shortcuts" }).click();
+    const shortcuts = page.getByRole("dialog", { name: "Keyboard shortcuts" });
+    await expect(shortcuts).toBeVisible();
     await page.keyboard.press("Control+K");
     await page.waitForTimeout(200);
-    expect(await page.getByRole("dialog").count(), "the palette opened over the Applications dialog").toBe(1);
+    await page.keyboard.press("Control+J");
+    await page.waitForTimeout(200);
+    expect(await page.getByRole("dialog").count(), "Ctrl+K or Ctrl+J opened over Keyboard shortcuts").toBe(1);
+    await expect(shortcuts).toBeVisible();
     await page.keyboard.press("Escape");
     await expect(page.getByRole("dialog")).toHaveCount(0);
   });
@@ -1471,6 +1456,11 @@ test.describe("Quicksearch (H2)", () => {
     await expect(rowLinks(page)).toHaveCount(0);
     await field(page).fill(w);
     await expect(rowLinks(page)).toHaveCount(1);
+    // Safari sends the Enter that commits a composition after compositionend, as keyCode 229.
+    await field(page).evaluate((input) =>
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", keyCode: 229, bubbles: true, cancelable: true })));
+    await page.waitForTimeout(300);
+    await expect(qs(page), "the Enter that commits an IME composition opened the first row").toBeVisible();
     const asked = searches.length;
     await field(page).fill("");
     await expect(note(page)).toHaveText("Type to search.");
@@ -2543,6 +2533,423 @@ test.describe("Home (H4)", () => {
           await page.emulateMedia({ forcedColors: "none" });
           expect(edge.width !== "0px" && edge.color !== "rgba(0, 0, 0, 0)", `with forced colours the pill has no edge: ${JSON.stringify(edge)}`).toBe(true);
         }
+      });
+    }
+  });
+});
+
+// H6. The Applications launcher: search, categories with counts, rows, and a details pane with Open
+// and, only where the registry says so, Create new. Every expectation is read from apps.json here.
+test.describe("the launcher (H6)", () => {
+  type App = (typeof registry.apps)[number];
+  const launcher = (page: Page) => page.getByRole("dialog", { name: "Applications" });
+  const appsRow = (page: Page) => page.locator(".sidebar").getByRole("button", { name: "Applications", exact: true });
+  const field = (page: Page) => launcher(page).getByRole("textbox", { name: "Search applications" });
+  const categories = (page: Page) => launcher(page).getByRole("group", { name: "Categories" }).getByRole("button");
+  const column = (page: Page) => categories(page).evaluateAll((buttons) =>
+    buttons.map((button) => [button.querySelector("span")?.textContent?.trim() || "", button.querySelector(".launcher-count")?.textContent?.trim() || ""]));
+  const category = (page: Page, label: string) => categories(page).filter({ has: page.getByText(label, { exact: true }) });
+  const options = (page: Page) => launcher(page).getByRole("option");
+  const option = (page: Page, label: string) => launcher(page).getByRole("option", { name: label, exact: true });
+  const names = (page: Page) => options(page).locator("strong").allTextContents();
+  const details = (page: Page) => launcher(page).locator(".launcher-details");
+  const note = (page: Page) => launcher(page).locator(".launcher-note");
+  const openLink = (page: Page, label: string) => launcher(page).getByRole("link", { name: `Open ${label}`, exact: true });
+  const catLabel = new Map(registry.categories.map((entry) => [entry.id, entry.label]));
+  const byCat = (apps: App[]) => registry.categories.flatMap((entry) => apps.filter((app) => app.category === entry.id));
+  // The palette's rule, written out here: label, description and category label hold the text.
+  const matching = (text: string) => {
+    const query = text.trim().toLowerCase();
+    return registry.apps.filter((app) => `${app.label} ${app.description} ${catLabel.get(app.category)}`.toLowerCase().includes(query));
+  };
+  const expectedColumn = (apps: App[], chosen = "") => [["All apps", String(apps.length)],
+    ...registry.categories.filter((entry) => entry.id === chosen || apps.some((app) => app.category === entry.id))
+      .map((entry) => [entry.label, String(apps.filter((app) => app.category === entry.id).length)])];
+  const kebab = (name: string) => name.replace(/([a-z0-9])([A-Z])/g, "$1-$2").replace(/([A-Z])([A-Z][a-z])/g, "$1-$2").toLowerCase();
+  const keep = (page: Page) => page.evaluate(() => { (window as unknown as { kept: boolean }).kept = true; });
+  const kept = (page: Page) => page.evaluate(() => Boolean((window as unknown as { kept?: boolean }).kept));
+  const serious = (scan: { violations: Array<{ id: string; impact?: string | null }> }) =>
+    scan.violations.filter((violation) => violation.impact === "critical" || violation.impact === "serious").map((violation) => violation.id);
+  const described = (page: Page) => field(page).evaluate((node) =>
+    (node.getAttribute("aria-describedby") || "").split(" ").map((id) => document.getElementById(id)?.textContent || "").join(" "));
+
+  test("Applications opens the launcher: All apps N is the registry's length and each category counts its rows, in the registry's order; All apps lists every app once under its category, and a category lists its own and keeps focus", async ({ page }) => {
+    test.setTimeout(90_000);
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto("/workspace/ops");
+    await appsRow(page).click();
+    await expect(field(page)).toBeFocused();
+    expect(await column(page), `the column is not All apps ${registry.apps.length} and the registry's categories, each with its count, in order`)
+      .toEqual(expectedColumn(registry.apps));
+    await expect(category(page, "All apps")).toHaveAttribute("aria-current", "true");
+    await expect(launcher(page).getByRole("listbox", { name: "All apps" })).toBeVisible();
+    const groups = await launcher(page).getByRole("listbox").locator("[role=group]").evaluateAll((nodes) =>
+      nodes.map((group) => document.getElementById(group.getAttribute("aria-labelledby") || "")?.textContent || ""));
+    expect(groups, "All apps does not group its rows under the registry's categories, in order").toEqual(registry.categories.map((entry) => entry.label));
+    expect(await names(page), "All apps does not list every app once, under its category, in order").toEqual(byCat(registry.apps).map((app) => app.label));
+    const shown = await options(page).evaluateAll((rows) => rows.map((row) => ({
+      name: row.querySelector("strong")?.textContent || "", icon: row.querySelector("svg")?.getAttribute("class") || "", about: row.querySelector("small")?.textContent || "",
+    })));
+    for (const app of registry.apps) {
+      const row = shown.find((entry) => entry.name === app.label);
+      expect.soft((row?.icon || "").split(" "), `${app.id}: the row does not draw its ${app.icon} icon`).toContain(`lucide-${kebab(app.icon)}`);
+      expect.soft(row?.about, `${app.id}: the row does not say its description`).toBe(app.description);
+    }
+    // Counted on the page: the categories add up to All apps, which is the rows shown.
+    const counts = (await column(page)).map(([, count]) => Number(count));
+    expect(counts.slice(1).reduce((sum, count) => sum + count, 0), "the categories do not add up to All apps").toBe(counts[0]);
+    expect(await options(page).count(), "All apps does not count its rows").toBe(counts[0]);
+    for (const entry of registry.categories) {
+      await category(page, entry.label).click();
+      await expect(category(page, entry.label)).toHaveAttribute("aria-current", "true");
+      await expect(category(page, entry.label), `choosing ${entry.label} took focus from it`).toBeFocused();
+      await expect(launcher(page).getByRole("listbox", { name: entry.label })).toBeVisible();
+      expect(await launcher(page).getByRole("listbox").locator("[role=group]").count()).toBe(0);
+      expect(await names(page), `${entry.label}: the rows are not its apps, in the registry's order`)
+        .toEqual(registry.apps.filter((app) => app.category === entry.id).map((app) => app.label));
+      expect(await column(page), `choosing ${entry.label} changed All apps' count`).toEqual(expectedColumn(registry.apps, entry.id));
+    }
+  });
+
+  test("the field finds what the palette finds; the counts follow the matches, a category with none is left out unless chosen, and a chosen one with none says so; nothing matching draws no list and no Open", async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto("/workspace/ops");
+    await appsRow(page).click();
+    const evidence = matching("evidence");
+    expect(evidence.length, "fewer than two apps match evidence, so the step proves little").toBeGreaterThan(1);
+    await field(page).fill("evidence");
+    expect(await names(page), "“evidence”: the launcher does not list the palette's matches, by category").toEqual(byCat(evidence).map((app) => app.label));
+    expect(await column(page), "“evidence”: the categories do not count the matches").toEqual(expectedColumn(evidence));
+    await expect(note(page)).toHaveText(`${evidence.length} apps match “evidence”`);
+
+    const piped = matching("pipeline");
+    const empty = registry.categories.find((entry) => !piped.some((app) => app.category === entry.id));
+    expect(empty, "every category holds a match for pipeline, so the step proves nothing").toBeTruthy();
+    const own = registry.apps.filter((app) => app.category === empty!.id);
+    await field(page).fill("");
+    await category(page, empty!.label).click();
+    await expect(note(page)).toHaveText(`${own.length} ${own.length === 1 ? "app" : "apps"} in ${empty!.label}`);
+    await field(page).fill("pipeline");
+    await expect(category(page, empty!.label), `${empty!.label}, chosen, left the column when nothing in it matched`).toHaveAttribute("aria-current", "true");
+    expect(await column(page)).toContainEqual([empty!.label, "0"]);
+    expect(await launcher(page).getByRole("listbox").count(), "nothing matches, yet an empty list is drawn").toBe(0);
+    expect(await launcher(page).getByRole("link", { name: /^Open / }).count(), "nothing matches, yet the details offer Open").toBe(0);
+    await expect(note(page)).toHaveText(`No app in ${empty!.label} matches “pipeline”`);
+    await category(page, "All apps").click();
+    expect(await names(page)).toEqual(byCat(piped).map((app) => app.label));
+    await expect(options(page).first()).toHaveAttribute("aria-selected", "true");
+    await expect(details(page).locator("h2")).toHaveText(byCat(piped)[0].label);
+    await field(page).fill("  VERTEX ");
+    expect(await names(page), "the text was not trimmed and matched without case").toEqual(byCat(matching("vertex")).map((app) => app.label));
+    await field(page).fill("zzqx");
+    expect(await column(page)).toEqual([["All apps", "0"]]);
+    expect(await launcher(page).getByRole("listbox").count()).toBe(0);
+    await expect(note(page)).toHaveText("No app matches “zzqx”");
+  });
+
+  test("a row selects and shows its app in the details; a choice holds while shown and gives way for good when hidden; the arrows move between the field and the rows; Enter on a row or in the field opens the selected app in this page; Open does, and a modified click opens a new tab", async ({ page, context }) => {
+    test.setTimeout(120_000);
+    await page.setViewportSize({ width: 1280, height: 800 });
+    const ordered = byCat(registry.apps);
+    const vertex = registry.apps.find((app) => app.id === "vertex")!;
+    const fusion = registry.apps.find((app) => app.id === "fusion")!;
+    await page.goto("/workspace/decision");
+    await keep(page);
+    await appsRow(page).click();
+    await expect(options(page).first()).toHaveAttribute("aria-selected", "true");
+    await expect(details(page).locator("h2")).toHaveText(ordered[0].label);
+    expect(await described(page), "the field does not name the app Enter opens").toContain(ordered[0].label);
+    for (const app of ordered) {
+      await option(page, app.label).click();
+      await expect(option(page, app.label), `a click on ${app.label} did not select it`).toHaveAttribute("aria-selected", "true");
+      expect(await launcher(page).locator('[role=option][aria-selected="true"]').count(), "more than one row is selected").toBe(1);
+      await expect(details(page).locator("h2")).toHaveText(app.label);
+      await expect(details(page)).toContainText(catLabel.get(app.category)!);
+      await expect(details(page)).toContainText(app.description);
+      await expect(openLink(page, app.label), `Open is not a link to /workspace/${app.id}`).toHaveAttribute("href", `/workspace/${app.id}`);
+      expect(new URL(page.url()).pathname, `a click on ${app.label} opened it instead of selecting it`).toBe("/workspace/decision");
+    }
+
+    const onto = registry.apps.filter((app) => app.category === "ontology");
+    await category(page, catLabel.get("ontology")!).click();
+    await option(page, onto[2].label).click();
+    await field(page).focus();
+    await page.keyboard.press("ArrowDown");
+    await expect(option(page, onto[2].label), "ArrowDown from the field did not reach the selected row").toBeFocused();
+    await page.keyboard.press("ArrowDown");
+    await expect(option(page, onto[3].label)).toBeFocused();
+    await expect(option(page, onto[3].label), "the details do not show the row the arrows chose").toHaveAttribute("aria-selected", "true");
+    await expect(details(page).locator("h2"), "the details do not show the row the arrows chose").toHaveText(onto[3].label);
+    for (let press = 0; press < 3; press += 1) await page.keyboard.press("ArrowUp");
+    await expect(option(page, onto[0].label)).toBeFocused();
+    await page.keyboard.press("ArrowUp");
+    await expect(field(page), "ArrowUp on the first row did not give focus back to the field").toBeFocused();
+    await openLink(page, onto[0].label).focus();
+    await page.keyboard.press("Shift+Tab");
+    await expect(option(page, onto[0].label), "Shift+Tab from Open did not land on the selected row").toBeFocused();
+
+    // A choice the rows hide gives way to their first row for good; one shown in both holds.
+    const data = registry.apps.filter((app) => app.category === "data");
+    await option(page, onto[2].label).click();
+    await category(page, catLabel.get("data")!).click();
+    await expect(details(page).locator("h2")).toHaveText(data[0].label);
+    await category(page, "All apps").click();
+    await expect(details(page).locator("h2"), "a choice the rows hid came back").toHaveText(data[0].label);
+    await category(page, catLabel.get("data")!).click();
+    await option(page, data[1].label).click();
+    await category(page, "All apps").click();
+    await expect(details(page).locator("h2"), "choosing All apps dropped the app chosen in Data").toHaveText(data[1].label);
+    const piped = byCat(matching("pipeline"));
+    await option(page, vertex.label).click();
+    await field(page).fill("pipeline");
+    await expect(details(page).locator("h2")).toHaveText(piped[0].label);
+    await field(page).fill("");
+    await expect(details(page).locator("h2"), "a choice the text hid came back").toHaveText(piped[0].label);
+    await expect(option(page, vertex.label)).toHaveAttribute("aria-selected", "false");
+    // The row Enter opens stays in sight when new text moves the choice: the list keeps no old scroll.
+    await option(page, ordered[ordered.length - 2].label).click();
+    await option(page, ordered[ordered.length - 2].label).scrollIntoViewIfNeeded();
+    await field(page).fill("n");
+    const inSight = await launcher(page).evaluate((node) => {
+      const list = node.querySelector(".launcher-rows")!.getBoundingClientRect();
+      const chosen = node.querySelector('[role="option"][aria-selected="true"]')!.getBoundingClientRect();
+      return chosen.top >= list.top - 1 && chosen.bottom <= list.bottom + 1;
+    });
+    expect(inSight, "new text moved the choice to a row out of sight: the list kept its old scroll").toBe(true);
+    await field(page).fill("");
+    // The Enter that commits an IME composition opens nothing.
+    await field(page).evaluate((input) =>
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", keyCode: 229, bubbles: true, cancelable: true })));
+    await page.waitForTimeout(300);
+    await expect(launcher(page), "the Enter that commits an IME composition opened an app").toBeVisible();
+
+    await page.keyboard.press("Escape");
+    await expect(launcher(page)).toHaveCount(0);
+    await appsRow(page).click();
+    await option(page, vertex.label).click();
+    await field(page).focus();
+    expect(await described(page), "the field does not name the app Enter opens").toContain(vertex.label);
+    await page.keyboard.press("Control+Enter");
+    await page.waitForTimeout(300);
+    expect(new URL(page.url()).pathname, "a modified Enter in the field opened the app here").toBe("/workspace/decision");
+    await expect(launcher(page)).toBeVisible();
+    await page.keyboard.press("Enter");
+    await expect(page, `Enter in the field opened another app, not the selected ${vertex.label}`).toHaveURL(/\/workspace\/vertex$/);
+    await expect(launcher(page)).toHaveCount(0);
+    expect(await kept(page), "Enter reloaded the page").toBe(true);
+
+    await appsRow(page).click();
+    await option(page, fusion.label).click();
+    const tab = context.waitForEvent("page", { timeout: 5_000 }).catch(() => null);
+    await openLink(page, fusion.label).click({ modifiers: ["Control"] });
+    const popup = await tab;
+    expect(popup, "a modified click on Open opened no new tab").not.toBeNull();
+    if (popup) {
+      await popup.waitForLoadState().catch(() => {});
+      expect(new URL(popup.url()).pathname).toBe("/workspace/fusion");
+      await popup.close();
+    }
+    expect(new URL(page.url()).pathname, "a modified click on Open moved this tab").toBe("/workspace/vertex");
+    await expect(launcher(page), "a modified click on Open closed the launcher").toBeVisible();
+    await openLink(page, fusion.label).click();
+    await expect(page).toHaveURL(/\/workspace\/fusion$/);
+    await expect(launcher(page), "the launcher stayed open over Fusion").toHaveCount(0);
+    expect(await kept(page), "Open reloaded the page").toBe(true);
+
+    await appsRow(page).click();
+    await expect(field(page)).toBeFocused();
+    await page.keyboard.press("ArrowDown");
+    await expect(options(page).first()).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(page, "Enter on a row did not open its app").toHaveURL(new RegExp(`/workspace/${ordered[0].id}$`));
+    await expect(launcher(page)).toHaveCount(0);
+  });
+
+  test("Create new appears exactly on the apps whose registry entry carries create, linked to it", async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto("/workspace/ops");
+    await appsRow(page).click();
+    for (const app of registry.apps) {
+      await option(page, app.label).click();
+      await expect(details(page).locator("h2")).toHaveText(app.label);
+      expect(await launcher(page).getByText(/Create new/).count(), app.create
+        ? `${app.id} carries create, and its details offer no Create new`
+        : `${app.id}: the details offer Create new though the registry carries no create`).toBe(app.create ? 1 : 0);
+      if (app.create) {
+        await expect(launcher(page).getByRole("link", { name: "Create new" }), `${app.id}'s Create new does not link to its create`).toHaveAttribute("href", app.create);
+      }
+    }
+    await field(page).fill("zzqx");
+    expect(await launcher(page).getByText(/Create new/).count()).toBe(0);
+  });
+
+  test("the launcher's code loads on first open, not before; while it loads the dialog is named, says so, and Escape closes it; a failed chunk says so inside it; Ctrl+K and Ctrl+J open nothing over it; reopened in the same document its field has focus, and Escape gives focus back to the row", async ({ page }) => {
+    test.setTimeout(90_000);
+    await page.setViewportSize({ width: 1280, height: 800 });
+    const chunk = /\/assets\/Launcher-[\w-]+\.js$/;
+    let chunks = 0;
+    page.on("request", (request) => { if (chunk.test(new URL(request.url()).pathname)) chunks += 1; });
+    await page.goto("/workspace/decision");
+    await page.waitForLoadState("networkidle", { timeout: 15_000 }).catch(() => {});
+    expect(await page.getByRole("dialog").count()).toBe(0);
+    expect(chunks, "the launcher's code rode the route").toBe(0);
+    await appsRow(page).click();
+    await expect(field(page), "cold, the launcher's field did not take focus").toBeFocused();
+    expect(chunks, "opening Applications fetched no Launcher chunk: its code rode the entry").toBe(1);
+    await page.keyboard.press("Control+k");
+    await page.waitForTimeout(200);
+    await page.keyboard.press("Control+j");
+    await page.waitForTimeout(200);
+    expect(await page.getByRole("dialog").count(), "Ctrl+K or Ctrl+J closed the launcher, or opened over it").toBe(1);
+    await expect(launcher(page)).toBeVisible();
+    await expect(field(page)).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await expect(appsRow(page), "Escape did not give focus back to Applications").toBeFocused();
+    // Cached, in the same document.
+    await page.keyboard.press("Enter");
+    await expect(field(page), "with its code cached, the launcher's field did not take focus").toBeFocused();
+    expect(chunks, "the launcher's code was fetched again").toBe(1);
+    await page.keyboard.press("Escape");
+    await expect(appsRow(page)).toBeFocused();
+
+    // While its code loads, the dialog is there, named, and closes on Escape.
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    await page.route(chunk, async (route) => { await held; await route.continue().catch(() => {}); });
+    await page.reload();
+    await appsRow(page).click();
+    await expect(launcher(page).getByText("Loading applications..."), "while its code loaded, no dialog named Applications held the page").toBeVisible();
+    await page.keyboard.press("Control+j");
+    await page.keyboard.press("Control+k");
+    await page.waitForTimeout(200);
+    expect(await page.getByRole("dialog").count()).toBe(1);
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    release();
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+
+    // A chunk that will not load says so inside the dialog, with nothing that could not help.
+    await page.route(chunk, (route) => route.abort());
+    await page.reload();
+    await appsRow(page).click();
+    await expect(launcher(page).getByRole("alert"), "a launcher chunk that failed to load said nothing").toContainText("Applications could not load");
+    expect(await launcher(page).getByRole("button", { name: "Try again" }).count(), "a launcher chunk that failed to load offered a Try again that cannot help").toBe(0);
+    await expect(page.locator(".sidebar")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+  });
+
+  test("at 1101, 1280 and 1920 the launcher is at most 1300 by 750, on screen, scrolls only inside its columns and never sideways, axe-clean at rest, with a category and with nothing matching; the counts and descriptions reach 4.5:1 on fills axe leaves to review, the ring 3:1; forced colours mark the choices; nothing with nothing behind it", async ({ page }) => {
+    test.setTimeout(120_000);
+    const scan = async () => serious(await new AxeBuilder({ page }).include(".launcher").withTags(["wcag2a", "wcag2aa", "wcag21aa"]).analyze());
+    for (const [width, height] of [[1101, 700], [1280, 800], [1920, 1080]] as const) {
+      await test.step(`${width}x${height}`, async () => {
+        await page.setViewportSize({ width, height });
+        await page.goto("/workspace/ops");
+        await appsRow(page).click();
+        await expect(options(page).first()).toBeVisible();
+        const at = await launcher(page).evaluate((node) => {
+          const box = node.getBoundingClientRect();
+          const rows = node.querySelector(".launcher-rows") as HTMLElement;
+          const columns = Array.from(node.querySelectorAll<HTMLElement>(".launcher-categories, .launcher-rows, .launcher-details"));
+          return {
+            width: Math.round(box.width), height: Math.round(box.height),
+            inside: box.left >= 0 && box.top >= 0 && box.right <= window.innerWidth && box.bottom <= window.innerHeight,
+            whole: node.scrollHeight - node.clientHeight,
+            sideways: Math.max(node.scrollWidth - node.clientWidth, ...columns.map((column) => column.scrollWidth - column.clientWidth)),
+            listScrolls: rows.scrollHeight > rows.clientHeight + 1,
+          };
+        });
+        const wide = Math.min(1300, width - 32);
+        const tall = Math.min(750, height - 32);
+        expect(Math.abs(at.width - wide), `${width}px: the launcher is ${at.width}px wide, not ${wide}`).toBeLessThanOrEqual(1);
+        expect(Math.abs(at.height - tall), `${width}px: the launcher is ${at.height}px tall, not ${tall}`).toBeLessThanOrEqual(1);
+        expect(at.inside, `${width}px: the launcher runs off the screen`).toBe(true);
+        expect(at.whole, `${width}px: the launcher scrolls as a whole, not inside its list`).toBeLessThanOrEqual(1);
+        expect(at.sideways, `${width}px: the launcher scrolls sideways`).toBeLessThanOrEqual(1);
+        if (width === 1101) {
+          expect(at.listScrolls, "1101px: the list does not scroll inside the launcher").toBe(true);
+          await options(page).last().scrollIntoViewIfNeeded();
+          const lastInside = await launcher(page).evaluate((node) => {
+            const list = node.querySelector(".launcher-rows")!.getBoundingClientRect();
+            const last = Array.from(node.querySelectorAll('[role="option"]')).at(-1)!.getBoundingClientRect();
+            return last.top >= list.top - 1 && last.bottom <= list.bottom + 1;
+          });
+          expect(lastInside, "1101px: the last app, scrolled into view, is not inside the list").toBe(true);
+        }
+        expect(await scan(), `${width}px: axe, with the launcher open`).toEqual([]);
+        if (width !== 1280) return;
+
+        const dataLabel = catLabel.get("data")!;
+        await category(page, dataLabel).click();
+        expect(await scan(), "1280px: axe, with a category chosen").toEqual([]);
+        await field(page).fill("zzqx");
+        expect(await scan(), "1280px: axe, with nothing matching").toEqual([]);
+        await field(page).fill("");
+        await category(page, "All apps").click();
+        await page.mouse.move(1, 1);
+        const pressed = await ratioOnFill(category(page, "All apps"), ".launcher-count");
+        expect(pressed, `the pressed category's count is ${pressed.toFixed(2)}:1 on its fill, under AA's 4.5`).toBeGreaterThanOrEqual(4.5);
+        await category(page, dataLabel).hover();
+        const hovered = await ratioOnFill(category(page, dataLabel), ".launcher-count");
+        expect(hovered, `a hovered category's count is ${hovered.toFixed(2)}:1 on its fill, under AA's 4.5`).toBeGreaterThanOrEqual(4.5);
+        await page.mouse.move(1, 1);
+        const chosen = launcher(page).locator('[role=option][aria-selected="true"]');
+        const selected = await ratioOnFill(chosen, "small");
+        expect(selected, `the selected row's description is ${selected.toFixed(2)}:1 on its fill, under AA's 4.5`).toBeGreaterThanOrEqual(4.5);
+        await options(page).nth(1).hover();
+        const pointed = await ratioOnFill(options(page).nth(1), "small");
+        expect(pointed, `a hovered row's description is ${pointed.toFixed(2)}:1 on its fill, under AA's 4.5`).toBeGreaterThanOrEqual(4.5);
+        await page.mouse.move(1, 1);
+        await field(page).focus();
+        await page.keyboard.press("Tab");
+        await expect(category(page, "All apps")).toBeFocused();
+        const ring = await ratioOnFill(category(page, "All apps"), null, "outlineColor");
+        expect(ring, `the ring on the pressed category is ${ring.toFixed(2)}:1, under 3`).toBeGreaterThanOrEqual(3);
+
+        // Forced colours drop the fills: the choices take the system highlight, which a probe shows,
+        // and what sits inside them reads in HighlightText. All apps, pressed, has focus from the Tab.
+        await page.emulateMedia({ forcedColors: "active" });
+        const marks = await launcher(page).evaluate((node) => {
+          const probe = document.createElement("span");
+          probe.style.cssText = "forced-color-adjust: none; background: Highlight; color: HighlightText";
+          node.appendChild(probe);
+          const style = (element: Element | null) => (element ? { bg: getComputedStyle(element).backgroundColor, fg: getComputedStyle(element).color } : null);
+          const highlight = style(probe);
+          probe.remove();
+          const buttons = Array.from(node.querySelectorAll('[aria-label="Categories"] button'));
+          const pressedButton = buttons.find((button) => button.getAttribute("aria-current") === "true") ?? null;
+          const selectedRow = node.querySelector('[role="option"][aria-selected="true"]');
+          return {
+            highlight,
+            pressed: style(pressedButton),
+            other: style(buttons.find((button) => !button.getAttribute("aria-current")) ?? null),
+            selected: style(selectedRow),
+            unselected: style(node.querySelector('[role="option"][aria-selected="false"]')),
+            inside: [pressedButton?.querySelector(".launcher-count"), selectedRow?.querySelector("small"), selectedRow?.querySelector("svg")]
+              .map((element) => (element ? getComputedStyle(element).color : null)),
+            tile: selectedRow?.querySelector(".launcher-tile") ? getComputedStyle(selectedRow.querySelector(".launcher-tile")!).backgroundColor : null,
+            ring: pressedButton ? getComputedStyle(pressedButton).outlineColor : null,
+          };
+        });
+        await page.emulateMedia({ forcedColors: "none" });
+        expect(marks.inside, "with forced colours the count, description or icon in a highlight is not HighlightText")
+          .toEqual([marks.highlight?.fg, marks.highlight?.fg, marks.highlight?.fg]);
+        expect(marks.tile, "with forced colours the selected row's tile keeps its dark fill on Highlight").toBe("rgba(0, 0, 0, 0)");
+        expect(marks.ring, "with forced colours the ring on the pressed category is not HighlightText").toBe(marks.highlight?.fg);
+        expect(marks.pressed, "with forced colours the pressed category looks like the others").toEqual(marks.highlight);
+        expect(marks.other?.bg, "with forced colours every category is highlighted").not.toBe(marks.highlight?.bg);
+        expect(marks.selected, "with forced colours the selected row looks like the others").toEqual(marks.highlight);
+        expect(marks.unselected?.bg, "with forced colours every row is highlighted").not.toBe(marks.highlight?.bg);
+
+        // Nothing with nothing behind it: one field, the categories and rows, Open.
+        expect(await launcher(page).locator("input").count()).toBe(1);
+        expect(await launcher(page).locator("button").count(), "the launcher holds a button that is not a category or a row")
+          .toBe(await categories(page).count() + await options(page).count());
+        expect(await launcher(page).locator("a").count(), "the launcher holds a link other than Open").toBe(1);
+        expect(await launcher(page).innerText(), "the launcher offers something with nothing behind it")
+          .not.toMatch(/\bfilters\b|promoted|documentation|favou?rite|\brecent/i);
       });
     }
   });

@@ -94,10 +94,22 @@ const Quicksearch = lazy<ComponentType<{ onClose: () => void }>>(() => import(".
       </p>
     ),
   })));
+// The Applications launcher (GOAL_HOME H6) loads when first opened, as Quicksearch does; a chunk
+// that will not load says so inside the dialog.
+const Launcher = lazy<ComponentType<{ onClose: () => void }>>(() => import("./components/shell/Launcher").then(
+  (module) => ({ default: module.Launcher }),
+  (error: unknown) => ({
+    default: () => (
+      <p className="launcher-failure" role="alert">
+        Applications could not load ({error instanceof Error ? error.message : String(error)}). Reload the page to try again.
+      </p>
+    ),
+  })));
 // The search page (GOAL_HOME H3) loads when opened, with Quicksearch's chunk, whose helpers it shares.
 const SearchPage = lazy(() => import("./workspaces/Search").then((module) => ({ default: module.SearchPage })));
 // Home (GOAL_HOME H4), where /workspace arrives (decision Z), loads when opened.
 const Home = lazy(() => import("./workspaces/Home").then((module) => ({ default: module.Home })));
+type Overlay = "palette" | "quicksearch" | "launcher";
 const MODAL = '[role="dialog"][aria-modal="true"]';
 // A live dnd-kit drag marks what it holds; keys typed into a dialog would still drive it.
 const DRAGGING = '[aria-roledescription][aria-pressed="true"]';
@@ -201,10 +213,11 @@ export function App() {
   }, []);
   const view = currentWorkspaceView(CORE_VIEWS);
   const authSession = useAsyncState<AuthSession>(getAuthSession, []);
-  // One overlay at a time, and none over another dialog (the sidebar's Applications): two modals
-  // would each take Escape and Tab, so one Escape closed both and Tab could not leave either.
-  const [overlay, setOverlay] = useState<"palette" | "quicksearch" | null>(null);
-  const openOverlay = (which: "palette" | "quicksearch") =>
+  // One overlay at a time, and none over another dialog (the Account menu's Keyboard shortcuts) or a
+  // live drag: two modals would each take Escape and Tab, so one Escape closed both and Tab could not
+  // leave either.
+  const [overlay, setOverlay] = useState<Overlay | null>(null);
+  const openOverlay = (which: Overlay) =>
     setOverlay((open) => open ?? (blocked() ? null : which));
   const closeOverlay = () => setOverlay(null);
   // An app is a recent when its view opens naming no resource; a resource the URL names is
@@ -234,7 +247,7 @@ export function App() {
 
   return (
     <div className="app-shell">
-      <Sidebar view={view} session={authSession} onSearch={() => openOverlay("quicksearch")} />
+      <Sidebar view={view} session={authSession} onSearch={() => openOverlay("quicksearch")} onApplications={() => openOverlay("launcher")} />
       <main className="workspace">
         <OfflineBanner />
         <ScreenBoundary key={view} resetKey={window.location.search} screen={viewLabel || view}>
@@ -273,6 +286,15 @@ export function App() {
           <ScreenBoundary screen="Quicksearch">
             <Suspense fallback={<p className="quicksearch-loading">Loading search...</p>}>
               <Quicksearch onClose={closeOverlay} />
+            </Suspense>
+          </ScreenBoundary>
+        </Dialog>
+      ) : null}
+      {overlay === "launcher" ? (
+        <Dialog className="launcher" label="Applications" onClose={closeOverlay}>
+          <ScreenBoundary screen="Applications">
+            <Suspense fallback={<p className="launcher-loading">Loading applications...</p>}>
+              <Launcher onClose={closeOverlay} />
             </Suspense>
           </ScreenBoundary>
         </Dialog>

@@ -540,6 +540,25 @@ test.describe("a hotkey never takes a key a drag is using", () => {
     await expect(quicksearch, "Ctrl+J opened no Quicksearch once the drag was done").toBeVisible();
     await page.keyboard.press("Escape");
   });
+
+  // GOAL_HOME H6. The launcher's arrows and Enter would move or drop the node a live drag holds.
+  test("the sidebar's Applications opens no launcher over a live keyboard drag, and opens it once the drag is done", async ({ page }) => {
+    await openFixture(page);
+    const launcher = page.getByRole("dialog", { name: "Applications" });
+    const applications = page.locator(".sidebar").getByRole("button", { name: "Applications", exact: true });
+    await node(page, "b").focus();
+    const announcement = page.locator("[id^='DndLiveRegion']").filter({ hasText: /node:/ });
+    await page.keyboard.press("Space");
+    await expect(announcement, "the keyboard drag never started").toContainText(/draggable item/i);
+    await applications.click();
+    await page.waitForTimeout(200);
+    expect(await launcher.count(), "Applications opened the launcher over a live keyboard drag").toBe(0);
+    await page.keyboard.press("Escape");
+    await expect(announcement, "Escape did not cancel the drag").toContainText(/cancel/i);
+    await applications.click();
+    await expect(launcher, "Applications opened no launcher once the drag was done").toBeVisible();
+    await page.keyboard.press("Escape");
+  });
 });
 
 /**

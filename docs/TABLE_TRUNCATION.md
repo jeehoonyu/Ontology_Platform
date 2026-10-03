@@ -36,7 +36,7 @@ way to the rest names items nobody can reach.
 | --- | --- | --- | --- | --- | --- | --- |
 | `components/canvas/PipelineCanvas.tsx` | 513 | `MiniGraph` | `nodes` (slice) | held as shown | **no** | **no** |
 | `components/canvas/PipelineCanvas.tsx` | 522 | `MiniGraph` | `edges` (slice) | mapped | **no** | **no** |
-| `components/shell/Sidebar.tsx` | 183 | `RecentList` | `recents` (slice) | held as shownRecents, all on request | yes | yes |
+| `components/shell/Sidebar.tsx` | 177 | `RecentList` | `recents` (slice) | held as shownRecents, all on request | yes | yes |
 | `workspaces/DecisionWorkspace.tsx` | 129 | `RiskBoard` | `finding.risk.drivers` (slice) | mapped | **no** | **no** |
 | `workspaces/Home.tsx` | 123 | `ProjectList` | `projects` (slice) | held as shownProjects, all on request | yes | yes |
 | `workspaces/Home.tsx` | 153 | `AppGrid` | `APPS` (slice) | held as shownApps, all on request | yes | yes |

@@ -1,10 +1,10 @@
 {
   "provenance": {
     "stale_after": "recomputed each run",
-    "recorded_at": "2026-10-03T08:08:26Z"
+    "recorded_at": "2026-10-03T10:37:14Z"
   },
   "note": "Classes used by more than one file. Growing this set couples screens, so a new entry is an edit someone makes on purpose.",
-  "single_file_classes": 368,
+  "single_file_classes": 382,
   "shared": {
     "button-row": [
       "App.tsx",

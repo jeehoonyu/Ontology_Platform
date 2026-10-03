@@ -62,12 +62,12 @@ check(not any("<Panel" in name for entry in screens.values() for name in entry["
 palette = screens.get("App.tsx", {})
 check("command-palette" not in palette.get("fixed", []),
       f"the modal command palette was counted as a pane: {palette}")
-# The sidebar lives in components/shell/Sidebar.tsx since GOAL_HOME H7; its Applications
-# dialog is a dialog, not a pane.
+# The sidebar lives in components/shell/Sidebar.tsx since GOAL_HOME H7. The Applications launcher
+# (H6) is a dialog whose columns are not panes.
 sidebar = screens.get("components/shell/Sidebar.tsx", {})
 check("sidebar" in sidebar.get("fixed", []), f"the app sidebar is a pane region: {sidebar}")
-check("shell-directory-dialog" not in sidebar.get("fixed", []),
-      f"the Applications dialog was counted as a pane: {sidebar}")
+check("components/shell/Launcher.tsx" not in screens,
+      f"the launcher's columns were counted as panes: {screens.get('components/shell/Launcher.tsx')}")
 
 # --- the floor ratchet ---------------------------------------------------------
 import json  # noqa: E402

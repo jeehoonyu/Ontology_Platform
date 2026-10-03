@@ -5,17 +5,17 @@ import { APP_CATEGORIES, APP_ICONS, APPS, DEFAULT_APPS, type AppEntry } from "..
 import { RECENT_KIND_LABEL, useRecents, type Recent } from "../../lib/recents";
 import { classNames } from "../../utils/format";
 import { navigate, navigateHref } from "../../utils/navigation";
-import { Dialog } from "../layout/Dialog";
 import { Account, KeyboardShortcuts } from "./Account";
 import { Status } from "./Status";
 
 /**
  * The shell's sidebar (GOAL_HOME H7): the original's grouped single-line rows. Search, which
- * opens Quicksearch (H2); then Home (H4), Recent, Ontology and Applications; an APPLICATIONS
- * section of the current app and the registry's default apps; the backend's Status (H9) and the
- * Account menu (H10) at the foot. A row is shown only when something is behind it, so
- * Notifications and the rest arrive with the conditions that build them. Below 1101 the rows fold into the bar's menu, which lists every app by
- * category with the recents and the account.
+ * opens Quicksearch (H2); then Home (H4), Recent, Ontology and Applications, which opens the
+ * launcher (H6); an APPLICATIONS section of the current app and the registry's default apps; the
+ * backend's Status (H9) and the Account menu (H10) at the foot. A row is shown only when something
+ * is behind it, so Notifications and the rest arrive with the conditions that build them. Below
+ * 1101 the rows fold into the bar's menu, which lists every app by category with the recents and
+ * the account.
  */
 
 /** Views a fixed row opens: they are never repeated in the APPLICATIONS section. */
@@ -29,10 +29,11 @@ interface Session {
   error: string;
 }
 
-export function Sidebar({ view, session, onSearch }: { view: string; session: Session; onSearch: () => void }) {
+export function Sidebar({ view, session, onSearch, onApplications }: {
+  view: string; session: Session; onSearch: () => void; onApplications: () => void;
+}) {
   const [navigationOpen, setNavigationOpen] = useState(false);
   const [recentOpen, setRecentOpen] = useState(true);
-  const [appsOpen, setAppsOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   // Read here, where the sidebar is always mounted, not in the list a fold unmounts: while a
   // subscriber is listening, another tab's recents arrive, and this tab's next record keeps them.
@@ -40,7 +41,6 @@ export function Sidebar({ view, session, onSearch }: { view: string; session: Se
   const toggle = useRef<HTMLButtonElement>(null);
   const recentId = useId();
   const sectionId = useId();
-  const titleId = useId();
 
   // A move closes the menu however it was made: a row, a recent, the palette, Back.
   useEffect(() => setNavigationOpen(false), [view]);
@@ -115,7 +115,7 @@ export function Sidebar({ view, session, onSearch }: { view: string; session: Se
                 <span className="shell-label">Ontology</span>
               </button>
             ) : null}
-            <button type="button" className="shell-item shell-wide-only" aria-haspopup="dialog" onClick={() => setAppsOpen(true)}>
+            <button type="button" className="shell-item shell-wide-only" aria-haspopup="dialog" onClick={onApplications}>
               <LayoutGrid size={16} aria-hidden="true" />
               <span className="shell-label">Applications</span>
             </button>
@@ -133,12 +133,6 @@ export function Sidebar({ view, session, onSearch }: { view: string; session: Se
         </div>
       </aside>
       {shortcutsOpen ? <KeyboardShortcuts onClose={() => setShortcutsOpen(false)} /> : null}
-      {appsOpen ? (
-        <Dialog className="shell-directory-dialog" labelledBy={titleId} onClose={() => setAppsOpen(false)}>
-          <strong id={titleId} className="shell-directory-title">Applications</strong>
-          <AppDirectory view={view} onOpen={(id) => { setAppsOpen(false); navigate(id); }} />
-        </Dialog>
-      ) : null}
     </>
   );
 }
@@ -155,7 +149,7 @@ function AppRow({ app, current, onOpen }: { app: AppEntry; current: boolean; onO
   );
 }
 
-/** Every app, by the registry's categories in its order (GOAL_HOME H6a), each in registry order. */
+/** The narrow menu's directory: every app, by the registry's categories in its order (GOAL_HOME H6a). */
 function AppDirectory({ view, onOpen }: { view: string; onOpen: (view: string) => void }) {
   const prefix = useId();
   return (

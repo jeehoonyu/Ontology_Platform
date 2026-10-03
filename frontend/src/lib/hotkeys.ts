@@ -57,7 +57,7 @@ export const QUICKSEARCH_HOTKEY: HotkeyRow = { keys: "Ctrl+J", label: "Search", 
 /**
  * The command palette, on every screen (App.tsx listens). Shift is not excluded, as it never was.
  * Since H2 the Search row opens Quicksearch; the button that finds a workspace by pointer is the
- * sidebar's Applications, every app by category.
+ * sidebar's Applications, the launcher (H6), which finds the same apps by the same rule.
  */
 export const PALETTE_HOTKEY: HotkeyRow = {
   keys: "Ctrl+K", label: "Search workspaces", button: "Applications",

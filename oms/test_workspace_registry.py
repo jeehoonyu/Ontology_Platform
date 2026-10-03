@@ -22,6 +22,7 @@ import json
 import os
 import re
 import tempfile
+import urllib.parse
 from pathlib import Path
 
 tmpdir = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
@@ -43,6 +44,7 @@ def check(condition, message):
 
 
 registry = json.loads((SRC / "apps.json").read_text(encoding="utf-8"))
+route_table = json.loads((SRC / "routes.json").read_text(encoding="utf-8"))
 ids = [app["id"] for app in registry["apps"]]
 legacy = registry["legacy_only"]
 # Pages the shell draws that are not launcher apps (GOAL_HOME H3).
@@ -77,8 +79,18 @@ for app in registry["apps"]:
           f"{app['id']} names no category the registry lists: {app.get('category')!r}")
     check(app.get("icon") in icons, f"{app['id']}'s icon {app.get('icon')!r} is not one lib/apps.ts maps")
     if "create" in app:
-        check(isinstance(app["create"], str) and app["create"].startswith(f"/workspace/{app['id']}"),
-              f"{app['id']}'s create intent is not a href into its own view: {app['create']!r}")
+        # A create intent is its own view with a query the view reads: navigate keeps only the params
+        # routes.json declares, so any other query would arrive as plain Open (GOAL_HOME H6).
+        # It stays on this site, and each value is one navigate keeps: not empty, and not the default.
+        created = urllib.parse.urlsplit(app["create"]) if isinstance(app["create"], str) else None
+        route = route_table["views"].get(app["id"], {})
+        declared, defaults = set(route.get("params", [])), route.get("defaults", {})
+        pairs = urllib.parse.parse_qsl(created.query, keep_blank_values=True) if created else []
+        kept = {name for name, value in pairs if name in declared and value and value != defaults.get(name)}
+        check(created is not None and not created.scheme and not created.netloc and created.path == f"/workspace/{app['id']}"
+              and pairs and kept == {name for name, _ in pairs},
+              f"{app['id']}'s create intent does not name params routes.json declares for its view, with values navigate keeps: "
+              f"{app['create']!r} asks {sorted(name for name, _ in pairs)}, the view declares {sorted(declared)}")
 held = {app["category"] for app in registry["apps"]}
 check(set(category_ids) == held, f"a category holds no app: {sorted(set(category_ids) - held)}")
 by_id = {app["id"]: app for app in registry["apps"]}
@@ -127,6 +139,22 @@ check(not named_in_home, f"Home names apps itself: {named_in_home}")
 home_shown = int(re.search(r"const APPS_SHOWN = (\d+);", home_tsx).group(1))
 check("command-center" not in ids[:home_shown],
       f"Command Center is among Home's first {home_shown} apps, repeating Get started: {ids[:home_shown]}")
+
+# The launcher (GOAL_HOME H6): every count from the registry through lib/apps.ts, no app named, Create
+# new only under the entry's own create, and the launcher App's overlay, opened by the sidebar's row.
+launcher_tsx = (SRC / "components" / "shell" / "Launcher.tsx").read_text(encoding="utf-8")
+sidebar_tsx = (SRC / "components" / "shell" / "Sidebar.tsx").read_text(encoding="utf-8")
+check('from "../../lib/apps"' in launcher_tsx and "appsMatching(" in launcher_tsx and "matches.length" in launcher_tsx
+      and not re.search(r"All apps\s*\d|>\s*\d+\s*<", launcher_tsx),
+      "the launcher's counts are not the registry's: it must count appsMatching's apps, never a literal")
+named_in_launcher = sorted(app_id for app_id in ids if f'"{app_id}"' in launcher_tsx)
+check(not named_in_launcher, f"the launcher names apps itself: {named_in_launcher}")
+check(re.search(r"const create = current\?\.create;.*?\{create \? \(\s*<a\b(?:(?!</a>).)*?\bhref=\{create\}", launcher_tsx, re.S),
+      "the launcher's Create new is not drawn only under the entry's create, linked to it")
+sidebar_code = re.sub(r"/\*.*?\*/|//[^\n]*", "", sidebar_tsx, flags=re.S)
+check("<Launcher onClose={closeOverlay}" in app_tsx and 'openOverlay("launcher")' in app_tsx
+      and "onApplications" in sidebar_code and "Launcher" not in sidebar_code,
+      "the launcher is not App's overlay, opened by the sidebar's Applications row")
 
 # Nothing else in the client lists the apps: no second literal of ten or more view ids.
 for path in sorted(SRC.rglob("*.ts*")):

@@ -145,7 +145,7 @@ export function Quicksearch({ onClose }: { onClose: () => void }) {
     if (event.key === "ArrowDown") {
       event.preventDefault();
       links()[0]?.focus();
-    } else if (event.key === "Enter" && !event.nativeEvent.isComposing
+    } else if (event.key === "Enter" && !event.nativeEvent.isComposing && event.keyCode !== 229
                && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) {
       const first = chip === "apps" || answer ? rows[0] : undefined;
       if (first) {

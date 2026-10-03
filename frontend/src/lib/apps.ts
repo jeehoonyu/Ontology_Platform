@@ -95,7 +95,7 @@ export function categoryLabel(app: AppEntry): string {
   return CATEGORY_LABEL.get(app.category) ?? app.category;
 }
 
-/** The apps whose name, description or category holds the text: the palette's rule, and Quicksearch's Apps chip. */
+/** The apps whose name, description or category holds the text: the palette's rule, Quicksearch's Apps chip and the launcher's search. */
 export function appsMatching(text: string): AppEntry[] {
   const query = text.trim().toLowerCase();
   return APPS.filter((app) => `${app.label} ${app.description} ${categoryLabel(app)}`.toLowerCase().includes(query));
