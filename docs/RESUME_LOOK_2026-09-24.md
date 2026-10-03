@@ -1,7 +1,7 @@
 # Resume here — the Foundry look work
 
 Started 2026-09-24 and updated at the end of each working session. The last update was
-2026-10-03, after GOAL_HOME H6. Read this first, then the goal. Check `git status` and `git log` against
+2026-10-03, after GOAL_HOME H8a. Read this first, then the goal. Check `git status` and `git log` against
 it before trusting it.
 
 ## Where things stand
@@ -96,6 +96,8 @@ it before trusting it.
 | `5e11784` | **H4**, Home: `workspaces/Home.tsx` at `/workspace` and `/workspace/home`, a lazy shell view (decision CV); "Welcome back, *name*", the search pill, Get started, Recently opened (Files and Projects), Apps "8 of 23" with View all; the sidebar's Home row; sign-in lands on `/workspace`; Command Center last in the registry; **H5 Met**; route payload re-baselined, home and search route-cost ceilings added by hand; spec, critique and review in `look-census/specs/h4_*` |
 | `11c542d` | This note, updated |
 | `0c33642` | **H6 Met**, the Applications launcher: `components/shell/Launcher.tsx`, a lazy body in App's Dialog opened by the sidebar's Applications row (decision DG); "All apps 23" and the nine categories counting the matches; rows that select, Open, and Create new only under a `create` its route can carry; H7's Applications dialog retired, the narrow menu keeps its directory; the IME's committing Enter refused in Quicksearch too; route payload re-baselined; spec, critique and review in `look-census/specs/h6_*` |
+| `6f395bc` | This note, updated |
+| `4d832fd` | **H8a**, the inbox bounded and counting: `GET /ops/inbox` takes `limit`, counts `total` and `unacknowledged` before the cut, lists `unacknowledged=true`, and says per row `app_url` and `can_acknowledge`; `tenancy` reads memberships once for every permission; Ops' inbox states its cut and disables a refused Acknowledge; `oms/test_ops_inbox_window.py`; suite cost raised by hand for two rows, named; spec and review in `look-census/specs/h8*` |
 
 GOAL_LOOK: **Met, U1–U11.** Never push tags; this session has pushed nothing (`7c4c25d` reached
 GitHub from another session). [`GOAL_FOUNDATIONS_2026-09-25.md`](GOAL_FOUNDATIONS_2026-09-25.md):
@@ -134,6 +136,7 @@ I, M and N are still undecided, and the goal assumes their option (a).
    | `python oms/audit_ratchet_motion.py` | 0 ≤ 0 |
    | `python oms/test_workspace_registry.py` | 124 assertions (23 apps, 2 legacy-only views, the search and Home views, the launcher) |
    | `python oms/test_search_totals.py` | 178 assertions (search's totals, counts, kinds, scope and ranking) |
+   | `python oms/test_ops_inbox_window.py` | 57 assertions (the inbox's bound, counts, order, scope, who may acknowledge, links) |
    | `cd frontend && PYTHON_BIN=python npx playwright test look.spec.ts home.spec.ts --project=desktop-1280` | all pass (needs a current build); `home.spec.ts` holds H1, H16, H11, H6a, H5, H7, H9, H10, H2, H3, H4 and H6 |
 
 3. If `frontend/dist` is stale, rebuild it with `python oms/measure_browser_evidence.py --build`.
@@ -141,8 +144,7 @@ I, M and N are still undecided, and the goal assumes their option (a).
 
 ## Next: GOAL_HOME stage 6, notifications and approvals
 
-1. **H8a**, then **H8**: `GET /ops/inbox` takes `limit` and returns `total` and `unacknowledged`
-   (the unbounded read goes), then the Notifications popover: "Notifications, 3 unacknowledged",
+1. **H8** (H8a, the inbox's server half, is in at `4d832fd`): the Notifications popover: "Notifications, 3 unacknowledged",
    newest first, subject links by `app_url`, "Showing 20 of 57", Acknowledge, and View all to Ops'
    inbox; its badge request uses the room decision AY kept on every route-cost ceiling. Then
    **A10a** and **A10**, the approvals inbox as Ops' `?tab=approvals`. Stage 5 is in: H4 (Met on
@@ -309,7 +311,7 @@ I, M and N are still undecided, and the goal assumes their option (a).
 | --- | --- |
 | Route payload | re-baselined at `0c33642`: shared 574,188 B (H6's styles, the lazy stub and overlay arm, less H7's dialog, about 5 KB; the launcher is a 4,072 B lazy chunk, outside every closure); at `5e11784` 569,179 B (H4's styles, the Home row and its icon, the lazy stub, the views row and navigation's drawn views about 3.2 KB; Home is a 4,569 B lazy chunk); at `77abe23` 565,997 B (H3's styles, All results, the lazy stub, the views row and `isOpen` about 3.2 KB; the page is a 4,234 B lazy chunk that imports Quicksearch's 4,785 B); at `0933ef9` 562,751 B (H2's styles, overlay and Dialog about 4.9 KB; Quicksearch's body is a 4,368 B lazy chunk); at `dbcd351` 557,821 B (H10's `Menu`, hotkey tables and Account about 7.4 KB); at `7af8cc3` 550,382 B (H7's sidebar about 6.4 KB, H9's status 3.8 KB); at `743a293` 540,188 B; earlier at `ac32af8` and `f951fda` |
 | Route cost | 266 requests on open across 16 routes. One reading taken straight after a full run once gave Automate 8, and it read 13 when measured again |
-| Six-project run | 572 passed at `0c33642`, none flaky; 564 at `5e11784`; 551 at `77abe23`; 538 at `0933ef9`; 528 at `dbcd351`; 520 at `7af8cc3`; 512 at `1893593`; 504 at `743a293`, with the evaluator sweep's 16 known failures (another session's). 483 passed at `98d896d`. 432 passed at `67427c8`, 0 failed, none flaky. Earlier: 399 passed, 1,239 skipped, 0 failed; baseline re-recorded at A5, migration head `0048` (1,638 entries). The Platform Graph test at 1366 usually retries once | Known single retries under full-run load: movement-contract, the evaluator's Ctrl+K, the map's feature count, and `net::ERR_NO_BUFFER_SPACE` on a reload. Each was clean when repeated |
+| Six-project run | 573 passed at `4d832fd`, none flaky; 572 at `0c33642`; 564 at `5e11784`; 551 at `77abe23`; 538 at `0933ef9`; 528 at `dbcd351`; 520 at `7af8cc3`; 512 at `1893593`; 504 at `743a293`, with the evaluator sweep's 16 known failures (another session's). 483 passed at `98d896d`. 432 passed at `67427c8`, 0 failed, none flaky. Earlier: 399 passed, 1,239 skipped, 0 failed; baseline re-recorded at A5, migration head `0048` (1,638 entries). The Platform Graph test at 1366 usually retries once | Known single retries under full-run load: movement-contract, the evaluator's Ctrl+K, the map's feature count, and `net::ERR_NO_BUFFER_SPACE` on a reload. Each was clean when repeated |
 | Style tokens | 0 undefined names and references; 0 legacy alias uses (the block is gone) |
 | Raw colours outside `tokens.css` | 534 after H9, 546 after H7, 551 after H1 (661 at U1's census); held by GOAL_FOUNDATIONS A7 and GOAL_HOME H7 |
 | Raw empty states | 7 (`audit_ui_states`), from 32 |
