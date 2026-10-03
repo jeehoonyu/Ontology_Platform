@@ -1,7 +1,7 @@
 # Resume here — the Foundry look work
 
 Started 2026-09-24 and updated at the end of each working session. The last update was
-2026-10-03, after GOAL_HOME A10a. Read this first, then the goal. Check `git status` and `git log` against
+2026-10-03, after GOAL_HOME A10. Read this first, then the goal. Check `git status` and `git log` against
 it before trusting it.
 
 ## Where things stand
@@ -102,13 +102,15 @@ it before trusting it.
 | `fb30eef` | **H8**, the Notifications popover: the row after Home, "Notifications, 3 unacknowledged", with the unread dot, one count per page load (decision DX: nothing polls); `lib/inbox.ts`, one store every inbox answer feeds in turn; the popover, Status's mechanics lifted into `components/shell/popover.ts`, a lazy list of the newest 20 unacknowledged, "Showing 20 of 57", subject links, Acknowledge (disabled with its reason where refused), View all to Ops' inbox; Ops' inbox and the popover ask again after either acknowledges; the OIDC tier's viewer step written, not run (ED); spec and review in `look-census/specs/h8_*` |
 | `5bab667` | This note, updated |
 | `b7482bf` | **A10a**, the approvals list bounded and totalling: `GET /approvals` takes `limit`, counts `total` before the cut, and says per row `can_decide` by the decision route's two gates (approve, not edit); `/ops/summary` counts pending approvals in SQL; Command Center's newest breaks ties by id; `/api/v1/approvals` changed with it (named); `oms/test_approvals_window.py`; suite cost raised by hand for one row, named; spec and review in `look-census/specs/a10*` |
+| `07c3a1f` | This note, updated |
+| `513e7bd` | **A10**, the approvals inbox: Ops' `?tab=approvals`, asked when it opens, on Refresh and after each decision; the newest 500 open approvals with "N of M", Approve and Reject in place with an optional reason, disabled with a reason naming both gates where refused; the decision held by the page, so a tab reopened mid-decision asks again; the row in its place takes focus a render took away; Ops' notice and error line there before they speak; "Pending approvals" and Command Center's "Open approvals" and note link to the tab (`navigation.follow`); `frontend/tests/approvals.spec.ts`; the OIDC tier's viewer step written, not run (EQ); spec and review in `look-census/specs/a10*` |
 
 GOAL_LOOK: **Met, U1–U11.** Never push tags; this session has pushed nothing (`7c4c25d` reached
 GitHub from another session). [`GOAL_FOUNDATIONS_2026-09-25.md`](GOAL_FOUNDATIONS_2026-09-25.md):
 A1–A6, A8 and A9 are Met; A7 is Open only as an owner of `raw_colour_ceiling`, which GOAL_HOME H7
 now also owns, so A7 can be marked Met on the owner's word. The work is in
 [`GOAL_HOME_2026-10-01.md`](GOAL_HOME_2026-10-01.md): H1 and H16 are Met; H11 (sidebar half), H6
-(registry half), H7 (the rows), H2a (search's server half), H2 (Quicksearch, Met on the owner's BV), H3 (the search page, Met on BV and CP), H4 (Home, Met on CX, DA and DE), H8a (the inbox's server half) and H8 (Notifications, Met on ED, the OIDC tier run) are in, and H5, H6, H9, H10 and H11 are Met; the rest is Open. H7 cannot be Met
+(registry half), H7 (the rows), H2a (search's server half), H2 (Quicksearch, Met on the owner's BV), H3 (the search page, Met on BV and CP), H4 (Home, Met on CX, DA and DE), H8a (the inbox's server half), H8 (Notifications, Met on ED, the OIDC tier run), A10a (the approvals list's server half) and A10 (the approvals inbox, Met on EQ) are in, and H5, H6, H9, H10 and H11 are Met; the rest is Open. H7 cannot be Met
 until the owner settles decision H: the goal assumed (b), 230px, where the owner decided (a), 286px.
 
 **Decided 2026-09-26:** N (a), tabs and menus stay buttons; and for A5, existing media sets stay
@@ -133,8 +135,8 @@ I, M and N are still undecided, and the goal assumes their option (a).
    | --- | --- |
    | `python oms/verify.py --fast` | 25 of 25 |
    | `python oms/test_style_tokens_audit.py` | 51 assertions (0 undefined names, 0 references, 534 raw colours, no alias used or defined) |
-   | `python oms/test_route_payload_audit.py` | 41 assertions, shared closure 565 KB |
-   | `python oms/audit_route_payload.py` | 19 routes, shared 565 KB against a 578,872 B record (re-baselined at `fb30eef`) |
+   | `python oms/test_route_payload_audit.py` | 41 assertions, shared closure 565 KB (the record's) |
+   | `python oms/audit_route_payload.py` | 19 routes, shared 567 KB against a 578,872 B record (re-baselined at `fb30eef`; A10 measured 580,121 B, inside the tolerance) |
    | `python oms/audit_route_cost.py` | passes; no route issues more requests than it did |
    | `python oms/audit_frontier.py` | every gap owned; the largest is `raw_colour_ceiling` 534, held by GOAL_FOUNDATIONS A7 and GOAL_HOME H7 |
    | `python oms/audit_ratchet_motion.py` | 0 ≤ 0 |
@@ -142,27 +144,29 @@ I, M and N are still undecided, and the goal assumes their option (a).
    | `python oms/test_search_totals.py` | 178 assertions (search's totals, counts, kinds, scope and ranking) |
    | `python oms/test_ops_inbox_window.py` | 57 assertions (the inbox's bound, counts, order, scope, who may acknowledge, links) |
    | `python oms/test_approvals_window.py` | 68 assertions (the approvals list's bound, total, order, scope, who may decide, the three counts agreeing) |
-   | `cd frontend && PYTHON_BIN=python npx playwright test look.spec.ts home.spec.ts --project=desktop-1280` | all pass (needs a current build); `home.spec.ts` holds H1, H16, H11, H6a, H5, H7, H9, H10, H2, H3, H4, H6 and H8 |
+   | `cd frontend && PYTHON_BIN=python npx playwright test look.spec.ts home.spec.ts --project=desktop-1280` | all pass (needs a current build); `home.spec.ts` holds H1, H16, H11, H6a, H5, H7, H9, H10, H2, H3, H4, H6 and H8; `approvals.spec.ts` holds A10 |
 
 3. If `frontend/dist` is stale, rebuild it with `python oms/measure_browser_evidence.py --build`.
    Check first that port 8010 is free, since another session may be serving it.
 
 ## Next: GOAL_HOME stage 6, notifications and approvals
 
-1. **A10**, the approvals inbox as Ops' `?tab=approvals` (A10a, its server half, is in at
-   `b7482bf`; the spec is `look-census/specs/a10_spec.md` section 2 with its critiques taken, and a
-   draft browser spec in this session's scratchpad). H8 is in at `fb30eef` (Met on ED: run the OIDC tier's
-   new viewer step, which needs Keycloak). Then stage 7, H12–H15. Stage 5 is in: H4 (Met on CX,
-   DA and DE) and H6, Met. Stage 3 is done but for H7b (decision H).
+1. **Stage 7**, H12 (the walkthrough panel fed by the server), H13 (favorites that survive a
+   reload and a second browser; it adds a migration, so the four baselines are re-recorded after it),
+   H14 (the rail) and H15 (Assist's sources), each separable. Stage 6 is in: H8 at `fb30eef` (Met on
+   ED) and A10 at `513e7bd` (Met on EQ: run the OIDC tier's new viewer steps, which need Keycloak).
+   Stage 5 is in: H4 (Met on CX, DA and DE) and H6, Met. Stage 3 is done but for H7b (decision H).
 2. **Decisions assumed, not decided:** U–X (the plan's table), and GOAL_HOME's H (b) as H7b, T,
    X (b), Z (Home is the default route), AA (the nine categories, our own; reading the
    original's needs the owner's Chrome), AB–AR (how the sidebar's rows read, at H7) and AS–BA
    (Status and the banner, at H9), BB–BL (the Account menu, at H10), BN–BU (search, at H2a) and
    BW–CL (Quicksearch, at H2), CM–CU (the search page, at H3), CV–DF (Home, at H4), DG–DQ (the
    launcher, at H6, where DO and DP are the owner's but do not gate it), DR–DV (the inbox, at
-   H8a) and DW–ED (Notifications, at H8). BA, BM, BN, BV, CP, DX (no polling) and ED (the OIDC
-   tier's run) are the owner's outright, and CX, DA, DE and EC are the owner's look and wording calls;
-   H2 is Met on BV, H3 on BV and CP, H4 on CX, DA and DE, H8 on ED. CP: no offset, so matches past the best 250
+   H8a), DW–ED (Notifications, at H8) and EE–ER (approvals, at A10a and A10). BA, BM, BN, BV, CP, DX (no
+   polling), ED and EQ (the OIDC tier's runs), EF (self-approval), EG (500, newest first, no offset), EH
+   (the optional reason) and ER (decision Q's bulk decision) are the owner's outright, and CX, DA, DE
+   and EC are the owner's look and wording calls;
+   H2 is Met on BV, H3 on BV and CP, H4 on CX, DA and DE, H8 on ED, A10 on EQ. CP: no offset, so matches past the best 250
    of one kind for one text are reachable only by narrowing; H3b would add one to `_search`. BN: automations, workbooks and Vertex graphs are
    held out of search until each has a project and a screen, though the goal named them. BV:
    object rows match on, and show, properties a type marks masked, as before, and the plan makes
@@ -317,7 +321,7 @@ I, M and N are still undecided, and the goal assumes their option (a).
 | --- | --- |
 | Route payload | re-baselined at `fb30eef`: shared 578,872 B (H8's row, its icon, the inbox store, the lifted popover hook and the styles, about 4.6 KB; the Notifications list is a 3,209 B lazy chunk, outside every closure); at `0c33642`: shared 574,188 B (H6's styles, the lazy stub and overlay arm, less H7's dialog, about 5 KB; the launcher is a 4,072 B lazy chunk, outside every closure); at `5e11784` 569,179 B (H4's styles, the Home row and its icon, the lazy stub, the views row and navigation's drawn views about 3.2 KB; Home is a 4,569 B lazy chunk); at `77abe23` 565,997 B (H3's styles, All results, the lazy stub, the views row and `isOpen` about 3.2 KB; the page is a 4,234 B lazy chunk that imports Quicksearch's 4,785 B); at `0933ef9` 562,751 B (H2's styles, overlay and Dialog about 4.9 KB; Quicksearch's body is a 4,368 B lazy chunk); at `dbcd351` 557,821 B (H10's `Menu`, hotkey tables and Account about 7.4 KB); at `7af8cc3` 550,382 B (H7's sidebar about 6.4 KB, H9's status 3.8 KB); at `743a293` 540,188 B; earlier at `ac32af8` and `f951fda` |
 | Route cost | 274 requests on open across 18 routes after H8, each one under its ceiling: H9 freed two and H8's count takes one (decision AY); no ceiling moved. One reading taken straight after a full run once gave Automate 8, and it read 13 when measured again |
-| Six-project run | 582 passed at `fb30eef`, none flaky; 573 at `4d832fd`; 572 at `0c33642`; 564 at `5e11784`; 551 at `77abe23`; 538 at `0933ef9`; 528 at `dbcd351`; 520 at `7af8cc3`; 512 at `1893593`; 504 at `743a293`, with the evaluator sweep's 16 known failures (another session's). 483 passed at `98d896d`. 432 passed at `67427c8`, 0 failed, none flaky. Earlier: 399 passed, 1,239 skipped, 0 failed; baseline re-recorded at A5, migration head `0048` (1,638 entries). The Platform Graph test at 1366 usually retries once | Known single retries under full-run load: movement-contract, the evaluator's Ctrl+K, the map's feature count, and `net::ERR_NO_BUFFER_SPACE` on a reload. Each was clean when repeated |
+| Six-project run | 591 passed at `513e7bd`, none flaky; 582 at `fb30eef`; 573 at `4d832fd`; 572 at `0c33642`; 564 at `5e11784`; 551 at `77abe23`; 538 at `0933ef9`; 528 at `dbcd351`; 520 at `7af8cc3`; 512 at `1893593`; 504 at `743a293`, with the evaluator sweep's 16 known failures (another session's). 483 passed at `98d896d`. 432 passed at `67427c8`, 0 failed, none flaky. Earlier: 399 passed, 1,239 skipped, 0 failed; baseline re-recorded at A5, migration head `0048` (1,638 entries). The Platform Graph test at 1366 usually retries once | Known single retries under full-run load: movement-contract, the evaluator's Ctrl+K, the map's feature count, and `net::ERR_NO_BUFFER_SPACE` on a reload. Each was clean when repeated |
 | Style tokens | 0 undefined names and references; 0 legacy alias uses (the block is gone) |
 | Raw colours outside `tokens.css` | 534 after H9, 546 after H7, 551 after H1 (661 at U1's census); held by GOAL_FOUNDATIONS A7 and GOAL_HOME H7 |
 | Raw empty states | 7 (`audit_ui_states`), from 32 |
