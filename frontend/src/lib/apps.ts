@@ -47,7 +47,7 @@ export interface AppEntry {
   create?: string;
 }
 
-/** A page the shell draws that is not a launcher app (GOAL_HOME H3): the search page. */
+/** A page the shell draws that is not a launcher app (GOAL_HOME H3, H4): the search page, and Home. */
 export interface ShellView {
   id: string;
   label: string;
@@ -55,7 +55,7 @@ export interface ShellView {
 
 export const APP_CATEGORIES: AppCategory[] = registry.categories;
 export const APPS: AppEntry[] = registry.apps;
-/** Never listed with the apps: not in the launcher, the palette, the narrow menu or the recents. */
+/** Never listed with the apps (the launcher, the palette, the narrow menu's directory) and never a recent; Home has its own sidebar row. */
 export const SHELL_VIEWS: ShellView[] = registry.views;
 /** The APPLICATIONS section's apps under the current one (GOAL_HOME H7), until favorites replace them. */
 export const DEFAULT_APPS: AppEntry[] = registry.default_apps

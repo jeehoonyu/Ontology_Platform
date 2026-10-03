@@ -3,7 +3,7 @@
     "stale_after": "recomputed each run",
     "recorded_at": "2026-09-25T21:41:42Z"
   },
-  "note": "What each workspace route costs to open, measured in a browser. Requests and bytes are gated; settled_ms is recorded and never gated, because two runs agreed on the first two for 16 of 16 routes and on timing for none of them.",
+  "note": "What each workspace route costs to open, measured in a browser. Requests and bytes are gated; settled_ms is recorded and never gated, because two runs agreed on the first two for 16 of 16 routes and on timing for none of them. home and search (GOAL_HOME H4, H3) were added by hand at H4, measured at 10 and 12 requests and recorded two above, the room AY left every route for H8's badge; the other sixteen were not re-recorded.",
   "bytes_tolerance": 0.15,
   "routes": {
     "analytics": {
@@ -34,6 +34,10 @@
       "requests": 16,
       "bytes": 699217
     },
+    "home": {
+      "requests": 12,
+      "bytes": 558933
+    },
     "imports": {
       "requests": 14,
       "bytes": 503359
@@ -61,6 +65,10 @@
     "pipeline": {
       "requests": 17,
       "bytes": 634047
+    },
+    "search": {
+      "requests": 14,
+      "bytes": 563579
     },
     "security": {
       "requests": 13,

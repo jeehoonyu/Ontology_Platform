@@ -11,22 +11,22 @@ Seven workspaces hand-rolled their empty states while `EmptyState` sat in
 | Primitive | Defined in | Used by |
 | --- | --- | --- |
 | `StatusBadge` | `components/data/DataDisplay.tsx` | **23** — App, AgentRuntimePanel, Analytics, Automate, and 19 more |
-| `EmptyState` | `components/data/DataDisplay.tsx` | **21** — App, Analytics, Automate, ControlPanel, and 17 more |
-| `Panel` | `components/data/DataDisplay.tsx` | **21** — App, Analytics, Automate, ControlPanel, and 17 more |
-| `ErrorBanner` | `components/data/DataDisplay.tsx` | **18** — App, AgentRuntimePanel, Analytics, Automate, and 14 more |
+| `EmptyState` | `components/data/DataDisplay.tsx` | **22** — App, Analytics, Automate, ControlPanel, and 18 more |
+| `Panel` | `components/data/DataDisplay.tsx` | **22** — App, Analytics, Automate, ControlPanel, and 18 more |
+| `ErrorBanner` | `components/data/DataDisplay.tsx` | **19** — App, AgentRuntimePanel, Analytics, Automate, and 15 more |
+| `LoadingState` | `components/data/DataDisplay.tsx` | **18** — App, Analytics, Automate, ControlPanel, and 14 more |
 | `KeyValueGrid` | `components/data/DataDisplay.tsx` | **17** — App, Analytics, Automate, ControlPanel, and 13 more |
-| `LoadingState` | `components/data/DataDisplay.tsx` | **17** — App, Analytics, Automate, ControlPanel, and 13 more |
+| `Page` | `components/workbench/Workbench.tsx` | **15** — App, Analytics, Automate, ControlPanel, and 11 more |
 | `DataTable` | `components/data/DataDisplay.tsx` | **14** — App, AgentRuntimePanel, Analytics, Automate, and 10 more |
-| `Page` | `components/workbench/Workbench.tsx` | **14** — App, Analytics, Automate, ControlPanel, and 10 more |
 | `Metric` | `components/data/DataDisplay.tsx` | **12** — App, Analytics, Automate, ControlPanel, and 8 more |
 | `Tabs` | `components/layout/Tabs.tsx` | **6** — ControlPanel, DecisionWorkspace, Delivery, ModelOps, and 2 more |
 | `UnknownResource` | `components/data/DataDisplay.tsx` | **6** — DataMedia, ObjectExplorer, OntologyManager, OpsWorkspace, and 2 more |
 | `DataGrid` | `components/data/DataGrid.tsx` | **5** — ControlPanel, DataMedia, OntologyRegistryPanel, OpsWorkspace, and 1 more |
 | `DeveloperEvidence` | `components/data/DataDisplay.tsx` | **5** — App, DataMedia, Delivery, Security, and 1 more |
 | `PaneHost` | `components/layout/Pane.tsx` | **3** — OntologyManager, PipelineBuilder, VisualBuilder |
+| `SegmentedControl` | `components/layout/Tabs.tsx` | **3** — Home, OntologyHealthPanel, VisualBuilder |
 | `Dialog` | `components/layout/Dialog.tsx` | **2** — App, ObjectExplorer |
 | `DragHandle` | `components/dnd/DragKit.tsx` | **2** — OntologyManager, VisualBuilder |
-| `SegmentedControl` | `components/layout/Tabs.tsx` | **2** — OntologyHealthPanel, VisualBuilder |
 | `ArtifactReviewPanel` | `components/workbench/ArtifactReviewPanel.tsx` | **1** — VisualBuilder |
 | `BottomDrawer` | `components/canvas/PipelineCanvas.tsx` | **1** — PipelineBuilder |
 | `EvidenceList` | `components/data/DataDisplay.tsx` | **1** — App |

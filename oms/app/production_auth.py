@@ -92,7 +92,7 @@ class OidcFlow(Base):
     state: Mapped[str] = mapped_column(String, unique=True, index=True)
     nonce: Mapped[str] = mapped_column(String)
     code_verifier: Mapped[str] = mapped_column(String)
-    next_path: Mapped[str] = mapped_column(String, default="/workspace/command-center")
+    next_path: Mapped[str] = mapped_column(String, default="/workspace")
     created_at: Mapped[int] = mapped_column(Integer)
     expires_at: Mapped[int] = mapped_column(Integer, index=True)
 
@@ -308,10 +308,15 @@ def _claim_roles(claims: Dict[str, Any]) -> List[str]:
     return sorted({str(role).lower() for role in roles}) or [os.getenv("OIDC_DEFAULT_ROLE", "viewer")]
 
 
+def _safe_next(next: str) -> str:
+    """Where sign-in goes after: a path on this site, or where /workspace arrives, Home (GOAL_HOME H4, decision Z)."""
+    return next if next.startswith("/") else "/workspace"
+
+
 @router.get("/auth/login")
-def login(request: Request, next: str = "/workspace/command-center", db: Session = Depends(get_db)):
+def login(request: Request, next: str = "/workspace", db: Session = Depends(get_db)):
     if auth_mode() == "local":
-        return RedirectResponse(next if next.startswith("/") else "/workspace/command-center")
+        return RedirectResponse(_safe_next(next))
     discovery = _discovery()
     state = secrets.token_urlsafe(32)
     nonce = secrets.token_urlsafe(32)
@@ -322,7 +327,7 @@ def login(request: Request, next: str = "/workspace/command-center", db: Session
         state=state,
         nonce=nonce,
         code_verifier=verifier,
-        next_path=next if next.startswith("/") else "/workspace/command-center",
+        next_path=_safe_next(next),
         created_at=_now(),
         expires_at=_now() + 600,
     )

@@ -189,6 +189,41 @@ os.environ["APP_ENV"] = "test"
 os.environ["AUTH_MODE"] = "local"
 client.cookies.clear()
 
+# Sign-in with no next arrives where /workspace does, Home (GOAL_HOME H4, decision Z); a next off
+# this site is refused for the same place, and one on it is kept: in local mode, where the login
+# redirects at once, and through an OIDC flow, which stores where to go after the provider.
+from app import production_auth as auth_module  # noqa: E402
+cases = (("/auth/login", "/workspace"), ("/auth/login?next=https://example.com/", "/workspace"),
+         ("/auth/login?next=/workspace/decision", "/workspace/decision"))
+for asked, expected in cases:
+    landed = client.get(asked, follow_redirects=False)
+    assert landed.status_code in (302, 307) and landed.headers["location"] == expected, \
+        f"{asked} sent sign-in to {landed.headers.get('location')!r}, not {expected!r}"
+    passed += 1
+discovery, client_id = auth_module._discovery, os.environ.get("OIDC_CLIENT_ID")
+auth_module._discovery = lambda: {"authorization_endpoint": "https://idp.example.test/authorize"}
+os.environ["AUTH_MODE"] = "oidc"
+os.environ["OIDC_CLIENT_ID"] = "home-test"
+try:
+    for asked, expected in cases:
+        client.cookies.clear()
+        started = client.get(asked, follow_redirects=False)
+        assert started.status_code in (302, 307) and started.headers["location"].startswith("https://idp.example.test/authorize?"), \
+            f"{asked} in OIDC mode did not go to the provider: {started.status_code} {started.headers.get('location')!r}"
+        with SessionLocal() as db:
+            flow = db.get(auth_module.OidcFlow, started.cookies.get(auth_module.FLOW_COOKIE))
+            assert flow is not None and flow.next_path == expected, \
+                f"{asked} in OIDC mode will arrive at {getattr(flow, 'next_path', None)!r}, not {expected!r}"
+        passed += 1
+finally:
+    auth_module._discovery = discovery
+    os.environ["AUTH_MODE"] = "local"
+    if client_id is None:
+        os.environ.pop("OIDC_CLIENT_ID", None)
+    else:
+        os.environ["OIDC_CLIENT_ID"] = client_id
+    client.cookies.clear()
+
 print(f"\nPlatform runtime verified: {passed} assertions passed.")
 from app.database import engine as _engine  # noqa: E402
 _engine.dispose()

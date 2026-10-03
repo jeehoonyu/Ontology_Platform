@@ -2218,6 +2218,8 @@ button:disabled {
 
 .page-header h1 {
   font: var(--font-title-app);
+  /* A name with no break in it (Home's welcome) wraps rather than widening the page. */
+  overflow-wrap: anywhere;
 }
 
 .page-header > div {
@@ -6114,6 +6116,164 @@ pre {
     display: flex;
     flex-wrap: wrap;
     gap: var(--space);
+  }
+}
+
+/* Home (GOAL_HOME H4): where /workspace arrives. One column, at most the original's 1200px and
+   centred: the search pill, then Get started, Recently opened and Apps as section cards. */
+.home {
+  display: grid;
+  gap: calc(4 * var(--space));
+  max-width: 1200px;
+  margin: 0 auto;
+}
+
+.home > .panel {
+  margin-bottom: 0;
+}
+
+.home-search {
+  display: flex;
+  align-items: center;
+  gap: calc(3 * var(--space));
+  width: 100%;
+  min-height: var(--search-home-height);
+  /* A transparent border, which forced colours draw: there the shadow ring, its only edge, goes. */
+  padding: 0 14px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-pill);
+  background: var(--surface-card);
+  box-shadow: var(--shadow-0);
+  color: var(--text-muted);
+  font-size: var(--font-size-large);
+  text-align: left;
+}
+
+.home-search:hover {
+  color: var(--text-rest);
+}
+
+.home-search span {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.home-search kbd {
+  font: inherit;
+  font-size: var(--font-size-small);
+}
+
+.home-start {
+  color: var(--text-link);
+  font-weight: var(--font-weight-bold);
+}
+
+.home-actions {
+  display: flex;
+  align-items: center;
+  gap: calc(2 * var(--space));
+}
+
+.home-actions small,
+.home-note {
+  color: var(--text-muted);
+  font-size: var(--font-size-small);
+}
+
+.home-note {
+  margin: 0 0 calc(2 * var(--space));
+}
+
+.home-recent,
+.home-projects,
+.home-apps {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.home-recent a,
+.home-projects li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: calc(3 * var(--space));
+  min-height: var(--table-row-height-recent);
+  padding: var(--space) calc(3 * var(--space));
+  box-shadow: var(--table-row-rule);
+}
+
+.home-recent a {
+  color: var(--text-rest);
+  text-decoration: none;
+}
+
+/* The original turns the name #2d72d2 here, 4.2:1 on this fill: the link colour is 5.7:1. */
+.home-recent a:hover {
+  background: var(--table-row-hover-recent);
+  color: var(--text-link);
+}
+
+.home-recent span,
+.home-projects span > * {
+  display: block;
+  overflow-wrap: anywhere;
+}
+
+.home-recent small,
+.home-projects small,
+.home-projects time {
+  color: var(--text-muted);
+}
+
+.home-projects strong {
+  font-weight: var(--font-weight-bold);
+}
+
+.home-apps {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: calc(2 * var(--space));
+}
+
+.home-apps a {
+  display: grid;
+  justify-items: center;
+  gap: calc(2 * var(--space));
+  padding: calc(3 * var(--space));
+  border-radius: var(--radius);
+  color: var(--text-rest);
+  text-align: center;
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+
+.home-apps a:hover {
+  background: var(--surface-minimal-hover);
+}
+
+.home-apps svg {
+  color: var(--text-muted);
+}
+
+/* Rows and tiles take their ring inside their padding; the inline Get started link, outside its text. */
+.home-recent a:focus-visible,
+.home-apps a:focus-visible {
+  outline: var(--focus-width) solid var(--focus-color);
+  outline-offset: calc(-1 * var(--focus-width));
+}
+
+.home-start:focus-visible {
+  outline: var(--focus-width) solid var(--focus-color);
+  outline-offset: var(--focus-offset);
+}
+
+@media (max-width: 640px) {
+  .home-apps {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 

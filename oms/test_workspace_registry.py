@@ -13,6 +13,10 @@ Before A9 there were three hand-written lists that disagreed: `CORE_VIEWS` and
 GOAL_HOME H6a gave each app what the launcher and the sidebar group by: a category from
 the registry's own list, and an icon that `frontend/src/lib/apps.ts` maps to a lucide
 component. `create`, where present, is the href that asks an app to create something.
+
+GOAL_HOME H3 and H4 added shell views, pages the shell draws that are not launcher apps: the
+search page, and Home, which bare /workspace opens (decision Z). Home's apps grid counts from the
+registry, and Command Center, which its Get started opens, is not among its first eight.
 """
 import json
 import os
@@ -50,6 +54,8 @@ for view in registry.get("views", []):
 check(not set(views) & (set(ids) | set(legacy)),
       f"a shell view is also an app or legacy-only: {sorted(set(views) & (set(ids) | set(legacy)))}")
 check("search" in views and "search" not in ids, "search is a shell view, not a launcher app (decision CM)")
+check("home" in views and "home" not in ids and "home" not in legacy,
+      "home is a shell view, not a launcher app or a legacy-only view (decisions Z and CV)")
 for app in registry["apps"]:
     check(all(isinstance(app.get(key), str) and app[key] for key in ("id", "label", "description")),
           f"an app needs an id, a label and a description: {app}")
@@ -108,6 +114,19 @@ screens = set(re.findall(r'\{view === "([a-z-]+)" &&', app_tsx))
 check(screens == set(ids) | set(views),
       f"App.tsx's screen switch is not the registry: screens {sorted(screens - set(ids) - set(views))} it does not list, "
       f"and no screen for {sorted((set(ids) | set(views)) - screens)}")
+
+# Home (GOAL_HOME H4): its apps grid reads the registry, says how many it holds in the cut's own
+# words, and names no app but Command Center, whose Get started it is; and the registry lists
+# Command Center after Home's first eight, so the grid does not repeat Get started.
+home_tsx = (SRC / "workspaces" / "Home.tsx").read_text(encoding="utf-8")
+check('from "../lib/apps"' in home_tsx and re.search(r"\{shownApps\.length\} of \{APPS\.length\}", home_tsx)
+      and not re.search(r"\bof \d+", home_tsx),
+      "Home's apps note does not count the registry: it must say {shownApps.length} of {APPS.length}")
+named_in_home = sorted(app_id for app_id in ids if f'"{app_id}"' in home_tsx and app_id != "command-center")
+check(not named_in_home, f"Home names apps itself: {named_in_home}")
+home_shown = int(re.search(r"const APPS_SHOWN = (\d+);", home_tsx).group(1))
+check("command-center" not in ids[:home_shown],
+      f"Command Center is among Home's first {home_shown} apps, repeating Get started: {ids[:home_shown]}")
 
 # Nothing else in the client lists the apps: no second literal of ten or more view ids.
 for path in sorted(SRC.rglob("*.ts*")):

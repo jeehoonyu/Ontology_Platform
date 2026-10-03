@@ -1,5 +1,5 @@
 {
-  "about": "The workspace apps, in the order the launcher, the narrow menu and the command palette list them within each category: the one list the sidebar, the palette and the client's view check read (GOAL_FOUNDATIONS A9). The server's view list is these ids plus legacy_only, the legacy UI's own views; oms/test_workspace_registry.py holds them equal, and holds App.tsx's screen switch to these ids. categories: the launcher's groups, in its order; each app names one (GOAL_HOME H6a). icon: a lucide-react component name, which frontend/src/lib/apps.ts maps to the component. create: present only on an app that reads a create intent, the href that asks it to create; no app reads one yet. default_apps: the APPLICATIONS section's apps under the current one, in order, until favorites (H13) replace them; Ontology Manager has its own sidebar row and is not one (GOAL_HOME H7). views: pages the shell draws that are not launcher apps (GOAL_HOME H3): never listed in the launcher, the palette, the narrow menu or the APPLICATIONS section, and never a recent; the server serves them as it serves the apps.",
+  "about": "The workspace apps, in the order the launcher, the narrow menu and the command palette list them within each category: the one list the sidebar, the palette and the client's view check read (GOAL_FOUNDATIONS A9). The server's view list is these ids plus legacy_only, the legacy UI's own views; oms/test_workspace_registry.py holds them equal, and holds App.tsx's screen switch to these ids. categories: the launcher's groups, in its order; each app names one (GOAL_HOME H6a). icon: a lucide-react component name, which frontend/src/lib/apps.ts maps to the component. create: present only on an app that reads a create intent, the href that asks it to create; no app reads one yet. default_apps: the APPLICATIONS section's apps under the current one, in order, until favorites (H13) replace them; Ontology Manager has its own sidebar row and is not one (GOAL_HOME H7). views: pages the shell draws that are not launcher apps (GOAL_HOME H3, H4): the search page, and Home, which bare /workspace opens (decision Z). Never listed among the apps (the launcher, the palette, the narrow menu's directory, the APPLICATIONS section) and never a recent; Home has a sidebar row of its own. The server serves them as it serves the apps. Command Center, which Home's Get started opens, is listed last, so Home's first eight apps do not repeat it.",
   "categories": [
     { "id": "data", "label": "Data" },
     { "id": "ontology", "label": "Ontology" },
@@ -12,13 +12,6 @@
     { "id": "support", "label": "Support" }
   ],
   "apps": [
-    {
-      "id": "command-center",
-      "label": "Command Center",
-      "description": "Guided asset reliability workflow",
-      "category": "support",
-      "icon": "LifeBuoy"
-    },
     {
       "id": "imports",
       "label": "Data Onboarding",
@@ -172,9 +165,16 @@
       "description": "Marketplace, DevOps, code & compute",
       "category": "developer",
       "icon": "Package"
+    },
+    {
+      "id": "command-center",
+      "label": "Command Center",
+      "description": "Guided asset reliability workflow",
+      "category": "support",
+      "icon": "LifeBuoy"
     }
   ],
   "default_apps": ["pipeline", "object-explorer", "ops"],
-  "views": [{ "id": "search", "label": "Search" }],
-  "legacy_only": ["home", "files", "applications"]
+  "views": [{ "id": "search", "label": "Search" }, { "id": "home", "label": "Home" }],
+  "legacy_only": ["files", "applications"]
 }

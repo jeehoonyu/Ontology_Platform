@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import AxeBuilder from "@axe-core/playwright";
-import { expect, test, type Page, type Request } from "@playwright/test";
+import { expect, test, type Locator, type Page, type Request } from "@playwright/test";
 import { openApp } from "./shell";
 
 /**
@@ -20,6 +20,48 @@ const registry = JSON.parse(readFileSync(new URL("../src/apps.json", import.meta
 };
 // Every page the shell draws: the apps, and the views that are not launcher apps (GOAL_HOME H3).
 const VIEWS = [...registry.apps, ...registry.views];
+
+// Recents (H5) and Home (H4): a dataset and a pipeline to open, and the sidebar's list of them.
+const stamp = () => `${Date.now()}${Math.floor(Math.random() * 1000)}`;
+const listed = (page: Page) => page.locator(".recent-links > a").evaluateAll((links) =>
+  links.map((link) => [link.querySelector("span")?.textContent || "", link.querySelector("small")?.textContent || ""]));
+
+async function makeDataset(page: Page, s: string) {
+  const dataset = { id: `recent_dataset_${s}`, name: `Recent dataset ${s}` };
+  const created = await page.request.post("/data-assets", { data: {
+    id: dataset.id, project_id: "default", display_name: dataset.name, kind: "dataset",
+    asset_schema: { name: "string" }, records: [{ name: "one" }],
+  } });
+  expect(created.ok(), await created.text()).toBeTruthy();
+  return dataset;
+}
+
+async function makePipeline(page: Page, s: string) {
+  const pipeline = { id: `recent_pipeline_${s}`, name: `Recent pipeline ${s}` };
+  const created = await page.request.post("/pipeline-builder/graphs", { data: {
+    id: pipeline.id, display_name: pipeline.name,
+    nodes: [{ id: "a", type: "filter", config: {}, position: { x: 40, y: 40 } }], edges: [],
+  } });
+  expect(created.ok(), await created.text()).toBeTruthy();
+  return pipeline;
+}
+
+// The contrast of an element's text on its fill. axe leaves a translucent fill to review, so the
+// ratio is worked out here: the fills blended up from the page.
+function ratioOnFill(element: Locator, textSelector: string): Promise<number> {
+  return element.evaluate((node, selector) => {
+    const rgba = (value: string) => (value.match(/[\d.]+/g) ?? []).map(Number);
+    const layers: number[][] = [];
+    for (let at: Element | null = node; at; at = at.parentElement) layers.push(rgba(getComputedStyle(at).backgroundColor));
+    let [r, g, b] = [255, 255, 255];
+    for (const [lr, lg, lb, la = 1] of layers.reverse()) [r, g, b] = [lr * la + r * (1 - la), lg * la + g * (1 - la), lb * la + b * (1 - la)];
+    const luminance = (rgb: number[]) => rgb.slice(0, 3).map((c) => (c / 255 <= 0.03928 ? c / 255 / 12.92 : ((c / 255 + 0.055) / 1.055) ** 2.4))
+      .reduce((sum, c, i) => sum + c * [0.2126, 0.7152, 0.0722][i], 0);
+    const text = luminance(rgba(getComputedStyle(node.querySelector(selector)!).color));
+    const fill = luminance([r, g, b]);
+    return (Math.max(text, fill) + 0.05) / (Math.min(text, fill) + 0.05);
+  }, textSelector);
+}
 
 const STAGES = ["Import", "Ontology", "Pipeline", "Risk", "Approval", "Report"];
 
@@ -67,6 +109,10 @@ test("every view names itself in the tab", async ({ page }) => {
         `${app.id}: the shell calls itself a React evaluator shell`).toBe(0);
     });
   }
+
+  // Bare /workspace is Home's (GOAL_HOME H4, decision Z).
+  await page.goto("/workspace");
+  await expect(page, '/workspace: the tab does not say "Home · Ontology AIP"').toHaveTitle("Home · Ontology AIP");
 
   // A move inside the app renames the tab without a reload, and Back names the view before.
   const ops = registry.apps.find((app) => app.id === "ops")!;
@@ -140,30 +186,7 @@ test("the palette shows each app's icon and category, from the registry", async 
 // its screen has resolved it; an app, when its view opens naming none. Each test has a fresh
 // browser context, so its storage starts empty.
 test.describe("recents", () => {
-  const stamp = () => `${Date.now()}${Math.floor(Math.random() * 1000)}`;
-  const listed = (page: Page) => page.locator(".recent-links > a").evaluateAll((links) =>
-    links.map((link) => [link.querySelector("span")?.textContent || "", link.querySelector("small")?.textContent || ""]));
   const caption = (page: Page) => page.locator(".recent-links > small");
-
-  async function makeDataset(page: Page, s: string) {
-    const dataset = { id: `recent_dataset_${s}`, name: `Recent dataset ${s}` };
-    const created = await page.request.post("/data-assets", { data: {
-      id: dataset.id, project_id: "default", display_name: dataset.name, kind: "dataset",
-      asset_schema: { name: "string" }, records: [{ name: "one" }],
-    } });
-    expect(created.ok(), await created.text()).toBeTruthy();
-    return dataset;
-  }
-
-  async function makePipeline(page: Page, s: string) {
-    const pipeline = { id: `recent_pipeline_${s}`, name: `Recent pipeline ${s}` };
-    const created = await page.request.post("/pipeline-builder/graphs", { data: {
-      id: pipeline.id, display_name: pipeline.name,
-      nodes: [{ id: "a", type: "filter", config: {}, position: { x: 40, y: 40 } }], edges: [],
-    } });
-    expect(created.ok(), await created.text()).toBeTruthy();
-    return pipeline;
-  }
 
   test("a dataset then a pipeline opened by URL are listed newest first, in this browser", async ({ page }) => {
     const s = stamp();
@@ -333,8 +356,8 @@ test.describe("recents", () => {
   });
 });
 
-// H7. The sidebar as the original's grouped single-line rows: Search; Recent, Ontology and
-// Applications; the APPLICATIONS section; the account at the foot. A row is shown only when
+// H7. The sidebar as the original's grouped single-line rows: Search; Home (H4), Recent, Ontology
+// and Applications; the APPLICATIONS section; the account at the foot. A row is shown only when
 // something is behind it.
 test.describe("the sidebar (H7)", () => {
   const label = new Map(registry.apps.map((app) => [app.id, app.label]));
@@ -405,11 +428,11 @@ test.describe("the sidebar (H7)", () => {
       expect.soft(row.spread <= 8 && !row.outside, `${row.name} is not one line inside its row`).toBe(true);
       expect.soft(row.icon, `${row.name} draws no icon`).toBe(true);
     }
-    expect(top.slice(0, 4).map((row) => row.name), "the first rows are not Search, Recent, Ontology and Applications")
-      .toEqual(["Search", "Recent", "Ontology", "Applications"]);
+    expect(top.slice(0, 5).map((row) => row.name), "the first rows are not Search, Home, Recent, Ontology and Applications")
+      .toEqual(["Search", "Home", "Recent", "Ontology", "Applications"]);
     await expect(page.locator(".shell-search .shell-hint")).toHaveText("Ctrl J");
     expect(Math.abs(at.gap - 21), `the tools and the section are ${at.gap}px apart, not 21`).toBeLessThanOrEqual(1);
-    for (const name of ["Home", "Notifications", "What's New", "Files", "Walkthroughs", "AIP Assist", "Support"]) {
+    for (const name of ["Notifications", "What's New", "Files", "Walkthroughs", "AIP Assist", "Support"]) {
       expect.soft(await page.locator(".sidebar").getByRole("button", { name, exact: true }).or(
         page.locator(".sidebar").getByRole("link", { name, exact: true })).count(),
         `the sidebar shows ${name}, which has nothing behind it`).toBe(0);
@@ -1792,7 +1815,7 @@ test.describe("Quicksearch (H2)", () => {
       await expect(qs(page), "Quicksearch stayed open over the search page").toHaveCount(0);
       await expect(page, "All results opened another page").toHaveURL(new RegExp(`/workspace/search\\?q=${w}$`));
       expect(await kept(page), "All results reloaded the page").toBe(true);
-      await expect(main(page).getByRole("heading", { level: 1, name: "Search" }), "All results opened Command Center, not the search page").toBeVisible();
+      await expect(main(page).getByRole("heading", { level: 1, name: "Search" }), "All results opened Home, not the search page").toBeVisible();
       await expect(box(page), "the search page's field does not hold the typed text").toHaveValue(w);
       await expect(box(page), "the search page's field does not have focus").toBeFocused();
       await expect(pageNote(page), "the page does not list all 30 matches").toHaveText("30 results");
@@ -2122,18 +2145,7 @@ test.describe("Quicksearch (H2)", () => {
             // A kind pointed at keeps its count legible on the hover fill. axe leaves a translucent
             // fill to review, so the ratio is worked out here: the fills blended up from the page.
             await facetLink(page, "Dataset").hover();
-            const ratio = await facetLink(page, "Dataset").evaluate((link) => {
-              const rgba = (value: string) => (value.match(/[\d.]+/g) ?? []).map(Number);
-              const layers: number[][] = [];
-              for (let node: Element | null = link; node; node = node.parentElement) layers.push(rgba(getComputedStyle(node).backgroundColor));
-              let [r, g, b] = [255, 255, 255];
-              for (const [lr, lg, lb, la = 1] of layers.reverse()) [r, g, b] = [lr * la + r * (1 - la), lg * la + g * (1 - la), lb * la + b * (1 - la)];
-              const luminance = (rgb: number[]) => rgb.slice(0, 3).map((c) => (c / 255 <= 0.03928 ? c / 255 / 12.92 : ((c / 255 + 0.055) / 1.055) ** 2.4))
-                .reduce((sum, c, i) => sum + c * [0.2126, 0.7152, 0.0722][i], 0);
-              const text = luminance(rgba(getComputedStyle(link.querySelector(".search-page-count")!).color));
-              const fill = luminance([r, g, b]);
-              return (Math.max(text, fill) + 0.05) / (Math.min(text, fill) + 0.05);
-            });
+            const ratio = await ratioOnFill(facetLink(page, "Dataset"), ".search-page-count");
             expect(ratio, `a kind pointed at: its count is ${ratio.toFixed(2)}:1 on the hover fill, under AA's 4.5`).toBeGreaterThanOrEqual(4.5);
           }
         });
@@ -2150,5 +2162,388 @@ test.describe("Quicksearch (H2)", () => {
         }
       });
     });
+  });
+});
+
+// H4. Home, where /workspace arrives (decision Z): the session's name as the one level-1 heading,
+// a search pill that opens Quicksearch, Get started, the files this browser opened or the
+// projects, and the registry's first eight apps with every one on request.
+test.describe("Home (H4)", () => {
+  const main = (page: Page) => page.locator("main.workspace");
+  const heading = (page: Page) => main(page).getByRole("heading", { level: 1 });
+  const pill = (page: Page) => main(page).getByRole("button", { name: "Search apps and resources" });
+  const card = (page: Page, name: string) =>
+    main(page).locator("section.panel").filter({ has: page.getByRole("heading", { level: 2, name, exact: true }) });
+  const recent = (page: Page) => card(page, "Recently opened");
+  const toggle = (page: Page, name: string) => recent(page).getByRole("group", { name: "Recently opened" }).getByRole("button", { name, exact: true });
+  const homeList = (page: Page) => recent(page).locator(".home-recent a").evaluateAll((links) =>
+    links.map((link) => [link.querySelector("span")?.textContent || "", link.querySelector("small")?.textContent || ""]));
+  const projectRows = (page: Page) => recent(page).locator(".home-projects li");
+  const projectNames = (page: Page) => projectRows(page).locator("strong").allTextContents();
+  const tiles = (page: Page) => card(page, "Apps").locator(".home-apps a");
+  const appsNote = (page: Page) => card(page, "Apps").locator("[role=note]");
+  const homeRow = (page: Page) => page.locator(".sidebar").getByRole("button", { name: "Home", exact: true });
+  const keep = (page: Page) => page.evaluate(() => { (window as unknown as { kept: boolean }).kept = true; });
+  const kept = (page: Page) => page.evaluate(() => Boolean((window as unknown as { kept?: boolean }).kept));
+  const isPath = (path: string) => (url: URL) => url.pathname === path;
+  const ADA = { authenticated: true, principal_id: "ada", display_name: "Ada Lovelace", email: null, roles: ["viewer"], permissions: [], auth_mode: "oidc" };
+  const json = (body: unknown, status = 200) => ({ status, contentType: "application/json", body: JSON.stringify(body) });
+  const serious = (scan: { violations: Array<{ id: string; impact?: string | null }> }) =>
+    scan.violations.filter((violation) => violation.impact === "critical" || violation.impact === "serious").map((violation) => violation.id);
+
+  test("/workspace and /workspace/home open Home: one level-1 heading with the session's name, the session asked once and the URL left as typed; a view the shell does not draw falls back to Home; no name while the session is pending, failed or signed out", async ({ page }) => {
+    test.setTimeout(90_000);
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto("/workspace");
+    await expect(heading(page), "/workspace: the heading does not name the session").toHaveText("Welcome back, Local Administrator");
+
+    let asked = 0;
+    page.on("request", (request) => { if (new URL(request.url()).pathname === "/auth/session") asked += 1; });
+    await page.route(isPath("/auth/session"), (route) => route.fulfill(json(ADA)));
+    for (const path of ["/workspace", "/workspace/home", "/workspace/files"]) {
+      asked = 0;
+      await page.goto(path);
+      await expect(heading(page), `${path}: the heading does not name the session`).toHaveText("Welcome back, Ada Lovelace");
+      await expect(page, `${path}: the tab does not say "Home · Ontology AIP"`).toHaveTitle("Home · Ontology AIP");
+      expect(await page.locator("h1").count(), `${path}: more than one level-1 heading`).toBe(1);
+      expect(new URL(page.url()).pathname, `${path}: the URL was rewritten`).toBe(path);
+      await page.waitForTimeout(500);
+      expect(asked, `${path}: the session was asked ${asked} times`).toBe(1);
+    }
+
+    // No name before the session has answered, and none once it has, if it failed or is signed out.
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    await page.route(isPath("/auth/session"), async (route) => { await held; await route.fulfill(json(ADA)).catch(() => {}); });
+    await page.goto("/workspace");
+    await expect(heading(page)).toHaveText("Welcome back");
+    await page.waitForTimeout(300);
+    await expect(heading(page), "a name showed while the session was awaited").toHaveText("Welcome back");
+    release();
+    await expect(heading(page)).toHaveText("Welcome back, Ada Lovelace");
+    const answers: Array<[string, ReturnType<typeof json>]> = [
+      ["a failed session", json({ detail: "down" }, 500)],
+      ["a 401", json({ detail: "Authentication required" }, 401)],
+      ["a signed-out session", json({ ...ADA, authenticated: false, display_name: "Anonymous" })],
+    ];
+    for (const [what, answer] of answers) {
+      await page.unrouteAll({ behavior: "ignoreErrors" });
+      await page.route(isPath("/auth/session"), (route) => route.fulfill(answer));
+      const answered = page.waitForResponse((response) => new URL(response.url()).pathname === "/auth/session");
+      await page.goto("/workspace");
+      await answered;
+      await page.waitForTimeout(300);
+      await expect(heading(page), `${what}: the heading is not Welcome back`).toHaveText("Welcome back");
+    }
+  });
+
+  test("Home's code loads only on Home; the search pill opens Quicksearch, whose code loads only then, and Escape gives focus back to the pill, cold and cached", async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    const chunks = { home: 0, quick: 0 };
+    page.on("request", (request) => {
+      const path = new URL(request.url()).pathname;
+      if (/\/assets\/Home-[\w-]+\.js$/.test(path)) chunks.home += 1;
+      if (/\/assets\/Quicksearch-[\w-]+\.js$/.test(path)) chunks.quick += 1;
+    });
+    await page.goto("/workspace/decision");
+    await page.waitForLoadState("networkidle", { timeout: 15_000 }).catch(() => {});
+    expect(chunks.home, "Home's code rode another route").toBe(0);
+    await page.goto("/workspace");
+    await expect(heading(page)).toContainText("Welcome back");
+    expect(chunks.home, "/workspace fetched no Home chunk: its code rode the entry").toBe(1);
+    await page.waitForLoadState("networkidle", { timeout: 15_000 }).catch(() => {});
+    expect(chunks.quick, "Home fetched Quicksearch's code before the pill was pressed").toBe(0);
+    expect(await page.getByRole("dialog").count()).toBe(0);
+    const qs = page.getByRole("dialog", { name: "Quicksearch" });
+    await pill(page).click();
+    await expect(qs, "the pill opened no Quicksearch").toBeVisible();
+    await expect(qs.getByRole("textbox", { name: "Search", exact: true })).toBeFocused();
+    expect(chunks.quick).toBe(1);
+    expect(await page.getByRole("dialog").count(), "the pill opened another dialog with Quicksearch").toBe(1);
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await expect(pill(page), "closing Quicksearch did not give focus back to the pill").toBeFocused();
+    // Cached, in the same document: Enter on the pill, and Escape gives focus back again.
+    await page.keyboard.press("Enter");
+    await expect(qs).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(pill(page), "closing Quicksearch, its code cached, did not give focus back to the pill").toBeFocused();
+  });
+
+  test("Get started opens Command Center in this page, at its own URL, and Back returns to Home", async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    const center = registry.apps.find((app) => app.id === "command-center")!;
+    await page.goto("/workspace");
+    const start = card(page, "Get started");
+    await expect(start).toContainText(`${center.description}.`);
+    const link = start.getByRole("link", { name: "Open Command Center" });
+    await expect(link, "Get started does not link to /workspace/command-center").toHaveAttribute("href", "/workspace/command-center");
+    // Reached by Tab from the pill, the inline link's ring sits outside its text, not over it.
+    await pill(page).focus();
+    await page.keyboard.press("Tab");
+    await expect(link).toBeFocused();
+    expect(await link.evaluate((node) => getComputedStyle(node).outlineOffset), "Get started's focus ring is drawn over its text").toBe("2px");
+    await keep(page);
+    await link.click();
+    await expect(page).toHaveURL(/\/workspace\/command-center$/);
+    await expect(main(page).getByRole("heading", { level: 1, name: "Asset Reliability Command Center" })).toBeVisible();
+    await expect(page).toHaveTitle("Command Center · Ontology AIP");
+    expect(await kept(page), "Get started reloaded the page").toBe(true);
+    await page.goBack();
+    await expect(heading(page)).toContainText("Welcome back");
+  });
+
+  test("Recently opened is an EmptyState in a clean browser and Home is never a recent; then Files lists the resources opened, newest first, not the apps, and what another tab opens after arrival, each opening its place in this page", async ({ page, context }) => {
+    test.setTimeout(90_000);
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto("/workspace");
+    await page.goto("/workspace/home");
+    await expect(toggle(page, "Files")).toHaveAttribute("aria-pressed", "true");
+    await expect(recent(page).locator(".empty-state-card"), "a clean browser's Files is not an EmptyState").toContainText("No files opened yet");
+    expect(await page.evaluate(() => window.localStorage.getItem("ontology.recents")), "Home was recorded as a recent").toBeNull();
+
+    const s = stamp();
+    const dataset = await makeDataset(page, s);
+    const pipeline = await makePipeline(page, s);
+    await page.goto(`/workspace/data-media?dataset=${dataset.id}`);
+    await expect.poll(() => listed(page)).toEqual([[dataset.name, "Dataset"]]);
+    await page.goto(`/workspace/pipeline?graph=${pipeline.id}`);
+    await expect.poll(() => listed(page)).toEqual([[pipeline.name, "Pipeline"], [dataset.name, "Dataset"]]);
+    await page.goto("/workspace");
+    await expect.poll(() => homeList(page), { message: "Home does not list the pipeline then the dataset" })
+      .toEqual([[pipeline.name, "Pipeline"], [dataset.name, "Dataset"]]);
+    await expect(recent(page).locator("[role=note]")).toHaveText("In this browser");
+
+    // An app opened is the sidebar's recent, not a file.
+    await keep(page);
+    await tiles(page).filter({ hasText: "Decision Intelligence" }).click();
+    await expect(page).toHaveURL(/\/workspace\/decision$/);
+    expect(await kept(page), "a tile reloaded the page").toBe(true);
+    await page.goBack();
+    await expect.poll(() => listed(page)).toEqual([["Decision Intelligence", "App"], [pipeline.name, "Pipeline"], [dataset.name, "Dataset"]]);
+    expect(await homeList(page), "Home lists an app opened as a file").toEqual([[pipeline.name, "Pipeline"], [dataset.name, "Dataset"]]);
+
+    // What another tab opens while Home is open arrives here, first.
+    const other = await context.newPage();
+    const later = await makeDataset(other, `${s}b`);
+    await other.goto(`/workspace/data-media?dataset=${later.id}`);
+    await expect.poll(() => listed(other)).toContainEqual([later.name, "Dataset"]);
+    await other.close();
+    await expect.poll(() => homeList(page).then((rows) => rows[0]), { message: "a file opened after arrival is not listed first on Home" })
+      .toEqual([later.name, "Dataset"]);
+
+    // A file opens its place in this page.
+    await recent(page).locator(".home-recent a").filter({ hasText: pipeline.name }).click();
+    await expect(page, "Home's file did not open its place").toHaveURL(new RegExp(`/workspace/pipeline\\?graph=${pipeline.id}$`));
+    expect(await kept(page), "Home's file reloaded the page").toBe(true);
+    await page.goBack();
+    const first = recent(page).locator(".home-recent a").first();
+    await first.hover();
+    for (const part of ["span", "small"]) {
+      const ratio = await ratioOnFill(first, part);
+      expect(ratio, `a file pointed at: its ${part === "span" ? "name" : "kind"} is ${ratio.toFixed(2)}:1 on the hover fill, under AA's 4.5`).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+
+  test("Projects is asked only when chosen, and leaving it cancels the request; it lists newest created first, a tie by name then id, says Showing 10 of 14 with Show all, opens nothing, and an empty, refused or unreachable answer says so", async ({ page }) => {
+    test.setTimeout(90_000);
+    await page.setViewportSize({ width: 1280, height: 800 });
+    // Days after 1 Sep 2026, unrelated to the names; Charlie and Golf tie, and so do the two Mikes,
+    // whose ids run against their order here. Sent in neither name nor creation order.
+    const day = (n: number) => Date.UTC(2026, 8, 1, 12) / 1000 + n * 86_400;
+    const row = (id: string, name: string, n: number) => ({ id, display_name: name, created_at: day(n), updated_at: day(n), status: "ACTIVE" });
+    const stub = [row("a_golf", "Golf", 11), row("p_kilo", "Kilo", 3), row("p_alpha", "Alpha", 7), row("p_juliett", "Juliett", 10),
+                  row("p_delta", "Delta", 0), row("z_charlie", "Charlie", 11), row("m2", "Mike", 8), row("p_india", "India", 5),
+                  row("p_bravo", "Bravo", 2), row("m1", "Mike", 8), row("p_lima", "Lima", 6), row("p_echo", "Echo", 9),
+                  row("p_hotel", "Hotel", 1), row("p_foxtrot", "Foxtrot", 4)];
+    let asked = 0;
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    const failed: string[] = [];
+    page.on("request", (request) => { if (new URL(request.url()).pathname === "/tenancy/projects") asked += 1; });
+    page.on("requestfailed", (request) => { if (new URL(request.url()).pathname === "/tenancy/projects") failed.push(request.failure()?.errorText || ""); });
+    await page.route(isPath("/tenancy/projects"), async (route) => {
+      if (asked === 1) await held;
+      await route.fulfill(json(stub)).catch(() => {});
+    });
+    await page.goto("/workspace");
+    await expect(heading(page)).toContainText("Welcome back");
+    await page.waitForTimeout(500);
+    expect(asked, "Home asked for projects before Projects was chosen").toBe(0);
+    expect(await projectRows(page).count()).toBe(0);
+
+    // Pending: loading, and the toggle keeps focus; leaving it cancels the request.
+    await toggle(page, "Projects").click();
+    await expect(recent(page).getByText("Loading projects..."), "a pending projects request shows no loading state").toBeVisible();
+    await expect(toggle(page, "Projects"), "choosing Projects took focus from it").toBeFocused();
+    expect(asked).toBe(1);
+    await toggle(page, "Files").click();
+    await expect.poll(() => failed.length, { message: "leaving Projects did not cancel its request" }).toBe(1);
+    release();
+
+    await toggle(page, "Projects").click();
+    await expect(toggle(page, "Projects")).toHaveAttribute("aria-pressed", "true");
+    await expect(toggle(page, "Files")).toHaveAttribute("aria-pressed", "false");
+    await expect(recent(page).locator("[role=note]"), "a cut list of projects does not say Showing 10 of 14").toHaveText("Showing 10 of 14, newest created first");
+    expect(asked).toBe(2);
+    const names = await projectNames(page);
+    const dayOf = new Map(stub.map((project) => [project.display_name, project.created_at]));
+    const days = names.map((name) => dayOf.get(name)!);
+    expect(days.every((value, i) => i === 0 || days[i - 1] >= value), `the projects are not newest created first: ${names.join(", ")}`).toBe(true);
+    expect(names.indexOf("Charlie") < names.indexOf("Golf"), `two projects created in the same second are not in name order: ${names.join(", ")}`).toBe(true);
+    expect(await projectRows(page).filter({ hasText: "Mike" }).locator("small").allTextContents(),
+      "two projects with one name and one second are not in id order").toEqual(["m1", "m2"]);
+    expect(names).toEqual(["Charlie", "Golf", "Juliett", "Echo", "Mike", "Mike", "Alpha", "Lima", "India", "Foxtrot"]);
+    const created = await page.evaluate((seconds) => new Date(seconds * 1000).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }), day(11));
+    await expect(projectRows(page).first(), "the newest project does not say when it was created").toContainText(`Created ${created}`);
+    expect(await recent(page).locator(".home-projects :is(a, button)").count(), "a project row opens something").toBe(0);
+
+    await expect(recent(page).getByRole("button", { name: "Show all 14" }), "the rest of the projects cannot be reached").toBeVisible();
+    await recent(page).getByRole("button", { name: "Show all 14" }).click();
+    await expect(projectRows(page), "the rest of the projects cannot be reached").toHaveCount(14);
+    await expect(recent(page).locator("[role=note]")).toHaveText("14 projects, newest created first");
+    await expect(recent(page).getByRole("button", { name: "Show fewer" }), "Show all's button lost focus").toBeFocused();
+    await recent(page).getByRole("button", { name: "Show fewer" }).click();
+    await expect(projectRows(page)).toHaveCount(10);
+    await toggle(page, "Files").click();
+    await expect(recent(page).locator(".home-projects")).toHaveCount(0);
+    await toggle(page, "Projects").click();
+    await expect.poll(() => asked, { message: "choosing Projects again did not ask again" }).toBe(3);
+
+    // One project, none, a refusal and no backend: each says so, inside the card.
+    const cases: Array<[string, (route: import("@playwright/test").Route) => Promise<void>, string]> = [
+      ["one project", (route) => route.fulfill(json([row("p_one", "One", 1)])), "1 project, newest created first"],
+      ["no projects", (route) => route.fulfill(json([])), "No projects"],
+      ["a refusal", (route) => route.fulfill(json({ detail: "down" }, 500)), "Projects could not be listed: 500 Internal Server Error"],
+      ["no backend", (route) => route.abort("connectionrefused"), "Projects could not be listed: the backend could not be reached."],
+    ];
+    for (const [what, answer, said] of cases) {
+      await page.unrouteAll({ behavior: "ignoreErrors" });
+      await page.route(isPath("/tenancy/projects"), answer);
+      await toggle(page, "Files").click();
+      await toggle(page, "Projects").click();
+      const where = what === "a refusal" || what === "no backend" ? recent(page).getByRole("alert") : recent(page);
+      await expect(where, `${what}: Projects does not say ${said}`).toContainText(said);
+    }
+
+    // The server's own answer: the default project, with its creation date.
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+    const booted = await page.request.post("/tenancy/bootstrap", { data: {} });
+    expect(booted.ok(), await booted.text()).toBeTruthy();
+    const project = (await booted.json()).project as { id: string; display_name: string; created_at: number };
+    await toggle(page, "Files").click();
+    await toggle(page, "Projects").click();
+    const showAll = recent(page).getByRole("button", { name: /^Show all/ });
+    if (await showAll.isVisible().catch(() => false)) await showAll.click();
+    const on = await page.evaluate((seconds) => new Date(seconds * 1000).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }), project.created_at);
+    const served = projectRows(page).filter({ has: page.locator("small", { hasText: new RegExp(`^${project.id}$`) }) });
+    await expect(served.locator("strong"), "the server's project is not listed").toHaveText(project.display_name);
+    await expect(served.locator("time"), "the server's project is not listed with its creation date").toHaveText(`Created ${on}`);
+  });
+
+  test("Apps says 8 of N, with N the registry's length; View all shows every app in place and keeps focus; each tile links to its app, opens it in this page, and a modified click opens a new tab", async ({ page, context }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    const n = registry.apps.length;
+    await page.goto("/workspace");
+    await expect(appsNote(page), `the apps note does not say 8 of ${n}`).toHaveText(`8 of ${n}`);
+    await expect(tiles(page), `Home shows ${await tiles(page).count()} apps, not 8`).toHaveCount(8);
+    expect(await tiles(page).evaluateAll((links) => links.map((link) => [link.textContent?.trim() || "", link.getAttribute("href") || ""])),
+      "the tiles are not the registry's first eight, linked to their apps").toEqual(registry.apps.slice(0, 8).map((app) => [app.label, `/workspace/${app.id}`]));
+    await expect(card(page, "Apps").getByRole("button", { name: "View all" }), "the rest of the apps cannot be reached").toBeVisible();
+    await card(page, "Apps").getByRole("button", { name: "View all" }).click();
+    await expect(tiles(page), "the rest of the apps cannot be reached").toHaveCount(n);
+    await expect(appsNote(page)).toHaveText(`All ${n}`);
+    expect(await tiles(page).allTextContents()).toEqual(registry.apps.map((app) => app.label));
+    const fewer = card(page, "Apps").getByRole("button", { name: "Show fewer" });
+    await expect(fewer, "View all's button lost focus").toBeFocused();
+    await fewer.click();
+    await expect(tiles(page)).toHaveCount(8);
+
+    const tab = context.waitForEvent("page", { timeout: 5_000 }).catch(() => null);
+    await tiles(page).nth(1).click({ modifiers: ["Control"] });
+    const popup = await tab;
+    expect(popup, "a modified click on a tile opened no new tab").not.toBeNull();
+    await popup?.close();
+    expect(new URL(page.url()).pathname, "a modified click on a tile moved this tab").toBe("/workspace");
+    await keep(page);
+    await tiles(page).nth(2).click();
+    await expect(page).toHaveURL(new RegExp(`/workspace/${registry.apps[2].id}$`));
+    expect(await kept(page), "a tile reloaded the page").toBe(true);
+  });
+
+  test("the Home row is current on Home, opens Home from an app, adds no entry at /workspace, and is in the narrow menu", async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto("/workspace/decision");
+    await expect(homeRow(page)).toBeVisible();
+    expect(await homeRow(page).getAttribute("aria-current"), "the Home row is current on Decision").toBeNull();
+    await homeRow(page).click();
+    await expect(page).toHaveURL(/\/workspace\/home$/);
+    await expect(heading(page)).toContainText("Welcome back");
+    await expect(homeRow(page), "the Home row is not current on Home").toHaveAttribute("aria-current", "page");
+    expect(await page.locator(".sidebar [aria-current]").count(), "another sidebar row is current on Home").toBe(1);
+
+    // A fresh load, so no history step comes before the count.
+    await page.goto("/workspace");
+    await expect(heading(page)).toContainText("Welcome back");
+    await keep(page);
+    const entries = await page.evaluate(() => history.length);
+    await homeRow(page).click();
+    await page.waitForTimeout(300);
+    expect(new URL(page.url()).pathname, "the Home row at /workspace pushed /workspace/home").toBe("/workspace");
+    expect(await page.evaluate(() => history.length), "the Home row at /workspace added a history entry").toBe(entries);
+    expect(await kept(page)).toBe(true);
+    // A view the shell does not draw (the legacy UI's files) draws Home: its row there adds nothing either.
+    await page.goto("/workspace/files");
+    await expect(homeRow(page)).toHaveAttribute("aria-current", "page");
+    const before = await page.evaluate(() => history.length);
+    await homeRow(page).click();
+    await page.waitForTimeout(300);
+    expect(new URL(page.url()).pathname, "the Home row at /workspace/files pushed /workspace/home").toBe("/workspace/files");
+    expect(await page.evaluate(() => history.length), "the Home row at /workspace/files added a history entry").toBe(before);
+
+    await page.setViewportSize({ width: 375, height: 812 });
+    await page.goto("/workspace");
+    await page.getByRole("button", { name: "Open workspace navigation" }).click();
+    await expect(page.locator("#primary-navigation").getByRole("button", { name: "Home", exact: true }),
+      "375px: the menu has no Home row, or it is not current on Home").toHaveAttribute("aria-current", "page");
+  });
+
+  test("Home at 1280, 1024, 375 and on a landscape phone: four apps to a row above 640 and two below, no sideways scroll with a long name, long files and long projects, axe-clean with each list showing, and no card with nothing behind it", async ({ page }) => {
+    test.setTimeout(120_000);
+    const name = `Ada_${"x".repeat(56)}`;
+    await page.route(isPath("/auth/session"), (route) => route.fulfill(json({ ...ADA, display_name: name })));
+    const projects = Array.from({ length: 12 }, (_, i) => ({ id: `p${i}`, display_name: `P${i}_${"y".repeat(80)}`, created_at: 1_790_000_000 + i, updated_at: 1_790_000_000 + i, status: "ACTIVE" }));
+    await page.route(isPath("/tenancy/projects"), (route) => route.fulfill(json(projects)));
+    const files = Array.from({ length: 20 }, (_, i) => ({ kind: "dataset", id: `d${i}`, label: `L${i}_${"x".repeat(80)}`, href: `/workspace/data-media?dataset=d${i}` }));
+    await page.addInitScript((entries) => window.localStorage.setItem("ontology.recents", JSON.stringify(entries)), files);
+    const sideways = () => main(page).evaluate((node) => Math.max(node.scrollWidth - node.clientWidth, document.documentElement.scrollWidth - window.innerWidth));
+    for (const [width, height] of [[1280, 800], [1024, 768], [375, 812], [812, 375]] as const) {
+      await test.step(`${width}x${height}`, async () => {
+        await page.setViewportSize({ width, height });
+        await page.goto("/workspace");
+        await expect(heading(page)).toHaveText(`Welcome back, ${name}`);
+        await expect(recent(page).locator(".home-recent a")).toHaveCount(20);
+        const perRow = await tiles(page).evaluateAll((links) => links.filter((link) => Math.abs(link.getBoundingClientRect().top - links[0].getBoundingClientRect().top) < 1).length);
+        expect(perRow, `${width}px: the apps are ${perRow} to a row, not ${width > 640 ? 4 : 2}`).toBe(width > 640 ? 4 : 2);
+        expect(await sideways(), `${width}px: Home scrolls sideways`).toBeLessThanOrEqual(2);
+        expect(serious(await new AxeBuilder({ page }).include("main.workspace").withTags(["wcag2a", "wcag2aa", "wcag21aa"]).analyze()),
+          `${width}px: axe, with files showing`).toEqual([]);
+        await toggle(page, "Projects").click();
+        await expect(projectRows(page)).toHaveCount(10);
+        expect(await sideways(), `${width}px: Home scrolls sideways with projects showing`).toBeLessThanOrEqual(2);
+        expect(serious(await new AxeBuilder({ page }).include("main.workspace").withTags(["wcag2a", "wcag2aa", "wcag21aa"]).analyze()),
+          `${width}px: axe, with projects showing`).toEqual([]);
+        if (width === 1280) {
+          expect(await main(page).innerText(), "Home offers something with nothing behind it")
+            .not.toMatch(/training|speedrun|community|newsletter|install examples|what's new|get in touch/i);
+          // Forced colours drop the pill's shadow ring, its only edge: a border they draw stays.
+          await page.emulateMedia({ forcedColors: "active" });
+          const edge = await pill(page).evaluate((node) => ({ width: getComputedStyle(node).borderTopWidth, color: getComputedStyle(node).borderTopColor }));
+          await page.emulateMedia({ forcedColors: "none" });
+          expect(edge.width !== "0px" && edge.color !== "rgba(0, 0, 0, 0)", `with forced colours the pill has no edge: ${JSON.stringify(edge)}`).toBe(true);
+        }
+      });
+    }
   });
 });

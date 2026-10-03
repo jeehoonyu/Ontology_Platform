@@ -96,6 +96,8 @@ const Quicksearch = lazy<ComponentType<{ onClose: () => void }>>(() => import(".
   })));
 // The search page (GOAL_HOME H3) loads when opened, with Quicksearch's chunk, whose helpers it shares.
 const SearchPage = lazy(() => import("./workspaces/Search").then((module) => ({ default: module.SearchPage })));
+// Home (GOAL_HOME H4), where /workspace arrives (decision Z), loads when opened.
+const Home = lazy(() => import("./workspaces/Home").then((module) => ({ default: module.Home })));
 const MODAL = '[role="dialog"][aria-modal="true"]';
 // A live dnd-kit drag marks what it holds; keys typed into a dialog would still drive it.
 const DRAGGING = '[aria-roledescription][aria-pressed="true"]';
@@ -261,6 +263,7 @@ export function App() {
           {view === "analytics" && <Analytics />}
           {view === "delivery" && <Delivery />}
           {view === "search" && <SearchPage />}
+          {view === "home" && <Home session={authSession} onSearch={() => openOverlay("quicksearch")} />}
         </Suspense>
         </ScreenBoundary>
       </main>

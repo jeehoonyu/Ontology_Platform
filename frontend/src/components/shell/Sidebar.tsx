@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
-import { ChevronRight, History, LayoutGrid, Menu, Search, X } from "lucide-react";
+import { ChevronRight, History, House, LayoutGrid, Menu, Search, X } from "lucide-react";
 import type { AuthSession } from "../../api/authApi";
 import { APP_CATEGORIES, APP_ICONS, APPS, DEFAULT_APPS, type AppEntry } from "../../lib/apps";
 import { RECENT_KIND_LABEL, useRecents, type Recent } from "../../lib/recents";
@@ -11,11 +11,10 @@ import { Status } from "./Status";
 
 /**
  * The shell's sidebar (GOAL_HOME H7): the original's grouped single-line rows. Search, which
- * opens Quicksearch (H2); then
- * Recent, Ontology and Applications; an APPLICATIONS section of the current app and the
- * registry's default apps; the backend's Status (H9) and the Account menu (H10) at the foot. A row is
- * shown only when something is behind it, so Home, Notifications and the rest arrive with the
- * conditions that build them. Below 1101 the rows fold into the bar's menu, which lists every app by
+ * opens Quicksearch (H2); then Home (H4), Recent, Ontology and Applications; an APPLICATIONS
+ * section of the current app and the registry's default apps; the backend's Status (H9) and the
+ * Account menu (H10) at the foot. A row is shown only when something is behind it, so
+ * Notifications and the rest arrive with the conditions that build them. Below 1101 the rows fold into the bar's menu, which lists every app by
  * category with the recents and the account.
  */
 
@@ -98,6 +97,10 @@ export function Sidebar({ view, session, onSearch }: { view: string; session: Se
         </button>
         <div className="shell-body" id="primary-navigation">
           <div className="shell-group shell-tools">
+            <button type="button" className="shell-item" aria-current={view === "home" ? "page" : undefined} onClick={() => openView("home")}>
+              <House size={16} aria-hidden="true" />
+              <span className="shell-label">Home</span>
+            </button>
             <button type="button" className="shell-item" aria-expanded={recentOpen} aria-controls={recentOpen ? recentId : undefined}
                     onClick={() => setRecentOpen((open) => !open)}>
               <History size={16} aria-hidden="true" />

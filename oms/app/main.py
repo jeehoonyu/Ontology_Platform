@@ -445,8 +445,8 @@ def serve_workspace(request: Request):
 
 
 # The workspace views the shell serves: the app registry's ids (frontend/src/apps.json), its
-# shell views (the search page, GOAL_HOME H3), and its legacy_only views, which only the legacy
-# UI draws. The production image
+# shell views (the search page and Home, GOAL_HOME H3, H4), and its legacy_only views, which only
+# the legacy UI draws. The production image
 # ships frontend/dist, not the registry's source, so this is a constant, and
 # oms/test_workspace_registry.py holds it equal to the registry (GOAL_FOUNDATIONS A9).
 WORKSPACE_VIEWS = frozenset({

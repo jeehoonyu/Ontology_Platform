@@ -1,5 +1,6 @@
 import { useMemo, useSyncExternalStore } from "react";
 import table from "../routes.json";
+import { APPS, SHELL_VIEWS } from "../lib/apps";
 
 // GOAL_FOUNDATIONS A6: each workspace place has one URL, /workspace/<view>?<params>. The server
 // matches one path segment (main.py serve_workspace_view), so an id always travels in the query.
@@ -14,13 +15,28 @@ const KINDS: Record<string, KindRoute> = table.kinds;
 export type RouteParams = Record<string, string | null | undefined>;
 export type ResourceKind = keyof typeof table.kinds;
 
-export function currentWorkspaceView(allowedViews: Set<string>, fallback = "command-center"): string {
+// Bare /workspace, and a view the shell does not draw (the legacy UI's files and applications),
+// open Home (GOAL_HOME H4, decision Z).
+const HOME = "home";
+export function currentWorkspaceView(allowedViews: Set<string>, fallback = HOME): string {
   const match = window.location.pathname.match(/\/workspace\/([^/?#]+)/);
   const view = match?.[1] || fallback;
   return allowedViews.has(view) ? view : fallback;
 }
 
 const here = () => window.location.pathname + window.location.search;
+// The views the shell draws: the registry's apps and its shell views (GOAL_FOUNDATIONS A9, GOAL_HOME H3).
+const DRAWN = new Set([...APPS, ...SHELL_VIEWS].map((entry) => entry.id));
+/**
+ * The view the URL draws: bare /workspace, and a view the shell does not draw (the legacy UI's
+ * files), draw Home, so the Home row there, marked current, adds no entry.
+ */
+function openView(): string | undefined {
+  const path = window.location.pathname;
+  if (/^\/workspace\/?$/.test(path)) return HOME;
+  const view = path.match(/^\/workspace\/([^/]+)$/)?.[1];
+  return view && !DRAWN.has(view) ? HOME : view;
+}
 const readSearch = () => window.location.search;
 function onLocationChange(listener: () => void) {
   window.addEventListener("popstate", listener);
@@ -69,7 +85,7 @@ export function hrefFor(view: string, params: RouteParams = {}): string {
 export function navigate(view: string, params: RouteParams = {}): void {
   if (isOpen(view, params)) return;
   const href = hrefFor(view, params);
-  const open = window.location.pathname.match(/^\/workspace\/([^/]+)$/)?.[1];
+  const open = openView();
   const route = VIEWS[view];
   const before = open === view ? paramsOf(view, window.location.search) : null;
   const after = paramsOf(view, new URL(href, window.location.origin).search);
@@ -87,7 +103,7 @@ export function navigate(view: string, params: RouteParams = {}): void {
  */
 export function isOpen(view: string, params: RouteParams = {}): boolean {
   const href = hrefFor(view, params);
-  const open = window.location.pathname.match(/^\/workspace\/([^/]+)$/)?.[1];
+  const open = openView();
   return href === here() || (open === view && href === hrefFor(view, paramsOf(view, window.location.search)));
 }
 

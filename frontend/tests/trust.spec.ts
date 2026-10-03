@@ -67,6 +67,33 @@ test.describe("GOAL_FOUNDATIONS A2", () => {
     await shellStands(page, "Platform Graph");
   });
 
+  // Home (GOAL_HOME H4) stands too, and lists a file this page opened though storage throws.
+  test("A blocked store leaves Home standing, and Home lists what this page opened", async ({ page }) => {
+    await blockStorage(page);
+    const s = `${Date.now()}${Math.floor(Math.random() * 1000)}`;
+    const dataset = { id: `trust_dataset_${s}`, name: `Trust dataset ${s}` };
+    const created = await page.request.post("/data-assets", { data: {
+      id: dataset.id, project_id: "default", display_name: dataset.name, kind: "dataset",
+      asset_schema: { name: "string" }, records: [{ name: "one" }],
+    } });
+    expect(created.ok(), await created.text()).toBeTruthy();
+    await page.goto("/workspace");
+    await shellStands(page, "Welcome back, Local Administrator");
+    const recent = page.locator("main.workspace section.panel")
+      .filter({ has: page.getByRole("heading", { level: 2, name: "Recently opened", exact: true }) });
+    await expect(recent).toContainText("No files opened yet");
+    await page.keyboard.press("Control+j");
+    const quicksearch = page.getByRole("dialog", { name: "Quicksearch" });
+    await quicksearch.getByRole("textbox", { name: "Search", exact: true }).fill(dataset.name);
+    await expect(quicksearch.locator("a.quicksearch-row").first()).toContainText(dataset.name);
+    await page.keyboard.press("Enter");
+    await expect(page).toHaveURL(new RegExp(`dataset=${dataset.id}`));
+    await expect(page.locator(".recent-links > a").first()).toContainText(dataset.name);
+    await page.goBack();
+    await expect(recent.locator(".home-recent a").first(), "with storage throwing, Home does not list what this page opened")
+      .toContainText(dataset.name);
+  });
+
   // The recents (GOAL_HOME H5), and the list of views before them, alone, which is carried over
   // when there are no recents yet: a corrupt value is no entries, and the one recent is the app
   // just opened.
