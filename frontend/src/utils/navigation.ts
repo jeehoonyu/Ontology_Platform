@@ -1,4 +1,4 @@
-import { useMemo, useSyncExternalStore } from "react";
+import { useMemo, useSyncExternalStore, type MouseEvent } from "react";
 import table from "../routes.json";
 import { APPS, SHELL_VIEWS } from "../lib/apps";
 
@@ -148,4 +148,11 @@ export function navigateHref(href: string): void {
   const view = url.origin === window.location.origin ? url.pathname.match(/^\/workspace\/([^/]+)$/)?.[1] : undefined;
   if (!view || url.searchParams.has("legacy")) window.location.assign(href);
   else navigate(view, Object.fromEntries(url.searchParams));
+}
+
+/** A link's click: a plain one opens its href in this page; a modified one keeps the browser's own (a new tab or window). */
+export function follow(event: MouseEvent<HTMLAnchorElement>, href: string): void {
+  if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+  event.preventDefault();
+  navigateHref(href);
 }

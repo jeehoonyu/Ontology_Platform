@@ -500,7 +500,8 @@ button:hover,
 .ops-compact-list,
 .ops-alert-list,
 .ops-incident-list,
-.ops-inbox-list {
+.ops-inbox-list,
+.ops-approval-list {
   display: grid;
   gap: 8px;
   margin-bottom: 12px;
@@ -509,7 +510,8 @@ button:hover,
 .ops-compact-list article,
 .ops-alert-list article,
 .ops-incident-list article,
-.ops-inbox-list article {
+.ops-inbox-list article,
+.ops-approval-list article {
   display: flex;
   justify-content: space-between;
   align-items: center;
@@ -521,7 +523,8 @@ button:hover,
 }
 
 .ops-alert-list article,
-.ops-inbox-list article {
+.ops-inbox-list article,
+.ops-approval-list article {
   justify-content: flex-start;
 }
 
@@ -533,7 +536,8 @@ button:hover,
 .ops-compact-list article > span,
 .ops-alert-list article > span,
 .ops-incident-list article header > span,
-.ops-inbox-list article > span {
+.ops-inbox-list article > span,
+.ops-approval-list article > span {
   display: grid;
   gap: 4px;
   min-width: 0;
@@ -542,16 +546,36 @@ button:hover,
 .ops-compact-list strong,
 .ops-alert-list strong,
 .ops-incident-list strong,
-.ops-inbox-list strong {
+.ops-inbox-list strong,
+.ops-approval-list strong {
   overflow-wrap: anywhere;
 }
 
 .ops-compact-list small,
 .ops-alert-list small,
 .ops-incident-list small,
-.ops-inbox-list small {
+.ops-inbox-list small,
+.ops-approval-list small {
   color: var(--text-muted);
   overflow-wrap: anywhere;
+}
+
+/* Ops' Approvals (GOAL_HOME A10): Approve and Reject at the row's end, stacked under it below 761px.
+   The list takes focus when a decided row's buttons leave, so it draws the ring the buttons did. */
+.ops-approval-list article > .button-row {
+  flex: 0 0 auto;
+  margin: 0 0 0 auto;
+}
+
+.ops-approval-list article > .ops-approval-decided {
+  margin-left: auto;
+  flex: 0 0 auto;
+}
+
+.ops-approval-list:focus-visible,
+.ops-approval-list article:focus-visible {
+  outline: var(--focus-width) solid var(--focus-color);
+  outline-offset: var(--focus-offset);
 }
 
 .ops-incident-list article {
@@ -621,9 +645,15 @@ button:hover,
   }
 
   .ops-topbar,
-  .ops-inbox-list article {
+  .ops-inbox-list article,
+  .ops-approval-list article {
     align-items: stretch;
     flex-direction: column;
+  }
+
+  .ops-approval-list article > .button-row,
+  .ops-approval-list article > .ops-approval-decided {
+    margin-left: 0;
   }
 
   .ops-topbar button,
@@ -2410,6 +2440,19 @@ h2 {
   color: #64717a;
   background: #f8fafb;
   border-bottom: 1px solid #e3e8ea;
+}
+
+/* A way to the rest inside a note, and a count that opens its list (GOAL_HOME A10). They keep the
+   underline: the note's grey and the link's blue are too close for colour alone to mark the link. */
+.table-truncated a,
+.metric-card a {
+  color: var(--text-link);
+}
+
+.table-truncated a:focus-visible,
+.metric-card a:focus-visible {
+  outline: var(--focus-width) solid var(--focus-color);
+  outline-offset: var(--focus-offset);
 }
 
 table {
@@ -7049,6 +7092,20 @@ pre {
   background: #edf8f1;
   color: #1f5d3a;
   font-size: 13px;
+}
+
+/* Ops' notice and its error line are there before they speak (GOAL_HOME A10); empty, they take no
+   room and leave the layout as it was. */
+.inline-success:empty,
+.ops-error:empty {
+  position: absolute;
+  width: 0;
+  height: 0;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  border: 0;
 }
 
 .extension-inspect-actions {

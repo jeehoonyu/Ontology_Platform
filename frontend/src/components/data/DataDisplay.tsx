@@ -230,7 +230,7 @@ export function KeyValueGrid({ data, specs }: { data: JsonObject; specs?: Record
   );
 }
 
-export function Metric({ label, value }: { label: string; value: unknown }) {
+export function Metric({ label, value }: { label: ReactNode; value: unknown }) {
   return (
     <article className="metric-card">
       <strong>{formatValue(value)}</strong>

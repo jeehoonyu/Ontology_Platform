@@ -300,6 +300,42 @@ test.describe("a table the gate found says what it is not showing", () => {
     expect(await panel.getByRole("note").filter({ hasText: "notifications;" }).count(), "a whole inbox of 3 says it is cut").toBe(0);
   });
 
+  test("Ops' approvals say how many are open when they list the newest 500", async ({ page }) => {
+    const limits: string[] = [];
+    page.on("request", (request) => {
+      const url = new URL(request.url());
+      if (url.pathname === "/approvals") limits.push(url.searchParams.get("limit") || "");
+    });
+    let total = 612;
+    const approval = (i: number, canDecide: boolean) => ({
+      id: `p${i}`, project_id: "default", action_type_id: `type_p${i}`, requester: "requester", parameters: {}, status: "PENDING",
+      reason: null, created_at: 1_790_000_000 - i, decided_at: null, consumed_at: null, consumed_by_outbox_event_id: null, can_decide: canDecide,
+    });
+    await page.route((url) => url.pathname === "/approvals", (route) => {
+      const limit = Number(new URL(route.request().url()).searchParams.get("limit") || 50);
+      const rows = Array.from({ length: Math.min(limit, total) }, (_, i) => approval(i, i !== 1));
+      return route.fulfill({ contentType: "application/json", body: JSON.stringify({ count: rows.length, limit, total, approvals: rows }) });
+    });
+    await page.goto("/workspace/ops?tab=approvals");
+    const panel = page.locator(".panel").filter({ has: page.getByRole("heading", { name: "Open Approvals" }) });
+    await expect(panel.locator(".ops-approval-list article")).toHaveCount(500);
+    expect(limits, "the tab did not ask for the newest 500").toContain("500");
+    const cut = panel.getByRole("note").filter({ hasText: "open approvals;" });
+    await expect(cut, "the tab lists 500 of 612 open approvals and nothing says so")
+      .toHaveText("Showing the newest 500 of 612 open approvals; older ones appear here as these are decided");
+    await expectUnclipped(cut, "the note is cut off, hiding how many approvals are open");
+    const refusedButton = panel.locator(".ops-approval-list article").nth(1).getByRole("button", { name: "Approve" });
+    await expect(refusedButton, "an Approve the server would refuse is enabled").toBeDisabled();
+    const reason = await refusedButton.evaluate((button) => document.getElementById(button.getAttribute("aria-describedby") || "")?.textContent || "");
+    expect(reason, "the disabled Approve does not say why").toBe("Approving or rejecting needs the approve permission, both for your role and in the approval's project.");
+    await expect(panel.locator(".ops-approval-list article").first().getByRole("button", { name: "Approve" })).toBeEnabled();
+
+    total = 3;
+    await page.reload();
+    await expect(panel.locator(".ops-approval-list article")).toHaveCount(3);
+    expect(await panel.getByRole("note").filter({ hasText: "open approvals;" }).count(), "a whole list of 3 says it is cut").toBe(0);
+  });
+
   test("the object explorer names the columns it is not drawing", async ({ page }) => {
     // Fourteen properties: past the eight the explorer draws, and past the
     // twelve the query endpoint used to return, so a build that captioned the
@@ -1145,7 +1181,7 @@ test.describe("a list the gate cannot see says what it is not showing", () => {
     const panel = page.locator(".panel").filter({ has: page.getByRole("heading", { name: "Governed Approval and Action", exact: true }) });
     const approvalsText = await page.evaluate((count) => count.toLocaleString(), openApprovals);
     await expect(panel.getByRole("note"), "the panel shows one of many open approvals and does not say so")
-      .toHaveText(`Showing the newest of ${approvalsText} open approvals`);
+      .toHaveText(`Showing the newest of ${approvalsText} open approvals. Review all in Operational Control`);
     await expectUnclipped(panel.getByRole("note"), "the approvals note is cut off, hiding how many approvals are open");
     for (const key of ["alerts", "approvals", "incidents"]) {
       expect(state.workflow.summary[key], `the scenario no longer loads the 20 newest ${key}`).toHaveLength(20);

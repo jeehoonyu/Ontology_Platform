@@ -141,7 +141,7 @@ Applications launcher, and nothing above the app but the app's own header.
 | **H14** | Sidebar collapses to an icon rail with tooltips (a class, not a new breakpoint) | none | Collapsed, every item has a tooltip; shell-widths passes collapsed | H7, A7 | P3 / M |
 | **H15** | **AIP Assist**, stated honestly: "Answers come from keyword matching over local metadata; no language model is used", whatever the model gateway lists, until `/aip/assist/query` calls the gateway | `POST /aip/assist/query` (a keyword matcher that says it calls no model) | The panel names its source; prompt results are in-app links | A7, A6 | P3 / M |
 | **H16** | Each view names itself in the tab title; no "React evaluator shell" copy | none | `document.title` is "*App* · Ontology AIP" on every view | A9 | P3 / S |
-| **A10** | **Approvals inbox.** `GET /approvals` and `POST /approvals/{id}/decision` exist and nothing lists approvals; Command Center shows "the newest of N" with no way to reach the rest; Ops shows a dead "Pending approvals" number | `GET /approvals` needs a limit and a total | The inbox lists open approvals with "N of M"; a decision updates Command Center and Ops | A6 | P1 / M |
+| **A10** | **Approvals inbox** (how it reads, EE–ER; Ops' `?tab=approvals` at GOAL_HOME A10). `GET /approvals` and `POST /approvals/{id}/decision` exist and nothing lists approvals; Command Center shows "the newest of N" with no way to reach the rest; Ops shows a dead "Pending approvals" number | `GET /approvals` needs a limit and a total | The inbox lists open approvals with "N of M"; a decision updates Command Center and Ops | A6 | P1 / M |
 
 ## Wave 3 — projects, files and resource apps
 
@@ -337,7 +337,7 @@ the work assumes the option marked, and each is written so the owner can overtur
 | **N** | Semantics for Tabs and Menu | (a) keep buttons with `aria-current` / `aria-pressed`; (b) ARIA tablist and menu, moving about 8 locators | (a) |
 | **O** | The project model | (a) tenancy is the one model; the other two are retired or labelled; (b) keep three | (a) |
 | **P** | The authoritative Workshop store | (a) the artifact store, reusing the runtime's resolver; (b) WorkshopModule | (a) |
-| **Q** | Actions over several objects | (a) one run per object with one approval each; (b) refuse multi-selection | (b) until the approvals inbox exists, then (a) |
+| **Q** | Actions over several objects | (a) one run per object with one approval each; (b) refuse multi-selection | (b) until the approvals inbox exists, then (a). The inbox exists at GOAL_HOME A10 (Ops' `?tab=approvals`), so (a) waits on O4 alone; it decides one at a time, and whether (a) needs a bulk decision is the owner's (ER) |
 | **R** | Saved exploration defaults | (a) a private default per user and a project default; (b) private only | (a) |
 | **S** | Reopen "organise" for legend colour groups | (a) yes, citing capture 12; (b) keep it declined | (a), groups only (no folders or text nodes) |
 | **T** | Where favorites and recents live | (a) a principal-scoped table; (b) one browser module, labelled "in this browser" | (b) for recents; (a) for favorites |

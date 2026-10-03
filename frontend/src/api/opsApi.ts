@@ -1,5 +1,5 @@
 import { api, postJson } from "../api";
-import type { JsonObject } from "../types";
+import type { ApprovalRequest, JsonObject } from "../types";
 
 export type OpsEvent = { id: string; source: string; event_type: string; severity: string; status: string; title: string; message?: string | null; subject_type?: string | null; subject_id?: string | null; object_type_id?: string | null; object_id?: string | null; created_at: number };
 export type AlertRule = { id: string; display_name: string; source?: string | null; event_type?: string | null; min_severity: string; active: boolean };
@@ -29,3 +29,14 @@ export const listRunbooks = () => api<Runbook[]>("/ops/runbooks");
 export const createRunbook = (body: { display_name: string; description?: string; steps: JsonObject[] }) => postJson<Runbook>("/ops/runbooks", body);
 export const executeRunbook = (id: string, incidentId?: string) => postJson<RunbookExecution>(`/ops/runbooks/${encodeURIComponent(id)}/execute`, { incident_id: incidentId || null, actor: "ops-workspace", inputs: {} });
 export const getReliabilitySummary = () => api<ReliabilitySummary>("/reliability/summary");
+
+// GOAL_HOME A10: the open approvals, newest first. The server counts every match before it cuts
+// (A10a) and says per row whether this person may decide it, by both of the decision route's gates.
+export type ApprovalRow = ApprovalRequest & { project_id: string; can_decide: boolean };
+export type ApprovalPage = { count: number; limit: number; total: number; approvals: ApprovalRow[] };
+// The most the tab lists: the server's ceiling. It says how many there are past it.
+export const APPROVALS_LISTED = 500;
+export const listOpenApprovals = () => api<ApprovalPage>(`/approvals?status=PENDING&limit=${APPROVALS_LISTED}`);
+/** A decision. Its reason is optional, sent as null when blank; the audit's actor is the session's. */
+export const decideApproval = (id: string, decision: "APPROVED" | "REJECTED", reason: string) =>
+  postJson<ApprovalRequest>(`/approvals/${encodeURIComponent(id)}/decision`, { actor: "ops-workspace", decision, reason: reason.trim() || null });

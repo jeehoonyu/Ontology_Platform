@@ -3545,7 +3545,7 @@ test.describe("Notifications (H8)", () => {
     await expect(bell(page)).toHaveAccessibleName(/unacknowledged$/);
     const before = await unacknowledged(page);
     await page.locator(".ops-inbox-list article").filter({ hasText: title }).getByRole("button", { name: "Acknowledge" }).click();
-    await expect(page.locator(".inline-success")).toBeVisible();
+    await expect(page.locator(".inline-success")).toHaveText("Notification acknowledged");
     await expect.poll(() => bell(page).getAttribute("aria-label"), { message: "Ops acknowledged one and the row still says the count before" }).toBe(named(before - 1));
     expect(asked.filter((limit) => limit === "1"), "the row asked for its count again").toHaveLength(1);
   });

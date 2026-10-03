@@ -587,6 +587,22 @@ test("real OIDC login and backend RBAC enforcement", async ({ page }) => {
     return [made.status, ran.status];
   }, h8Stamp);
   expect(h8Seed).toEqual([200, 200]);
+  // GOAL_HOME A10: an approval the viewer will be shown and may not decide.
+  const a10Seed = await page.evaluate(async (stamp) => {
+    const made = await fetch("/action-types", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ id: `a10_viewer_${stamp}`, project_id: "default", display_name: "A10 viewer approval",
+        parameters: {}, rules: { requires_approval: true } })
+    });
+    const staged = await fetch("/actions/execute", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ action_type_id: `a10_viewer_${stamp}`, parameters: {}, idempotency_key: `a10_viewer_${stamp}` })
+    });
+    return [made.status, (await staged.json()).status];
+  }, h8Stamp);
+  expect(a10Seed).toEqual([200, "REQUIRES_APPROVAL"]);
 
   await page.evaluate(async () => fetch("/auth/logout", {
     method: "POST",
@@ -717,4 +733,23 @@ test("real OIDC login and backend RBAC enforcement", async ({ page }) => {
     return (await fetch(`/ops/inbox/${notice.id}/ack`, { method: "POST" })).status;
   }, h8Stamp);
   expect(viewerAck).toBe(403);
+
+  // GOAL_HOME A10: the viewer's Approvals tab lists the approval with Approve and Reject disabled and
+  // the reason given; the server refuses the decision as well, and Pending approvals keeps its count.
+  await page.goto("/workspace/ops?tab=approvals");
+  const pendingBefore = await page.locator(".ops-metrics .metric-card").filter({ hasText: "Pending approvals" }).locator("strong").textContent();
+  const viewerApproval = page.getByRole("group", { name: "Open approvals" }).locator("article").filter({ hasText: `a10_viewer_${h8Stamp}` });
+  for (const name of ["Approve", "Reject"]) {
+    await expect(viewerApproval.getByRole("button", { name })).toBeDisabled();
+    await expect(viewerApproval.getByRole("button", { name })).toHaveAccessibleDescription("Approving or rejecting needs the approve permission, both for your role and in the approval's project.");
+  }
+  const viewerDecision = await page.evaluate(async (stamp) => {
+    const listed = await (await fetch("/approvals?status=PENDING&limit=500")).json();
+    const approval = listed.approvals.find((row: { action_type_id: string }) => row.action_type_id === `a10_viewer_${stamp}`);
+    return (await fetch(`/approvals/${approval.id}/decision`, { method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ actor: "viewer", decision: "APPROVED" }) })).status;
+  }, h8Stamp);
+  expect(viewerDecision).toBe(403);
+  await page.reload();
+  await expect(page.locator(".ops-metrics .metric-card").filter({ hasText: "Pending approvals" }).locator("strong")).toHaveText(pendingBefore || "");
 });

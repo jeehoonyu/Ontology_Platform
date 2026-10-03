@@ -1274,6 +1274,11 @@ WINDOWS: Dict[str, Dict[str, Any]] = {
         "claims": ["request:api/inboxApi.ts::listInbox::GET /ops/inbox::limit"],
         "screen": "workspaces/OpsWorkspace.tsx", "note": "of {inbox.total.toLocaleString()} notifications",
         "state": {"stated": "truncation-sites.spec.ts::Ops' inbox says how many notifications there are when it lists the newest 500"}},
+    # GOAL_HOME A10: Ops' Approvals lists the newest 500 open approvals, the server's ceiling, and says how many there are.
+    "ops-approvals": {
+        "claims": ["request:api/opsApi.ts::listOpenApprovals::GET /approvals::limit"],
+        "screen": "workspaces/OpsWorkspace.tsx", "note": "of {page.total.toLocaleString()} open approvals",
+        "state": {"stated": "truncation-sites.spec.ts::Ops' approvals say how many are open when they list the newest 500"}},
     # --- gaps: a screen draws part of a set as the set -----------------------------------------------------
     "mapping-preview": {
         "claims": ["request:api/workspaceState.ts::previewOntologyMapping::POST /ontology/mappings/preview::limit"],

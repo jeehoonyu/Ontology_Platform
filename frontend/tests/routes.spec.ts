@@ -59,6 +59,11 @@ test("ops: ?tab= opens that tab, Back restores the one before, an unknown tab is
   await expect(tab("Command Center")).toHaveAttribute("aria-current", "true");
   await expect(page).toHaveURL(/\/workspace\/ops$/);
 
+  // GOAL_HOME A10: the Approvals tab is a URL too.
+  await page.goto("/workspace/ops?tab=approvals");
+  await expect(tab("Approvals"), "?tab=approvals did not open the Approvals tab").toHaveAttribute("aria-current", "true");
+  await expect(page.getByRole("heading", { name: "Open Approvals" })).toBeVisible();
+
   await page.goto("/workspace/ops?tab=alerts");
   await expect(tab("Alerts"), "the URL's tab, not Command Center").toHaveAttribute("aria-current", "true");
 

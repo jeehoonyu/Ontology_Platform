@@ -31,7 +31,7 @@ import { OfflineBanner } from "./components/shell/Status";
 import { Page } from "./components/workbench/Workbench";
 import { useAsyncState } from "./hooks/useAsyncState";
 import { asRows, asString, classNames } from "./utils/format";
-import { currentWorkspaceView, navigate, navigateHref, resourceParamsOf, useRouteParams } from "./utils/navigation";
+import { currentWorkspaceView, follow, hrefFor, navigate, navigateHref, resourceParamsOf, useRouteParams } from "./utils/navigation";
 import { recordApp } from "./lib/recents";
 import { PALETTE_HOTKEY, QUICKSEARCH_HOTKEY } from "./lib/hotkeys";
 import { APP_ICONS, APPS, appsMatching, categoryLabel, SHELL_VIEWS, type AppEntry } from "./lib/apps";
@@ -328,6 +328,9 @@ function CommandPalette({ onClose, onOpen }: { onClose: () => void; onOpen: (vie
     </Dialog>
   );
 }
+
+// GOAL_HOME A10: every open approval is in Operational Control's Approvals tab, opened in this page.
+const APPROVALS_HREF = hrefFor("ops", { tab: "approvals" });
 
 function CommandCenter() {
   const [refreshKey, setRefreshKey] = useState(0);
@@ -690,12 +693,12 @@ function CommandCenter() {
         <Metric label="High risk assets" value={kpis.high_risk_assets ?? 0} />
         <Metric label="Open alerts" value={kpis.open_alerts ?? 0} />
         <Metric label="Failing checks" value={kpis.data_contract_status ?? "NOT_RUN"} />
-        <Metric label="Open approvals" value={kpis.open_approvals ?? 0} />
+        <Metric label={openApprovals > 0 ? <a href={APPROVALS_HREF} onClick={(event) => follow(event, APPROVALS_HREF)}>Open approvals</a> : "Open approvals"} value={kpis.open_approvals ?? 0} />
       </div>
       <Panel title="Governed Approval and Action" action={<StatusBadge value={actionMatchesApproval ? "EXECUTED" : approval?.status || "NOT_STAGED"} intent={intentOf(APPROVAL, actionMatchesApproval ? "EXECUTED" : approval?.status || "NOT_STAGED")} />}>
         {approval ? (
           <div className="governed-action-panel">
-            {approval.id === summary.approvals?.[0]?.id && openApprovals > 1 ? <p className="table-truncated" role="note">Showing the newest of {openApprovals.toLocaleString()} open approvals</p> : null}
+            {approval.id === summary.approvals?.[0]?.id && openApprovals > 1 ? <p className="table-truncated" role="note">Showing the newest of {openApprovals.toLocaleString()} open approvals. <a href={APPROVALS_HREF} onClick={(event) => follow(event, APPROVALS_HREF)}>Review all in Operational Control</a></p> : null}
             <div className="governed-action-summary">
               <div><span>Action</span><strong>{approval.action_type_id}</strong></div>
               <div><span>Requested by</span><strong>{approval.requester}</strong></div>
