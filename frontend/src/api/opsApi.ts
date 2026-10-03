@@ -7,7 +7,6 @@ export type AlertEvent = { id: string; rule_id: string; event_id: string; source
 export type Incident = { id: string; display_name: string; description?: string | null; severity: string; status: string; owner?: string | null; linked_objects: JsonObject[]; alert_ids: string[]; approval_ids: string[]; runbook_execution_ids: string[]; timeline: JsonObject[]; created_at: number; updated_at: number };
 export type Runbook = { id: string; display_name: string; description?: string | null; steps: JsonObject[]; enabled: boolean; updated_at: number };
 export type RunbookExecution = { id: string; runbook_id: string; incident_id?: string | null; actor: string; status: string; step_results: JsonObject[]; created_at: number; completed_at?: number | null };
-export type OpsNotification = { id: string; severity: string; title: string; message?: string | null; source: string; status: string; created_at: number };
 export type OpsSummary = { events: number; open_alerts: number; open_incidents: number; runbooks: number; pending_approvals: number; unread_notifications: number; severity_counts: Record<string, number>; latest_events: OpsEvent[]; latest_alerts: AlertEvent[]; latest_incidents: Incident[] };
 export type ReliabilitySummary = { status: string; data_contracts: number; latest_contract_status: Record<string, number>; backfills: number; lineage_impact_runs: number; latest_contract_runs: JsonObject[]; contract_runs?: number; contract_run_window?: number };
 
@@ -29,6 +28,4 @@ export const updateIncident = (id: string, body: { status?: string; owner?: stri
 export const listRunbooks = () => api<Runbook[]>("/ops/runbooks");
 export const createRunbook = (body: { display_name: string; description?: string; steps: JsonObject[] }) => postJson<Runbook>("/ops/runbooks", body);
 export const executeRunbook = (id: string, incidentId?: string) => postJson<RunbookExecution>(`/ops/runbooks/${encodeURIComponent(id)}/execute`, { incident_id: incidentId || null, actor: "ops-workspace", inputs: {} });
-export const listInbox = () => api<OpsNotification[]>("/ops/inbox");
-export const acknowledgeNotification = (id: string) => postJson<OpsNotification>(`/ops/inbox/${encodeURIComponent(id)}/ack`, {});
 export const getReliabilitySummary = () => api<ReliabilitySummary>("/reliability/summary");

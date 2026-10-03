@@ -101,7 +101,7 @@ execution = ok(client.post(f"/ops/runbooks/{runbook['id']}/execute", json={"inci
 assert execution["status"] == "SUCCESS", execution
 approvals = ok(client.get("/approvals"), "approval queue")
 assert approvals and approvals[0]["action_type_id"] == "escalate_asset", approvals
-inbox = ok(client.get("/ops/inbox"), "ops inbox")
+inbox = ok(client.get("/ops/inbox"), "ops inbox")["notifications"]
 assert inbox, inbox
 acked = ok(client.post(f"/ops/inbox/{inbox[0]['id']}/ack"), "ack notification")
 assert acked["status"] == "ACKED", acked

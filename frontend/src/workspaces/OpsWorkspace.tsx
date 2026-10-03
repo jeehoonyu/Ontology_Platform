@@ -7,7 +7,8 @@ import { Tabs } from "../components/layout/Tabs";
 import { Page } from "../components/workbench/Workbench";
 import { navigate, useRouteParams } from "../utils/navigation";
 import type { JsonObject, TableRow } from "../types";
-import { acknowledgeNotification, createAlertRule, createIncident, createRunbook, evaluateAlerts, executeRunbook, getOpsSummary, getReliabilitySummary, incidentIsOpen, ingestOpsEvent, listAlertRules, listAlerts, listInbox, listIncidents, listOpsEvents, listRunbooks, updateIncident, type AlertEvent, type AlertRule, type Incident, type OpsEvent, type OpsNotification, type OpsSummary, type ReliabilitySummary, type Runbook } from "../api/opsApi";
+import { createAlertRule, createIncident, createRunbook, evaluateAlerts, executeRunbook, getOpsSummary, getReliabilitySummary, incidentIsOpen, ingestOpsEvent, listAlertRules, listAlerts, listIncidents, listOpsEvents, listRunbooks, updateIncident, type AlertEvent, type AlertRule, type Incident, type OpsEvent, type OpsSummary, type ReliabilitySummary, type Runbook } from "../api/opsApi";
+import { acknowledgeNotification, listInbox, type InboxPage } from "../api/inboxApi";
 
 type Tab = "command" | "alerts" | "incidents" | "runbooks" | "reliability" | "inbox";
 const TABS: Array<{ id: Tab; label: string }> = [{ id: "command", label: "Command Center" }, { id: "alerts", label: "Alerts" }, { id: "incidents", label: "Incidents" }, { id: "runbooks", label: "Runbooks" }, { id: "reliability", label: "Reliability" }, { id: "inbox", label: "Inbox" }];
@@ -18,7 +19,7 @@ export function OpsWorkspace() {
   const route = useRouteParams("ops");
   const tab = route.tab as Tab;
   const tabKnown = TABS.some((item) => item.id === route.tab);
-  const [summary, setSummary] = useState<OpsSummary | null>(null); const [events, setEvents] = useState<OpsEvent[]>([]); const [rules, setRules] = useState<AlertRule[]>([]); const [alerts, setAlerts] = useState<AlertEvent[]>([]); const [incidents, setIncidents] = useState<Incident[]>([]); const [runbooks, setRunbooks] = useState<Runbook[]>([]); const [inbox, setInbox] = useState<OpsNotification[]>([]); const [reliability, setReliability] = useState<ReliabilitySummary | null>(null);
+  const [summary, setSummary] = useState<OpsSummary | null>(null); const [events, setEvents] = useState<OpsEvent[]>([]); const [rules, setRules] = useState<AlertRule[]>([]); const [alerts, setAlerts] = useState<AlertEvent[]>([]); const [incidents, setIncidents] = useState<Incident[]>([]); const [runbooks, setRunbooks] = useState<Runbook[]>([]); const [inbox, setInbox] = useState<InboxPage | null>(null); const [reliability, setReliability] = useState<ReliabilitySummary | null>(null);
   const [loading, setLoading] = useState(true); const [busy, setBusy] = useState(""); const [error, setError] = useState(""); const [notice, setNotice] = useState("");
   const refresh = useCallback(async () => {
     setLoading(true); setError("");
@@ -34,7 +35,7 @@ export function OpsWorkspace() {
   return <Page title="Operational Control Plane" subtitle="Events, alert evaluation, incidents, governed runbooks, reliability, and team notifications">
     <div className="ops-topbar"><button onClick={() => void refresh()} disabled={!!busy || loading} aria-busy={loading}><RefreshCw size={15} />Refresh</button><button className="primary" onClick={() => void act("Alert rules evaluated", async () => { await evaluateAlerts(); await refresh(); })} disabled={!!busy}><Siren size={15} />Evaluate alerts</button></div>
     <ErrorBanner message={error} />{notice ? <div className="inline-success" role="status">{notice}</div> : null}
-    <div className="ops-metrics"><Metric label="Operational events" value={summary?.events || 0} /><Metric label="Open alerts" value={summary?.open_alerts || 0} /><Metric label="Open incidents" value={summary?.open_incidents || 0} /><Metric label="Pending approvals" value={summary?.pending_approvals || 0} /><Metric label="Unread notifications" value={summary?.unread_notifications || 0} /></div>
+    <div className="ops-metrics"><Metric label="Operational events" value={summary?.events || 0} /><Metric label="Open alerts" value={summary?.open_alerts || 0} /><Metric label="Open incidents" value={summary?.open_incidents || 0} /><Metric label="Pending approvals" value={summary?.pending_approvals || 0} /><Metric label="Unacknowledged notifications" value={summary?.unread_notifications || 0} /></div>
     <Tabs className="ops-tabs" label="Operational control views" items={TABS} value={tab} onChange={(next) => navigate("ops", { tab: next })} />
     {tabKnown ? null : <UnknownResource scope="Operational Control Plane" noun="tab" id={route.tab} />}
     {tab === "command" ? <CommandTab summary={summary} events={events} /> : null}
@@ -42,7 +43,7 @@ export function OpsWorkspace() {
     {tab === "incidents" ? <IncidentsTab incidents={incidents} alerts={alerts} busy={busy} onCreate={(body) => void act("Incident opened", async () => { await createIncident(body); await refresh(); })} onResolve={(id) => void act("Incident resolved", async () => { await updateIncident(id, { status: "RESOLVED" }); await refresh(); })} /> : null}
     {tab === "runbooks" ? <RunbooksTab runbooks={runbooks} incidents={incidents} busy={busy} onCreate={(body) => void act("Runbook created", async () => { await createRunbook(body); await refresh(); })} onRun={(id, incidentId) => void act("Runbook execution completed", async () => { await executeRunbook(id, incidentId); await refresh(); })} /> : null}
     {tab === "reliability" ? <ReliabilityTab value={reliability} /> : null}
-    {tab === "inbox" ? <InboxTab notes={inbox} busy={busy} onAck={(id) => void act("Notification acknowledged", async () => { await acknowledgeNotification(id); await refresh(); })} /> : null}
+    {tab === "inbox" ? <InboxTab inbox={inbox} busy={busy} onAck={(id) => void act("Notification acknowledged", async () => { await acknowledgeNotification(id); await refresh(); })} /> : null}
   </Page>;
 }
 
@@ -101,4 +102,15 @@ function ReliabilityTab({ value }: { value: ReliabilitySummary | null }) {
   const held = value?.contract_runs ?? rows.length;
   return <div className="ops-grid"><Panel title="Reliability Posture" action={<StatusBadge value={value?.status || "unknown"} intent={intentOf(CHECK_RESULT, value?.status || "unknown")} />}><div className="ops-reliability-metrics"><Metric label="Data contracts" value={value?.data_contracts || 0} /><Metric label="Backfills" value={value?.backfills || 0} /><Metric label="Impact analyses" value={value?.lineage_impact_runs || 0} /></div>{held > counted ? <p className="table-truncated" role="note">Status counts cover the latest {counted.toLocaleString()} of {held.toLocaleString()} contract runs</p> : null}<KeyValueGrid data={value?.latest_contract_status || {}} /></Panel><Panel title="Latest Data Contract Runs">{held > rows.length ? <p className="table-truncated" role="note">Loaded the latest {rows.length.toLocaleString()} of {held.toLocaleString()} contract runs</p> : null}<DataTable rows={rows} empty="No data contract runs" /></Panel></div>;
 }
-function InboxTab({ notes, busy, onAck }: { notes: OpsNotification[]; busy: string; onAck: (id: string) => void }) { return <Panel title="Operational Inbox" action={<Bell size={16} />}><div className="ops-inbox-list">{notes.map((note) => <article key={note.id}><StatusBadge value={note.severity} intent={intentOf(SEVERITY, note.severity)} /><span><strong>{note.title}</strong><small>{note.message || note.source}</small></span><button disabled={note.status === "ACKED" || !!busy} onClick={() => onAck(note.id)}>{note.status === "ACKED" ? "Acknowledged" : "Acknowledge"}</button></article>)}</div>{!notes.length ? <EmptyState title="Inbox is clear" description="Runbook and incident notifications appear here." /> : null}</Panel>; }
+// GOAL_HOME H8a: the newest notifications the server sends, and how many there are past them; an
+// Acknowledge this person may not use is disabled, and one note says why, as the popover does (H8).
+function InboxTab({ inbox, busy, onAck }: { inbox: InboxPage | null; busy: string; onAck: (id: string) => void }) {
+  const notes = inbox?.notifications ?? [];
+  const refused = notes.some((note) => note.status !== "ACKED" && !note.can_acknowledge);
+  return <Panel title="Operational Inbox" action={<Bell size={16} />}>
+    {inbox && inbox.total > inbox.count ? <p className="table-truncated" role="note">Showing the newest {inbox.count.toLocaleString()} of {inbox.total.toLocaleString()} notifications; older ones are not listed here</p> : null}
+    {refused ? <p id="ops-inbox-refused" className="table-truncated" role="note">Acknowledging a notification needs edit permission in its project.</p> : null}
+    <div className="ops-inbox-list">{notes.map((note) => <article key={note.id}><StatusBadge value={note.severity} intent={intentOf(SEVERITY, note.severity)} /><span><strong>{note.title}</strong><small>{note.message || note.source}</small></span><button disabled={note.status === "ACKED" || !!busy || !note.can_acknowledge} aria-describedby={note.status !== "ACKED" && !note.can_acknowledge ? "ops-inbox-refused" : undefined} onClick={() => onAck(note.id)}>{note.status === "ACKED" ? "Acknowledged" : "Acknowledge"}</button></article>)}</div>
+    {!notes.length ? <EmptyState title="Inbox is clear" description="Runbook and incident notifications appear here." /> : null}
+  </Panel>;
+}

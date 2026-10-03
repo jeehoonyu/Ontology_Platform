@@ -260,6 +260,46 @@ test.describe("a table the gate found says what it is not showing", () => {
     await expectUnclipped(panel.getByRole("note"), "the note is cut off, hiding how many events the server holds");
   });
 
+  // GOAL_HOME H8a. The inbox asks for the newest 500, the server's ceiling, which counts every match
+  // before it cuts; an Acknowledge the server would refuse is disabled, and one note says why.
+  test("Ops' inbox says how many notifications there are when it lists the newest 500", async ({ page }) => {
+    const limits: string[] = [];
+    page.on("request", (request) => {
+      const url = new URL(request.url());
+      if (url.pathname === "/ops/inbox") limits.push(url.searchParams.get("limit") || "");
+    });
+    let total = 612;
+    const notice = (i: number, canAcknowledge: boolean) => ({
+      id: `n${i}`, project_id: "default", severity: "info", title: `Notice ${i}`, message: null, source: "ops",
+      subject_type: null, subject_id: null, status: "UNREAD", created_at: 1_790_000_000 - i, acknowledged_at: null,
+      app_url: null, can_acknowledge: canAcknowledge,
+    });
+    await page.route((url) => url.pathname === "/ops/inbox", (route) => {
+      const limit = Number(new URL(route.request().url()).searchParams.get("limit") || 50);
+      const rows = Array.from({ length: Math.min(limit, total) }, (_, i) => notice(i, i !== 1));
+      return route.fulfill({ contentType: "application/json",
+                             body: JSON.stringify({ count: rows.length, limit, total, unacknowledged: 7, notifications: rows }) });
+    });
+    await page.goto("/workspace/ops?tab=inbox");
+    const panel = page.locator(".panel").filter({ has: page.getByRole("heading", { name: "Operational Inbox" }) });
+    await expect(panel.locator(".ops-inbox-list article")).toHaveCount(500);
+    expect(limits, "the inbox did not ask for the newest 500").toContain("500");
+    const cut = panel.getByRole("note").filter({ hasText: "notifications;" });
+    await expect(cut, "the inbox lists 500 of 612 notifications and nothing says so")
+      .toHaveText("Showing the newest 500 of 612 notifications; older ones are not listed here");
+    await expectUnclipped(cut, "the note is cut off, hiding how many notifications there are");
+    const refusedButton = panel.locator(".ops-inbox-list article").nth(1).getByRole("button", { name: "Acknowledge" });
+    await expect(refusedButton, "an Acknowledge the server would refuse is enabled").toBeDisabled();
+    const reason = await refusedButton.evaluate((button) => document.getElementById(button.getAttribute("aria-describedby") || "")?.textContent || "");
+    expect(reason, "the disabled Acknowledge does not say why").toBe("Acknowledging a notification needs edit permission in its project.");
+    await expect(panel.locator(".ops-inbox-list article").first().getByRole("button", { name: "Acknowledge" })).toBeEnabled();
+
+    total = 3;
+    await page.reload();
+    await expect(panel.locator(".ops-inbox-list article")).toHaveCount(3);
+    expect(await panel.getByRole("note").filter({ hasText: "notifications;" }).count(), "a whole inbox of 3 says it is cut").toBe(0);
+  });
+
   test("the object explorer names the columns it is not drawing", async ({ page }) => {
     // Fourteen properties: past the eight the explorer draws, and past the
     // twelve the query endpoint used to return, so a build that captioned the
