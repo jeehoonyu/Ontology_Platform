@@ -1,7 +1,7 @@
 # Resume here — the Foundry look work
 
 Started 2026-09-24 and updated at the end of each working session. The last update was
-2026-10-03, after GOAL_HOME H2a. Read this first, then the goal. Check `git status` and `git log` against
+2026-10-03, after GOAL_HOME H2. Read this first, then the goal. Check `git status` and `git log` against
 it before trusting it.
 
 ## Where things stand
@@ -88,13 +88,15 @@ it before trusting it.
 | `dbcd351` | **H10 and H11 Met**: `components/shell/Account.tsx`, the Account menu (sign-outs disabled with a reason in local mode, Keyboard shortcuts from `lib/hotkeys.ts`, Open legacy shell, Documentation); `Menu` takes links and focus; `POST /auth/logout` returns `ended`; the header Legacy links gone; route payload re-baselined; spec and review in `look-census/specs/h10_*` |
 | `0c889fb` | This note, updated |
 | `49c5cfa` | **H2a**, search's server half: `GET /search` counts every match before the cut (a window count in the page's statement), `counts` per kind, a repeatable `kind`, `app_url` and `project_id` per row, Pipeline Builder graphs and builder artifacts searchable; `oms/test_search_totals.py`; request-cost baseline re-recorded for `/search`; spec, critique and review in `look-census/specs/h2a_*` |
+| `7db5e9f` | This note, updated |
+| `0933ef9` | **H2**, Quicksearch: `components/shell/Quicksearch.tsx` on Ctrl+J and the Search row (a lazy body in App's Dialog; chips; links; "Showing 25 of 30"); Ctrl+K stays the palette; Dialog locks the page, is React Flow's no-key zone, leaves a composing Escape alone and falls back to a menu's button; route payload re-baselined; spec, critique and review in `look-census/specs/h2_*` |
 
 GOAL_LOOK: **Met, U1–U11.** Never push tags; this session has pushed nothing (`7c4c25d` reached
 GitHub from another session). [`GOAL_FOUNDATIONS_2026-09-25.md`](GOAL_FOUNDATIONS_2026-09-25.md):
 A1–A6, A8 and A9 are Met; A7 is Open only as an owner of `raw_colour_ceiling`, which GOAL_HOME H7
 now also owns, so A7 can be marked Met on the owner's word. The work is in
 [`GOAL_HOME_2026-10-01.md`](GOAL_HOME_2026-10-01.md): H1 and H16 are Met; H11 (sidebar half), H6
-(registry half), H5 (sidebar half), H7 (the rows) and H2a (search's server half) are in, and H9, H10 and H11 are Met; the rest is Open. H7 cannot be Met
+(registry half), H5 (sidebar half), H7 (the rows), H2a (search's server half) and H2 (Quicksearch, Met on the owner's BV) are in, and H9, H10 and H11 are Met; the rest is Open. H7 cannot be Met
 until the owner settles decision H: the goal assumed (b), 230px, where the owner decided (a), 286px.
 
 **Decided 2026-09-26:** N (a), tabs and menus stay buttons; and for A5, existing media sets stay
@@ -119,30 +121,30 @@ I, M and N are still undecided, and the goal assumes their option (a).
    | --- | --- |
    | `python oms/verify.py --fast` | 25 of 25 |
    | `python oms/test_style_tokens_audit.py` | 51 assertions (0 undefined names, 0 references, 534 raw colours, no alias used or defined) |
-   | `python oms/test_route_payload_audit.py` | 41 assertions, shared closure 545 KB |
-   | `python oms/audit_route_payload.py` | 17 routes, shared 545 KB against a 557,821 B record (re-baselined at `dbcd351`) |
+   | `python oms/test_route_payload_audit.py` | 41 assertions, shared closure 550 KB |
+   | `python oms/audit_route_payload.py` | 17 routes, shared 550 KB against a 562,751 B record (re-baselined at `0933ef9`) |
    | `python oms/audit_route_cost.py` | passes; no route issues more requests than it did |
    | `python oms/audit_frontier.py` | every gap owned; the largest is `raw_colour_ceiling` 534, held by GOAL_FOUNDATIONS A7 and GOAL_HOME H7 |
    | `python oms/audit_ratchet_motion.py` | 0 ≤ 0 |
    | `python oms/test_workspace_registry.py` | 112 assertions (23 apps, 9 categories, 3 default apps) |
    | `python oms/test_search_totals.py` | 178 assertions (search's totals, counts, kinds, scope and ranking) |
-   | `cd frontend && PYTHON_BIN=python npx playwright test look.spec.ts home.spec.ts --project=desktop-1280` | all pass (needs a current build); `home.spec.ts` holds H1, H16, H11, H6a, H5, H7, H9 and H10 |
+   | `cd frontend && PYTHON_BIN=python npx playwright test look.spec.ts home.spec.ts --project=desktop-1280` | all pass (needs a current build); `home.spec.ts` holds H1, H16, H11, H6a, H5, H7, H9, H10 and H2 |
 
 3. If `frontend/dist` is stale, rebuild it with `python oms/measure_browser_evidence.py --build`.
    Check first that port 8010 is free, since another session may be serving it.
 
 ## Next: GOAL_HOME stage 4, search
 
-1. **H2**, Quicksearch on Ctrl+J: a lazily loaded `Dialog` asking `GET /search` for the
-   routed kinds by name (the eight in `routes.json`), kind chips, rows with icon, name, path
-   (`project_id`) and kind, arrow keys, Enter opening `app_url`, "Showing N of M" from `total`,
-   and Ctrl+J in the Account menu's Keyboard shortcuts. Then **H3**, the search page. Stage 3 is
-   done but for H7b, which waits on the owner's decision H.
+1. **H3**, the search page at `/workspace/search?q=`: kind facets whose counts equal the
+   server's, "Showing N of M", each row linking to its route, and Quicksearch's "All results" row
+   opening it with the typed text (moved from H2, decision CD; `home.spec.ts` asserts it absent
+   until then). Then stage 5 (H4 Home, H6 the launcher). Stage 3 is done but for H7b, which waits
+   on the owner's decision H.
 2. **Decisions assumed, not decided:** U–X (the plan's table), and GOAL_HOME's H (b) as H7b, T,
    X (b), Z (Home is the default route), AA (the nine categories, our own; reading the
    original's needs the owner's Chrome), AB–AR (how the sidebar's rows read, at H7) and AS–BA
-   (Status and the banner, at H9), BB–BL (the Account menu, at H10) and BN–BU (search, at H2a).
-   BA, BM, BN and BV are the owner's outright. BN: automations, workbooks and Vertex graphs are
+   (Status and the banner, at H9), BB–BL (the Account menu, at H10), BN–BU (search, at H2a) and
+   BW–CL (Quicksearch, at H2). BA, BM, BN and BV are the owner's outright; H2 is Met on BV. BN: automations, workbooks and Vertex graphs are
    held out of search until each has a project and a screen, though the goal named them. BV:
    object rows match on, and show, properties a type marks masked, as before, and the plan makes
    O2 a dependency of H2. BM: a sign-out goes on to `/auth/login`, and with no RP-initiated logout a live
@@ -294,9 +296,9 @@ I, M and N are still undecided, and the goal assumes their option (a).
 
 | Measure | Value after U11 |
 | --- | --- |
-| Route payload | re-baselined at `dbcd351`: shared 557,821 B (H10's `Menu`, hotkey tables and Account about 7.4 KB); at `7af8cc3` 550,382 B (H7's sidebar about 6.4 KB, H9's status 3.8 KB); at `743a293` 540,188 B; earlier at `ac32af8` and `f951fda` |
+| Route payload | re-baselined at `0933ef9`: shared 562,751 B (H2's styles, overlay and Dialog about 4.9 KB; Quicksearch's body is a 4,368 B lazy chunk); at `dbcd351` 557,821 B (H10's `Menu`, hotkey tables and Account about 7.4 KB); at `7af8cc3` 550,382 B (H7's sidebar about 6.4 KB, H9's status 3.8 KB); at `743a293` 540,188 B; earlier at `ac32af8` and `f951fda` |
 | Route cost | 266 requests on open across 16 routes. One reading taken straight after a full run once gave Automate 8, and it read 13 when measured again |
-| Six-project run | 528 passed at `dbcd351`, none flaky; 520 at `7af8cc3`; 512 at `1893593`; 504 at `743a293`, with the evaluator sweep's 16 known failures (another session's). 483 passed at `98d896d`. 432 passed at `67427c8`, 0 failed, none flaky. Earlier: 399 passed, 1,239 skipped, 0 failed; baseline re-recorded at A5, migration head `0048` (1,638 entries). The Platform Graph test at 1366 usually retries once | Known single retries under full-run load: movement-contract, the evaluator's Ctrl+K, the map's feature count, and `net::ERR_NO_BUFFER_SPACE` on a reload. Each was clean when repeated |
+| Six-project run | 538 passed at `0933ef9`, none flaky; 528 at `dbcd351`; 520 at `7af8cc3`; 512 at `1893593`; 504 at `743a293`, with the evaluator sweep's 16 known failures (another session's). 483 passed at `98d896d`. 432 passed at `67427c8`, 0 failed, none flaky. Earlier: 399 passed, 1,239 skipped, 0 failed; baseline re-recorded at A5, migration head `0048` (1,638 entries). The Platform Graph test at 1366 usually retries once | Known single retries under full-run load: movement-contract, the evaluator's Ctrl+K, the map's feature count, and `net::ERR_NO_BUFFER_SPACE` on a reload. Each was clean when repeated |
 | Style tokens | 0 undefined names and references; 0 legacy alias uses (the block is gone) |
 | Raw colours outside `tokens.css` | 534 after H9, 546 after H7, 551 after H1 (661 at U1's census); held by GOAL_FOUNDATIONS A7 and GOAL_HOME H7 |
 | Raw empty states | 7 (`audit_ui_states`), from 32 |
