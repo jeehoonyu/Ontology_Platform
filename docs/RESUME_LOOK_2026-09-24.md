@@ -108,13 +108,15 @@ it before trusting it.
 | `f0561cd` | **H12a**, the walkthrough's steps from one builder (`_workflow_steps`) for Command Center, workflow-state and the new `GET /ui-state/walkthrough`; true statuses; each step's `run`, `href` and `reason` by the route's own gates; the risk findings read rules once per project; tenancy 343; `oms/test_walkthrough_state.py`; spec, errata and review in `look-census/specs/h12*` |
 | `701c201` | This note, updated |
 | `8141988` | **H12**, the walkthrough panel: `components/shell/Walkthrough.tsx`, a dark 450px panel opened from the sidebar's Walkthrough row and Home's Get started, closed on every load; its steps a lazy chunk asking `GET /ui-state/walkthrough` on open, on Refresh and after any change on the page (`lib/workflow.ts`, one generation; the run in flight the page's); Run behind a confirm, Open moving this page, a refusal's reason; docked from 1680px, measured, over the app with the app inert from 1101 and a sheet below; Command Center follows a change made elsewhere; route payload and the transfer ceilings re-baselined in the open; `frontend/tests/walkthrough.spec.ts`; spec, errata and review in `look-census/specs/h12*` |
+| `0878d2c` | This note, updated |
+| `e1b19db` | **H13a**, favorites kept for the principal: migration `0049_principal_favorites` (`platform_favorites`, unique on principal, kind and target, in the order starred); `GET` and an idempotent `PUT /ui-state/favorites` answering the list; apps only, bounded by the registry (`workspace_routes.APPS`, which `WORKSPACE_VIEWS` is built from); a viewer may star (`VIEW_WRITES`); the browser-evidence writer records every test that executed as `ran`; the four baselines re-recorded at 0049; `oms/test_favorites.py`; spec, errata and review in `look-census/specs/h13*` |
 
 GOAL_LOOK: **Met, U1–U11.** Never push tags; this session has pushed nothing (`7c4c25d` reached
 GitHub from another session). [`GOAL_FOUNDATIONS_2026-09-25.md`](GOAL_FOUNDATIONS_2026-09-25.md):
 A1–A6, A8 and A9 are Met; A7 is Open only as an owner of `raw_colour_ceiling`, which GOAL_HOME H7
 now also owns, so A7 can be marked Met on the owner's word. The work is in
 [`GOAL_HOME_2026-10-01.md`](GOAL_HOME_2026-10-01.md): H1 and H16 are Met; H11 (sidebar half), H6
-(registry half), H7 (the rows), H2a (search's server half), H2 (Quicksearch, Met on the owner's BV), H3 (the search page, Met on BV and CP), H4 (Home, Met on CX, DA and DE), H8a (the inbox's server half), H8 (Notifications, Met on ED, the OIDC tier run), A10a (the approvals list's server half), A10 (the approvals inbox, Met on EQ), H12a (the walkthrough's server half) and H12 (the walkthrough panel, Met on FE, the OIDC tier run, with EW and FA the owner's calls) are in, and H5, H6, H9, H10 and H11 are Met; the rest is Open. H7 cannot be Met
+(registry half), H7 (the rows), H2a (search's server half), H2 (Quicksearch, Met on the owner's BV), H3 (the search page, Met on BV and CP), H4 (Home, Met on CX, DA and DE), H8a (the inbox's server half), H8 (Notifications, Met on ED, the OIDC tier run), A10a (the approvals list's server half), A10 (the approvals inbox, Met on EQ), H12a (the walkthrough's server half), H12 (the walkthrough panel, Met on FE, the OIDC tier run, with EW and FA the owner's calls) and H13a (favorites' server half) are in, and H5, H6, H9, H10 and H11 are Met; the rest is Open. H7 cannot be Met
 until the owner settles decision H: the goal assumed (b), 230px, where the owner decided (a), 286px.
 
 **Decided 2026-09-26:** N (a), tabs and menus stay buttons; and for A5, existing media sets stay
@@ -149,6 +151,7 @@ I, M and N are still undecided, and the goal assumes their option (a).
    | `python oms/test_ops_inbox_window.py` | 57 assertions (the inbox's bound, counts, order, scope, who may acknowledge, links) |
    | `python oms/test_approvals_window.py` | 68 assertions (the approvals list's bound, total, order, scope, who may decide, the three counts agreeing) |
    | `python oms/test_walkthrough_state.py` | 312 assertions (one builder, true statuses, runs as given, refused by the route's gates, lean) |
+   | `python oms/test_favorites.py` | 105 assertions (principal-scoped, in the order starred, bounded by the registry, idempotent, refused by name) |
    | `cd frontend && PYTHON_BIN=python npx playwright test look.spec.ts home.spec.ts --project=desktop-1280` | all pass (needs a current build); `home.spec.ts` holds H1, H16, H11, H6a, H5, H7, H9, H10, H2, H3, H4, H6 and H8; `approvals.spec.ts` holds A10; `walkthrough.spec.ts` holds H12 (16 tests) |
 
 3. If `frontend/dist` is stale, rebuild it with `python oms/measure_browser_evidence.py --build`.
@@ -156,10 +159,15 @@ I, M and N are still undecided, and the goal assumes their option (a).
 
 ## Next: GOAL_HOME stage 7, H13 after H12
 
-1. **H13, favorites**, next: favorites that survive a reload and a second browser. It adds a
-   migration, so the four baselines are re-recorded after it (item 6). Then H14 (the rail) and H15
-   (Assist's sources), each separable. Start each with the spec workflow
-   (`look-census/tools/spec_workflow_h12.js` to adapt).
+1. **H13, the stars, the section and Home**, next. H13a, the server half, is in at `e1b19db`, with
+   the migration and the four baselines re-recorded at 0049. The spec is `look-census/specs/h13_spec.md`
+   section 2 with its errata `h13_amendments.md` (they win): apps only; the star in the launcher's
+   details, keyed by the app; the APPLICATIONS section the current app first, then the favorite apps,
+   else the defaults, drawn only once it holds a row; Home's Favorites after Apps; one GET per page
+   load from the always-mounted sidebar (decision FG uses each route's one request of room: amend
+   GOAL_HOME's route-cost gate sentence by name). A draft of `components/shell/Favorites.tsx` is in
+   the session scratchpad only; start from the spec. Then H14 (the rail) and H15 (Assist's sources),
+   each separable. Start each with the spec workflow (`look-census/tools/spec_workflow_h12.js` to adapt).
 
    Stage 7 is in so far as H12: H12a at `f0561cd` and the panel at `8141988` (Met on FE: run the OIDC
    tier's new viewer step, which needs Keycloak; EW, where it docks and covers, and FA, steps only,
@@ -175,9 +183,10 @@ I, M and N are still undecided, and the goal assumes their option (a).
    (Status and the banner, at H9), BB–BL (the Account menu, at H10), BN–BU (search, at H2a) and
    BW–CL (Quicksearch, at H2), CM–CU (the search page, at H3), CV–DF (Home, at H4), DG–DQ (the
    launcher, at H6, where DO and DP are the owner's but do not gate it), DR–DV (the inbox, at
-   H8a), DW–ED (Notifications, at H8), EE–ER (approvals, at A10a and A10) and ES–FE (the walkthrough,
-   at H12a and H12). BA, BM, BN, BV, CP, DX (no polling), ED, EQ and FE (the OIDC tier's runs), ET (the
-   next step past the optional import), FA (steps only), FB (Command Center's own stepper), EF (self-approval), EG (500, newest first, no offset), EH
+   H8a), DW–ED (Notifications, at H8), EE–ER (approvals, at A10a and A10), ES–FE (the walkthrough,
+   at H12a and H12) and FF–FV (favorites, at H13a). BA, BM, BN, BV, CP, DX (no polling), ED, EQ and FE
+   (the OIDC tier's runs), ET (the next step past the optional import), FA (steps only), FB (Command
+   Center's own stepper), FI (a viewer may star), FV (browser evidence re-recorded at 0049), EF (self-approval), EG (500, newest first, no offset), EH
    (the optional reason) and ER (decision Q's bulk decision) are the owner's outright, and CX, DA, DE
    and EC and EW (where the walkthrough docks and covers) are the owner's look and wording calls;
    H2 is Met on BV, H3 on BV and CP, H4 on CX, DA and DE, H8 on ED, A10 on EQ, H12 on FE. CP: no offset, so matches past the best 250
@@ -189,9 +198,11 @@ I, M and N are still undecided, and the goal assumes their option (a).
    from 1101 to about 1150 and at 768 on Ontology's health page, until dismissed. Decision H
    itself was decided (a) by the owner, so H7b reopens it. Ask the owner.
 3. **The evaluator sweep's sixteen failures** (another session's `ccd7afb`) are that thread's;
-   two of them, which need a used database, are filed as their own task. Don't re-record the
-   browser-evidence baseline while they stand: it would record them as known.
-4. The default tier suggests re-measuring `tier-a-baseline.json` (45.8 days old at H12).
+   two of them, which need a used database, are filed as their own task. The browser-evidence
+   baseline was re-recorded at 0049 (H13a, decision FV, the owner's to overrule): its writer now
+   records every test that executed as `ran`, failures included, so the sixteen stay in the
+   narrowing check and `compare` still fails each by name; `known_failing` is empty.
+4. The default tier suggests re-measuring `tier-a-baseline.json` (45.9 days old at H13a).
 5. **The Platform Graph retry is fixed.** The test at 1366 timed out because
    `/project/readiness` built the whole project snapshot on every page load. That was 1.0 s of
    Python per call late in a run, and calls queued two dozen deep. Readiness now reads only the
