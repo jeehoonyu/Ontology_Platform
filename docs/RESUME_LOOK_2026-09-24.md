@@ -112,13 +112,15 @@ it before trusting it.
 | `e1b19db` | **H13a**, favorites kept for the principal: migration `0049_principal_favorites` (`platform_favorites`, unique on principal, kind and target, in the order starred); `GET` and an idempotent `PUT /ui-state/favorites` answering the list; apps only, bounded by the registry (`workspace_routes.APPS`, which `WORKSPACE_VIEWS` is built from); a viewer may star (`VIEW_WRITES`); the browser-evidence writer records every test that executed as `ran`; the four baselines re-recorded at 0049; `oms/test_favorites.py`; spec, errata and review in `look-census/specs/h13*` |
 | `e8a0cd3` | This note, updated |
 | `420d94b` | **H13**, the stars, the section and Home: `components/shell/Favorites.tsx`, one store asked once per page load by the sidebar and replaced by each star's answer; Favorite in the launcher's details, confirmed, one write page-wide, keyed by its app; the APPLICATIONS section the current app first, then the starred apps, else the defaults; Home's Favorites after Apps; a late answer never takes the focused row; one request more on every route (FG, the gate sentence amended in the open); `frontend/tests/favorites.spec.ts`; the OIDC tier's viewer step written, not run (FW); review in `look-census/specs/h13_review.txt` |
+| `2d569d6` | This note, updated |
+| `be6d7ca` | **H14**, the rail: from 1101 a header toggle collapses the sidebar to a 51px rail by a class (`sidebar-collapsed`), this browser's choice read before the first paint; every item named, its tooltip its name (Tooltip's new `off`, Menu's `tip`); Recent expands the sidebar with its list open; `--shell-sidebar-column` read by the grid, the walkthrough and the notices; the map follows its container; `frontend/tests/rail.spec.ts` and twelve collapsed copies in `shell-widths.spec.ts`; route payload re-baselined; review in `look-census/specs/h14_review.txt` |
 
 GOAL_LOOK: **Met, U1–U11.** Never push tags; this session has pushed nothing (`7c4c25d` reached
 GitHub from another session). [`GOAL_FOUNDATIONS_2026-09-25.md`](GOAL_FOUNDATIONS_2026-09-25.md):
 A1–A6, A8 and A9 are Met; A7 is Open only as an owner of `raw_colour_ceiling`, which GOAL_HOME H7
 now also owns, so A7 can be marked Met on the owner's word. The work is in
 [`GOAL_HOME_2026-10-01.md`](GOAL_HOME_2026-10-01.md): H1 and H16 are Met; H11 (sidebar half), H6
-(registry half), H7 (the rows), H2a (search's server half), H2 (Quicksearch, Met on the owner's BV), H3 (the search page, Met on BV and CP), H4 (Home, Met on CX, DA and DE), H8a (the inbox's server half), H8 (Notifications, Met on ED, the OIDC tier run), A10a (the approvals list's server half), A10 (the approvals inbox, Met on EQ), H12a (the walkthrough's server half), H12 (the walkthrough panel, Met on FE, the OIDC tier run, with EW and FA the owner's calls) and H13a and H13 (favorites, Met on FW, the OIDC tier run, with FG and FI the owner's calls) are in, and H5, H6, H9, H10 and H11 are Met; the rest is Open. H7 cannot be Met
+(registry half), H7 (the rows), H2a (search's server half), H2 (Quicksearch, Met on the owner's BV), H3 (the search page, Met on BV and CP), H4 (Home, Met on CX, DA and DE), H8a (the inbox's server half), H8 (Notifications, Met on ED, the OIDC tier run), A10a (the approvals list's server half), A10 (the approvals inbox, Met on EQ), H12a (the walkthrough's server half), H12 (the walkthrough panel, Met on FE, the OIDC tier run, with EW and FA the owner's calls) H13a and H13 (favorites, Met on FW, the OIDC tier run, with FG and FI the owner's calls) and H14 (the rail, Met on FY, its width) are in, and H5, H6, H9, H10 and H11 are Met; the rest is Open. H7 cannot be Met
 until the owner settles decision H: the goal assumed (b), 230px, where the owner decided (a), 286px.
 
 **Decided 2026-09-26:** N (a), tabs and menus stay buttons; and for A5, existing media sets stay
@@ -154,18 +156,22 @@ I, M and N are still undecided, and the goal assumes their option (a).
    | `python oms/test_approvals_window.py` | 68 assertions (the approvals list's bound, total, order, scope, who may decide, the three counts agreeing) |
    | `python oms/test_walkthrough_state.py` | 312 assertions (one builder, true statuses, runs as given, refused by the route's gates, lean) |
    | `python oms/test_favorites.py` | 105 assertions (principal-scoped, in the order starred, bounded by the registry, idempotent, refused by name) |
-   | `cd frontend && PYTHON_BIN=python npx playwright test look.spec.ts home.spec.ts --project=desktop-1280` | all pass (needs a current build); `home.spec.ts` holds H1, H16, H11, H6a, H5, H7, H9, H10, H2, H3, H4, H6 and H8; `approvals.spec.ts` holds A10; `walkthrough.spec.ts` holds H12 (16 tests); `favorites.spec.ts` holds H13 (8 tests) |
+   | `cd frontend && PYTHON_BIN=python npx playwright test look.spec.ts home.spec.ts --project=desktop-1280` | all pass (needs a current build); `home.spec.ts` holds H1, H16, H11, H6a, H5, H7, H9, H10, H2, H3, H4, H6 and H8; `approvals.spec.ts` holds A10; `walkthrough.spec.ts` holds H12 (16 tests); `favorites.spec.ts` holds H13 (8 tests); `rail.spec.ts` holds H14 (11 tests) |
 
 3. If `frontend/dist` is stale, rebuild it with `python oms/measure_browser_evidence.py --build`.
    Check first that port 8010 is free, since another session may be serving it.
 
 ## Next: GOAL_HOME stage 7, H13 after H12
 
-1. **H14, the rail**, next: the sidebar collapses to a rail whose every item is named (a tooltip and an
-   accessible name each; `shell-widths.spec.ts` passes collapsed). Then H15 (Assist says where its
-   answer comes from). Start each with the spec workflow (`look-census/tools/spec_workflow_h12.js` to
-   adapt). Every route is now at its request ceiling (H13, FG): a step that adds a request on open must
+1. **H15, Assist's sources**, next: AIP Assist says where its answer comes from ("Answers come from
+   keyword matching over local metadata; no language model is used"), whatever the model gateway lists,
+   until `/aip/assist/query` calls it; the panel names its source and its results are in-app links. It
+   is the last of GOAL_HOME's stages. Start with the spec workflow (`look-census/tools/spec_workflow_h12.js`
+   to adapt). Every route is at its request ceiling (H13, FG): a step that adds a request on open must
    take one away or raise a ceiling in the open, by name.
+
+   H14 is in at `be6d7ca` (Met on FY, the rail's width, the owner's look call). Its review is in
+   `look-census/specs/h14_review.txt`; the collapsed covered band is the Workshop at 1101 alone.
 
    H13 is in: H13a at `e1b19db` (migration 0049, the four baselines re-recorded) and the client at
    `420d94b` (Met on FW: run the OIDC tier's new viewer step, which needs Keycloak; FG and FI are the
@@ -186,12 +192,12 @@ I, M and N are still undecided, and the goal assumes their option (a).
    BW–CL (Quicksearch, at H2), CM–CU (the search page, at H3), CV–DF (Home, at H4), DG–DQ (the
    launcher, at H6, where DO and DP are the owner's but do not gate it), DR–DV (the inbox, at
    H8a), DW–ED (Notifications, at H8), EE–ER (approvals, at A10a and A10), ES–FE (the walkthrough,
-   at H12a and H12) and FF–FW (favorites, at H13a and H13). BA, BM, BN, BV, CP, DX (no polling), ED, EQ, FE
+   at H12a and H12), FF–FW (favorites, at H13a and H13) and FX–GG (the rail, at H14). BA, BM, BN, BV, CP, DX (no polling), ED, EQ, FE
    and FW (the OIDC tier's runs), FG (a request on every route for favorites), ET (the next step past the optional import), FA (steps only), FB (Command
    Center's own stepper), FI (a viewer may star), FV (browser evidence re-recorded at 0049), EF (self-approval), EG (500, newest first, no offset), EH
    (the optional reason) and ER (decision Q's bulk decision) are the owner's outright, and CX, DA, DE
-   and EC and EW (where the walkthrough docks and covers) are the owner's look and wording calls;
-   H2 is Met on BV, H3 on BV and CP, H4 on CX, DA and DE, H8 on ED, A10 on EQ, H12 on FE, H13 on FW. CP: no offset, so matches past the best 250
+   and EC, EW (where the walkthrough docks and covers) and FY (the rail's width) are the owner's look and wording calls;
+   H2 is Met on BV, H3 on BV and CP, H4 on CX, DA and DE, H8 on ED, A10 on EQ, H12 on FE, H13 on FW, H14 on FY. CP: no offset, so matches past the best 250
    of one kind for one text are reachable only by narrowing; H3b would add one to `_search`. BN: automations, workbooks and Vertex graphs are
    held out of search until each has a project and a screen, though the goal named them. BV:
    object rows match on, and show, properties a type marks masked, as before, and the plan makes
@@ -204,7 +210,7 @@ I, M and N are still undecided, and the goal assumes their option (a).
    baseline was re-recorded at 0049 (H13a, decision FV, the owner's to overrule): its writer now
    records every test that executed as `ran`, failures included, so the sixteen stay in the
    narrowing check and `compare` still fails each by name; `known_failing` is empty.
-4. The default tier suggests re-measuring `tier-a-baseline.json` (46.0 days old at H13).
+4. The default tier suggests re-measuring `tier-a-baseline.json` (46.1 days old at H14).
 5. **The Platform Graph retry is fixed.** The test at 1366 timed out because
    `/project/readiness` built the whole project snapshot on every page load. That was 1.0 s of
    Python per call late in a run, and calls queued two dozen deep. Readiness now reads only the
@@ -383,9 +389,9 @@ I, M and N are still undecided, and the goal assumes their option (a).
 
 | Measure | Value after U11 |
 | --- | --- |
-| Route payload | re-baselined at `8141988`: shared 588,243 B (A10's 1,249 B and H12's 8,122: the walkthrough's styles about 5.6 KB, its frame, the generation and run stores, the media hook and App's wiring about 2.5 KB; the steps are a 5,027 B lazy chunk, outside every closure; Ops' route 681,949 B); at `fb30eef`: shared 578,872 B (H8's row, its icon, the inbox store, the lifted popover hook and the styles, about 4.6 KB; the Notifications list is a 3,209 B lazy chunk, outside every closure); at `0c33642`: shared 574,188 B (H6's styles, the lazy stub and overlay arm, less H7's dialog, about 5 KB; the launcher is a 4,072 B lazy chunk, outside every closure); at `5e11784` 569,179 B (H4's styles, the Home row and its icon, the lazy stub, the views row and navigation's drawn views about 3.2 KB; Home is a 4,569 B lazy chunk); at `77abe23` 565,997 B (H3's styles, All results, the lazy stub, the views row and `isOpen` about 3.2 KB; the page is a 4,234 B lazy chunk that imports Quicksearch's 4,785 B); at `0933ef9` 562,751 B (H2's styles, overlay and Dialog about 4.9 KB; Quicksearch's body is a 4,368 B lazy chunk); at `dbcd351` 557,821 B (H10's `Menu`, hotkey tables and Account about 7.4 KB); at `7af8cc3` 550,382 B (H7's sidebar about 6.4 KB, H9's status 3.8 KB); at `743a293` 540,188 B; earlier at `ac32af8` and `f951fda` |
+| Route payload | re-baselined at `be6d7ca`: shared 597,498 B (H13's 4,682 B, its store, star and section, and H14's 4,573, the rail's toggle, tooltips and styles; the map's route 188 B more for its resize); at `8141988`: shared 588,243 B (A10's 1,249 B and H12's 8,122: the walkthrough's styles about 5.6 KB, its frame, the generation and run stores, the media hook and App's wiring about 2.5 KB; the steps are a 5,027 B lazy chunk, outside every closure; Ops' route 681,949 B); at `fb30eef`: shared 578,872 B (H8's row, its icon, the inbox store, the lifted popover hook and the styles, about 4.6 KB; the Notifications list is a 3,209 B lazy chunk, outside every closure); at `0c33642`: shared 574,188 B (H6's styles, the lazy stub and overlay arm, less H7's dialog, about 5 KB; the launcher is a 4,072 B lazy chunk, outside every closure); at `5e11784` 569,179 B (H4's styles, the Home row and its icon, the lazy stub, the views row and navigation's drawn views about 3.2 KB; Home is a 4,569 B lazy chunk); at `77abe23` 565,997 B (H3's styles, All results, the lazy stub, the views row and `isOpen` about 3.2 KB; the page is a 4,234 B lazy chunk that imports Quicksearch's 4,785 B); at `0933ef9` 562,751 B (H2's styles, overlay and Dialog about 4.9 KB; Quicksearch's body is a 4,368 B lazy chunk); at `dbcd351` 557,821 B (H10's `Menu`, hotkey tables and Account about 7.4 KB); at `7af8cc3` 550,382 B (H7's sidebar about 6.4 KB, H9's status 3.8 KB); at `743a293` 540,188 B; earlier at `ac32af8` and `f951fda` |
 | Route cost | 292 requests on open across 18 routes after H13, every route at its ceiling and none above: H13's favorites read took the one request of room each had (FG, the goal's gate sentence amended in the open); no request ceiling moved. Before H13, 274 across 18 routes after H12, each one under its ceiling: H9 freed two and H8's count takes one (decision AY). The transfer ceilings were re-recorded for all eighteen at H12 from one measurement, since command-center and object-explorer had passed September's record plus 15%; each route carries about 75 KB more than then. One reading taken straight after a full run once gave Automate 8, and it read 13 when measured again |
-| Six-project run | 619 passed at `420d94b`, none flaky; 611 at `8141988`; 591 at `513e7bd`; 582 at `fb30eef`; 573 at `4d832fd`; 572 at `0c33642`; 564 at `5e11784`; 551 at `77abe23`; 538 at `0933ef9`; 528 at `dbcd351`; 520 at `7af8cc3`; 512 at `1893593`; 504 at `743a293`, with the evaluator sweep's 16 known failures (another session's). 483 passed at `98d896d`. 432 passed at `67427c8`, 0 failed, none flaky. Earlier: 399 passed, 1,239 skipped, 0 failed; baseline re-recorded at A5, migration head `0048` (1,638 entries). The Platform Graph test at 1366 usually retries once | Known single retries under full-run load: movement-contract, the evaluator's Ctrl+K, the map's feature count, and `net::ERR_NO_BUFFER_SPACE` on a reload. Each was clean when repeated |
+| Six-project run | 642 passed at `be6d7ca`, none flaky; 619 at `420d94b`; 611 at `8141988`; 591 at `513e7bd`; 582 at `fb30eef`; 573 at `4d832fd`; 572 at `0c33642`; 564 at `5e11784`; 551 at `77abe23`; 538 at `0933ef9`; 528 at `dbcd351`; 520 at `7af8cc3`; 512 at `1893593`; 504 at `743a293`, with the evaluator sweep's 16 known failures (another session's). 483 passed at `98d896d`. 432 passed at `67427c8`, 0 failed, none flaky. Earlier: 399 passed, 1,239 skipped, 0 failed; baseline re-recorded at A5, migration head `0048` (1,638 entries). The Platform Graph test at 1366 usually retries once | Known single retries under full-run load: movement-contract, the evaluator's Ctrl+K, the map's feature count, and `net::ERR_NO_BUFFER_SPACE` on a reload. Each was clean when repeated |
 | Style tokens | 0 undefined names and references; 0 legacy alias uses (the block is gone) |
 | Raw colours outside `tokens.css` | 534 after H9, 546 after H7, 551 after H1 (661 at U1's census); held by GOAL_FOUNDATIONS A7 and GOAL_HOME H7 |
 | Raw empty states | 7 (`audit_ui_states`), from 32 |
