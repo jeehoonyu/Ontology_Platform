@@ -214,6 +214,25 @@ assert oidc_approval("approvals_approver")[1]["can_decide"] is True, "an OIDC ap
 passed += 5
 client.cookies.clear()
 
+# The walkthrough through OIDC sessions (GOAL_HOME H12a): each step that runs says why it cannot be
+# taken now, by the route's own two gates, and the server refuses what the step says it would.
+def oidc_runs(session_id):
+    client.cookies.clear()
+    client.cookies.set(SESSION_COOKIE, session_id)
+    page = ok(client.get("/ui-state/walkthrough"), f"{session_id}'s walkthrough")
+    return {step["id"]: step["reason"] for step in page["steps"] if step["run"]}
+
+
+viewer_runs = oidc_runs("inbox_viewer")
+assert viewer_runs == {"bootstrap": "Needs the edit permission.", "triage": "Needs the execute permission.", "report": "Needs the export permission."}, \
+    f"an OIDC viewer is offered Start with sample data: {viewer_runs}"
+refused = client.post("/scenarios/asset-reliability/run-triage", json={})
+assert refused.status_code == 403 and "Permission 'execute' is required" in refused.text, f"the OIDC viewer's triage answered {refused.status_code} {refused.text[:200]}"
+assert oidc_runs("inbox_editor")["bootstrap"] is None, "an OIDC editor is refused Start with sample data"
+assert oidc_runs("approvals_approver")["triage"] == "Needs the execute permission.", "an OIDC approver is offered Run reliability triage"
+passed += 4
+client.cookies.clear()
+
 # The Account menu's two sign-outs (GOAL_HOME H10): one ends the session it is sent
 # with, and all_sessions ends every session of that principal.
 def seed_session(session_id):

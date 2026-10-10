@@ -105,6 +105,7 @@ def _object_dict(obj: Optional[models.ObjectInstance]) -> Optional[Dict[str, Any
         return None
     return {
         "id": obj.id,
+        "project_id": obj.project_id,
         "object_type_id": obj.object_type_id,
         "properties": obj.properties or {},
         "source_asset_id": obj.source_asset_id,
@@ -821,8 +822,15 @@ def _scenario_report_markdown(payload: Dict[str, Any]) -> str:
 def _risk_findings(db: Session, principal: production_auth.Principal) -> List[Dict[str, Any]]:
     rows = semantic_scope.accessible_query(db, principal, models.ObjectInstance).filter(models.ObjectInstance.object_type_id == "asset").all()
     findings = []
+    # The rules and scorecards are read once per project, not once per asset (GOAL_HOME H12a: with 32
+    # assets Command Center read the rules 32 times).
+    catalogs: Dict[str, Tuple[Any, Any]] = {}
     for obj in rows:
-        risk = decision_intelligence.score_object(db, obj, scorecard_ids=[DECISION_SCORECARD_ID])
+        if obj.project_id not in catalogs:
+            catalogs[obj.project_id] = (decision_intelligence._rules_for_object(db, "asset", None, obj.project_id),
+                                        decision_intelligence._scorecards_for_object(db, "asset", [DECISION_SCORECARD_ID], obj.project_id))
+        rules, scorecards = catalogs[obj.project_id]
+        risk = decision_intelligence.score_object(db, obj, scorecard_ids=[DECISION_SCORECARD_ID], rule_catalog=rules, scorecard_catalog=scorecards)
         findings.append({"object": _object_dict(obj), "object_id": obj.id, "risk": risk})
     findings.sort(key=lambda item: item["risk"].get("score", 0), reverse=True)
     return findings
@@ -882,20 +890,7 @@ def _summarize(db: Session, principal: production_auth.Principal, *, asset_id: s
     monitor_run = _latest_monitor_run(db)
     alerts, open_alert_count = _open_alerts(db, principal)
     approvals, open_approval_count = _open_approvals(db, principal)
-    latest_approval_row = db.query(models_action.ApprovalRequest).filter(
-        models_action.ApprovalRequest.project_id == "default",
-        models_action.ApprovalRequest.action_type_id == "escalate_work_order",
-        models_action.ApprovalRequest.status == models_action.ApprovalStatus.PENDING.value,
-    ).order_by(models_action.ApprovalRequest.created_at.desc()).first()
-    if latest_approval_row is None:
-        latest_approval_row = db.query(models_action.ApprovalRequest).filter(
-            models_action.ApprovalRequest.project_id == "default",
-            models_action.ApprovalRequest.action_type_id == "escalate_work_order",
-        ).order_by(models_action.ApprovalRequest.created_at.desc()).first()
-    latest_action_row = db.query(models_action.OutboxEvent).filter(
-        models_action.OutboxEvent.project_id == "default",
-        models_action.OutboxEvent.action_type_id == "escalate_work_order",
-    ).order_by(models_action.OutboxEvent.created_at.desc()).first()
+    latest_approval_row, latest_action_row = _latest_escalation(db)
     incidents, incident_count, open_incident_count = _incidents(db, principal)
     timeline = platform_core._build_timeline(
         db,
@@ -943,37 +938,75 @@ def _summarize(db: Session, principal: production_auth.Principal, *, asset_id: s
     }
 
 
-def _workflow_state(db: Session, principal: production_auth.Principal, *, asset_id: str = HIGH_RISK_ASSET_ID) -> Dict[str, Any]:
-    summary = _summarize(db, principal, asset_id=asset_id)
+WALKTHROUGH_TITLE = "Asset reliability: from sample data to a governed action"
+# What a step can run (GOAL_HOME H12a): a route of this file, the permission both of its gates ask,
+# and what it does, said in the confirmation before it runs. Command Center's primary actions are
+# read from here too, so the two cannot name different routes.
+STEP_RUNS: Dict[str, Tuple[str, Dict[str, str]]] = {
+    "bootstrap": ("edit", {"method": "POST", "path": "/project/demo/bootstrap",
+                           "effect": "Writes the sample assets, work orders, pipelines and checks into project default."}),
+    "triage": ("execute", {"method": "POST", "path": "/scenarios/asset-reliability/run-triage",
+                           "effect": "Scores the high-risk asset, records a decision run and stages an escalation of its work order for approval."}),
+    "report": ("export", {"method": "GET", "path": "/scenarios/asset-reliability/report?format=markdown",
+                          "download": "asset-reliability-report.md",
+                          "effect": "Downloads the proof report and records the export in the audit log."}),
+}
+# A blocked step waits for one before it, which its reason names.
+WAITS_FOR = {"triage": "bootstrap", "approval": "triage", "action": "approval", "report": "action"}
+
+
+def _latest_escalation(db: Session) -> Tuple[Optional[models_action.ApprovalRequest], Optional[models_action.OutboxEvent]]:
+    """The escalation the scenario stages, the pending one first, and the action it ran last. Equal
+    times fall back to the id, so the summary, the steps and the approvals inbox name the same row."""
+    approvals = db.query(models_action.ApprovalRequest).filter(
+        models_action.ApprovalRequest.project_id == "default",
+        models_action.ApprovalRequest.action_type_id == "escalate_work_order",
+    )
+    newest = (models_action.ApprovalRequest.created_at.desc(), models_action.ApprovalRequest.id.desc())
+    latest_approval = approvals.filter(models_action.ApprovalRequest.status == models_action.ApprovalStatus.PENDING.value).order_by(*newest).first()
+    if latest_approval is None:
+        latest_approval = approvals.order_by(*newest).first()
+    latest_action = db.query(models_action.OutboxEvent).filter(
+        models_action.OutboxEvent.project_id == "default",
+        models_action.OutboxEvent.action_type_id == "escalate_work_order",
+    ).order_by(models_action.OutboxEvent.created_at.desc(), models_action.OutboxEvent.id.desc()).first()
+    return latest_approval, latest_action
+
+
+def _refusal(db: Session, principal: production_auth.Principal, permission: str, project_ids: List[str]) -> Optional[str]:
+    """Why a route's two gates would refuse this caller, or None: the permission everywhere, then in
+    each project, as the routes ask them. The memo reads memberships once per principal."""
+    actor = semantic_scope.effective_principal(principal)
+    if not actor.allows(permission):
+        return f"Needs the {permission} permission."
+    projects = tenancy.accessible_project_ids(db, actor, permission)
+    refused = next((project for project in project_ids if projects is not None and project not in projects), None)
+    return f"Needs {permission} permission in project {refused}." if refused else None
+
+
+def _workflow_steps(db: Session, principal: production_auth.Principal, *, asset: Optional[Dict[str, Any]],
+                    work_order: Optional[Dict[str, Any]], report: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """The scenario's steps, their statuses, what each offers and why not (GOAL_HOME H12a). One builder
+    for Command Center's workflow and the walkthrough, so the two cannot say different things."""
     try:
         from . import imports_ops, ontology_generator, pipeline_builder_ops
-        latest_import = db.query(imports_ops.ImportJob).order_by(imports_ops.ImportJob.updated_at.desc()).first()
+        latest_import = semantic_scope.accessible_query(db, principal, imports_ops.ImportJob).order_by(
+            imports_ops.ImportJob.updated_at.desc(), imports_ops.ImportJob.id.desc()).first()
         latest_draft = db.query(ontology_generator.OntologyGeneratorDraft).order_by(ontology_generator.OntologyGeneratorDraft.updated_at.desc()).first()
         # The newest pipeline the viewer may open (GOAL_FOUNDATIONS A6): its id becomes a link,
         # and a link to another project's pipeline opens nothing and names what it holds.
         latest_graph = pipeline_builder_ops._accessible_graphs(db, principal, "view").order_by(pipeline_builder_ops.PipelineBuilderGraph.updated_at.desc()).first()
     except Exception:
         latest_import = latest_draft = latest_graph = None
-    latest_run = db.query(models.PipelineRun).order_by(models.PipelineRun.created_at.desc()).first()
-    latest_approval = db.query(models_action.ApprovalRequest).filter(
-        models_action.ApprovalRequest.project_id == "default",
-        models_action.ApprovalRequest.action_type_id == "escalate_work_order",
-        models_action.ApprovalRequest.status == models_action.ApprovalStatus.PENDING.value,
-    ).order_by(models_action.ApprovalRequest.created_at.desc()).first()
-    if latest_approval is None:
-        latest_approval = db.query(models_action.ApprovalRequest).filter(
-            models_action.ApprovalRequest.project_id == "default",
-            models_action.ApprovalRequest.action_type_id == "escalate_work_order",
-        ).order_by(models_action.ApprovalRequest.created_at.desc()).first()
-    latest_action = db.query(models_action.OutboxEvent).filter(
-        models_action.OutboxEvent.project_id == "default",
-        models_action.OutboxEvent.action_type_id == "escalate_work_order",
-    ).order_by(models_action.OutboxEvent.created_at.desc()).first()
-    current_action = latest_action if (
-        latest_action
-        and latest_approval
-        and (latest_action.payload or {}).get("approval_request_id") == latest_approval.id
-    ) else None
+    latest_run = semantic_scope.accessible_query(db, principal, models.PipelineRun).order_by(
+        models.PipelineRun.created_at.desc(), models.PipelineRun.id.desc()).first()
+    latest_approval, _ = _latest_escalation(db)
+    # The action this approval ran is the one it records consuming it (R11), not the newest escalation
+    # action, which may be an older approval run after it: that would show this one still to run, and
+    # execute answers 409 for it.
+    consumed_by = getattr(latest_approval, "consumed_by_outbox_event_id", None) if getattr(latest_approval, "consumed_at", None) else None
+    current_action = semantic_scope.accessible_query(db, principal, models_action.OutboxEvent).filter(
+        models_action.OutboxEvent.id == consumed_by).first() if consumed_by else None
     report_exported = False
     if current_action:
         export_rows = db.query(models_action.AuditLog).filter(
@@ -984,74 +1017,70 @@ def _workflow_state(db: Session, principal: production_auth.Principal, *, asset_
             ((row.payload or {}).get("evidence") or {}).get("action_execution_id") == current_action.id
             for row in export_rows
         )
+    asset = asset or {}
+    decided = getattr(latest_approval, "status", None)
+    staged = decided in {models_action.ApprovalStatus.PENDING.value, models_action.ApprovalStatus.APPROVED.value}
+    approved = decided == models_action.ApprovalStatus.APPROVED.value
+    command_center = workspace_routes.workspace_href("command-center")
+    steps = [
+        {"id": "bootstrap", "label": "Start with sample data", "status": "complete" if asset else "active",
+         "evidence_id": asset.get("id"), "href": command_center},
+        {"id": "import", "label": "Import or connect data", "status": "complete" if latest_import else "available",
+         "evidence_id": getattr(latest_import, "id", None), "href": workspace_routes.workspace_href("imports")},
+        {"id": "ontology", "label": "Generate ontology", "status": "complete" if latest_draft or asset else "available",
+         "evidence_id": getattr(latest_draft, "object_type_id", None) or asset.get("object_type_id"),
+         "href": workspace_routes.workspace_href("ontology")},
+        {"id": "pipeline", "label": "Deliver pipeline", "status": "complete" if latest_run else "available",
+         "evidence_id": getattr(latest_run, "id", None),
+         "href": workspace_routes.app_url("pipeline_graph", latest_graph.id) if latest_graph else workspace_routes.workspace_href("pipeline"),
+         "graph_id": getattr(latest_graph, "id", None)},
+        # Triage stages the escalation: done while it is pending or approved, and possible only when the
+        # asset and the work order it scores and escalates are there to see.
+        {"id": "triage", "label": "Run reliability triage",
+         "status": "complete" if staged else ("available" if asset and work_order else "blocked"),
+         "evidence_id": latest_approval.id if staged else None, "href": command_center},
+        {"id": "approval", "label": "Approve governed action",
+         "status": "complete" if approved else ("active" if decided == models_action.ApprovalStatus.PENDING.value else "blocked"),
+         "evidence_id": getattr(latest_approval, "id", None), "href": workspace_routes.workspace_href("ops", tab="approvals")},
+        {"id": "action", "label": "Execute governed action",
+         "status": "complete" if current_action else ("active" if approved else "blocked"),
+         "evidence_id": getattr(current_action, "id", None), "href": command_center},
+        # The report is a download that writes an audit row, not a page: it runs, and links nowhere.
+        {"id": "report", "label": "Export proof report",
+         "status": "complete" if report and current_action and report_exported else ("available" if current_action else "blocked"),
+         "evidence_id": (report or {}).get("id"), "href": None},
+    ]
+    label_of = {step["id"]: step["label"] for step in steps}
+    for step in steps:
+        permission, run = STEP_RUNS.get(step["id"], (None, None))
+        projects = ["default"] + ([item["project_id"] for item in (asset, work_order) if item and item.get("project_id")] if step["id"] == "triage" else [])
+        refused = _refusal(db, principal, permission, projects) if permission else None
+        waits = WAITS_FOR.get(step["id"]) if step["status"] == "blocked" else None
+        step["run"] = dict(run) if run else None
+        step["reason"] = refused or (f"Waits for {label_of[waits]}." if waits else None)
+    active = next((step for step in steps if step["status"] == "active"), None)
+    done = max((index for index, step in enumerate(steps) if step["status"] == "complete"), default=-1)
+    next_step = active or next((step for step in steps[done + 1:] if step["status"] == "available"), None)
+    return {"steps": steps, "next_step": next_step, "latest_import": latest_import, "latest_graph": latest_graph,
+            "latest_run": latest_run, "latest_approval": latest_approval, "current_action": current_action}
+
+
+def _workflow_state(db: Session, principal: production_auth.Principal, *, asset_id: str = HIGH_RISK_ASSET_ID) -> Dict[str, Any]:
+    summary = _summarize(db, principal, asset_id=asset_id)
     report = summary.get("latest_report")
     selected_asset = summary.get("selected_asset") or {}
-    steps = [
-        {
-            "id": "bootstrap",
-            "label": "Start with sample data",
-            "status": "complete" if selected_asset else "active",
-            "evidence_id": selected_asset.get("id"),
-            "href": "/workspace/command-center",
-        },
-        {
-            "id": "import",
-            "label": "Import or connect data",
-            "status": "complete" if latest_import else "available",
-            "evidence_id": getattr(latest_import, "id", None),
-            "href": "/workspace/imports",
-        },
-        {
-            "id": "ontology",
-            "label": "Generate ontology",
-            "status": "complete" if latest_draft or selected_asset else "available",
-            "evidence_id": getattr(latest_draft, "object_type_id", None) or selected_asset.get("object_type_id"),
-            "href": "/workspace/ontology",
-        },
-        {
-            "id": "pipeline",
-            "label": "Deliver pipeline",
-            "status": "complete" if latest_run else "available",
-            "evidence_id": getattr(latest_run, "id", None),
-            "href": workspace_routes.app_url("pipeline_graph", latest_graph.id) if latest_graph else "/workspace/pipeline",
-            "graph_id": getattr(latest_graph, "id", None),
-        },
-        {
-            "id": "triage",
-            "label": "Run reliability triage",
-            "status": "complete" if summary.get("approvals") else ("available" if selected_asset else "blocked"),
-            "evidence_id": (summary.get("approvals") or [{}])[0].get("id") if summary.get("approvals") else None,
-            "href": "/workspace/command-center",
-        },
-        {
-            "id": "approval",
-            "label": "Approve governed action",
-            "status": "complete" if latest_approval and latest_approval.status != models_action.ApprovalStatus.PENDING.value else ("active" if latest_approval else "available"),
-            "evidence_id": getattr(latest_approval, "id", None),
-            "href": "/workspace/command-center",
-        },
-        {
-            "id": "action",
-            "label": "Execute governed action",
-            "status": "complete" if current_action else ("active" if latest_approval and latest_approval.status == models_action.ApprovalStatus.APPROVED.value else ("blocked" if not latest_approval or latest_approval.status == models_action.ApprovalStatus.PENDING.value else "available")),
-            "evidence_id": getattr(current_action, "id", None),
-            "href": "/workspace/command-center",
-        },
-        {
-            "id": "report",
-            "label": "Export proof report",
-            "status": "complete" if report and current_action and report_exported else ("available" if current_action else "blocked"),
-            "evidence_id": (report or {}).get("id"),
-            "href": "/scenarios/asset-reliability/report?format=markdown",
-        },
-    ]
+    # The steps are the walkthrough's: for the asset triage runs on, whatever asset the summary was asked about.
+    steps_asset = summary.get("selected_asset") if asset_id == HIGH_RISK_ASSET_ID else _object_dict(_visible_object(db, principal, HIGH_RISK_ASSET_ID))
+    built = _workflow_steps(db, principal, asset=steps_asset, work_order=summary.get("selected_work_order"), report=report)
+    steps = built["steps"]
+    latest_import, latest_graph, latest_run = built["latest_import"], built["latest_graph"], built["latest_run"]
+    latest_approval, current_action = built["latest_approval"], built["current_action"]
     blocked = next((step for step in steps if step["status"] == "blocked"), None)
-    active = next((step for step in steps if step["status"] == "active"), None)
-    next_step = active or next((step for step in steps if step["status"] == "available"), None)
+    next_step = built["next_step"]
     return {
         "scenario_id": SCENARIO_ID,
         "asset_id": asset_id,
-        "current_step": (next_step or steps[-1])["id"],
+        "current_step": next_step["id"] if next_step else None,
         "completed_steps": [step["id"] for step in steps if step["status"] == "complete"],
         "blocked_step": blocked,
         "next_action": next_step,
@@ -1185,9 +1214,8 @@ def _command_center_ui_state(db: Session, principal: production_auth.Principal, 
             "kpis": kpis,
         },
         "primary_actions": [
-            {"id": "bootstrap", "label": "Start with sample data", "method": "POST", "path": "/project/demo/bootstrap"},
-            {"id": "triage", "label": "Run reliability triage", "method": "POST", "path": "/scenarios/asset-reliability/run-triage"},
-            {"id": "report", "label": "Export proof report", "method": "GET", "path": "/scenarios/asset-reliability/report?format=markdown"},
+            {"id": step["id"], "label": step["label"], "method": step["run"]["method"], "path": step["run"]["path"]}
+            for step in workflow.get("steps", []) if step.get("run")
         ],
         "sections": sections,
         "evidence_links": workflow.get("evidence_links", []),
@@ -1524,6 +1552,17 @@ def asset_reliability_workflow_state(asset_id: str = Query(HIGH_RISK_ASSET_ID), 
 def command_center_ui_state(asset_id: str = Query(HIGH_RISK_ASSET_ID), db: Session = Depends(get_db), principal: production_auth.Principal = Depends(production_auth.require_permission("view"))):
     tenancy.assert_project_permission(db, principal, "default", "view")
     return _command_center_ui_state(db, principal, asset_id=asset_id)
+
+
+@router.get("/ui-state/walkthrough")
+def walkthrough_ui_state(db: Session = Depends(get_db), principal: production_auth.Principal = Depends(production_auth.require_permission("view"))):
+    """The walkthrough's steps alone (GOAL_HOME H12a): what Command Center's workflow says, without
+    its summary, so the panel asks a dozen statements, not seventy."""
+    tenancy.assert_project_permission(db, principal, "default", "view")
+    built = _workflow_steps(db, principal, asset=_object_dict(_visible_object(db, principal, HIGH_RISK_ASSET_ID)),
+                            work_order=_object_dict(_visible_object(db, principal, DEFAULT_WORK_ORDER_ID)), report=_latest_report(db))
+    return {"scenario_id": SCENARIO_ID, "project_id": "default", "title": WALKTHROUGH_TITLE,
+            "current_step": built["next_step"]["id"] if built["next_step"] else None, "steps": built["steps"]}
 
 
 @router.post("/project/demo/bootstrap")

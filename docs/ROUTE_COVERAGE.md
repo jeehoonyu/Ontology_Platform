@@ -11,11 +11,11 @@ day after it is written.
 | Population | Handlers | Meaning |
 | --- | --- | --- |
 | Dual-registered | 35 | Typed route exists; the plain path is compatibility and is retirable once callers move |
-| Generated same-handler aliases | 890 | The assembly-time adapter adds typed `/api/v1` paths backed by the exact legacy endpoint and dependencies |
+| Generated same-handler aliases | 893 | The assembly-time adapter adds typed `/api/v1` paths backed by the exact legacy endpoint and dependencies |
 | Explicit v1 successors | 4 | An explicit v1 route owns the same method/shape; generation correctly defers to it |
 | `/api/v1` only | 76 | Already typed; nothing owed |
 | Deliberately unversioned | 11 | Browser, authentication, probe, documentation, or deployment surfaces excluded from product API versioning |
-| **Total handlers** | **1016** | |
+| **Total handlers** | **1019** | |
 
 Generated aliases are real FastAPI `APIRoute` contracts, not HTTP forwarding:
 request validation, response models, dependencies, status codes, and endpoint
@@ -132,7 +132,7 @@ identity are cloned while explicit v1 route-shape collisions remain authoritativ
 
 ## Generated same-handler compatibility aliases
 
-890 handlers receive additive typed aliases from
+893 handlers receive additive typed aliases from
 `oms/app/api_v1_compat.py` after application assembly. The source path remains
 available during migration and an explicit v1 implementation always wins a
 method/route-shape collision.
@@ -245,6 +245,7 @@ method/route-shape collision.
 - `asset_reliability_scenario.py:command_center_ui_state`: `GET /ui-state/command-center`
 - `asset_reliability_scenario.py:reset_project_demo`: `POST /project/demo/reset`
 - `asset_reliability_scenario.py:run_asset_reliability_triage`: `POST /scenarios/asset-reliability/run-triage`
+- `asset_reliability_scenario.py:walkthrough_ui_state`: `GET /ui-state/walkthrough`
 - `audit_ops.py:action_log`: `GET /audit-logs/action-log`
 - `audit_ops.py:search_audit_logs`: `GET /audit-logs/search`
 - `automate_ops.py:add_condition`: `POST /automations/{automation_id}/conditions`
@@ -576,6 +577,7 @@ method/route-shape collision.
 - `media_ops.py:media_item_content`: `GET /media-items/{media_item_id}/content`
 - `media_ops.py:process_media`: `POST /media-items/{media_item_id}/process`
 - `media_ops.py:upload_media_item`: `POST /media-sets/{media_set_id}/items/upload`
+- `media_sets.py:assign_media_set_project`: `POST /media-sets/{media_set_id}/project`
 - `media_sets.py:create_media_set`: `POST /media-sets`
 - `media_sets.py:extract_media_item`: `POST /media-items/{media_item_id}/extract`
 - `media_sets.py:get_media_item`: `GET /media-items/{media_item_id}`
@@ -802,6 +804,7 @@ method/route-shape collision.
 - `pilot_observability.py:get_availability_status`: `GET /runtime/pilot-evidence/availability`
 - `pilot_observability.py:get_pilot_evidence_status`: `GET /runtime/pilot-evidence`
 - `pilot_observability.py:pilot_evidence_ui_state`: `GET /ui-state/pilot-evidence`
+- `pipeline_builder_ops.py:apply_pipeline_commands`: `POST /pipeline-builder/graphs/{graph_id}/commands`
 - `pipeline_builder_ops.py:create_graph`: `POST /pipeline-builder/graphs`
 - `pipeline_builder_ops.py:create_pipeline_node`: `POST /pipeline-builder/graphs/{graph_id}/nodes`
 - `pipeline_builder_ops.py:delete_pipeline_node`: `DELETE /pipeline-builder/graphs/{graph_id}/nodes/{node_id}`

@@ -1345,7 +1345,8 @@ WINDOWS: Dict[str, Dict[str, Any]] = {
         "screen": "workspaces/PipelineBuilder.tsx",
         "state": {"na": "it bounds the rows a queued preview job computes; the builder shows the job's status, not its rows"}},
     "workflow-audit-rows": {
-        "claims": ["cap:asset_reliability_scenario._workflow_state::.limit(100)"],
+        # GOAL_HOME H12a: the read moved into the steps' one builder, which the walkthrough reaches too.
+        "claims": ["cap:asset_reliability_scenario._workflow_steps::.limit(100)"],
         "screen": "App.tsx",
         "state": {"na": "the audit rows only decide whether a report was exported"}},
     "transform-preview-rows": {

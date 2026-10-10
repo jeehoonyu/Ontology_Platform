@@ -1,6 +1,6 @@
 {
   "provenance": {
-    "recorded_at": "2026-10-02T12:57:14Z",
+    "recorded_at": "2026-10-10T01:45:55Z",
     "stale_after": "migration head",
     "migration_head": "0048_media_set_project"
   },
@@ -736,6 +736,11 @@
       "distinct_shapes": 162,
       "queries": 168,
       "worst_repeat": 4
+    },
+    "/ui-state/walkthrough": {
+      "distinct_shapes": 9,
+      "queries": 10,
+      "worst_repeat": 2
     },
     "/ui-state/worker-fleet": {
       "distinct_shapes": 2,

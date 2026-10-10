@@ -100,7 +100,7 @@ test that reads its note; whether that note's condition matches the limit is the
 | `search-page` | `workspaces/Search.tsx` | `request:workspaces/Search.tsx::searchPage::GET /search::limit` = 250 | stated | `home.spec.ts` — a cut is stated: the search page says Showing 250 of 1,234 and that there is no next page, its kinds count what the server counted, and Quicksearch offers All results only for a cut answer of its own |
 | `transform-preview-rows` | `App.tsx` | `cap:imports_ops._apply_transform_steps::rows[:25]` | n/a | the screen keeps the transformed job, and shows its row count and errors, not its preview rows |
 | `vertex-seeds` | `workspaces/Vertex.tsx` | `request:api/vertexApi.ts::searchSeedObjects::POST /object-sets/search::limit` = 24 | stated | `truncation-sites.spec.ts` — Vertex's seed list says how many objects the type holds and reaches every one |
-| `workflow-audit-rows` | `App.tsx` | `cap:asset_reliability_scenario._workflow_state::.limit(100)` | n/a | the audit rows only decide whether a report was exported |
+| `workflow-audit-rows` | `App.tsx` | `cap:asset_reliability_scenario._workflow_steps::.limit(100)` | n/a | the audit rows only decide whether a report was exported |
 
 ## What a person hid
 
