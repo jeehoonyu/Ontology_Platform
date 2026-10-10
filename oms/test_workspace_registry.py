@@ -31,6 +31,7 @@ os.environ["AUTH_MODE"] = "local"
 os.environ["APP_ENV"] = "test"
 
 from app.main import WORKSPACE_VIEWS  # noqa: E402
+from app.workspace_routes import APPS  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 SRC = ROOT / "frontend" / "src"
@@ -115,6 +116,8 @@ check("DEFAULT_APPS" in sidebar_tsx and not any(f'"{app_id}"' in sidebar_tsx for
       "the sidebar names the default apps itself instead of reading DEFAULT_APPS")
 
 served = set(ids) | set(views) | set(legacy)
+# What a person can star is the registry's apps, one list the server serves from (GOAL_HOME H13a).
+check(APPS == set(ids), f"the server's APPS is not the registry's apps: {sorted(APPS ^ set(ids))}")
 check(WORKSPACE_VIEWS == served,
       f"the server's view list is not the registry's: serves {sorted(WORKSPACE_VIEWS - served)} it does not list, "
       f"and lacks {sorted(served - WORKSPACE_VIEWS)}")

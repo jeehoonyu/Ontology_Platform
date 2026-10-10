@@ -11,11 +11,11 @@ day after it is written.
 | Population | Handlers | Meaning |
 | --- | --- | --- |
 | Dual-registered | 35 | Typed route exists; the plain path is compatibility and is retirable once callers move |
-| Generated same-handler aliases | 893 | The assembly-time adapter adds typed `/api/v1` paths backed by the exact legacy endpoint and dependencies |
+| Generated same-handler aliases | 895 | The assembly-time adapter adds typed `/api/v1` paths backed by the exact legacy endpoint and dependencies |
 | Explicit v1 successors | 4 | An explicit v1 route owns the same method/shape; generation correctly defers to it |
 | `/api/v1` only | 76 | Already typed; nothing owed |
 | Deliberately unversioned | 11 | Browser, authentication, probe, documentation, or deployment surfaces excluded from product API versioning |
-| **Total handlers** | **1019** | |
+| **Total handlers** | **1021** | |
 
 Generated aliases are real FastAPI `APIRoute` contracts, not HTTP forwarding:
 request validation, response models, dependencies, status codes, and endpoint
@@ -132,7 +132,7 @@ identity are cloned while explicit v1 route-shape collisions remain authoritativ
 
 ## Generated same-handler compatibility aliases
 
-893 handlers receive additive typed aliases from
+895 handlers receive additive typed aliases from
 `oms/app/api_v1_compat.py` after application assembly. The source path remains
 available during migration and an explicit v1 implementation always wins a
 method/route-shape collision.
@@ -838,6 +838,8 @@ method/route-shape collision.
 - `platform_core.py:evaluate_event_subscription`: `POST /events/subscriptions/{subscription_id}/evaluate`
 - `platform_core.py:evaluate_policy`: `POST /policies/evaluate`
 - `platform_core.py:events_summary`: `GET /events/summary`
+- `platform_core.py:favorites_get`: `GET /ui-state/favorites`
+- `platform_core.py:favorites_put`: `PUT /ui-state/favorites`
 - `platform_core.py:graph_overview`: `GET /graph/overview`
 - `platform_core.py:list_event_subscriptions`: `GET /events/subscriptions`
 - `platform_core.py:list_platform_events`: `GET /events`

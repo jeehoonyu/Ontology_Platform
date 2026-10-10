@@ -11,6 +11,7 @@ import os
 from . import models, models_action, object_writes, schemas, semantic_scope
 # New Foundry tool-equivalent modules (self-contained routers + ORM models).
 # Importing them here registers their tables on the shared Base before create_all().
+from . import workspace_routes
 from . import (
     ontology_interfaces,
     ontology_versioning,
@@ -450,12 +451,7 @@ def serve_workspace(request: Request):
 # the legacy UI draws. The production image
 # ships frontend/dist, not the registry's source, so this is a constant, and
 # oms/test_workspace_registry.py holds it equal to the registry (GOAL_FOUNDATIONS A9).
-WORKSPACE_VIEWS = frozenset({
-    "command-center", "imports", "ontology", "pipeline", "object-explorer", "map", "models", "decision",
-    "ops", "workshop", "aip", "investigations", "entity-resolution", "graph", "validation", "data-media",
-    "automate", "security", "control-panel", "vertex", "fusion", "analytics", "delivery",
-    "home", "files", "applications", "search",
-})
+WORKSPACE_VIEWS = workspace_routes.APPS | frozenset({"home", "files", "applications", "search"})
 
 
 @app.get("/workspace/{view}", include_in_schema=False)

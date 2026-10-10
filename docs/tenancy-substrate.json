@@ -19,6 +19,7 @@
     "Role": "identity: projects, spaces and users are what a tenant is made of, not things inside one",
     "ServiceAccount": "identity: projects, spaces and users are what a tenant is made of, not things inside one",
     "Space": "identity: projects, spaces and users are what a tenant is made of, not things inside one",
+    "PrincipalFavorite": "identity: a principal's own favorites, which change nothing anyone else sees; an app they name is the registry's",
     "BranchProtection": "policy vocabulary: markings and classifications are defined once and referenced by every project",
     "ClsClassification": "policy vocabulary: markings and classifications are defined once and referenced by every project",
     "ClsClearance": "policy vocabulary: markings and classifications are defined once and referenced by every project",

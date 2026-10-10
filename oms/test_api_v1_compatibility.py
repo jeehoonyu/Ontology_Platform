@@ -77,6 +77,9 @@ for method, source_path, expected in (
     ("POST", "/reports/export", "export"),
     ("POST", "/artifacts/a-1/restore", "restore"),
     ("POST", "/admin/service-accounts", "administer"),
+    # A viewer stars their own favorites (GOAL_HOME H13a, FI): an exact path, so a longer one is an edit.
+    ("PUT", "/ui-state/favorites", "view"),
+    ("PUT", "/ui-state/favoritesx", "edit"),
 ):
     source_permission = production_auth._permission_for_request(method, source_path)
     alias_permission = production_auth._permission_for_request(method, "/api/v1" + source_path)

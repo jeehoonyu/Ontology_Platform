@@ -233,6 +233,35 @@ assert oidc_runs("approvals_approver")["triage"] == "Needs the execute permissio
 passed += 4
 client.cookies.clear()
 
+# Favorites through OIDC sessions (GOAL_HOME H13a): kept for the principal, not the session, so a
+# second browser of the same person sees them; a viewer may star (decision FI); another principal sees
+# none of them, and no one signed out may star.
+with SessionLocal() as db:
+    now = int(time.time())
+    for session_id in ("fav_a", "fav_b"):
+        db.add(AuthSession(id=session_id, principal_id="fav@example.test", email="fav@example.test", display_name="Favorites",
+                           roles=["viewer"], claims={"project_ids": ["default"]}, created_at=now, expires_at=now + 300, last_seen_at=now))
+    db.commit()
+
+
+def as_session(session_id):
+    client.cookies.clear()
+    client.cookies.set(SESSION_COOKIE, session_id)
+
+
+as_session("fav_a")
+starred = client.put("/ui-state/favorites", json={"kind": "app", "id": "graph", "starred": True})
+assert starred.status_code == 200, f"an OIDC viewer cannot star: {starred.status_code} {starred.text[:200]}"
+as_session("fav_b")
+assert [row["id"] for row in ok(client.get("/ui-state/favorites"), "fav_b's favorites")["favorites"]] == ["graph"],     "a second session of the same principal does not see its favorite"
+as_session("inbox_viewer")
+assert ok(client.get("/ui-state/favorites"), "inbox_viewer's favorites")["count"] == 0, "another principal sees fav's favorites"
+client.cookies.clear()
+anonymous = client.put("/ui-state/favorites", json={"kind": "app", "id": "map", "starred": True})
+assert anonymous.status_code == 401, f"a signed-out star answered {anonymous.status_code}"
+passed += 4
+client.cookies.clear()
+
 # The Account menu's two sign-outs (GOAL_HOME H10): one ends the session it is sent
 # with, and all_sessions ends every session of that principal.
 def seed_session(session_id):

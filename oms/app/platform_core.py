@@ -15,12 +15,12 @@ import time
 import uuid
 from collections import Counter
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Literal, Optional, Tuple
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
-from sqlalchemy import Boolean, Integer, JSON, String, Text, case, cast, func, literal, or_
-from sqlalchemy.exc import OperationalError
+from sqlalchemy import Boolean, Integer, JSON, String, Text, UniqueConstraint, case, cast, func, literal, or_
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Mapped, Session, defer, mapped_column
 
 from . import models, models_action, ops_control, production_auth, semantic_scope, tenancy, workspace_routes
@@ -95,6 +95,18 @@ class PolicyDecisionLog(Base):
     explanation: Mapped[str] = mapped_column(String)
     context: Mapped[dict] = mapped_column(JSON, default=dict)
     created_at: Mapped[int] = mapped_column(Integer)
+
+
+class PrincipalFavorite(Base):
+    """What one principal starred (GOAL_HOME H13a), in the order starred (the integer id). It names no
+    project: the principal is a person, not a tenant's thing."""
+    __tablename__ = "platform_favorites"
+    __table_args__ = (UniqueConstraint("principal_id", "kind", "target_id", name="uq_platform_favorites_target"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    principal_id: Mapped[str] = mapped_column(String, nullable=False)
+    kind: Mapped[str] = mapped_column(String, nullable=False)
+    target_id: Mapped[str] = mapped_column(String, nullable=False)
 
 
 class EventPublishRequest(BaseModel):
@@ -181,6 +193,13 @@ class SearchRequest(BaseModel):
     kinds: List[str] = Field(default_factory=list)
     limit: int = 25
     include_payload: bool = False
+
+
+class FavoriteWrite(BaseModel):
+    """One star or unstar. A field naming anyone else is ignored: a principal stars for themselves."""
+    kind: Literal["app"]
+    id: str = Field(min_length=1, max_length=256)
+    starred: bool
 
 
 def _ensure_tables(db: Session) -> None:
@@ -1006,6 +1025,58 @@ def search_get(q: str = "", kind: List[str] = Query(default=[]), limit: int = Qu
     """`count` is the rows returned; `total` and `counts` are every match, counted before the cut.
     `kind` repeats (`?kind=dataset&kind=object`), and a kind search does not answer is a 422."""
     return _search(db, q, kind, limit, False, principal, ensure_ops=True)
+
+
+# What a favorite can name (GOAL_HOME H13a, decision FH): an app of the registry. Another kind joins with
+# the star on the screen that names it (O17's object types): one entry here and one branch in `_visible`.
+FAVORITE_KINDS = ("app",)
+
+
+def _visible(kind: str, target: str) -> bool:
+    """Whether a favorite names something this principal can open now: an app the registry lists."""
+    return kind == "app" and target in workspace_routes.APPS
+
+
+def _favorites(db: Session, principal: production_auth.Principal) -> Dict[str, Any]:
+    """In the order starred. Only apps the registry lists are asked for, so the registry bounds the read
+    and nothing is cut; a favorite of an app gone from it is left out, and kept."""
+    apps = sorted(workspace_routes.APPS)
+    stored = (db.query(PrincipalFavorite.kind, PrincipalFavorite.target_id)
+              .filter(PrincipalFavorite.principal_id == semantic_scope.principal_id(principal),
+                      PrincipalFavorite.kind == "app", PrincipalFavorite.target_id.in_(apps))
+              .order_by(PrincipalFavorite.id).limit(len(apps)).all())
+    rows = [{"kind": kind, "id": target, "app_url": workspace_routes.workspace_href(target)} for kind, target in stored]
+    return {"count": len(rows), "favorites": rows}
+
+
+@router.get("/ui-state/favorites")
+def favorites_get(principal: production_auth.Principal = Depends(production_auth.require_permission("view")),
+                  db: Session = Depends(get_db)):
+    """The signed-in principal's favorites (GOAL_HOME H13a): the apps they starred, in the order starred."""
+    return _favorites(db, principal)
+
+
+@router.put("/ui-state/favorites")
+def favorites_put(body: FavoriteWrite,
+                  principal: production_auth.Principal = Depends(production_auth.require_permission("view")),
+                  db: Session = Depends(get_db)):
+    """Star or unstar one app for the caller, idempotently; answers the list, so every answer feeds one store."""
+    who = semantic_scope.principal_id(principal)
+    row = (db.query(PrincipalFavorite)
+           .filter(PrincipalFavorite.principal_id == who, PrincipalFavorite.kind == body.kind,
+                   PrincipalFavorite.target_id == body.id).first())
+    if not body.starred and row:
+        db.delete(row)
+        db.commit()
+    elif body.starred and not row:
+        if not _visible(body.kind, body.id):
+            raise HTTPException(status_code=404, detail=f"No app '{body.id}' to favorite")
+        db.add(PrincipalFavorite(principal_id=who, kind=body.kind, target_id=body.id))
+        try:
+            db.commit()
+        except IntegrityError:
+            db.rollback()  # the same star from another tab in the same moment: starred either way
+    return _favorites(db, principal)
 
 
 @router.get("/search/commands")

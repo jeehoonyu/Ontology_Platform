@@ -298,6 +298,7 @@ The core runtime is available from Swagger at `http://127.0.0.1:8000/docs`.
 - `POST /actions/execute`: validate parameters, stage high-risk actions for approval, mutate objects, write outbox events, and cache idempotent responses.
 - `GET /approvals`, `POST /approvals/{approval_id}/decision`: approve or reject high-impact action requests. `GET /approvals` takes `limit` (50 by default, at most 500) and answers `{count, limit, total, approvals}`, newest first, with `total` counted before the cut and `can_decide` per row; this changed `/api/v1/approvals` from an array of every row (GOAL_HOME A10a).
 - `GET /ui-state/walkthrough`: the asset reliability walkthrough's steps alone, each with `run` (the route it runs and what it does), `href` (the page it opens) and `reason` (why it cannot be taken now, by the route's own gates); `/ui-state/command-center` returns the same steps as `workflow.steps` (GOAL_HOME H12a).
+- `GET /ui-state/favorites` and `PUT /ui-state/favorites {kind, id, starred}`: the signed-in principal's favorites, the apps they starred in the order starred, each with its `app_url`; the PUT stars or unstars one idempotently and answers the list. Kept by the server, so a favorite survives a reload and a second browser; a viewer may star (GOAL_HOME H13a).
 - `POST /agents`, `POST /agents/{agent_id}/sessions`: create scoped ontology-grounded agents and generate context/action plans.
 - `GET /aip/tools`: inspect the implemented local equivalents of public AIP tools.
 - `POST /aip/assist/query`: context-aware local AIP Assist equivalent.

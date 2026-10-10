@@ -36,6 +36,14 @@ KINDS: Dict[str, Dict[str, Any]] = {
     "object": {"view": "object-explorer", "param": "object", "requires": ["type"]},
     "object_type": {"view": "ontology", "param": "type"},
 }
+# The registry's apps (`apps.json`'s `apps`), not its views or legacy-only screens: what a person can
+# star (GOAL_HOME H13a), and with the views what the server serves (`main.WORKSPACE_VIEWS`).
+# `oms/test_workspace_registry.py` holds it equal to the registry.
+APPS = frozenset({
+    "imports", "ontology", "pipeline", "object-explorer", "map", "models", "decision", "ops", "workshop",
+    "aip", "investigations", "entity-resolution", "graph", "validation", "data-media", "automate", "security",
+    "control-panel", "vertex", "fusion", "analytics", "delivery", "command-center",
+})
 
 
 def workspace_href(view: str, **params: object) -> str:
