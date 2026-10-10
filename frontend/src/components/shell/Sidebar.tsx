@@ -1,5 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
-import { ArrowLeftToLine, ArrowRightToLine, ChevronRight, History, House, LayoutGrid, ListChecks, Menu, Search, X } from "lucide-react";
+import { ArrowLeftToLine, ArrowRightToLine, ChevronRight, History, House, LayoutGrid, ListChecks, Menu, Search, Sparkles, X } from "lucide-react";
 import type { AuthSession } from "../../api/authApi";
 import { APP_CATEGORIES, APP_ICONS, APPS, DEFAULT_APPS, ROW_VIEWS, type AppEntry } from "../../lib/apps";
 import { RECENT_KIND_LABEL, useRecents, type Recent } from "../../lib/recents";
@@ -17,8 +17,8 @@ import { WALKTHROUGH_ID } from "./Walkthrough";
  * The shell's sidebar (GOAL_HOME H7): the original's grouped single-line rows. Search, which
  * opens Quicksearch (H2); then Home (H4), Notifications (H8), Recent, Ontology and Applications,
  * which opens the launcher (H6); an APPLICATIONS section of the current app and the apps the person
- * starred, kept by the server (H13), else the registry's default apps; the Walkthrough row (H12), the
- * backend's Status (H9) and the Account menu (H10) at the foot. From 1101 up the header's toggle
+ * starred, kept by the server (H13), else the registry's default apps; AIP Assist (H15), the Walkthrough
+ * row (H12), the backend's Status (H9) and the Account menu (H10) at the foot. From 1101 up the header's toggle
  * collapses it to a rail of icons (H14), each named and showing its name in a tooltip; it is this
  * browser's choice, kept like the recents. A row is shown only
  * when something is behind it, so the rest arrive with the conditions that build them. Below
@@ -41,9 +41,9 @@ interface Session {
   error: string;
 }
 
-export function Sidebar({ view, session, onSearch, onApplications, walkthroughOpen, onWalkthrough, inert, collapsed, wide, onCollapse }: {
+export function Sidebar({ view, session, onSearch, onApplications, walkthroughOpen, onWalkthrough, inert, collapsed, wide, onCollapse, onAssist }: {
   view: string; session: Session; onSearch: () => void; onApplications: () => void;
-  walkthroughOpen: boolean; onWalkthrough: () => void; inert?: boolean;
+  walkthroughOpen: boolean; onWalkthrough: () => void; inert?: boolean; onAssist: () => void;
   /** The rail is chosen (`collapsed`) and shown only beside the app (`wide`, from 1101). */
   collapsed: boolean; wide: boolean; onCollapse: () => void;
 }) {
@@ -63,8 +63,10 @@ export function Sidebar({ view, session, onSearch, onApplications, walkthroughOp
   const rail = collapsed && wide;
   const collapseToggle = useRef<HTMLButtonElement>(null);
   const aside = useRef<HTMLElement>(null);
-  // What last held focus in the sidebar, forgotten once focus or a press goes elsewhere: a width, or
-  // the rail, hiding it gives focus to the toggle shown there, never the page.
+  // What last held focus in the sidebar, forgotten once focus or a press goes elsewhere: a width, the
+  // rail, or the narrow menu folding under a move hiding it gives focus to the toggle shown there,
+  // never the page. A dialog a row opened gives focus back itself, to its trigger when the row is
+  // hidden (Dialog).
   const lastFocus = useRef<HTMLElement | null>(null);
   useEffect(() => {
     const away = (event: PointerEvent) => { if (!aside.current?.contains(event.target as Node)) lastFocus.current = null; };
@@ -77,13 +79,19 @@ export function Sidebar({ view, session, onSearch, onApplications, walkthroughOp
     if (!was || (was.isConnected && was.getClientRects().length)) return;
     if (active && active !== document.body && active !== was) return;
     (wide ? collapseToggle.current : toggle.current)?.focus({ preventScroll: true });
-  }, [wide, rail]);
+  }, [wide, rail, navigationOpen]);
   // Each row is always wrapped, its tooltip switched by `off`, so no row remounts as the rail comes or goes.
   const tip = (content: string, row: Parameters<typeof Tooltip>[0]["children"], off = !rail) =>
     <Tooltip content={content} placement="right" off={off}>{row}</Tooltip>;
 
-  // A move closes the menu however it was made: a row, a recent, the palette, Back.
+  // A move closes the menu however it was made: a row, a recent, the palette, Back, or an AIP Assist
+  // match on the view already open, which changes its place but not its view (navigate's popstate).
   useEffect(() => setNavigationOpen(false), [view]);
+  useEffect(() => {
+    const fold = () => setNavigationOpen(false);
+    window.addEventListener("popstate", fold);
+    return () => window.removeEventListener("popstate", fold);
+  }, []);
   // The walkthrough opened, from here or from Get started, folds it: a row it would give focus to
   // later is never one the menu is about to fold away.
   useEffect(() => { if (walkthroughOpen) setNavigationOpen(false); }, [walkthroughOpen]);
@@ -212,6 +220,12 @@ export function Sidebar({ view, session, onSearch, onApplications, walkthroughOp
           ) : null}
           {navigationOpen ? <div className="shell-menu-directory"><AppDirectory view={view} onOpen={openView} /></div> : null}
           <div className="shell-group shell-foot">
+            {/* AIP Assist (GOAL_HOME H15): opens its dialog, which says where its answers come from. */}
+            {tip("AIP Assist",
+              <button type="button" className="shell-item shell-assist-row" aria-label="AIP Assist" aria-haspopup="dialog" onClick={onAssist}>
+                <Sparkles size={16} aria-hidden="true" />
+                <span className="shell-label">AIP Assist</span>
+              </button>)}
             {/* The walkthrough (GOAL_HOME H12): opens and closes the panel; opening folds the narrow menu. */}
             {tip("Walkthrough",
               <button type="button" className="shell-item shell-walkthrough-row" aria-label="Walkthrough" aria-expanded={walkthroughOpen}

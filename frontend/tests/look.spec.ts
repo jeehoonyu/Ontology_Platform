@@ -360,6 +360,12 @@ test.describe("GOAL_LOOK", () => {
       };
     });
     const tag = { height: "20px", radius: "4px", padding: "2px 6px", font: "12px 400" };
+    // The tag's look is the claim, not the server's readiness: in a full run nothing delivers the outbox,
+    // and once its oldest event is five minutes old readiness warns. The server's own answer, read READY.
+    await page.route((url) => url.pathname === "/project/readiness", async (route) => {
+      const answer = await (await route.fetch()).json() as Record<string, unknown>;
+      await route.fulfill({ json: { ...answer, status: "READY" } });
+    });
     await page.goto("/workspace/decision");
     // READY is Status's word since GOAL_HOME H9, in its popover.
     await page.locator(".sidebar").getByRole("button", { name: "Status", exact: true }).click();

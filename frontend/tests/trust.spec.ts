@@ -141,6 +141,22 @@ test.describe("GOAL_FOUNDATIONS A2", () => {
     await expect(page.locator(".sidebar"), "the sidebar").toBeVisible();
     await shellStands(page, "Asset Reliability Command Center");
   });
+
+  test("An AIP Assist answer that throws stays in its own boundary", async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== "desktop-1280", "Once, at one width.");
+    await page.route((url) => url.pathname === "/search", (route) => route.fulfill({ json: {
+      count: 1, total: 1, counts: {}, results: [{ kind: "dataset", id: "x", title: { not: "text" }, app_url: "/workspace/data-media?dataset=x", project_id: "p" }] } }));
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto("/workspace/command-center");
+    await shellStands(page, "Asset Reliability Command Center");
+    await page.locator(".shell-assist-row").click();
+    const assist = page.getByRole("dialog", { name: "AIP Assist" });
+    await assist.getByRole("textbox", { name: "AIP Assist keywords" }).fill("pump");
+    await assist.getByRole("textbox", { name: "AIP Assist keywords" }).press("Enter");
+    await expect(assist.getByRole("alert").filter({ hasText: "AIP Assist failed." }), "a bad AIP Assist answer took the shell down").toBeVisible();
+    await expect(page.locator(".sidebar"), "the sidebar").toBeVisible();
+    await shellStands(page, "Asset Reliability Command Center");
+  });
 });
 
 /**

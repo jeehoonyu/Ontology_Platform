@@ -487,6 +487,9 @@ test.describe("the walkthrough (H12)", () => {
     await step(page, "w5").getByRole("button").click();
     await page.getByRole("dialog").getByRole("button", { name: "Run", exact: true }).click();
     await expect.poll(() => server.runs.length).toBe(1);
+    // The confirm gone, focus is on the step it ran, which no fallback of the dialog's takes away.
+    await expect.poll(() => page.evaluate(() => (document.activeElement?.closest("li[data-step]") as HTMLElement | null)?.dataset.step ?? document.activeElement?.tagName),
+      { message: "running from the confirm left focus elsewhere than its step" }).toBe("w5");
     // Closed mid-run and opened again: the run is still in flight there.
     await page.keyboard.press("Escape");
     await expect(panel(page)).toHaveCount(0);

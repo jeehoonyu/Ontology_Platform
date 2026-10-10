@@ -1229,6 +1229,11 @@ WINDOWS: Dict[str, Dict[str, Any]] = {
         "claims": ["request:components/shell/Quicksearch.tsx::searchResources::GET /search::limit"],
         "screen": "components/shell/Quicksearch.tsx", "note": "Showing {answer.count} of {answer.total.toLocaleString()}",
         "state": {"stated": "home.spec.ts::Ctrl+J opens Quicksearch, which asks for the routed kinds by name, shows a dataset under Datasets, opens it on Enter, and says Showing 25 of 30"}},
+    # GOAL_HOME H15: AIP Assist asks search for ten matches and says how many there are.
+    "assist": {
+        "claims": ["request:components/shell/Assist.tsx::matchKeywords::GET /search::limit"],
+        "screen": "components/shell/Assist.tsx", "note": "Showing {answer.count} of {answer.total.toLocaleString()}",
+        "state": {"stated": "assist.spec.ts::blank, empty, cut, refused and failed each say so; the lines are there before they speak; answers land in turn"}},
     "search-page": {
         "claims": ["request:workspaces/Search.tsx::searchPage::GET /search::limit"],
         "screen": "workspaces/Search.tsx", "note": "Showing {answer.count} of {answer.total.toLocaleString()}",

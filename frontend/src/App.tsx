@@ -108,11 +108,22 @@ const Launcher = lazy<ComponentType<{ onClose: () => void }>>(() => import("./co
       </p>
     ),
   })));
+// AIP Assist (GOAL_HOME H15) loads when first opened, as Quicksearch does; a chunk that will not load says
+// so inside the dialog.
+const Assist = lazy<ComponentType<{ onClose: () => void }>>(() => import("./components/shell/Assist").then(
+  (module) => ({ default: module.Assist }),
+  (error: unknown) => ({
+    default: () => (
+      <p className="assist-failure" role="alert">
+        AIP Assist could not load ({error instanceof Error ? error.message : String(error)}). Reload the page to try again.
+      </p>
+    ),
+  })));
 // The search page (GOAL_HOME H3) loads when opened, with Quicksearch's chunk, whose helpers it shares.
 const SearchPage = lazy(() => import("./workspaces/Search").then((module) => ({ default: module.SearchPage })));
 // Home (GOAL_HOME H4), where /workspace arrives (decision Z), loads when opened.
 const Home = lazy(() => import("./workspaces/Home").then((module) => ({ default: module.Home })));
-type Overlay = "palette" | "quicksearch" | "launcher";
+type Overlay = "palette" | "quicksearch" | "launcher" | "assist";
 const MODAL = '[role="dialog"][aria-modal="true"]';
 // A live dnd-kit drag marks what it holds; keys typed into a dialog would still drive it.
 const DRAGGING = '[aria-roledescription][aria-pressed="true"]';
@@ -278,6 +289,7 @@ export function App() {
     <div className={classNames("app-shell", walkthrough && "walkthrough-open", collapsed && "sidebar-collapsed")}>
       <Sidebar view={view} session={authSession} onSearch={() => openOverlay("quicksearch")} onApplications={() => openOverlay("launcher")}
                walkthroughOpen={walkthrough} onWalkthrough={toggleWalkthrough} inert={walkthrough && narrow}
+               onAssist={() => openOverlay("assist")}
                collapsed={collapsed} wide={!narrow} onCollapse={toggleCollapsed} />
       {walkthrough ? <Walkthrough docked={docked} onClose={closeWalkthrough} /> : null}
       <main className="workspace" inert={walkthrough && !docked}>
@@ -327,6 +339,15 @@ export function App() {
           <ScreenBoundary screen="Applications">
             <Suspense fallback={<p className="launcher-loading">Loading applications...</p>}>
               <Launcher onClose={closeOverlay} />
+            </Suspense>
+          </ScreenBoundary>
+        </Dialog>
+      ) : null}
+      {overlay === "assist" ? (
+        <Dialog className="assist" label="AIP Assist" onClose={closeOverlay}>
+          <ScreenBoundary screen="AIP Assist">
+            <Suspense fallback={<p className="assist-loading">Loading AIP Assist...</p>}>
+              <Assist onClose={closeOverlay} />
             </Suspense>
           </ScreenBoundary>
         </Dialog>

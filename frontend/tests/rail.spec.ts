@@ -30,9 +30,9 @@ const edges = (page: Page) => page.evaluate(() => ({
 const serious = (scan: { violations: Array<{ id: string; impact?: string | null }> }) =>
   scan.violations.filter((violation) => violation.impact === "critical" || violation.impact === "serious").map((violation) => violation.id);
 
-/** The rail's items in order: the toggle, the five tools, the section, the three foot rows. */
+/** The rail's items in order: the toggle, the five tools, the section, the four foot rows. */
 const expectedItems = (section: string[], foot = "Account") =>
-  ["Expand sidebar", "Search", "Home", "Notifications, 3 unacknowledged", "Recent", "Ontology", "Applications", ...section, "Walkthrough", "Status", foot];
+  ["Expand sidebar", "Search", "Home", "Notifications, 3 unacknowledged", "Recent", "Ontology", "Applications", ...section, "AIP Assist", "Walkthrough", "Status", foot];
 
 async function mockShell(page: Page) {
   await page.route((url) => url.pathname === "/ui-state/favorites", (route) => route.fulfill({

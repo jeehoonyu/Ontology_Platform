@@ -72,8 +72,13 @@ export function Dialog({ label, labelledBy, onClose, className, backdropClassNam
     return () => {
       document.removeEventListener("keydown", onKey, true);
       root.style.overflow = overflow;
-      if (returnTo?.isConnected) returnTo.focus();
-      else if (fallback?.isConnected) fallback.focus();
+      if (returnTo?.isConnected) {
+        returnTo.focus();
+        // An opener a width or a move has since hidden takes no focus (GOAL_HOME H15): the trigger
+        // does, unless something else has already given focus a place.
+        const active = document.activeElement;
+        if ((!active || active === document.body) && fallback?.isConnected) fallback.focus();
+      } else if (fallback?.isConnected) fallback.focus();
     };
   }, []);
 

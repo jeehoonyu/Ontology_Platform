@@ -607,6 +607,12 @@ test("real OIDC login and backend RBAC enforcement", async ({ page, browser }) =
   const adminStar = await page.evaluate(async () => (await fetch("/ui-state/favorites", {
     method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ kind: "app", id: "graph", starred: true }) })).status);
   expect(adminStar).toBe(200);
+  // GOAL_HOME H15: a dataset the viewer below finds through AIP Assist.
+  const assistProbe = await page.evaluate(async (stamp) => (await fetch("/data-assets", {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ id: `h15_viewer_${stamp}`, project_id: "default", display_name: `H15 assist probe ${stamp}`, kind: "dataset", asset_schema: {}, records: [] })
+  })).status, h8Stamp);
+  expect(assistProbe).toBe(200);
 
   await page.evaluate(async () => fetch("/auth/logout", {
     method: "POST",
@@ -810,4 +816,22 @@ test("real OIDC login and backend RBAC enforcement", async ({ page, browser }) =
   await expect(page.locator(".shell-section .shell-item"), "an unstar in the viewer's second browser did not reach this one on reload")
     .toHaveText(["Decision Intelligence", "Pipeline Builder", "Object Explorer", "Operational Control"]);
   expect(await putMap(false)).toBe(200);
+
+  // GOAL_HOME H15: AIP Assist says where its answers come from, and a viewer finds the probe through it,
+  // a link to the place search names for it.
+  await page.goto("/workspace/decision");
+  await page.locator(".shell-assist-row").click();
+  const assist = page.getByRole("dialog", { name: "AIP Assist" });
+  await expect(assist.locator(".assist-source")).toHaveText("Answers come from keyword matching over local metadata; no language model is used");
+  await assist.getByRole("textbox", { name: "AIP Assist keywords" }).fill(`Where is the H15 assist probe ${h8Stamp}?`);
+  await assist.getByRole("textbox", { name: "AIP Assist keywords" }).press("Enter");
+  const probeLink = assist.getByRole("link").filter({ hasText: `H15 assist probe ${h8Stamp}` });
+  await expect(probeLink).toHaveCount(1);
+  const probeHref = await page.evaluate(async (stamp) => {
+    const found = await (await fetch(`/search?q=${encodeURIComponent(`h15 assist probe ${stamp}`)}&kind=dataset`)).json();
+    return found.results.find((entry: { id: string }) => entry.id === `h15_viewer_${stamp}`)?.app_url;
+  }, h8Stamp);
+  await expect(probeLink).toHaveAttribute("href", probeHref);
+  await probeLink.click();
+  await expect(page).toHaveURL(new RegExp(`dataset=h15_viewer_${h8Stamp}$`));
 });

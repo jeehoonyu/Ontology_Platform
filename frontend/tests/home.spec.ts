@@ -442,11 +442,20 @@ test.describe("the sidebar (H7)", () => {
       .toEqual(["Search", "Home", "Notifications", "Recent", "Ontology", "Applications"]);
     await expect(page.locator(".shell-search .shell-hint")).toHaveText("Ctrl J");
     expect(Math.abs(at.gap - 21), `the tools and the section are ${at.gap}px apart, not 21`).toBeLessThanOrEqual(1);
-    for (const name of ["What's New", "Files", "AIP Assist", "Support"]) {
+    for (const name of ["What's New", "Files", "Support"]) {
       expect.soft(await page.locator(".sidebar").getByRole("button", { name, exact: true }).or(
         page.locator(".sidebar").getByRole("link", { name, exact: true })).count(),
         `the sidebar shows ${name}, which has nothing behind it`).toBe(0);
     }
+    // AIP Assist (GOAL_HOME H15) has its dialog behind it: the foot's first row, above the Walkthrough row.
+    const assistRow = page.locator(".shell-foot > .shell-item.shell-assist-row");
+    await expect(assistRow).toHaveAccessibleName("AIP Assist");
+    expect(await assistRow.evaluate((row) => row === row.parentElement?.firstElementChild && Boolean(row.nextElementSibling?.classList.contains("shell-walkthrough-row"))),
+      "the AIP Assist row is not first in the foot, above the Walkthrough row").toBe(true);
+    await assistRow.click();
+    await expect(page.getByRole("dialog", { name: "AIP Assist" }), "the sidebar shows AIP Assist, which has nothing behind it").toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("dialog", { name: "AIP Assist" })).toHaveCount(0);
     // The walkthrough (GOAL_HOME H12) has its panel behind it: a row in the foot, above Status, that opens it.
     const walkthroughRow = page.locator(".shell-foot > .shell-item.shell-walkthrough-row");
     await expect(walkthroughRow).toHaveAccessibleName("Walkthrough");
