@@ -4,14 +4,17 @@ import { logout, type AuthSession } from "../../api/authApi";
 import { PALETTE_HOTKEY, PIPELINE_HOTKEYS, QUICKSEARCH_HOTKEY, type HotkeyRow } from "../../lib/hotkeys";
 import { Dialog } from "../layout/Dialog";
 import { Menu } from "../layout/Menu";
+import { Tooltip } from "../layout/Tooltip";
 
 /**
  * The account (GOAL_HOME H10): a row at the sidebar's foot that opens a menu of who is signed
  * in, the keyboard shortcuts, the legacy shell (its one way in since H11), the API reference,
- * and the two sign-outs, which local mode has no session to end and says so.
+ * and the two sign-outs, which local mode has no session to end and says so. In the sidebar's rail
+ * (GOAL_HOME H14) its row shows its name in a tooltip, shut while the menu is open.
  */
-export function Account({ view, session, loading, error, onShortcuts }: {
+export function Account({ view, session, loading, error, onShortcuts, rail }: {
   view: string;
+  rail: boolean;
   session: AuthSession | null;
   loading: boolean;
   error: string;
@@ -28,9 +31,11 @@ export function Account({ view, session, loading, error, onShortcuts }: {
   if (loading) return <div className="shell-item auth-identity"><User size={16} aria-hidden="true" /><span className="shell-label">Checking session...</span></div>;
   if (error || !session?.authenticated) {
     return (
-      <a className="shell-item auth-identity" href={`/auth/login?next=${encodeURIComponent(window.location.pathname + window.location.search)}`}>
-        <LogIn size={16} aria-hidden="true" /><span className="shell-label">Sign in</span>
-      </a>
+      <Tooltip content="Sign in" placement="right" off={!rail}>
+        <a className="shell-item auth-identity" aria-label="Sign in" href={`/auth/login?next=${encodeURIComponent(window.location.pathname + window.location.search)}`}>
+          <LogIn size={16} aria-hidden="true" /><span className="shell-label">Sign in</span>
+        </a>
+      </Tooltip>
     );
   }
   const local = session.auth_mode === "local";
@@ -54,7 +59,7 @@ export function Account({ view, session, loading, error, onShortcuts }: {
   }
   return (
     <>
-      <Menu className="shell-item auth-identity" label="Account"
+      <Menu className="shell-item auth-identity" label="Account" triggerLabel="Account" tip={{ content: "Account", placement: "right", off: !rail }}
             trigger={<><User size={16} aria-hidden="true" /><span className="shell-label">Account</span></>}>
         <div className="account-who">
           <strong>{session.display_name}</strong>

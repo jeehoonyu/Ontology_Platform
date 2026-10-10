@@ -1,10 +1,12 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
-import { ChevronRight, History, House, LayoutGrid, ListChecks, Menu, Search, X } from "lucide-react";
+import { ArrowLeftToLine, ArrowRightToLine, ChevronRight, History, House, LayoutGrid, ListChecks, Menu, Search, X } from "lucide-react";
 import type { AuthSession } from "../../api/authApi";
 import { APP_CATEGORIES, APP_ICONS, APPS, DEFAULT_APPS, ROW_VIEWS, type AppEntry } from "../../lib/apps";
 import { RECENT_KIND_LABEL, useRecents, type Recent } from "../../lib/recents";
+import { readStored, writeStored } from "../../lib/storage";
 import { classNames } from "../../utils/format";
 import { navigate, navigateHref } from "../../utils/navigation";
+import { Tooltip } from "../layout/Tooltip";
 import { Account, KeyboardShortcuts } from "./Account";
 import { loadFavorites, useFavorites } from "./Favorites";
 import { Notifications } from "./Notifications";
@@ -16,7 +18,9 @@ import { WALKTHROUGH_ID } from "./Walkthrough";
  * opens Quicksearch (H2); then Home (H4), Notifications (H8), Recent, Ontology and Applications,
  * which opens the launcher (H6); an APPLICATIONS section of the current app and the apps the person
  * starred, kept by the server (H13), else the registry's default apps; the Walkthrough row (H12), the
- * backend's Status (H9) and the Account menu (H10) at the foot. A row is shown only
+ * backend's Status (H9) and the Account menu (H10) at the foot. From 1101 up the header's toggle
+ * collapses it to a rail of icons (H14), each named and showing its name in a tooltip; it is this
+ * browser's choice, kept like the recents. A row is shown only
  * when something is behind it, so the rest arrive with the conditions that build them. Below
  * 1101 the rows fold into the bar's menu, which lists every app by category with the recents and
  * the account.
@@ -24,6 +28,12 @@ import { WALKTHROUGH_ID } from "./Walkthrough";
 
 // The sidebar shows the newest few of the twenty recents it keeps, and says so when it cuts.
 const RECENTS_SHOWN = 5;
+// Collapsed to the rail (GOAL_HOME H14) is this browser's choice (decision FX), read before the first
+// paint so the sidebar never draws wide and then shrinks. Anything but "1" is expanded; storage that
+// throws is expanded and keeps nothing (lib/storage.ts).
+const COLLAPSED_KEY = "ontology.sidebar.collapsed";
+export const readCollapsed = () => readStored(COLLAPSED_KEY) === "1";
+export const keepCollapsed = (collapsed: boolean) => writeStored(COLLAPSED_KEY, collapsed ? "1" : "0");
 
 interface Session {
   value: AuthSession | null;
@@ -31,9 +41,11 @@ interface Session {
   error: string;
 }
 
-export function Sidebar({ view, session, onSearch, onApplications, walkthroughOpen, onWalkthrough, inert }: {
+export function Sidebar({ view, session, onSearch, onApplications, walkthroughOpen, onWalkthrough, inert, collapsed, wide, onCollapse }: {
   view: string; session: Session; onSearch: () => void; onApplications: () => void;
   walkthroughOpen: boolean; onWalkthrough: () => void; inert?: boolean;
+  /** The rail is chosen (`collapsed`) and shown only beside the app (`wide`, from 1101). */
+  collapsed: boolean; wide: boolean; onCollapse: () => void;
 }) {
   const [navigationOpen, setNavigationOpen] = useState(false);
   const [recentOpen, setRecentOpen] = useState(true);
@@ -48,6 +60,27 @@ export function Sidebar({ view, session, onSearch, onApplications, walkthroughOp
   const toggle = useRef<HTMLButtonElement>(null);
   const recentId = useId();
   const sectionId = useId();
+  const rail = collapsed && wide;
+  const collapseToggle = useRef<HTMLButtonElement>(null);
+  const aside = useRef<HTMLElement>(null);
+  // What last held focus in the sidebar, forgotten once focus or a press goes elsewhere: a width, or
+  // the rail, hiding it gives focus to the toggle shown there, never the page.
+  const lastFocus = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    const away = (event: PointerEvent) => { if (!aside.current?.contains(event.target as Node)) lastFocus.current = null; };
+    document.addEventListener("pointerdown", away, true);
+    return () => document.removeEventListener("pointerdown", away, true);
+  }, []);
+  useLayoutEffect(() => {
+    const was = lastFocus.current;
+    const active = document.activeElement;
+    if (!was || (was.isConnected && was.getClientRects().length)) return;
+    if (active && active !== document.body && active !== was) return;
+    (wide ? collapseToggle.current : toggle.current)?.focus({ preventScroll: true });
+  }, [wide, rail]);
+  // Each row is always wrapped, its tooltip switched by `off`, so no row remounts as the rail comes or goes.
+  const tip = (content: string, row: Parameters<typeof Tooltip>[0]["children"], off = !rail) =>
+    <Tooltip content={content} placement="right" off={off}>{row}</Tooltip>;
 
   // A move closes the menu however it was made: a row, a recent, the palette, Back.
   useEffect(() => setNavigationOpen(false), [view]);
@@ -109,17 +142,26 @@ export function Sidebar({ view, session, onSearch, onApplications, walkthroughOp
 
   return (
     <>
-      <aside className={classNames("sidebar", navigationOpen && "navigation-open")} onKeyDown={closeMenu} inert={inert}>
+      <aside ref={aside} className={classNames("sidebar", navigationOpen && "navigation-open")} onKeyDown={closeMenu} inert={inert}
+             onFocus={(event) => { lastFocus.current = event.target as HTMLElement; }}
+             onBlur={(event) => { if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget as Node)) lastFocus.current = null; }}>
         <div className="shell-header">
           <span className="shell-logo" aria-hidden="true">OA</span>
           <strong>Ontology AIP</strong>
+          {/* Collapses the sidebar to its rail and back (GOAL_HOME H14): one node, so focus stays on it. */}
+          {tip(collapsed ? "Expand sidebar" : "Collapse sidebar",
+            <button ref={collapseToggle} type="button" className="shell-collapse" aria-expanded={!collapsed}
+                    aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"} onClick={onCollapse}>
+              {collapsed ? <ArrowRightToLine size={16} aria-hidden="true" /> : <ArrowLeftToLine size={16} aria-hidden="true" />}
+            </button>, !wide)}
         </div>
-        <button type="button" className="shell-item shell-search" aria-label="Search" aria-haspopup="dialog"
-                aria-keyshortcuts="Control+J" onClick={onSearch}>
-          <Search size={16} aria-hidden="true" />
-          <span className="shell-label">Search</span>
-          <kbd className="shell-hint">Ctrl J</kbd>
-        </button>
+        {tip("Search",
+          <button type="button" className="shell-item shell-search" aria-label="Search" aria-haspopup="dialog"
+                  aria-keyshortcuts="Control+J" onClick={onSearch}>
+            <Search size={16} aria-hidden="true" />
+            <span className="shell-label">Search</span>
+            <kbd className="shell-hint">Ctrl J</kbd>
+          </button>)}
         <button
           ref={toggle}
           type="button"
@@ -133,48 +175,53 @@ export function Sidebar({ view, session, onSearch, onApplications, walkthroughOp
         </button>
         <div className="shell-body" id="primary-navigation">
           <div className="shell-group shell-tools">
-            <button type="button" className="shell-item" aria-current={view === "home" ? "page" : undefined} onClick={() => openView("home")}>
-              <House size={16} aria-hidden="true" />
-              <span className="shell-label">Home</span>
-            </button>
-            <Notifications view={view} onMove={moveFromPopover} />
-            <button type="button" className="shell-item" aria-expanded={recentOpen} aria-controls={recentOpen ? recentId : undefined}
-                    onClick={() => setRecentOpen((open) => !open)}>
-              <History size={16} aria-hidden="true" />
-              <span className="shell-label">Recent</span>
-              <ChevronRight size={16} className="shell-chevron" aria-hidden="true" />
-            </button>
-            {recentOpen ? <RecentList id={recentId} recents={recents} onOpen={openRecent} /> : null}
-            {ontology ? (
-              <button type="button" className="shell-item shell-wide-only" aria-current={view === ontology.id ? "page" : undefined}
+            {tip("Home",
+              <button type="button" className="shell-item" aria-label="Home" aria-current={view === "home" ? "page" : undefined} onClick={() => openView("home")}>
+                <House size={16} aria-hidden="true" />
+                <span className="shell-label">Home</span>
+              </button>)}
+            <Notifications view={view} onMove={moveFromPopover} rail={rail} />
+            {/* In the rail its list cannot show: Recent expands the sidebar with the list open (decision GA). */}
+            {tip("Recent",
+              <button type="button" className="shell-item" aria-label="Recent" aria-expanded={rail ? false : recentOpen}
+                      aria-controls={recentOpen && !rail ? recentId : undefined}
+                      onClick={() => { if (rail) { setRecentOpen(true); onCollapse(); } else setRecentOpen((open) => !open); }}>
+                <History size={16} aria-hidden="true" />
+                <span className="shell-label">Recent</span>
+                <ChevronRight size={16} className="shell-chevron" aria-hidden="true" />
+              </button>)}
+            {recentOpen && !rail ? <RecentList id={recentId} recents={recents} onOpen={openRecent} /> : null}
+            {ontology ? tip("Ontology",
+              <button type="button" className="shell-item shell-wide-only" aria-label="Ontology" aria-current={view === ontology.id ? "page" : undefined}
                       onClick={() => openView(ontology.id)}>
                 {OntologyIcon ? <OntologyIcon size={16} aria-hidden="true" /> : <span aria-hidden="true" />}
                 <span className="shell-label">Ontology</span>
-              </button>
-            ) : null}
-            <button ref={applicationsRow} type="button" className="shell-item shell-wide-only" aria-haspopup="dialog" onClick={onApplications}>
-              <LayoutGrid size={16} aria-hidden="true" />
-              <span className="shell-label">Applications</span>
-            </button>
+              </button>) : null}
+            {tip("Applications",
+              <button ref={applicationsRow} type="button" className="shell-item shell-wide-only" aria-label="Applications" aria-haspopup="dialog" onClick={onApplications}>
+                <LayoutGrid size={16} aria-hidden="true" />
+                <span className="shell-label">Applications</span>
+              </button>)}
           </div>
           {/* Drawn once it holds a row: on Home, before the favorites answer, it has none. */}
           {section.length ? (
             <nav ref={sectionNav} className="shell-group shell-section shell-wide-only" aria-labelledby={sectionId}>
               <span id={sectionId} className="shell-section-label">Applications</span>
-              {section.map((app) => <AppRow key={app.id} app={app} current={app.id === view} onOpen={openView} />)}
+              {section.map((app) => <AppRow key={app.id} app={app} current={app.id === view} onOpen={openView} rail={rail} />)}
             </nav>
           ) : null}
           {navigationOpen ? <div className="shell-menu-directory"><AppDirectory view={view} onOpen={openView} /></div> : null}
           <div className="shell-group shell-foot">
             {/* The walkthrough (GOAL_HOME H12): opens and closes the panel; opening folds the narrow menu. */}
-            <button type="button" className="shell-item shell-walkthrough-row" aria-expanded={walkthroughOpen}
-                    aria-controls={walkthroughOpen ? WALKTHROUGH_ID : undefined} onClick={onWalkthrough}>
-              <ListChecks size={16} aria-hidden="true" />
-              <span className="shell-label">Walkthrough</span>
-            </button>
-            <Status view={view} />
+            {tip("Walkthrough",
+              <button type="button" className="shell-item shell-walkthrough-row" aria-label="Walkthrough" aria-expanded={walkthroughOpen}
+                      aria-controls={walkthroughOpen ? WALKTHROUGH_ID : undefined} onClick={onWalkthrough}>
+                <ListChecks size={16} aria-hidden="true" />
+                <span className="shell-label">Walkthrough</span>
+              </button>, !rail || walkthroughOpen)}
+            <Status view={view} rail={rail} />
             <Account view={view} session={session.value} loading={session.loading} error={session.error}
-                     onShortcuts={() => setShortcutsOpen(true)} />
+                     onShortcuts={() => setShortcutsOpen(true)} rail={rail} />
           </div>
         </div>
       </aside>
@@ -183,16 +230,18 @@ export function Sidebar({ view, session, onSearch, onApplications, walkthroughOp
   );
 }
 
-function AppRow({ app, current, onOpen }: { app: AppEntry; current: boolean; onOpen: (view: string) => void }) {
+/** An app's row; the section's carry a tooltip, shown in the rail (`rail` given), the narrow directory's none. */
+function AppRow({ app, current, onOpen, rail }: { app: AppEntry; current: boolean; onOpen: (view: string) => void; rail?: boolean }) {
   // An icon the map lacks draws nothing rather than taking the sidebar down; the registry
   // test names it.
   const Icon = APP_ICONS[app.icon] as (typeof APP_ICONS)[string] | undefined;
-  return (
-    <button type="button" className="shell-item" aria-current={current ? "page" : undefined} onClick={() => onOpen(app.id)}>
+  const row = (
+    <button type="button" className="shell-item" aria-label={app.label} aria-current={current ? "page" : undefined} onClick={() => onOpen(app.id)}>
       {Icon ? <Icon size={16} aria-hidden="true" /> : <span aria-hidden="true" />}
       <span className="shell-label">{app.label}</span>
     </button>
   );
+  return rail === undefined ? row : <Tooltip content={app.label} placement="right" off={!rail}>{row}</Tooltip>;
 }
 
 /** The narrow menu's directory: every app, by the registry's categories in its order (GOAL_HOME H6a). */

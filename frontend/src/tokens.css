@@ -342,6 +342,7 @@
 
   /* ============================================================ the shell */
   --shell-sidebar-width: 230px;              /* includes a 1px right border rgba(17,20,24,.4) */
+  --shell-rail-width: 51px;                  /* SHIP CHOICE (GOAL_HOME H14, FY): UI_CONFIG records no collapsed width; the 17px inset each side of a 16px icon, and the border */
   --shell-sidebar-bg: #252a31;
   --shell-sidebar-text: #f6f7f9;
   --shell-sidebar-icon: #abb3bf;             /* #f6f7f9 on the active item */

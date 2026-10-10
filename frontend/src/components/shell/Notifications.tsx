@@ -1,5 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useState, type ComponentType } from "react";
 import { Bell } from "lucide-react";
+import { Tooltip } from "../layout/Tooltip";
 import { countNotifications } from "../../api/inboxApi";
 import { LoadingState } from "../data/DataDisplay";
 import { ScreenBoundary } from "../layout/ScreenBoundary";
@@ -28,7 +29,7 @@ const NotificationsPanel = lazy<ComponentType<PanelProps>>(() => import("./Notif
  * `onMove` makes a move from the popover and returns what should take focus, when not this row: the
  * narrow menu's toggle, as the menu closes over it.
  */
-export function Notifications({ view, onMove }: { view: string; onMove: (href: string) => HTMLElement | null }) {
+export function Notifications({ view, onMove, rail }: { view: string; onMove: (href: string) => HTMLElement | null; rail: boolean }) {
   const [open, setOpen] = useState(false);
   // Beside the sidebar from 1101 up, level with the row; below it in the narrow menu.
   const { row, panel, panelId, leave } = useRowPopover(open, setOpen, view, ["right", "start"], ["bottom", "start"]);
@@ -46,6 +47,8 @@ export function Notifications({ view, onMove }: { view: string; onMove: (href: s
   // Every hook above this line: a refused session draws nothing.
   if (inbox.refused) return null;
   const count = inbox.unacknowledged;
+  // Its name says the count; in the sidebar's rail (GOAL_HOME H14) so does its tooltip.
+  const name = count === null ? "Notifications" : `Notifications, ${count.toLocaleString()} unacknowledged`;
 
   function go(href: string) {
     setOpen(false);
@@ -54,14 +57,15 @@ export function Notifications({ view, onMove }: { view: string; onMove: (href: s
 
   return (
     <>
-      <button ref={row} type="button" className="shell-item shell-notifications"
-              aria-label={count === null ? "Notifications" : `Notifications, ${count.toLocaleString()} unacknowledged`}
-              aria-expanded={open} aria-controls={open ? panelId : undefined}
-              onClick={() => setOpen((value) => !value)} onBlur={leave}>
-        <Bell size={16} aria-hidden="true" />
-        <span className="shell-label">Notifications</span>
-        {count ? <span className="shell-unread" aria-hidden="true" /> : null}
-      </button>
+      <Tooltip content={name} placement="right" off={!rail || open}>
+        <button ref={row} type="button" className="shell-item shell-notifications" aria-label={name}
+                aria-expanded={open} aria-controls={open ? panelId : undefined}
+                onClick={() => setOpen((value) => !value)} onBlur={leave}>
+          <Bell size={16} aria-hidden="true" />
+          <span className="shell-label">Notifications</span>
+          {count ? <span className="shell-unread" aria-hidden="true" /> : null}
+        </button>
+      </Tooltip>
       {open ? (
         <div ref={panel} id={panelId} tabIndex={-1} className="notifications-popover" role="group" aria-label="Notifications" onBlur={leave}>
           {/* Outside every screen's boundary, so a bad answer here takes down only this. */}

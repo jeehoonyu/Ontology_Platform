@@ -47,10 +47,16 @@ interface TriggerProps {
  *
  * The bubble is portalled to the body with position: fixed, since a child can sit in a
  * scaled canvas stage or a scroll box, which would scale or clip it.
+ *
+ * `off` keeps it shut, and shuts it if open (GOAL_HOME H14: the sidebar's rows show theirs only
+ * in the rail). Its child stays the same element, so a caller switches it rather than unwrapping
+ * the child, which would remount it and drop focus. Switched back on, it waits for a new rest or a
+ * new keyboard focus.
  */
-export function Tooltip({ content, placement = "top", children }: {
+export function Tooltip({ content, placement = "top", off = false, children }: {
   content: string;
   placement?: Side;
+  off?: boolean;
   children: ReactElement<TriggerProps>;
 }) {
   const id = useId();
@@ -64,7 +70,7 @@ export function Tooltip({ content, placement = "top", children }: {
   const dismissed = useRef(false);
   const [hovered, setHovered] = useState(false);
   const [focused, setFocused] = useState(false);
-  const visible = hovered || focused;
+  const visible = !off && (hovered || focused);
   const own = children.props;
   // The child's name: its aria-label, or its text when that is all it holds.
   const name = own["aria-label"] ?? (typeof own.children === "string" ? own.children : undefined);
@@ -98,6 +104,8 @@ export function Tooltip({ content, placement = "top", children }: {
   };
 
   useEffect(() => clearTimers, []);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useLayoutEffect(() => { if (off) hide(); }, [off]);
 
   useLayoutEffect(() => {
     const node = bubble.current;
@@ -174,7 +182,7 @@ export function Tooltip({ content, placement = "top", children }: {
     },
     onPointerMove: (event: ReactPointerEvent<HTMLElement>) => {
       own.onPointerMove?.(event);
-      if (event.pointerType !== "mouse" || event.buttons !== 0 || dismissed.current || hovered
+      if (off || event.pointerType !== "mouse" || event.buttons !== 0 || dismissed.current || hovered
           || (event.currentTarget as HTMLButtonElement).disabled) return;
       // Each move starts the wait again: it opens once the pointer rests, not 100ms after
       // it first crossed.
@@ -198,7 +206,7 @@ export function Tooltip({ content, placement = "top", children }: {
       own.onFocus?.(event);
       // The keyboard arriving is a new request, whatever shut it before; the focus a mouse
       // press gives is not :focus-visible, so a press still keeps it shut.
-      if (!event.currentTarget.matches(":focus-visible")) return;
+      if (off || !event.currentTarget.matches(":focus-visible")) return;
       dismissed.current = false;
       show(event.currentTarget, "focus");
     },

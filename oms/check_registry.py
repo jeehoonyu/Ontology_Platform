@@ -119,7 +119,8 @@ BROWSER_GATES: Dict[str, Dict[str, str]] = {
         "gates": "every screen with panes starts its workspace in the first viewport, keeps its "
                  "canvas the widest pane, and clips no pane title, and the pipeline header keeps a "
                  "150-character name whole and off its buttons, at every width in SHELL_WIDTHS, "
-                 "and with the walkthrough open where it is docked (GOAL_HOME H12); "
+                 "and with the walkthrough open where it is docked (GOAL_HOME H12), and with the sidebar "
+                 "collapsed to its rail at every width from 1101 (GOAL_HOME H14); "
                  "the pipeline page and the builders end at the first screen's bottom",
         "cadence": "manual: needs node and a Chrome channel",
         # S1 of GOAL_SHELL_2026-09-23: the width list is the gate, so it must parse.

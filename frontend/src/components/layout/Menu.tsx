@@ -1,7 +1,8 @@
 import { useId, useLayoutEffect, useRef, useState, type FocusEvent, type KeyboardEvent, type MouseEvent,
          type ReactNode } from "react";
 import { classNames } from "../../utils/format";
-import { placeOverlay } from "./placement";
+import { placeOverlay, type Side } from "./placement";
+import { Tooltip } from "./Tooltip";
 
 const ITEM = "button:not(:disabled), a[href]";
 
@@ -33,11 +34,13 @@ const ITEM = "button:not(:disabled), a[href]";
  * and nothing else, and an Escape pressed elsewhere belongs to whatever has focus.
  *
  * `className` is the button's (always rendered, so the style-scope audit sees it);
- * `panelClassName` is the panel's.
+ * `panelClassName` is the panel's. `tip` gives the button a tooltip, shut while the menu is open
+ * (GOAL_HOME H14: the Account row in the sidebar's rail); a caller always or never passes it.
  */
-export function Menu({ trigger, triggerLabel, className, label, align = "start", panelClassName, children }: {
+export function Menu({ trigger, triggerLabel, tip, className, label, align = "start", panelClassName, children }: {
   trigger: ReactNode;
   triggerLabel?: string;
+  tip?: { content: string; placement?: Side; off?: boolean };
   className?: string;
   label?: string;
   align?: "start" | "end";
@@ -181,13 +184,16 @@ export function Menu({ trigger, triggerLabel, className, label, align = "start",
     if (next && !inside(next)) setOpen(false);
   };
 
+  const triggerButton = (
+    <button ref={button} type="button" className={className} aria-label={triggerLabel}
+            aria-expanded={open} aria-controls={open ? id : undefined}
+            onClick={() => setOpen((value) => !value)} onKeyDown={onTriggerKey} onBlur={onLeave}>
+      {trigger}
+    </button>
+  );
   return (
     <>
-      <button ref={button} type="button" className={className} aria-label={triggerLabel}
-              aria-expanded={open} aria-controls={open ? id : undefined}
-              onClick={() => setOpen((value) => !value)} onKeyDown={onTriggerKey} onBlur={onLeave}>
-        {trigger}
-      </button>
+      {tip ? <Tooltip content={tip.content} placement={tip.placement} off={tip.off || open}>{triggerButton}</Tooltip> : triggerButton}
       {open ? (
         <div ref={panel} id={id} className={classNames("menu-panel", panelClassName)} tabIndex={-1}
              role={label ? "group" : undefined} aria-label={label}

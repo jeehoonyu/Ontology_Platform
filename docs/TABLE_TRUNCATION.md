@@ -36,11 +36,11 @@ way to the rest names items nobody can reach.
 | --- | --- | --- | --- | --- | --- | --- |
 | `components/canvas/PipelineCanvas.tsx` | 513 | `MiniGraph` | `nodes` (slice) | held as shown | **no** | **no** |
 | `components/canvas/PipelineCanvas.tsx` | 522 | `MiniGraph` | `edges` (slice) | mapped | **no** | **no** |
-| `components/shell/Sidebar.tsx` | 223 | `RecentList` | `recents` (slice) | held as shownRecents, all on request | yes | yes |
+| `components/shell/Sidebar.tsx` | 272 | `RecentList` | `recents` (slice) | held as shownRecents, all on request | yes | yes |
 | `workspaces/DecisionWorkspace.tsx` | 129 | `RiskBoard` | `finding.risk.drivers` (slice) | mapped | **no** | **no** |
 | `workspaces/Home.tsx` | 163 | `ProjectList` | `projects` (slice) | held as shownProjects, all on request | yes | yes |
 | `workspaces/Home.tsx` | 193 | `AppGrid` | `APPS` (slice) | held as shownApps, all on request | yes | yes |
-| `workspaces/MapWorkspace.tsx` | 224 | `MapWorkspace` | `features` (slice) | held as listedFeatures, all on request | yes | yes |
+| `workspaces/MapWorkspace.tsx` | 239 | `MapWorkspace` | `features` (slice) | held as listedFeatures, all on request | yes | yes |
 | `workspaces/ObjectExplorer.tsx` | 77 | `FacetCard` | `facet.buckets` (slice) | held as shown, all on request | yes | yes |
 | `workspaces/OntologyManager.tsx` | 323 | `OntologyManager` | `draftList` (slice) | mapped, all on request | yes | yes |
 | `workspaces/VisualBuilder.tsx` | 781 | `VisualBuilder` | `collaborators.data.participants` (slice) | mapped | **no** | **no** |

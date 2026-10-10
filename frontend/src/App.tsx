@@ -26,7 +26,7 @@ import {
 import { APPROVAL, intentOf, JOB_STATUS, READINESS, RISK_BAND, STEP_STATUS } from "./components/data/intents";
 import { Dialog } from "./components/layout/Dialog";
 import { ScreenBoundary } from "./components/layout/ScreenBoundary";
-import { Sidebar } from "./components/shell/Sidebar";
+import { keepCollapsed, readCollapsed, Sidebar } from "./components/shell/Sidebar";
 import { OfflineBanner } from "./components/shell/Status";
 import { Walkthrough, WALKTHROUGH_BESIDE_BAR, WALKTHROUGH_DOCKED, WALKTHROUGH_ID } from "./components/shell/Walkthrough";
 import { Page } from "./components/workbench/Workbench";
@@ -225,6 +225,10 @@ export function App() {
   const [walkthrough, setWalkthrough] = useState(false);
   const docked = useMediaQuery(WALKTHROUGH_DOCKED);
   const narrow = !useMediaQuery(WALKTHROUGH_BESIDE_BAR);
+  // The sidebar collapsed to its rail (GOAL_HOME H14): this browser's choice, read before the first
+  // paint (decision FX). It acts from 1101 up, where the sidebar stands beside the app.
+  const [collapsed, setCollapsed] = useState(readCollapsed);
+  const toggleCollapsed = () => { keepCollapsed(!collapsed); setCollapsed(!collapsed); };
   // Focus goes back once the commit that closes the panel has lifted the inert it set.
   const focusAfterClose = useRef<HTMLElement | null>(null);
   useLayoutEffect(() => {
@@ -271,9 +275,10 @@ export function App() {
   }, [viewLabel]);
 
   return (
-    <div className={classNames("app-shell", walkthrough && "walkthrough-open")}>
+    <div className={classNames("app-shell", walkthrough && "walkthrough-open", collapsed && "sidebar-collapsed")}>
       <Sidebar view={view} session={authSession} onSearch={() => openOverlay("quicksearch")} onApplications={() => openOverlay("launcher")}
-               walkthroughOpen={walkthrough} onWalkthrough={toggleWalkthrough} inert={walkthrough && narrow} />
+               walkthroughOpen={walkthrough} onWalkthrough={toggleWalkthrough} inert={walkthrough && narrow}
+               collapsed={collapsed} wide={!narrow} onCollapse={toggleCollapsed} />
       {walkthrough ? <Walkthrough docked={docked} onClose={closeWalkthrough} /> : null}
       <main className="workspace" inert={walkthrough && !docked}>
         <OfflineBanner />

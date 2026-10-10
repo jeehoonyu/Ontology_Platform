@@ -5,6 +5,7 @@ import { getJobSummary } from "../../api/jobApi";
 import { DataTable, DeveloperEvidence, ErrorBanner, LoadingState, StatusBadge } from "../data/DataDisplay";
 import { intentOf, READINESS } from "../data/intents";
 import { ScreenBoundary } from "../layout/ScreenBoundary";
+import { Tooltip } from "../layout/Tooltip";
 import { useAsyncState } from "../../hooks/useAsyncState";
 import { probeBackend, useBackendReach } from "../../lib/backendReach";
 import { useRowPopover } from "./popover";
@@ -18,7 +19,8 @@ import { useRowPopover } from "./popover";
 
 const time = (milliseconds: number) => new Date(milliseconds).toLocaleTimeString();
 
-export function Status({ view }: { view: string }) {
+/** `rail`: the sidebar is its rail (GOAL_HOME H14), where the row shows its name in a tooltip, shut while its popover is open. */
+export function Status({ view, rail }: { view: string; rail: boolean }) {
   const [open, setOpen] = useState(false);
   // Beside the sidebar from 1101 up, its foot level with the row; above the row in the narrow
   // menu, or below it where there is no room above.
@@ -26,11 +28,13 @@ export function Status({ view }: { view: string }) {
 
   return (
     <>
-      <button ref={row} type="button" className="shell-item shell-status" aria-expanded={open}
-              aria-controls={open ? panelId : undefined} onClick={() => setOpen((value) => !value)} onBlur={leave}>
-        <Activity size={16} aria-hidden="true" />
-        <span className="shell-label">Status</span>
-      </button>
+      <Tooltip content="Status" placement="right" off={!rail || open}>
+        <button ref={row} type="button" className="shell-item shell-status" aria-label="Status" aria-expanded={open}
+                aria-controls={open ? panelId : undefined} onClick={() => setOpen((value) => !value)} onBlur={leave}>
+          <Activity size={16} aria-hidden="true" />
+          <span className="shell-label">Status</span>
+        </button>
+      </Tooltip>
       {open ? (
         <div ref={panel} id={panelId} className="status-popover" role="group" aria-label="Backend status" onBlur={leave}>
           {/* Outside every screen's boundary, so a bad answer here takes down only this. */}

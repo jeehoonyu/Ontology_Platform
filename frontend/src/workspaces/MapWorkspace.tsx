@@ -62,6 +62,21 @@ function MapViewport({ collection, focus }: { collection: FeatureCollection | nu
   return null;
 }
 
+/**
+ * The map's size follows its column, not the window: the sidebar's rail (GOAL_HOME H14) and the docked
+ * walkthrough change the column with no window resize, and Leaflet, which keeps its size, would draw
+ * tiles and centre the view for the width it had.
+ */
+function MapResize() {
+  const map = useMap();
+  useEffect(() => {
+    const observer = new ResizeObserver(() => map.invalidateSize({ pan: false }));
+    observer.observe(map.getContainer());
+    return () => observer.disconnect();
+  }, [map]);
+  return null;
+}
+
 function MapClick({ onPick }: { onPick: (point: [number, number]) => void }) {
   useMapEvents({ click: (event) => onPick([event.latlng.lng, event.latlng.lat]) });
   return null;
@@ -280,6 +295,7 @@ export function MapWorkspace() {
           {loading ? <div className="map-loading"><LoadingState label="Loading spatial features..." /></div> : null}
           <MapContainer ref={mapRef} center={DEFAULT_CENTER} zoom={14} zoomControl={true} className="leaflet-operational-map">
             <TileLayer attribution="&copy; OpenStreetMap contributors" url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" />
+            <MapResize />
             <MapClick onPick={setPickedPoint} />
             <MapViewport collection={collection} focus={focus} />
             {displayCollection.features.length ? <GeoJSON key={`${activeLayerId}-${collection?.features.length}-${selected?.id || ""}`} data={displayCollection} {...geoJsonOptions} /> : null}

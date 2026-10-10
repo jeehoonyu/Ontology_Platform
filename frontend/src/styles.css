@@ -678,9 +678,12 @@ button:disabled {
   cursor: not-allowed;
 }
 
+/* The sidebar's column, which the walkthrough's places and the notices read: 286px while decision H
+   stands at (a), the rail's from 1101 when collapsed (GOAL_HOME H14). */
 .app-shell {
+  --shell-sidebar-column: 286px;
   display: grid;
-  grid-template-columns: 286px minmax(0, 1fr);
+  grid-template-columns: var(--shell-sidebar-column) minmax(0, 1fr);
   min-height: 100vh;
 }
 
@@ -787,6 +790,11 @@ button:disabled {
 
 .shell-item[aria-expanded="true"] > .shell-chevron {
   transform: rotate(90deg);
+}
+
+/* The rail's toggle acts only beside the app, from 1101 up (GOAL_HOME H14). */
+.shell-collapse {
+  display: none;
 }
 
 .shell-body {
@@ -7078,11 +7086,11 @@ pre {
     overflow: hidden;
   }
 
-  /* Centred over the workspace, not the window: the sidebar beside it is 286px wide, and a
-     notice centred on the window reached over its foot at 1101. */
+  /* Centred over the workspace, not the window: a notice centred on the window reached over the
+     sidebar's foot at 1101. The sidebar's column is read, so it follows the rail. */
   .operation-message,
   .collaboration-conflict {
-    left: calc(50% + 143px);
+    left: calc(50% + var(--shell-sidebar-column) / 2);
   }
 
   .sidebar,
@@ -7193,7 +7201,7 @@ pre {
 
 @media (min-width: 1101px) {
   .shell-walkthrough {
-    left: 286px;
+    left: var(--shell-sidebar-column);
     width: var(--shell-walkthrough-width);
     z-index: var(--z-3);
   }
@@ -7202,14 +7210,14 @@ pre {
      the app's own centre would stand over the panel's foot. */
   .app-shell.walkthrough-open .operation-message,
   .app-shell.walkthrough-open .collaboration-conflict {
-    left: calc(50% + (286px + var(--shell-walkthrough-width)) / 2);
-    max-width: calc(100vw - 286px - var(--shell-walkthrough-width) - 40px);
+    left: calc(50% + (var(--shell-sidebar-column) + var(--shell-walkthrough-width)) / 2);
+    max-width: calc(100vw - var(--shell-sidebar-column) - var(--shell-walkthrough-width) - 40px);
   }
 }
 
 @media (min-width: 1680px) {
   .app-shell.walkthrough-open {
-    grid-template-columns: 286px var(--shell-walkthrough-width) minmax(0, 1fr);
+    grid-template-columns: var(--shell-sidebar-column) var(--shell-walkthrough-width) minmax(0, 1fr);
   }
 
   .shell-walkthrough {
@@ -7371,6 +7379,108 @@ pre {
   margin: 0;
   color: var(--dark-text-muted);
   font-size: var(--font-size-small);
+}
+
+/* The sidebar's rail (GOAL_HOME H14): from 1101 up the header's toggle collapses the sidebar to its
+   icons, each named and showing its name in a tooltip, and the toggle stands alone in the header.
+   Every rule here is the rail's, so nothing changes at 1100 and below. */
+@media (min-width: 1101px) {
+  .shell-collapse {
+    display: grid;
+    place-items: center;
+    width: var(--shell-logo-size);
+    height: var(--shell-logo-size);
+    min-height: 0;
+    margin-left: auto;
+    padding: 0;
+    border: 1px solid transparent;
+    border-radius: var(--radius);
+    background: transparent;
+    box-shadow: none;
+    color: var(--shell-sidebar-icon);
+  }
+
+  .shell-collapse:hover {
+    border-color: transparent;
+    background: var(--shell-sidebar-item-hover);
+  }
+
+  /* The lighter ring reads 3:1 on every rail fill; the default's 2.28 on a hovered row did not. */
+  .shell-collapse:focus-visible,
+  .sidebar-collapsed .shell-item:focus-visible {
+    outline: var(--focus-width) solid var(--focus-input-border);
+  }
+
+  .app-shell.sidebar-collapsed {
+    --shell-sidebar-column: var(--shell-rail-width);
+  }
+
+  .sidebar-collapsed .shell-header {
+    justify-content: center;
+    padding: 0;
+  }
+
+  .sidebar-collapsed .shell-collapse {
+    margin-left: 0;
+  }
+
+  .sidebar-collapsed :is(.shell-logo, .shell-header strong, .shell-label, .shell-hint, .shell-chevron, .shell-section-label) {
+    display: none;
+  }
+
+  .sidebar-collapsed .shell-item {
+    position: relative;
+    justify-content: center;
+    padding: 0;
+  }
+
+  /* UI_CONFIG's dot, over the bell's top right corner. */
+  .sidebar-collapsed .shell-unread {
+    position: absolute;
+    top: calc((var(--shell-sidebar-item-height) - var(--control-icon)) / 2 - 5px);
+    left: calc(50% + var(--control-icon) / 2 - 5px);
+    margin: 0;
+  }
+
+  /* The session still loading draws no unnamed icon. */
+  .sidebar-collapsed div.auth-identity > svg {
+    visibility: hidden;
+  }
+
+  /* A refused sign-out's words float beside the foot, not one to a line in the rail, under the
+     popovers and the Account menu, which open over them. */
+  .sidebar-collapsed .account-failure {
+    position: fixed;
+    z-index: var(--z-4);
+    bottom: var(--overlay-offset);
+    left: calc(var(--shell-sidebar-column) + var(--overlay-offset));
+    width: max-content;
+    max-width: min(var(--overlay-max-width), calc(100vw - var(--shell-sidebar-column) - 2 * var(--overlay-offset)));
+    padding: var(--tooltip-padding);
+    border-radius: var(--popover-radius);
+    outline: 1px solid transparent;
+    background: var(--tooltip-bg);
+    color: var(--tooltip-text);
+    box-shadow: var(--shadow-overlay);
+  }
+
+  /* Forced colours drop the current row's fill, and the rail has no label to carry its weight. */
+  @media (forced-colors: active) {
+    .sidebar-collapsed .shell-item[aria-current="page"] {
+      forced-color-adjust: none;
+      background: Highlight;
+      color: HighlightText;
+    }
+
+    .sidebar-collapsed .shell-item[aria-current="page"] > svg {
+      color: inherit;
+    }
+
+    /* The ring on the highlight is the highlight's text, as the launcher's is. */
+    .sidebar-collapsed .shell-item[aria-current="page"]:focus-visible {
+      outline-color: HighlightText;
+    }
+  }
 }
 
 /* Run's confirm, on the page rather than in the panel: UI_CONFIG's light dialog in the page's text. */

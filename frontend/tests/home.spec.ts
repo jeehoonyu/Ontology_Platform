@@ -388,7 +388,7 @@ test.describe("the sidebar (H7)", () => {
       // Every control a person can reach, mapped to its row: a control outside a row is a
       // row the count below would not see.
       const controls = Array.from(sidebar.querySelectorAll<HTMLElement>("button, a[href], [role=button], [tabindex]:not([tabindex='-1'])"))
-        .filter((element) => visible(element) && !element.closest(".recent-links, .shell-recent-empty"));
+        .filter((element) => visible(element) && !element.closest(".recent-links, .shell-recent-empty, .shell-header"));
       const orphans = controls.filter((element) => !element.closest(".shell-item"))
         .map((element) => element.getAttribute("aria-label") || element.textContent?.trim() || element.tagName);
       const rows = Array.from(sidebar.querySelectorAll<HTMLElement>(".shell-item")).filter(visible).map((row) => {
@@ -421,6 +421,11 @@ test.describe("the sidebar (H7)", () => {
       return { orphans, rows, gap: Math.round(section.getBoundingClientRect().top - tools.getBoundingClientRect().bottom) };
     });
     expect(at.orphans, "a control in the sidebar sits in no row").toEqual([]);
+    // The header holds one control, the toggle that collapses the sidebar to its rail (GOAL_HOME H14).
+    const headerControls = page.locator(".sidebar .shell-header").locator("button, a[href]");
+    await expect(headerControls, "the sidebar's header holds a control other than the rail's toggle").toHaveCount(1);
+    await expect(headerControls).toHaveAccessibleName("Collapse sidebar");
+    await expect(headerControls).toHaveAttribute("aria-expanded", "true");
     const top = at.rows.filter((row) => !row.section);
     const section = at.rows.filter((row) => row.section);
     expect(top.length, `the sidebar has ${top.length} rows outside the section, more than 11`).toBeLessThanOrEqual(11);

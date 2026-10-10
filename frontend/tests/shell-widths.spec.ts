@@ -28,6 +28,36 @@ export const SHELL_WIDTHS = [
   1100, 1101, 1200, 1280, 1366, 1500, 1600, 1920,
 ];
 
+/**
+ * The collapsed copies (GOAL_HOME H14): every describe whose result can depend on the sidebar's
+ * width runs again with the sidebar collapsed to its rail, the state this browser keeps, at the widths
+ * where the class acts, and at 1100, where a stored collapse must leave the bar as it is. A guard after
+ * every load holds that the rail is there, so a copy never measures the expanded shell twice.
+ */
+const RAIL_KEY = "ontology.sidebar.collapsed";
+const titled = (title: string, collapsed: boolean) => (collapsed ? `${title}, with the sidebar collapsed` : title);
+const widthsFor = (list: readonly number[], collapsed: boolean) => (collapsed ? [1100, ...list.filter((width) => width >= 1101)] : [...list]);
+async function collapseByStorage(page: Page) {
+  await page.addInitScript((key) => window.localStorage.setItem(key, "1"), RAIL_KEY);
+}
+/** True where the rail acts and stands; false at 1100, where it checks the bar and the step ends. */
+async function railGuard(page: Page, width: number): Promise<boolean> {
+  const at = await page.evaluate(() => {
+    const sidebar = document.querySelector(".sidebar")!.getBoundingClientRect();
+    const main = document.querySelector("main.workspace")!.getBoundingClientRect();
+    return { width: sidebar.width, right: sidebar.right, mainLeft: main.left, page: document.documentElement.clientWidth,
+             rail: parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--shell-rail-width")),
+             toggle: Boolean(document.querySelector(".shell-collapse")?.getClientRects().length) };
+  });
+  if (width <= 1100) {
+    expect(!at.toggle && Math.abs(at.width - at.page) <= 1, `${width}px collapsed: the bar is not the expanded bar`).toBe(true);
+    return false;
+  }
+  expect(at.width, `${width}px collapsed: the sidebar is ${Math.round(at.width)}px, not the ${at.rail}px rail: the stored state did nothing, so this sweep would measure the expanded shell`).toBe(at.rail);
+  expect(Math.abs(at.mainLeft - at.right), `${width}px collapsed: the workspace starts ${Math.round(at.mainLeft - at.right)}px right of the rail`).toBeLessThanOrEqual(1);
+  return true;
+}
+
 /** 1024 and 1366 are measured at the height those screens have. */
 const heightAt = (width: number) => (width === 1024 || width === 1366 ? 768 : 700);
 
@@ -102,9 +132,11 @@ async function read(page: Page, canvas: string, surface: string): Promise<Readin
   }, [canvas, surface] as const);
 }
 
-test.describe("every screen with panes, at every width in the list", () => {
+for (const collapsed of [false, true]) {
+test.describe(titled("every screen with panes, at every width in the list", collapsed), () => {
+  if (collapsed) test.beforeEach(async ({ page }) => { await collapseByStorage(page); });
   for (const screen of SCREENS) {
-    test(`the ${screen.name} holds its layout at every width`, async ({ page }, testInfo) => {
+    test(`the ${screen.name} holds its layout at every width${collapsed ? ", with the sidebar collapsed" : ""}`, async ({ page }, testInfo) => {
       test.skip(testInfo.project.name !== "desktop-1280", "Runs once; this test sets every viewport itself.");
       test.setTimeout(240_000);
       const bootstrap = await page.request.post("/scenarios/asset-reliability/bootstrap", { data: {} });
@@ -118,34 +150,36 @@ test.describe("every screen with panes, at every width in the list", () => {
       // would measure that test's choices.
       await page.getByRole("button", { name: "Reset panes" }).click();
 
-      for (const width of SHELL_WIDTHS) {
+      for (const width of widthsFor(SHELL_WIDTHS, collapsed)) {
         await test.step(`${width}px`, async () => {
           await page.setViewportSize({ width, height: heightAt(width) });
           await page.reload();
           await screen.prepare?.(page);
           await expect(page.locator(".pane-host-row .pane").first()).toBeVisible();
+          if (collapsed && !(await railGuard(page, width))) return;
+          const tag = collapsed ? `${width}px collapsed` : `${width}px`;
           const at = await read(page, screen.canvas, screen.surface);
 
           expect.soft(at.workspaceTop,
-            `${width}px: the workspace begins at ${at.workspaceTop}px of a ${at.viewportHeight}px first screen`)
+            `${tag}: the workspace begins at ${at.workspaceTop}px of a ${at.viewportHeight}px first screen`)
             .toBeLessThanOrEqual(at.viewportHeight / 2);
 
-          expect.soft(at.canvasWidth, `${width}px: the ${screen.canvas} pane is not on the screen`).toBeGreaterThan(0);
+          expect.soft(at.canvasWidth, `${tag}: the ${screen.canvas} pane is not on the screen`).toBeGreaterThan(0);
           expect.soft(at.canvasWidth,
-            `${width}px: ${screen.canvas} is ${Math.round(at.canvasWidth)}px, narrower than ` +
+            `${tag}: ${screen.canvas} is ${Math.round(at.canvasWidth)}px, narrower than ` +
             `${at.widestOther.title} at ${Math.round(at.widestOther.width)}px`)
             .toBeGreaterThanOrEqual(at.widestOther.width - 1);
           expect.soft(at.paneContent - at.surfaceWidth,
-            `${width}px: the ${screen.canvas} surface is ${Math.round(at.surfaceWidth)}px of the ` +
+            `${tag}: the ${screen.canvas} surface is ${Math.round(at.surfaceWidth)}px of the ` +
             `${Math.round(at.paneContent)}px its pane holds; the rest is blank beside it`)
             .toBeLessThanOrEqual(GUTTER_PX);
           expect.soft(at.workspaceContent - at.hostWidth,
-            `${width}px: the pane host is ${Math.round(at.hostWidth)}px of ${Math.round(at.workspaceContent)}px ` +
+            `${tag}: the pane host is ${Math.round(at.hostWidth)}px of ${Math.round(at.workspaceContent)}px ` +
             `the workspace has; the rest is a track nothing fills`)
             .toBeLessThanOrEqual(GUTTER_PX);
 
           expect.soft(at.clipped,
-            `${width}px: pane titles clipped: ` +
+            `${tag}: pane titles clipped: ` +
             at.clipped.map((clip) => `${clip.title} (${clip.scroll} in ${clip.client})`).join(", "))
             .toEqual([]);
         });
@@ -153,9 +187,10 @@ test.describe("every screen with panes, at every width in the list", () => {
     });
   }
 });
+}
 
 /**
- * The walkthrough open (GOAL_HOME H12). Where it is docked, from 1500px, it is a column of the
+ * The walkthrough open (GOAL_HOME H12). Where it is docked, from 1680px, it is a column of the
  * shell and each screen keeps S1 in what is left: the same four assertions. 1680 is measured, and
  * tested with the list: docked at 1600 the Workshop's canvas is 254px beside its 310px Inspector.
  * Below that it covers
@@ -165,9 +200,11 @@ test.describe("every screen with panes, at every width in the list", () => {
  */
 const DOCKED_FROM = 1680;
 const OPEN_WIDTHS = [...SHELL_WIDTHS, DOCKED_FROM].sort((a, b) => a - b);
-test.describe("every screen with panes, with the walkthrough open", () => {
+for (const collapsed of [false, true]) {
+test.describe(titled("every screen with panes, with the walkthrough open", collapsed), () => {
+  if (collapsed) test.beforeEach(async ({ page }) => { await collapseByStorage(page); });
   for (const screen of SCREENS) {
-    test(`the ${screen.name} holds its layout with the walkthrough open`, async ({ page }, testInfo) => {
+    test(`the ${screen.name} holds its layout with the walkthrough open${collapsed ? ", with the sidebar collapsed" : ""}`, async ({ page }, testInfo) => {
       test.skip(testInfo.project.name !== "desktop-1280", "Runs once; this test sets every viewport itself.");
       test.setTimeout(300_000);
       const bootstrap = await page.request.post("/scenarios/asset-reliability/bootstrap", { data: {} });
@@ -178,31 +215,37 @@ test.describe("every screen with panes, with the walkthrough open", () => {
       await page.getByRole("button", { name: "Reset panes" }).click();
       const covered: string[] = [];
 
-      for (const width of OPEN_WIDTHS) {
+      for (const width of widthsFor(OPEN_WIDTHS, collapsed)) {
         await test.step(`${width}px`, async () => {
           await page.setViewportSize({ width, height: heightAt(width) });
           await page.reload();
           await screen.prepare?.(page);
           await expect(page.locator(".pane-host-row .pane").first()).toBeVisible();
+          if (collapsed && !(await railGuard(page, width))) return;
           if (width <= 1100) await page.getByRole("button", { name: "Open workspace navigation" }).click();
           await page.locator(".shell-walkthrough-row").click();
           const panel = page.getByRole("complementary", { name: "Walkthrough" });
           await expect(panel).toBeVisible();
           if (width >= DOCKED_FROM) {
+            if (collapsed) {
+              const beside = await page.evaluate(() => [document.querySelector("main.workspace")!.getBoundingClientRect().left,
+                parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--shell-rail-width")) + 450]);
+              expect.soft(Math.abs(beside[0] - beside[1]), `${width}px collapsed: the docked walkthrough is not beside the rail`).toBeLessThanOrEqual(1);
+            }
             const at = await read(page, screen.canvas, screen.surface);
-            expect.soft(at.workspaceTop, `${width}px open: the workspace begins at ${at.workspaceTop}px of ${at.viewportHeight}px`)
+            expect.soft(at.workspaceTop, `${width}px${collapsed ? " collapsed" : ""} open: the workspace begins at ${at.workspaceTop}px of ${at.viewportHeight}px`)
               .toBeLessThanOrEqual(at.viewportHeight / 2);
             expect.soft(at.canvasWidth,
-              `${width}px open: ${screen.canvas} is ${Math.round(at.canvasWidth)}px, narrower than ` +
+              `${width}px${collapsed ? " collapsed" : ""} open: ${screen.canvas} is ${Math.round(at.canvasWidth)}px, narrower than ` +
               `${at.widestOther.title} at ${Math.round(at.widestOther.width)}px`)
               .toBeGreaterThanOrEqual(at.widestOther.width - 1);
             expect.soft(at.paneContent - at.surfaceWidth,
-              `${width}px open: the ${screen.canvas} surface is ${Math.round(at.surfaceWidth)}px of ${Math.round(at.paneContent)}px`)
+              `${width}px${collapsed ? " collapsed" : ""} open: the ${screen.canvas} surface is ${Math.round(at.surfaceWidth)}px of ${Math.round(at.paneContent)}px`)
               .toBeLessThanOrEqual(GUTTER_PX);
             expect.soft(at.workspaceContent - at.hostWidth,
-              `${width}px open: the pane host is ${Math.round(at.hostWidth)}px of ${Math.round(at.workspaceContent)}px`)
+              `${width}px${collapsed ? " collapsed" : ""} open: the pane host is ${Math.round(at.hostWidth)}px of ${Math.round(at.workspaceContent)}px`)
               .toBeLessThanOrEqual(GUTTER_PX);
-            expect.soft(at.clipped, `${width}px open: pane titles clipped: ` +
+            expect.soft(at.clipped, `${width}px${collapsed ? " collapsed" : ""} open: pane titles clipped: ` +
               at.clipped.map((clip) => `${clip.title} (${clip.scroll} in ${clip.client})`).join(", ")).toEqual([]);
             return;
           }
@@ -221,11 +264,12 @@ test.describe("every screen with panes, with the walkthrough open", () => {
           if (canvasShown < widest) covered.push(`${width}: ${screen.canvas} ${canvasShown}px in sight beside ${widest}px`);
         });
       }
-      testInfo.annotations.push({ type: "walkthrough-covers", description: covered.join("; ") || "nothing" });
-      console.log(`H12 ${screen.name}, covered below ${DOCKED_FROM}px: ${covered.join("; ") || "the canvas is the widest in sight at every width"}`);
+      testInfo.annotations.push({ type: collapsed ? "walkthrough-covers-collapsed" : "walkthrough-covers", description: covered.join("; ") || "nothing" });
+      console.log(`${collapsed ? "H14" : "H12"} ${screen.name}${collapsed ? " collapsed" : ""}, covered below ${DOCKED_FROM}px: ${covered.join("; ") || "the canvas is the widest in sight at every width"}`);
     });
   }
 });
+}
 
 /**
  * The full-height pages end at the first screen's bottom. H1 of `GOAL_HOME_2026-10-01.md`.
@@ -246,17 +290,20 @@ test.describe("every screen with panes, with the walkthrough open", () => {
  */
 const TALL_SCREENS = [[1101, 900], [1366, 768], [1920, 1080]] as const;
 
-test.describe("the full-height pages end at the first screen's bottom", () => {
+for (const collapsed of [false, true]) {
+test.describe(titled("the full-height pages end at the first screen's bottom", collapsed), () => {
+  if (collapsed) test.beforeEach(async ({ page }) => { await collapseByStorage(page); });
   test.beforeEach(({}, testInfo) => {
     test.skip(testInfo.project.name !== "desktop-1280", "Runs once; these tests set every viewport themselves.");
   });
 
-  test("the pipeline page meets the bottom of the first screen", async ({ page }) => {
+  test(titled("the pipeline page meets the bottom of the first screen", collapsed), async ({ page }) => {
     for (const [width, height] of TALL_SCREENS) {
       await test.step(`${width}x${height}`, async () => {
         await page.setViewportSize({ width, height });
         await page.goto("/workspace/pipeline");
         await expect(page.locator(".pipeline-workbench-page .pane-host-row .pane").first()).toBeVisible();
+        if (collapsed) await railGuard(page, width);
         const at = await page.evaluate(() => {
           const workspace = document.querySelector("main.workspace") as HTMLElement;
           const box = (document.querySelector(".pipeline-workbench-page") as HTMLElement).getBoundingClientRect();
@@ -271,7 +318,7 @@ test.describe("the full-height pages end at the first screen's bottom", () => {
     }
   });
 
-  test("the builder ends with its panes at every width, and its canvas reaches the bottom", async ({ page }) => {
+  test(titled("the builder ends with its panes at every width, and its canvas reaches the bottom", collapsed), async ({ page }) => {
     test.setTimeout(180_000);
     const open = async () => {
       await page.goto("/workspace/workshop");
@@ -287,10 +334,11 @@ test.describe("the full-height pages end at the first screen's bottom", () => {
       return { below: Math.round(shell.bottom - panes.bottom), canvasPast: Math.round(canvas.bottom - window.innerHeight) };
     });
 
-    for (const width of SHELL_WIDTHS) {
+    for (const width of widthsFor(SHELL_WIDTHS, collapsed)) {
       await test.step(`${width}px`, async () => {
         await page.setViewportSize({ width, height: heightAt(width) });
         await open();
+        if (collapsed && !(await railGuard(page, width))) return;
         const at = await measure();
         expect.soft(at.below, `${width}px: the builder has ${at.below}px of empty ground below its panes`)
           .toBeLessThanOrEqual(1);
@@ -317,7 +365,7 @@ test.describe("the full-height pages end at the first screen's bottom", () => {
   // dismissed: that is decision BA, the owner's to settle, and what these tests hold there is
   // the dismissal. A builder says "Live collaboration connected." when it opens, so its notice
   // is there to measure; Ontology Manager's health page says what a check found.
-  const COVERS_IN = { builder: [1101], ontology: [768, 1101] };
+  const COVERS_IN = collapsed ? { builder: [] as number[], ontology: [768] } : { builder: [1101], ontology: [768, 1101] };
   const dismissed = async (page: Page, notice: ReturnType<Page["locator"]>, size: string) => {
     const dismiss = notice.getByRole("button", { name: "Dismiss message" });
     await expect(dismiss, `${size}: the notice has no way to dismiss it`).toBeVisible();
@@ -338,14 +386,15 @@ test.describe("the full-height pages end at the first screen's bottom", () => {
       .map((control) => control.getAttribute("aria-label") || control.textContent?.trim() || control.tagName);
   });
 
-  test("Ontology Manager's notice covers no control outside the band, and is dismissed in one press", async ({ page }) => {
+  test(titled("Ontology Manager's notice covers no control outside the band, and is dismissed in one press", collapsed), async ({ page }) => {
     const type = `notice_type_${Date.now()}`;
     const created = await page.request.post("/object-types", { data: { id: type, display_name: type, description: "", properties: { name: { type: "string" } } } });
     expect(created.ok(), await created.text()).toBeTruthy();
-    for (const [width, height] of [[768, 1024], [1024, 768], [1101, 900], [1280, 900], [1920, 1080]] as const) {
+    for (const [width, height] of ([[768, 1024], [1024, 768], [1101, 900], [1280, 900], [1920, 1080]] as const).filter(([size]) => !collapsed || size >= 1100)) {
       await test.step(`${width}x${height}`, async () => {
         await page.setViewportSize({ width, height });
         await page.goto(`/workspace/ontology?type=${type}&page=health_center`);
+        if (collapsed) await railGuard(page, width);
         await page.getByRole("button", { name: "Run health check" }).click();
         const notice = page.locator(".operation-message");
         await expect(notice, "the health check gave no notice to measure").toContainText("Health evaluation completed");
@@ -358,11 +407,12 @@ test.describe("the full-height pages end at the first screen's bottom", () => {
     }
   });
 
-  test("a builder's notice covers no control outside the band, and is dismissed in one press", async ({ page }) => {
-    for (const [width, height] of [[768, 1024], [1024, 768], [1101, 900], [1280, 900], [1920, 1080]] as const) {
+  test(titled("a builder's notice covers no control outside the band, and is dismissed in one press", collapsed), async ({ page }) => {
+    for (const [width, height] of ([[768, 1024], [1024, 768], [1101, 900], [1280, 900], [1920, 1080]] as const).filter(([size]) => !collapsed || size >= 1100)) {
       await test.step(`${width}x${height}`, async () => {
         await page.setViewportSize({ width, height });
         await page.goto("/workspace/workshop");
+        if (collapsed) await railGuard(page, width);
         const draft = page.getByRole("button", { name: "Create draft" });
         await expect(draft.or(page.locator(".visual-builder-panes .pane-host")).first()).toBeVisible();
         if (await draft.isVisible()) await draft.click();
@@ -377,6 +427,7 @@ test.describe("the full-height pages end at the first screen's bottom", () => {
     }
   });
 });
+}
 
 /**
  * Data & Media does not scroll sideways, and says each upload route whole.
@@ -393,8 +444,10 @@ test.describe("the full-height pages end at the first screen's bottom", () => {
  * paragraph is there to say, so the route is read back whole and every line of
  * its text must sit inside the list that holds it.
  */
-test.describe("Data & Media at every width in the list", () => {
-  test("does not scroll sideways, and shows each upload route whole", async ({ page }, testInfo) => {
+for (const collapsed of [false, true]) {
+test.describe(titled("Data & Media at every width in the list", collapsed), () => {
+  if (collapsed) test.beforeEach(async ({ page }) => { await collapseByStorage(page); });
+  test(titled("does not scroll sideways, and shows each upload route whole", collapsed), async ({ page }, testInfo) => {
     test.skip(testInfo.project.name !== "desktop-1280", "Runs once; this test sets every viewport itself.");
     test.setTimeout(240_000);
     const stamp = Date.now();
@@ -411,10 +464,11 @@ test.describe("Data & Media at every width in the list", () => {
     expect(createdSet.ok(), await createdSet.text()).toBeTruthy();
     const routes = [`/data-assets/${dataset.id}/upload`, `/media-sets/${mediaSet.id}/items/upload`];
 
-    for (const width of SHELL_WIDTHS) {
+    for (const width of widthsFor(SHELL_WIDTHS, collapsed)) {
       await test.step(`${width}px`, async () => {
         await page.setViewportSize({ width, height: heightAt(width) });
         await page.goto("/workspace/data-media");
+        if (collapsed && !(await railGuard(page, width))) return;
         // Each section selects its first entry by itself; these are selected by name,
         // and the class is waited for so a click mid-render cannot land on another row.
         for (const name of [dataset.name, mediaSet.name]) {
@@ -453,6 +507,7 @@ test.describe("Data & Media at every width in the list", () => {
     }
   });
 });
+}
 
 const badge = (page: Page) => page.locator(".workbench-status-strip .badge");
 const isPageState = (url: URL) => url.pathname === "/ui-state/pipeline";
@@ -562,8 +617,10 @@ test.describe("the pipeline status strip says what is true", () => {
  * Batch badge after it, against every control in the header's button row and against
  * the header's own box.
  */
-test.describe("the pipeline header keeps a long name whole and off its buttons", () => {
-  test("a 150-character name without spaces, at every width in the list", async ({ page }, testInfo) => {
+for (const collapsed of [false, true]) {
+test.describe(titled("the pipeline header keeps a long name whole and off its buttons", collapsed), () => {
+  if (collapsed) test.beforeEach(async ({ page }) => { await collapseByStorage(page); });
+  test(titled("a 150-character name without spaces, at every width in the list", collapsed), async ({ page }, testInfo) => {
     test.skip(testInfo.project.name !== "desktop-1280", "Runs once; this test sets every viewport itself.");
     test.setTimeout(120_000);
     const name = `Unbroken${Date.now()}`.padEnd(150, "x");
@@ -572,11 +629,12 @@ test.describe("the pipeline header keeps a long name whole and off its buttons",
     const header = page.locator(".pipeline-workbench-page .workspace-header");
     await expect(header.locator("strong")).toHaveText(name);
 
-    for (const width of SHELL_WIDTHS) {
+    for (const width of widthsFor(SHELL_WIDTHS, collapsed)) {
       await test.step(`${width}px`, async () => {
         // A resize, not a reload: the page state is held with nothing selected, so a
         // reload would put the fixture away. The header answers to CSS alone.
         await page.setViewportSize({ width, height: heightAt(width) });
+        if (collapsed && !(await railGuard(page, width))) return;
         const at = await header.evaluate((element) => {
           const title = element.querySelector(":scope > div:first-child strong") as HTMLElement;
           const tag = element.querySelector(":scope > div:first-child span") as HTMLElement;
@@ -608,6 +666,7 @@ test.describe("the pipeline header keeps a long name whole and off its buttons",
     }
   });
 });
+}
 
 
 // The status bar above the workspace grew when readiness and the job counts landed, and a
