@@ -1,4 +1,4 @@
-import { useEffect, useState, type MouseEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent } from "react";
 import { Search } from "lucide-react";
 import { api } from "../api";
 import type { AuthSession } from "../api/authApi";
@@ -7,6 +7,7 @@ import { SegmentedControl } from "../components/layout/Tabs";
 import { Page } from "../components/workbench/Workbench";
 import { APP_ICONS, APPS } from "../lib/apps";
 import { RECENT_KIND_LABEL, useRecents } from "../lib/recents";
+import { useFavorites } from "../components/shell/Favorites";
 import { WALKTHROUGH_ID } from "../components/shell/Walkthrough";
 import { hrefFor, navigateHref } from "../utils/navigation";
 
@@ -15,7 +16,8 @@ import { hrefFor, navigateHref } from "../utils/navigation";
  * so nothing here asks for it; and a shell view is never a recent, so opening Home records
  * nothing. Search opens Quicksearch; Get started opens the walkthrough (H12), or brings focus to
  * it when it is open; Recently opened lists the files this browser opened, or the projects; Apps, the
- * registry's first eight, and every one here on request (decision DB, kept at H6: DO).
+ * registry's first eight, and every one here on request (decision DB, kept at H6: DO); Favorites, the
+ * apps the person starred (H13), from the sidebar's one answer, last so its arrival moves nothing.
  */
 
 // The registry's first apps, in its order: View all shows every one here.
@@ -71,8 +73,47 @@ export function Home({ session, onSearch, walkthroughOpen, onWalkthrough }: {
           {tab === "files" ? <FileList /> : <ProjectList />}
         </Panel>
         <AppGrid />
+        <FavoriteList />
       </div>
     </Page>
+  );
+}
+
+/**
+ * The apps the person starred, in the order starred (GOAL_HOME H13): the sidebar asked, once per page
+ * load, and every star's answer replaces it. Absent with none; a load that failed says so here.
+ */
+function FavoriteList() {
+  const favorites = useFavorites();
+  // A star answered after the launcher closed can take away the link that holds focus: the link now
+  // in its place takes it, or, with the panel gone, the last app above it.
+  const list = useRef<HTMLUListElement>(null);
+  const held = useRef(-1);
+  held.current = list.current ? Array.from(list.current.querySelectorAll("a")).indexOf(document.activeElement as HTMLAnchorElement) : -1;
+  const ids = favorites.apps?.map((app) => app.id).join(" ") ?? "";
+  useLayoutEffect(() => {
+    const active = document.activeElement;
+    if (held.current < 0 || (active && active !== document.body)) return;
+    const links = list.current ? Array.from(list.current.querySelectorAll<HTMLElement>("a")) : [];
+    (links[Math.min(held.current, links.length - 1)] ?? document.querySelector<HTMLElement>(".home-apps li:last-child a"))?.focus({ preventScroll: true });
+  }, [ids]);
+  if (favorites.unavailable) {
+    return <Panel title="Favorites"><div role="alert"><ErrorBanner message={favorites.unavailable} /></div></Panel>;
+  }
+  if (!favorites.apps?.length) return null;
+  return (
+    <Panel title="Favorites">
+      <ul ref={list} className="home-recent" aria-label="Favorites">
+        {favorites.apps.map((app) => (
+          <li key={app.id}>
+            <a href={hrefFor(app.id)} onClick={(event) => follow(event, hrefFor(app.id))}>
+              <span>{app.label}</span>
+              <small>App</small>
+            </a>
+          </li>
+        ))}
+      </ul>
+    </Panel>
   );
 }
 

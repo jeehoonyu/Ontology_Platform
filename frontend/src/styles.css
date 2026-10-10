@@ -6265,6 +6265,79 @@ pre {
   outline-offset: var(--focus-width);
 }
 
+/* A favorite's star (GOAL_HOME H13): pressed when the server lists the app, shown by a filled star as
+   well as aria-pressed, a shape forced colours keep. Its lines sit under it and take no room empty; a
+   star waiting on another's write says so by its cursor and muted text. */
+.favorite-star {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space);
+}
+
+.favorite-star > :is([role="status"], [role="alert"], small) {
+  flex-basis: 100%;
+  font-size: var(--font-size-small);
+}
+
+.favorite-star > :is([role="status"], [role="alert"]):empty {
+  position: absolute;
+  width: 0;
+  height: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+.favorite-star button {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space);
+}
+
+.favorite-star button[aria-pressed="true"] svg {
+  fill: currentColor;
+}
+
+.favorite-star button[aria-disabled="true"] {
+  cursor: not-allowed;
+}
+
+/* Its parts are the actions' own: the star stays beside Open, and a line that speaks takes a row below
+   rather than carrying the star onto a new line. */
+.launcher-favorite {
+  display: contents;
+}
+
+.launcher-favorite button {
+  padding: 0 calc(3 * var(--space));
+  border: 1px solid var(--dark-divider);
+  background: transparent;
+  box-shadow: none;
+  color: var(--dark-text);
+  font-weight: var(--font-weight-bold);
+}
+
+.launcher-favorite button:hover:not(:disabled) {
+  border-color: var(--dark-divider);
+  background: var(--dark-surface-raised);
+}
+
+.launcher-favorite button[aria-disabled="true"],
+.launcher-favorite > :is([role="status"], [role="alert"], small) {
+  color: var(--dark-text-muted);
+}
+
+.launcher-favorite button:focus-visible {
+  outline: var(--focus-width) solid var(--focus-input-border);
+  outline-offset: var(--focus-width);
+}
+
+@media (forced-colors: active) {
+  .favorite-star button[aria-disabled="true"] {
+    color: GrayText;
+  }
+}
+
 /* Forced colours drop the fills and the shadow ring: the pressed category and the selected row take
    the system highlight, and the dialog gets an edge. */
 @media (forced-colors: active) {

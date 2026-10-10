@@ -2,14 +2,16 @@ import { useEffect, useId, useRef, useState, type KeyboardEvent, type MouseEvent
 import { Search } from "lucide-react";
 import { APP_CATEGORIES, APP_ICONS, appsMatching, categoryLabel, type AppEntry } from "../../lib/apps";
 import { hrefFor, navigateHref } from "../../utils/navigation";
+import { FavoriteStar } from "./Favorites";
 
 /**
  * The Applications launcher (GOAL_HOME H6), opened by the sidebar's Applications row. The field finds
  * apps by the palette's rule; the categories count what it finds, so each count is the rows it shows,
  * and with the field blank All apps is the registry's length. A row selects; Open, or Enter, opens the
  * app in this tab, and a modified click on Open keeps the link's new tab. Create new shows only on an
- * app whose registry entry carries `create`. The body loads lazily inside App's Dialog, which owns
- * Escape, the focus trap and the opener.
+ * app whose registry entry carries `create`. Favorite stars the app, pinning it to the sidebar and Home
+ * (H13): the star is the sidebar's store's, imported from the entry. The body loads lazily inside App's
+ * Dialog, which owns Escape, the focus trap and the opener.
  */
 const ALL = { id: "", label: "All apps" };
 const modified = (event: { metaKey: boolean; ctrlKey: boolean; shiftKey: boolean; altKey: boolean }) =>
@@ -151,6 +153,8 @@ export function Launcher({ onClose }: { onClose: () => void }) {
               {create ? (
                 <a className="launcher-create" href={create} onClick={(event) => follow(event, create)}>Create new</a>
               ) : null}
+              {/* Keyed by the app, so another app's star starts with its own empty lines. */}
+              <FavoriteStar key={current.id} app={current} className="launcher-favorite" />
             </div>
           </>
         ) : null}

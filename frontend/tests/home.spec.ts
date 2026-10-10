@@ -372,9 +372,13 @@ test.describe("the sidebar (H7)", () => {
   })));
 
   test("the rows are single lines of 32px with an icon and a name: at most eleven, then the section", async ({ page }) => {
+    // Five starred apps (GOAL_HOME H13): the section's rows are the current app and those five.
+    const starred = ["graph", "map", "models", "ops", "pipeline"];
+    await page.route((url) => url.pathname === "/ui-state/favorites", (route) => route.fulfill({
+      json: { count: starred.length, favorites: starred.map((id) => ({ kind: "app", id, app_url: `/workspace/${id}` })) } }));
     await page.setViewportSize({ width: 1280, height: 700 });
     await page.goto("/workspace/decision");
-    await expect(page.locator(".shell-section")).toBeVisible();
+    await expect(page.locator(".shell-section .shell-item"), "the section is not the current app and the five favorite apps").toHaveCount(6);
     await expect(page.locator(".auth-identity")).not.toContainText("Checking session");
     const at = await page.locator(".sidebar").evaluate((sidebar) => {
       const visible = (element: Element) => {
@@ -420,7 +424,7 @@ test.describe("the sidebar (H7)", () => {
     const top = at.rows.filter((row) => !row.section);
     const section = at.rows.filter((row) => row.section);
     expect(top.length, `the sidebar has ${top.length} rows outside the section, more than 11`).toBeLessThanOrEqual(11);
-    expect(section.length, `the section has ${section.length} rows, more than the current app and three defaults`).toBeLessThanOrEqual(4);
+    expect(section.length, `the section has ${section.length} rows, not the current app and the five favorite apps`).toBe(6);
     for (const row of at.rows) {
       expect.soft(row.name, "a row has no name").not.toBe("");
       expect.soft(row.height, `${row.name} is ${row.height}px tall`).toBeLessThanOrEqual(32);
@@ -447,7 +451,8 @@ test.describe("the sidebar (H7)", () => {
     await expect(page.getByRole("complementary", { name: "Walkthrough" })).toBeVisible();
   });
 
-  test("the APPLICATIONS section is the current app, then the registry's defaults, marked current", async ({ page }) => {
+  test("the APPLICATIONS section is the current app, then the registry's defaults when nothing is starred, marked current", async ({ page }) => {
+    await page.route((url) => url.pathname === "/ui-state/favorites", (route) => route.fulfill({ json: { count: 0, favorites: [] } }));
     const section = page.locator(".shell-section");
     const names = () => section.locator(".shell-item").evaluateAll((rows) => rows.map((row) => (row.textContent || "").trim()));
     await page.goto("/workspace/decision");
@@ -2505,7 +2510,7 @@ test.describe("Home (H4)", () => {
       "375px: the menu has no Home row, or it is not current on Home").toHaveAttribute("aria-current", "page");
   });
 
-  test("Home at 1280, 1024, 375 and on a landscape phone: four apps to a row above 640 and two below, no sideways scroll with a long name, long files and long projects, axe-clean with each list showing, and no card with nothing behind it", async ({ page }) => {
+  test("Home at 1280, 1024, 375 and on a landscape phone: four apps to a row above 640 and two below, no sideways scroll with a long name, long files, long projects and favorites, axe-clean with each list showing, and no card with nothing behind it", async ({ page }) => {
     test.setTimeout(120_000);
     const name = `Ada_${"x".repeat(56)}`;
     await page.route(isPath("/auth/session"), (route) => route.fulfill(json({ ...ADA, display_name: name })));
@@ -2513,6 +2518,10 @@ test.describe("Home (H4)", () => {
     await page.route(isPath("/tenancy/projects"), (route) => route.fulfill(json(projects)));
     const files = Array.from({ length: 20 }, (_, i) => ({ kind: "dataset", id: `d${i}`, label: `L${i}_${"x".repeat(80)}`, href: `/workspace/data-media?dataset=d${i}` }));
     await page.addInitScript((entries) => window.localStorage.setItem("ontology.recents", JSON.stringify(entries)), files);
+    // Every app starred (GOAL_HOME H13): Home's Favorites lists each, after Apps.
+    const starred = registry.apps.map((app) => app.id);
+    await page.route(isPath("/ui-state/favorites"), (route) => route.fulfill(json({ count: starred.length,
+      favorites: starred.map((id) => ({ kind: "app", id, app_url: `/workspace/${id}` })) })));
     const sideways = () => main(page).evaluate((node) => Math.max(node.scrollWidth - node.clientWidth, document.documentElement.scrollWidth - window.innerWidth));
     for (const [width, height] of [[1280, 800], [1024, 768], [375, 812], [812, 375]] as const) {
       await test.step(`${width}x${height}`, async () => {
@@ -2520,6 +2529,7 @@ test.describe("Home (H4)", () => {
         await page.goto("/workspace");
         await expect(heading(page)).toHaveText(`Welcome back, ${name}`);
         await expect(recent(page).locator(".home-recent a")).toHaveCount(20);
+        await expect(main(page).getByRole("list", { name: "Favorites" }).getByRole("link"), `${width}px: Home's Favorites is not every starred app`).toHaveCount(starred.length);
         const perRow = await tiles(page).evaluateAll((links) => links.filter((link) => Math.abs(link.getBoundingClientRect().top - links[0].getBoundingClientRect().top) < 1).length);
         expect(perRow, `${width}px: the apps are ${perRow} to a row, not ${width > 640 ? 4 : 2}`).toBe(width > 640 ? 4 : 2);
         expect(await sideways(), `${width}px: Home scrolls sideways`).toBeLessThanOrEqual(2);
@@ -2949,13 +2959,15 @@ test.describe("the launcher (H6)", () => {
         expect(marks.selected, "with forced colours the selected row looks like the others").toEqual(marks.highlight);
         expect(marks.unselected?.bg, "with forced colours every row is highlighted").not.toBe(marks.highlight?.bg);
 
-        // Nothing with nothing behind it: one field, the categories and rows, Open.
+        // Nothing with nothing behind it: one field, the categories and rows, Open, and Favorite, which
+        // stars the app on the server (H13; favorites.spec.ts holds what it pins).
         expect(await launcher(page).locator("input").count()).toBe(1);
-        expect(await launcher(page).locator("button").count(), "the launcher holds a button that is not a category or a row")
-          .toBe(await categories(page).count() + await options(page).count());
+        await expect(launcher(page).getByRole("button", { name: "Favorite" })).toHaveAttribute("aria-pressed", /^(true|false)$/);
+        expect(await launcher(page).locator("button").count(), "the launcher holds a button that is not a category, a row or Favorite")
+          .toBe(await categories(page).count() + await options(page).count() + 1);
         expect(await launcher(page).locator("a").count(), "the launcher holds a link other than Open").toBe(1);
         expect(await launcher(page).innerText(), "the launcher offers something with nothing behind it")
-          .not.toMatch(/\bfilters\b|promoted|documentation|favou?rite|\brecent/i);
+          .not.toMatch(/\bfilters\b|promoted|documentation|\brecent/i);
       });
     }
   });

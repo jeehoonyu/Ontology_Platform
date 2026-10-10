@@ -57,7 +57,9 @@ export const APP_CATEGORIES: AppCategory[] = registry.categories;
 export const APPS: AppEntry[] = registry.apps;
 /** Never listed with the apps (the launcher, the palette, the narrow menu's directory) and never a recent; Home has its own sidebar row. */
 export const SHELL_VIEWS: ShellView[] = registry.views;
-/** The APPLICATIONS section's apps under the current one (GOAL_HOME H7), until favorites replace them. */
+/** Views a fixed sidebar row opens (GOAL_HOME H7): never repeated in the APPLICATIONS section. */
+export const ROW_VIEWS = new Set(["ontology"]);
+/** The APPLICATIONS section's apps under the current one (GOAL_HOME H7) when the person has starred none (H13). */
 export const DEFAULT_APPS: AppEntry[] = registry.default_apps
   .map((id) => APPS.find((app) => app.id === id))
   .filter((app): app is AppEntry => app !== undefined);

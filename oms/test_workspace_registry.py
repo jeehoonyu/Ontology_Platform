@@ -114,6 +114,14 @@ check("registry.default_apps" in apps_ts, "lib/apps.ts reads the registry's defa
 sidebar_tsx = (SRC / "components" / "shell" / "Sidebar.tsx").read_text(encoding="utf-8")
 check("DEFAULT_APPS" in sidebar_tsx and not any(f'"{app_id}"' in sidebar_tsx for app_id in default_apps),
       "the sidebar names the default apps itself instead of reading DEFAULT_APPS")
+# The section's apps are the person's favorites (GOAL_HOME H13), read through the one store, else the
+# defaults: the sidebar names no app but the views its fixed rows open.
+row_views = set(re.findall(r'"([^"]+)"', re.search(r"ROW_VIEWS = new Set\(\[([^\]]*)\]\)", apps_ts).group(1)))
+sidebar_bare = re.sub(r"/\*.*?\*/|//[^\n]*", "", sidebar_tsx, flags=re.S)
+named_in_sidebar = sorted(app_id for app_id in ids if f'"{app_id}"' in sidebar_bare and app_id not in row_views)
+check('from "./Favorites"' in sidebar_bare and "useFavorites(" in sidebar_bare and "loadFavorites(" in sidebar_bare,
+      "the sidebar does not read favorites through components/shell/Favorites.tsx")
+check(not named_in_sidebar, f"the sidebar names apps itself: {named_in_sidebar}")
 
 served = set(ids) | set(views) | set(legacy)
 # What a person can star is the registry's apps, one list the server serves from (GOAL_HOME H13a).

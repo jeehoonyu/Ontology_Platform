@@ -1,11 +1,12 @@
-import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { ChevronRight, History, House, LayoutGrid, ListChecks, Menu, Search, X } from "lucide-react";
 import type { AuthSession } from "../../api/authApi";
-import { APP_CATEGORIES, APP_ICONS, APPS, DEFAULT_APPS, type AppEntry } from "../../lib/apps";
+import { APP_CATEGORIES, APP_ICONS, APPS, DEFAULT_APPS, ROW_VIEWS, type AppEntry } from "../../lib/apps";
 import { RECENT_KIND_LABEL, useRecents, type Recent } from "../../lib/recents";
 import { classNames } from "../../utils/format";
 import { navigate, navigateHref } from "../../utils/navigation";
 import { Account, KeyboardShortcuts } from "./Account";
+import { loadFavorites, useFavorites } from "./Favorites";
 import { Notifications } from "./Notifications";
 import { Status } from "./Status";
 import { WALKTHROUGH_ID } from "./Walkthrough";
@@ -13,16 +14,14 @@ import { WALKTHROUGH_ID } from "./Walkthrough";
 /**
  * The shell's sidebar (GOAL_HOME H7): the original's grouped single-line rows. Search, which
  * opens Quicksearch (H2); then Home (H4), Notifications (H8), Recent, Ontology and Applications,
- * which opens the launcher (H6); an APPLICATIONS section of the current app and the registry's
- * default apps; the Walkthrough row (H12), the backend's Status (H9) and the Account menu (H10) at the
- * foot. A row is shown only
+ * which opens the launcher (H6); an APPLICATIONS section of the current app and the apps the person
+ * starred, kept by the server (H13), else the registry's default apps; the Walkthrough row (H12), the
+ * backend's Status (H9) and the Account menu (H10) at the foot. A row is shown only
  * when something is behind it, so the rest arrive with the conditions that build them. Below
  * 1101 the rows fold into the bar's menu, which lists every app by category with the recents and
  * the account.
  */
 
-/** Views a fixed row opens: they are never repeated in the APPLICATIONS section. */
-const ROW_VIEWS = new Set(["ontology"]);
 // The sidebar shows the newest few of the twenty recents it keeps, and says so when it cuts.
 const RECENTS_SHOWN = 5;
 
@@ -42,6 +41,10 @@ export function Sidebar({ view, session, onSearch, onApplications, walkthroughOp
   // Read here, where the sidebar is always mounted, not in the list a fold unmounts: while a
   // subscriber is listening, another tab's recents arrive, and this tab's next record keeps them.
   const recents = useRecents();
+  // Asked here, once per page load: the sidebar never remounts, and the section, Home and every star
+  // read the one answer (GOAL_HOME H13).
+  const favorites = useFavorites();
+  useEffect(() => { loadFavorites(); }, []);
   const toggle = useRef<HTMLButtonElement>(null);
   const recentId = useId();
   const sectionId = useId();
@@ -81,10 +84,26 @@ export function Sidebar({ view, session, onSearch, onApplications, walkthroughOp
     toggle.current?.focus();
   }
 
-  const defaults = DEFAULT_APPS.filter((app) => !ROW_VIEWS.has(app.id));
-  const current = APPS.find((app) => app.id === view);
-  const section = current && !ROW_VIEWS.has(current.id) && !defaults.some((app) => app.id === current.id)
-    ? [current, ...defaults] : defaults;
+  // The current app first, then the starred apps in the order starred, else the defaults. Until the
+  // favorites answer, the current app alone: the answer only adds rows below it, never above a row
+  // that holds focus, and takes none away.
+  const current = APPS.find((app) => app.id === view && !ROW_VIEWS.has(app.id));
+  const starred = (favorites.apps ?? []).filter((app) => !ROW_VIEWS.has(app.id));
+  const under = favorites.apps === null && !favorites.unavailable ? []
+    : starred.length ? starred : DEFAULT_APPS.filter((app) => !ROW_VIEWS.has(app.id));
+  const section = current ? [current, ...under.filter((app) => app.id !== current.id)] : under;
+  // A star answered after the launcher closed can take away the section row that holds focus: the
+  // current app's row, which the section never drops, takes it, or else the Applications row.
+  const sectionNav = useRef<HTMLElement>(null);
+  const applicationsRow = useRef<HTMLButtonElement>(null);
+  const sectionHeld = useRef(false);
+  sectionHeld.current = Boolean(sectionNav.current?.contains(document.activeElement));
+  const sectionIds = section.map((app) => app.id).join(" ");
+  useLayoutEffect(() => {
+    const active = document.activeElement;
+    if (!sectionHeld.current || (active && active !== document.body)) return;
+    (sectionNav.current?.querySelector<HTMLElement>('.shell-item[aria-current="page"]') ?? applicationsRow.current)?.focus({ preventScroll: true });
+  }, [sectionIds]);
   const ontology = APPS.find((app) => app.id === "ontology");
   const OntologyIcon = ontology ? APP_ICONS[ontology.icon] as (typeof APP_ICONS)[string] | undefined : undefined;
 
@@ -133,15 +152,18 @@ export function Sidebar({ view, session, onSearch, onApplications, walkthroughOp
                 <span className="shell-label">Ontology</span>
               </button>
             ) : null}
-            <button type="button" className="shell-item shell-wide-only" aria-haspopup="dialog" onClick={onApplications}>
+            <button ref={applicationsRow} type="button" className="shell-item shell-wide-only" aria-haspopup="dialog" onClick={onApplications}>
               <LayoutGrid size={16} aria-hidden="true" />
               <span className="shell-label">Applications</span>
             </button>
           </div>
-          <nav className="shell-group shell-section shell-wide-only" aria-labelledby={sectionId}>
-            <span id={sectionId} className="shell-section-label">Applications</span>
-            {section.map((app) => <AppRow key={app.id} app={app} current={app.id === view} onOpen={openView} />)}
-          </nav>
+          {/* Drawn once it holds a row: on Home, before the favorites answer, it has none. */}
+          {section.length ? (
+            <nav ref={sectionNav} className="shell-group shell-section shell-wide-only" aria-labelledby={sectionId}>
+              <span id={sectionId} className="shell-section-label">Applications</span>
+              {section.map((app) => <AppRow key={app.id} app={app} current={app.id === view} onOpen={openView} />)}
+            </nav>
+          ) : null}
           {navigationOpen ? <div className="shell-menu-directory"><AppDirectory view={view} onOpen={openView} /></div> : null}
           <div className="shell-group shell-foot">
             {/* The walkthrough (GOAL_HOME H12): opens and closes the panel; opening folds the narrow menu. */}
