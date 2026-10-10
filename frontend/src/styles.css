@@ -829,6 +829,11 @@ button:disabled {
   background: var(--shell-sidebar-item-active);
 }
 
+/* The Walkthrough row (GOAL_HOME H12), its panel open. */
+.shell-walkthrough-row[aria-expanded="true"] {
+  background: var(--shell-sidebar-item-active);
+}
+
 /* The Account row open (GOAL_HOME H10), and what a refused sign-out says under it. */
 .auth-identity[aria-expanded="true"] {
   background: var(--shell-sidebar-item-active);
@@ -6480,8 +6485,9 @@ pre {
   font-size: var(--font-size-small);
 }
 
+/* Get started opens the walkthrough (GOAL_HOME H12): a button now, not a link. */
 .home-start {
-  color: var(--text-link);
+  justify-self: start;
   font-weight: var(--font-weight-bold);
 }
 
@@ -7085,6 +7091,228 @@ pre {
     overflow: visible;
   }
 }
+
+/* The walkthrough (GOAL_HOME H12): the original's dark panel, 450px, between the sidebar and the app.
+   From 1680px up it is a column of the shell and the app keeps the rest; from 1101 to 1679 it stands
+   over the app's left edge, and at 1100 and below it is a sheet from the left over the bar, while the
+   app behind goes inert (decision EW). The sheet is the rule and the wider places override it with
+   min-width alone, as App's queries read them, so no width, a zoomed one included, is left with no
+   place. It scrolls itself wherever it stands. Its status words are text in the palette's light
+   steps, not the light badges, which read 1.4 to 2.4:1 on its dark. */
+.shell-walkthrough {
+  position: fixed;
+  inset: 0 auto 0 0;
+  z-index: calc(var(--z-4) + 1);
+  width: min(var(--shell-walkthrough-width), 100vw);
+  display: flex;
+  flex-direction: column;
+  gap: calc(3 * var(--space));
+  box-sizing: border-box;
+  padding: calc(4 * var(--space));
+  overflow: auto;
+  overscroll-behavior: contain;
+  background: var(--dark-surface-sunken);
+  color: var(--dark-text);
+  border-right: 1px solid var(--dark-border);
+  box-shadow: var(--shadow-docked-panel);
+  line-height: var(--line-height-large);
+}
+
+@media (min-width: 1101px) {
+  .shell-walkthrough {
+    left: 286px;
+    width: var(--shell-walkthrough-width);
+    z-index: var(--z-3);
+  }
+
+  /* Notices centre over what is right of the panel and keep to it, docked or over the app: one at
+     the app's own centre would stand over the panel's foot. */
+  .app-shell.walkthrough-open .operation-message,
+  .app-shell.walkthrough-open .collaboration-conflict {
+    left: calc(50% + (286px + var(--shell-walkthrough-width)) / 2);
+    max-width: calc(100vw - 286px - var(--shell-walkthrough-width) - 40px);
+  }
+}
+
+@media (min-width: 1680px) {
+  .app-shell.walkthrough-open {
+    grid-template-columns: 286px var(--shell-walkthrough-width) minmax(0, 1fr);
+  }
+
+  .shell-walkthrough {
+    position: static;
+    width: auto;
+    height: 100vh;
+    z-index: auto;
+  }
+}
+
+.shell-walkthrough:focus-visible,
+.shell-walkthrough :focus-visible {
+  outline: var(--focus-width) solid var(--focus-input-border);
+  outline-offset: var(--focus-offset);
+}
+
+.shell-walkthrough-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: calc(2 * var(--space));
+}
+
+.shell-walkthrough-eyebrow {
+  color: var(--dark-link);
+  font-size: var(--font-size-small);
+  font-weight: var(--font-weight-bold);
+}
+
+.shell-walkthrough-close,
+.shell-walkthrough-refresh {
+  border: 1px solid var(--dark-border);
+  background: var(--dark-surface-control);
+  color: var(--dark-text);
+}
+
+.shell-walkthrough-refresh {
+  align-self: flex-start;
+}
+
+.shell-walkthrough-body {
+  display: flex;
+  flex-direction: column;
+  gap: calc(3 * var(--space));
+}
+
+.shell-walkthrough-title {
+  margin: 0;
+  color: var(--dark-text);
+  font-size: var(--font-size-medium);
+  font-weight: var(--font-weight-bold);
+}
+
+.shell-walkthrough-alert,
+.shell-walkthrough-said,
+.shell-walkthrough-loading,
+.shell-walkthrough-unloaded {
+  margin: 0;
+  color: var(--dark-text);
+}
+
+.shell-walkthrough-loading {
+  color: var(--dark-text-muted);
+}
+
+/* The live lines are there before they speak; empty, they take no room. */
+.shell-walkthrough-alert:empty,
+.shell-walkthrough-said:empty {
+  position: absolute;
+  width: 0;
+  height: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+.shell-walkthrough-steps {
+  display: grid;
+  gap: calc(2 * var(--space));
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* The current step is marked by a rule, not colour alone: forced colours keep it. The other rows
+   draw no border at all, which forced colours would paint. */
+.shell-walkthrough-steps > li {
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr) auto;
+  grid-template-areas: "number label control" "number status control" ". reason reason";
+  column-gap: calc(2 * var(--space));
+  align-items: center;
+  padding: calc(2 * var(--space));
+  padding-left: calc(2 * var(--space) + 3px);
+}
+
+.shell-walkthrough-steps > li[aria-current="step"] {
+  border-left: 3px solid var(--dark-link);
+  padding-left: calc(2 * var(--space));
+}
+
+.shell-walkthrough-number {
+  grid-area: number;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: var(--radius-circle);
+  background: var(--dark-surface-control);
+  color: var(--dark-text);
+  font-size: var(--font-size-small);
+}
+
+.shell-walkthrough-label {
+  grid-area: label;
+  overflow-wrap: anywhere;
+}
+
+.shell-walkthrough-status {
+  grid-area: status;
+  color: var(--dark-text-muted);
+  font-size: var(--font-size-small);
+}
+
+.shell-walkthrough-status[data-intent="success"] {
+  color: var(--palette-green-5);
+}
+
+.shell-walkthrough-status[data-intent="primary"] {
+  color: var(--dark-link);
+}
+
+.shell-walkthrough-status[data-intent="warning"] {
+  color: var(--palette-orange-5);
+}
+
+.shell-walkthrough-run,
+.shell-walkthrough-open {
+  grid-area: control;
+}
+
+/* A transparent edge, which forced colours draw: there the fill goes, and Run would read as a word. */
+.shell-walkthrough-run {
+  border: 1px solid transparent;
+  background: var(--intent-primary-rest);
+  color: var(--intent-primary-foreground);
+}
+
+.shell-walkthrough-run:hover:not(:disabled) {
+  background: var(--intent-primary-hover);
+}
+
+.shell-walkthrough-open {
+  color: var(--dark-link);
+  text-decoration: underline;
+}
+
+.shell-walkthrough-reason {
+  grid-area: reason;
+  margin: 0;
+  color: var(--dark-text-muted);
+  font-size: var(--font-size-small);
+}
+
+/* Run's confirm, on the page rather than in the panel: UI_CONFIG's light dialog in the page's text. */
+.dialog.shell-walkthrough-confirm {
+  display: grid;
+  gap: calc(3 * var(--space));
+  width: min(480px, calc(100vw - 32px));
+  padding: calc(4 * var(--space));
+  color: var(--text-rest);
+}
+
+.shell-walkthrough-confirm :is(h2, p) {
+  margin: 0;
+}
+
 .inline-success {
   margin: 10px 0;
   padding: 9px 12px;

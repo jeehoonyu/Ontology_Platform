@@ -1,15 +1,16 @@
 {
   "provenance": {
     "stale_after": "recomputed each run",
-    "recorded_at": "2026-10-03T18:52:33Z"
+    "recorded_at": "2026-10-10T05:31:06Z"
   },
   "note": "Classes used by more than one file. Growing this set couples screens, so a new entry is an edit someone makes on purpose.",
-  "single_file_classes": 395,
+  "single_file_classes": 413,
   "shared": {
     "button-row": [
       "App.tsx",
       "components/data/DataDisplay.tsx",
       "components/layout/ScreenBoundary.tsx",
+      "components/shell/WalkthroughPanel.tsx",
       "workspaces/Analytics.tsx",
       "workspaces/Automate.tsx",
       "workspaces/ControlPanel.tsx",
@@ -171,6 +172,10 @@
       "components/shell/Notifications.tsx",
       "components/shell/Sidebar.tsx",
       "components/shell/Status.tsx"
+    ],
+    "shell-walkthrough-loading": [
+      "components/shell/Walkthrough.tsx",
+      "components/shell/WalkthroughPanel.tsx"
     ],
     "stacked-field": [
       "workspaces/DecisionWorkspace.tsx",

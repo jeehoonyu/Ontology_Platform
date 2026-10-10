@@ -155,6 +155,79 @@ test.describe("every screen with panes, at every width in the list", () => {
 });
 
 /**
+ * The walkthrough open (GOAL_HOME H12). Where it is docked, from 1500px, it is a column of the
+ * shell and each screen keeps S1 in what is left: the same four assertions. 1680 is measured, and
+ * tested with the list: docked at 1600 the Workshop's canvas is 254px beside its 310px Inspector.
+ * Below that it covers
+ * the app, which goes inert while it is open; there the canvas-widest rule is not claimed, and
+ * what stays in sight beside the panel is measured and recorded, each pane's width less what the
+ * panel covers (decision EW, the owner's).
+ */
+const DOCKED_FROM = 1680;
+const OPEN_WIDTHS = [...SHELL_WIDTHS, DOCKED_FROM].sort((a, b) => a - b);
+test.describe("every screen with panes, with the walkthrough open", () => {
+  for (const screen of SCREENS) {
+    test(`the ${screen.name} holds its layout with the walkthrough open`, async ({ page }, testInfo) => {
+      test.skip(testInfo.project.name !== "desktop-1280", "Runs once; this test sets every viewport itself.");
+      test.setTimeout(300_000);
+      const bootstrap = await page.request.post("/scenarios/asset-reliability/bootstrap", { data: {} });
+      expect(bootstrap.ok(), "the scenario did not bootstrap").toBeTruthy();
+      await page.setViewportSize({ width: 1280, height: 900 });
+      await page.goto(screen.route);
+      await screen.prepare?.(page);
+      await page.getByRole("button", { name: "Reset panes" }).click();
+      const covered: string[] = [];
+
+      for (const width of OPEN_WIDTHS) {
+        await test.step(`${width}px`, async () => {
+          await page.setViewportSize({ width, height: heightAt(width) });
+          await page.reload();
+          await screen.prepare?.(page);
+          await expect(page.locator(".pane-host-row .pane").first()).toBeVisible();
+          if (width <= 1100) await page.getByRole("button", { name: "Open workspace navigation" }).click();
+          await page.locator(".shell-walkthrough-row").click();
+          const panel = page.getByRole("complementary", { name: "Walkthrough" });
+          await expect(panel).toBeVisible();
+          if (width >= DOCKED_FROM) {
+            const at = await read(page, screen.canvas, screen.surface);
+            expect.soft(at.workspaceTop, `${width}px open: the workspace begins at ${at.workspaceTop}px of ${at.viewportHeight}px`)
+              .toBeLessThanOrEqual(at.viewportHeight / 2);
+            expect.soft(at.canvasWidth,
+              `${width}px open: ${screen.canvas} is ${Math.round(at.canvasWidth)}px, narrower than ` +
+              `${at.widestOther.title} at ${Math.round(at.widestOther.width)}px`)
+              .toBeGreaterThanOrEqual(at.widestOther.width - 1);
+            expect.soft(at.paneContent - at.surfaceWidth,
+              `${width}px open: the ${screen.canvas} surface is ${Math.round(at.surfaceWidth)}px of ${Math.round(at.paneContent)}px`)
+              .toBeLessThanOrEqual(GUTTER_PX);
+            expect.soft(at.workspaceContent - at.hostWidth,
+              `${width}px open: the pane host is ${Math.round(at.hostWidth)}px of ${Math.round(at.workspaceContent)}px`)
+              .toBeLessThanOrEqual(GUTTER_PX);
+            expect.soft(at.clipped, `${width}px open: pane titles clipped: ` +
+              at.clipped.map((clip) => `${clip.title} (${clip.scroll} in ${clip.client})`).join(", ")).toEqual([]);
+            return;
+          }
+          // Covered: the app is inert behind the panel, and what shows beside it is recorded.
+          expect.soft(await page.locator("main.workspace").evaluate((main) => main.inert),
+            `${width}px: the walkthrough covers the app and the app is not inert, so Tab reaches what it hides`).toBe(true);
+          const seen = await page.evaluate((canvasTitle) => {
+            const cover = document.querySelector(".shell-walkthrough")!.getBoundingClientRect();
+            const visible = (rect: DOMRect) => Math.max(0, rect.width - Math.max(0, Math.min(rect.right, cover.right) - Math.max(rect.left, cover.left)));
+            return Array.from(document.querySelectorAll<HTMLElement>(".pane-host-row .pane"))
+              .map((pane) => ({ title: pane.getAttribute("aria-label") || "", canvas: pane.getAttribute("aria-label") === canvasTitle,
+                                shown: Math.round(visible(pane.getBoundingClientRect())) }));
+          }, screen.canvas);
+          const canvasShown = seen.find((pane) => pane.canvas)?.shown ?? 0;
+          const widest = Math.max(0, ...seen.filter((pane) => !pane.canvas).map((pane) => pane.shown));
+          if (canvasShown < widest) covered.push(`${width}: ${screen.canvas} ${canvasShown}px in sight beside ${widest}px`);
+        });
+      }
+      testInfo.annotations.push({ type: "walkthrough-covers", description: covered.join("; ") || "nothing" });
+      console.log(`H12 ${screen.name}, covered below ${DOCKED_FROM}px: ${covered.join("; ") || "the canvas is the widest in sight at every width"}`);
+    });
+  }
+});
+
+/**
  * The full-height pages end at the first screen's bottom. H1 of `GOAL_HOME_2026-10-01.md`.
  *
  * The pipeline page is the viewport's height less what stands above it, and the

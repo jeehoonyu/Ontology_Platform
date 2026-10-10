@@ -36,10 +36,10 @@ way to the rest names items nobody can reach.
 | --- | --- | --- | --- | --- | --- | --- |
 | `components/canvas/PipelineCanvas.tsx` | 513 | `MiniGraph` | `nodes` (slice) | held as shown | **no** | **no** |
 | `components/canvas/PipelineCanvas.tsx` | 522 | `MiniGraph` | `edges` (slice) | mapped | **no** | **no** |
-| `components/shell/Sidebar.tsx` | 189 | `RecentList` | `recents` (slice) | held as shownRecents, all on request | yes | yes |
+| `components/shell/Sidebar.tsx` | 201 | `RecentList` | `recents` (slice) | held as shownRecents, all on request | yes | yes |
 | `workspaces/DecisionWorkspace.tsx` | 129 | `RiskBoard` | `finding.risk.drivers` (slice) | mapped | **no** | **no** |
-| `workspaces/Home.tsx` | 123 | `ProjectList` | `projects` (slice) | held as shownProjects, all on request | yes | yes |
-| `workspaces/Home.tsx` | 153 | `AppGrid` | `APPS` (slice) | held as shownApps, all on request | yes | yes |
+| `workspaces/Home.tsx` | 122 | `ProjectList` | `projects` (slice) | held as shownProjects, all on request | yes | yes |
+| `workspaces/Home.tsx` | 152 | `AppGrid` | `APPS` (slice) | held as shownApps, all on request | yes | yes |
 | `workspaces/MapWorkspace.tsx` | 224 | `MapWorkspace` | `features` (slice) | held as listedFeatures, all on request | yes | yes |
 | `workspaces/ObjectExplorer.tsx` | 77 | `FacetCard` | `facet.buckets` (slice) | held as shown, all on request | yes | yes |
 | `workspaces/OntologyManager.tsx` | 323 | `OntologyManager` | `draftList` (slice) | mapped, all on request | yes | yes |
@@ -138,7 +138,7 @@ A view that leaves out what someone hid, read by the name of the set it drops. I
 | `workspaces/OntologyPackagePanel.tsx` | 156 | `PackageVersionRow` | `version.checksum` | text |
 | `workspaces/OntologyRegistryPanel.tsx` | 152 | `OntologyRegistryPanel` | `selected.checksum?` | text |
 | `workspaces/OntologyRegistryPanel.tsx` | 177 | `OntologyRegistryPanel` | `packageInfo.sha256` | text |
-| `workspaces/OpsWorkspace.tsx` | 131 | `IncidentsTab` | `alerts` | request payload |
+| `workspaces/OpsWorkspace.tsx` | 142 | `IncidentsTab` | `alerts` | request payload |
 | `workspaces/PipelineBuilder.tsx` | 596 | `PipelineBuilder` | `current` | last dropped |
 | `workspaces/PipelineBuilder.tsx` | 752 | `PipelineBuilder` | `id` | prefix dropped |
 | `workspaces/PipelineBuilder.tsx` | 752 | `PipelineBuilder` | `over` | prefix dropped |

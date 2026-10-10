@@ -7,13 +7,14 @@ import { SegmentedControl } from "../components/layout/Tabs";
 import { Page } from "../components/workbench/Workbench";
 import { APP_ICONS, APPS } from "../lib/apps";
 import { RECENT_KIND_LABEL, useRecents } from "../lib/recents";
+import { WALKTHROUGH_ID } from "../components/shell/Walkthrough";
 import { hrefFor, navigateHref } from "../utils/navigation";
 
 /**
  * Home (GOAL_HOME H4): where /workspace arrives (decision Z). The session is App's, asked once,
  * so nothing here asks for it; and a shell view is never a recent, so opening Home records
- * nothing. Search opens Quicksearch; Get started opens Command Center until the walkthrough
- * (H12); Recently opened lists the files this browser opened, or the projects; Apps, the
+ * nothing. Search opens Quicksearch; Get started opens the walkthrough (H12), or brings focus to
+ * it when it is open; Recently opened lists the files this browser opened, or the projects; Apps, the
  * registry's first eight, and every one here on request (decision DB, kept at H6: DO).
  */
 
@@ -46,13 +47,12 @@ function failure(error: unknown): string {
     : "Projects could not be listed: the backend could not be reached.";
 }
 
-export function Home({ session, onSearch }: { session: { value: AuthSession | null }; onSearch: () => void }) {
+export function Home({ session, onSearch, walkthroughOpen, onWalkthrough }: {
+  session: { value: AuthSession | null }; onSearch: () => void; walkthroughOpen: boolean; onWalkthrough: () => void;
+}) {
   const [tab, setTab] = useState<RecentTab>("files");
   // A name only for a session that is signed in: pending, failed or signed out, it is "Welcome back".
   const name = session.value?.authenticated ? session.value.display_name : "";
-  // Until the walkthrough (H12), Get started opens Command Center; with no Command Center, no card.
-  const start = APPS.find((app) => app.id === "command-center");
-  const startHref = start ? hrefFor(start.id) : "";
   return (
     <Page title={name ? `Welcome back, ${name}` : "Welcome back"} subtitle="Search, pick up what this browser opened, or open an app.">
       <div className="home">
@@ -62,12 +62,11 @@ export function Home({ session, onSearch }: { session: { value: AuthSession | nu
           <span>Search apps and resources</span>
           <kbd>Ctrl J</kbd>
         </button>
-        {start ? (
-          <Panel title="Get started">
-            <p>{start.description}.</p>
-            <a className="home-start" href={startHref} onClick={(event) => follow(event, startHref)}>Open {start.label}</a>
-          </Panel>
-        ) : null}
+        {/* It names what is behind it: one sample scenario, walked from the server's own steps. */}
+        <Panel title="Get started">
+          <p>Walk the asset reliability sample, from sample data to a governed action, one step at a time.</p>
+          <button type="button" className="home-start" aria-controls={walkthroughOpen ? WALKTHROUGH_ID : undefined} onClick={onWalkthrough}>Open the walkthrough</button>
+        </Panel>
         <Panel title="Recently opened" action={<SegmentedControl label="Recently opened" options={RECENT_TABS} value={tab} onChange={setTab} />}>
           {tab === "files" ? <FileList /> : <ProjectList />}
         </Panel>

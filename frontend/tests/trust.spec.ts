@@ -125,6 +125,22 @@ test.describe("GOAL_FOUNDATIONS A2", () => {
     await openApp(page, "Command Center");
     await shellStands(page, "Asset Reliability Command Center");
   });
+
+  // GOAL_HOME H12: the walkthrough stands outside every screen's boundary, in one of its own. A step
+  // whose label is not text makes it throw; the panel says so, and the sidebar and the screen stand.
+  test("A walkthrough that throws stays in its own boundary", async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== "desktop-1280", "Once, at one width.");
+    await page.route((url) => url.pathname === "/ui-state/walkthrough", (route) => route.fulfill({ json: {
+      title: "Bad", current_step: null, steps: [{ id: "x", label: { not: "text" }, status: "available", href: null, run: null, reason: null }] } }));
+    await page.setViewportSize({ width: 1920, height: 1080 });
+    await page.goto("/workspace/command-center");
+    await shellStands(page, "Asset Reliability Command Center");
+    await page.locator(".shell-walkthrough-row").click();
+    const walkthrough = page.getByRole("complementary", { name: "Walkthrough" });
+    await expect(walkthrough.getByRole("alert").filter({ hasText: "Walkthrough failed." }), "a bad walkthrough answer took the shell down").toBeVisible();
+    await expect(page.locator(".sidebar"), "the sidebar").toBeVisible();
+    await shellStands(page, "Asset Reliability Command Center");
+  });
 });
 
 /**

@@ -11,6 +11,7 @@ import { formatValue } from "../utils/format";
 import { createAlertRule, createIncident, createRunbook, decideApproval, evaluateAlerts, executeRunbook, getOpsSummary, getReliabilitySummary, incidentIsOpen, ingestOpsEvent, listAlertRules, listAlerts, listIncidents, listOpenApprovals, listOpsEvents, listRunbooks, updateIncident, type AlertEvent, type AlertRule, type ApprovalPage, type ApprovalRow, type Incident, type OpsEvent, type OpsSummary, type ReliabilitySummary, type Runbook } from "../api/opsApi";
 import { acknowledgeNotification, listInbox, type InboxPage } from "../api/inboxApi";
 import { useInbox } from "../lib/inbox";
+import { noteWorkflowChanged, useWorkflowGeneration } from "../lib/workflow";
 
 type Tab = "command" | "alerts" | "incidents" | "runbooks" | "reliability" | "inbox" | "approvals";
 const TABS: Array<{ id: Tab; label: string }> = [{ id: "command", label: "Command Center" }, { id: "alerts", label: "Alerts" }, { id: "incidents", label: "Incidents" }, { id: "runbooks", label: "Runbooks" }, { id: "reliability", label: "Reliability" }, { id: "inbox", label: "Inbox" }, { id: "approvals", label: "Approvals" }];
@@ -46,6 +47,16 @@ export function OpsWorkspace() {
     seen.current = acknowledged;
     void refresh();
   }, [acknowledged, refresh]);
+  // A change to the scenario made elsewhere on this page (the walkthrough, Command Center) asks
+  // again here, the Approvals tab included (GOAL_HOME H12); a decision made here notes itself seen.
+  const workflow = useWorkflowGeneration();
+  const seenWorkflow = useRef(workflow);
+  useEffect(() => {
+    if (workflow === seenWorkflow.current) return;
+    seenWorkflow.current = workflow;
+    void refresh();
+    setRound((value) => value + 1);
+  }, [workflow, refresh]);
   const act = async (label: string, task: () => Promise<void>) => { setBusy(label); setError(""); setNotice(""); try { await task(); setNotice(label); } catch (cause) { setError(cause instanceof Error ? cause.message : `${label} failed`); } finally { setBusy(""); } };
   // GOAL_HOME A10: a decision belongs to the page, not to one mount of the Approvals tab, so a tab
   // left and opened again while one is in flight still knows it, and asks again when it lands.
@@ -62,7 +73,7 @@ export function OpsWorkspace() {
     const sent = reason;
     await act(`${word} ${row.action_type_id}`, async () => {
       // A reason typed since the press stays for the next one.
-      try { await decideApproval(row.id, decision, sent); setDecided((before) => new Map(before).set(row.id, word)); setReason((now) => (now === sent ? "" : now)); }
+      try { await decideApproval(row.id, decision, sent); setDecided((before) => new Map(before).set(row.id, word)); setReason((now) => (now === sent ? "" : now)); seenWorkflow.current = noteWorkflowChanged(); }
       // Refused as well: one decided elsewhere leaves the list.
       finally { setRound((value) => value + 1); await refresh(); }
     });

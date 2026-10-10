@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, useState, type ComponentType } from "react";
+import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentType } from "react";
 import { Check, PlayCircle, Search, XCircle } from "lucide-react";
 import { api, postJson } from "./api";
 import {
@@ -28,11 +28,14 @@ import { Dialog } from "./components/layout/Dialog";
 import { ScreenBoundary } from "./components/layout/ScreenBoundary";
 import { Sidebar } from "./components/shell/Sidebar";
 import { OfflineBanner } from "./components/shell/Status";
+import { Walkthrough, WALKTHROUGH_BESIDE_BAR, WALKTHROUGH_DOCKED, WALKTHROUGH_ID } from "./components/shell/Walkthrough";
 import { Page } from "./components/workbench/Workbench";
 import { useAsyncState } from "./hooks/useAsyncState";
 import { asRows, asString, classNames } from "./utils/format";
 import { currentWorkspaceView, follow, hrefFor, navigate, navigateHref, resourceParamsOf, useRouteParams } from "./utils/navigation";
 import { recordApp } from "./lib/recents";
+import { useMediaQuery } from "./lib/media";
+import { noteWorkflowChanged, useWorkflowGeneration } from "./lib/workflow";
 import { PALETTE_HOTKEY, QUICKSEARCH_HOTKEY } from "./lib/hotkeys";
 import { APP_ICONS, APPS, appsMatching, categoryLabel, SHELL_VIEWS, type AppEntry } from "./lib/apps";
 import { getAuthSession, type AuthSession } from "./api/authApi";
@@ -217,6 +220,28 @@ export function App() {
   // live drag: two modals would each take Escape and Tab, so one Escape closed both and Tab could not
   // leave either.
   const [overlay, setOverlay] = useState<Overlay | null>(null);
+  // The walkthrough (GOAL_HOME H12): closed on every load, never in the URL (decision EV). Below the
+  // dock it covers the app, which goes inert while it is open; at 1100 and below the bar goes too.
+  const [walkthrough, setWalkthrough] = useState(false);
+  const docked = useMediaQuery(WALKTHROUGH_DOCKED);
+  const narrow = !useMediaQuery(WALKTHROUGH_BESIDE_BAR);
+  // Focus goes back once the commit that closes the panel has lifted the inert it set.
+  const focusAfterClose = useRef<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    if (walkthrough || !focusAfterClose.current) return;
+    focusAfterClose.current.focus({ preventScroll: true });
+    focusAfterClose.current = null;
+  }, [walkthrough]);
+  const closeWalkthrough = (focusTo: HTMLElement | null) => { focusAfterClose.current = focusTo; setWalkthrough(false); };
+  // A width that turns the panel from beside the app to over it (or over the bar too) makes inert
+  // what holds focus: the panel takes it, rather than the page.
+  useLayoutEffect(() => {
+    const active = document.activeElement;
+    if (walkthrough && (!active || active === document.body || active.closest("[inert]"))) document.getElementById(WALKTHROUGH_ID)?.focus({ preventScroll: true });
+  }, [walkthrough, docked, narrow]);
+  // Get started opens it, or brings focus to it when it is already open; the row toggles it.
+  const openWalkthrough = () => { if (walkthrough) document.getElementById(WALKTHROUGH_ID)?.focus(); else setWalkthrough(true); };
+  const toggleWalkthrough = () => setWalkthrough((open) => !open);
   const openOverlay = (which: Overlay) =>
     setOverlay((open) => open ?? (blocked() ? null : which));
   const closeOverlay = () => setOverlay(null);
@@ -246,9 +271,11 @@ export function App() {
   }, [viewLabel]);
 
   return (
-    <div className="app-shell">
-      <Sidebar view={view} session={authSession} onSearch={() => openOverlay("quicksearch")} onApplications={() => openOverlay("launcher")} />
-      <main className="workspace">
+    <div className={classNames("app-shell", walkthrough && "walkthrough-open")}>
+      <Sidebar view={view} session={authSession} onSearch={() => openOverlay("quicksearch")} onApplications={() => openOverlay("launcher")}
+               walkthroughOpen={walkthrough} onWalkthrough={toggleWalkthrough} inert={walkthrough && narrow} />
+      {walkthrough ? <Walkthrough docked={docked} onClose={closeWalkthrough} /> : null}
+      <main className="workspace" inert={walkthrough && !docked}>
         <OfflineBanner />
         <ScreenBoundary key={view} resetKey={window.location.search} screen={viewLabel || view}>
         <Suspense fallback={<LoadingState label="Loading visual workspace..." />}>
@@ -276,7 +303,7 @@ export function App() {
           {view === "analytics" && <Analytics />}
           {view === "delivery" && <Delivery />}
           {view === "search" && <SearchPage />}
-          {view === "home" && <Home session={authSession} onSearch={() => openOverlay("quicksearch")} />}
+          {view === "home" && <Home session={authSession} onSearch={() => openOverlay("quicksearch")} walkthroughOpen={walkthrough} onWalkthrough={openWalkthrough} />}
         </Suspense>
         </ScreenBoundary>
       </main>
@@ -334,6 +361,19 @@ const APPROVALS_HREF = hrefFor("ops", { tab: "approvals" });
 
 function CommandCenter() {
   const [refreshKey, setRefreshKey] = useState(0);
+  // A change made elsewhere on this page (the walkthrough, Ops' Approvals) asks again here, and drops
+  // the approval and action this screen last touched, so the panel shows the server's (GOAL_HOME H12).
+  // A change made here notes itself seen, so this screen asks once.
+  const generation = useWorkflowGeneration();
+  const seenWorkflow = useRef(generation);
+  useEffect(() => {
+    if (generation === seenWorkflow.current) return;
+    seenWorkflow.current = generation;
+    setActiveApproval(null);
+    setActionResult(null);
+    setRefreshKey((key) => key + 1);
+  }, [generation]);
+  const changed = () => { seenWorkflow.current = noteWorkflowChanged(); setRefreshKey((key) => key + 1); };
   const [lastRun, setLastRun] = useState<JsonObject | null>(null);
   const [activeApproval, setActiveApproval] = useState<ApprovalRequest | null>(null);
   const [actionResult, setActionResult] = useState<GovernedActionEvidence | null>(null);
@@ -361,7 +401,8 @@ function CommandCenter() {
   const openApprovals = Number(kpis.open_approvals ?? 0);
   const highRisk = summary.high_risk_assets || [];
   const evaluatorSummary = ui.value?.evaluator_summary || {};
-  const approval = activeApproval || industrialWorkflow?.summary.latest_approval || summary.approvals?.[0] || summary.latest_approval || null;
+  const readyToRun = summary.latest_approval?.status === "APPROVED" && !summary.latest_approval.consumed_at ? summary.latest_approval : null;
+  const approval = activeApproval || industrialWorkflow?.summary.latest_approval || readyToRun || summary.approvals?.[0] || summary.latest_approval || null;
   const latestAction = actionResult || industrialWorkflow?.summary.latest_action || summary.latest_action || null;
   const actionMatchesApproval = Boolean(approval?.id && latestAction?.approval_request_id === approval.id);
   const activeWorkflow = industrialWorkflow || workflow;
@@ -390,7 +431,7 @@ function CommandCenter() {
           setIndustrialResult(next.result);
           await refreshIndustrialWorkflow(industrialSource.projectId);
           setGovernanceMessage("Background onboarding completed. Snapshot, ontology, risk, and execution evidence are ready.");
-          setRefreshKey((key) => key + 1);
+          changed();
         } else if (["FAILED", "CANCELLED"].includes(next.status)) {
           setGovernanceError(next.error || `Background onboarding ${next.status.toLowerCase()}.`);
         }
@@ -415,7 +456,7 @@ function CommandCenter() {
       setIndustrialResult(null);
       setIndustrialJob(null);
       setGovernanceMessage("Sample data, pipeline evidence, ontology objects, and reliability checks are ready.");
-      setRefreshKey((key) => key + 1);
+      changed();
     } catch (error) {
       setGovernanceError(error instanceof Error ? error.message : "Scenario bootstrap failed");
     } finally {
@@ -434,7 +475,7 @@ function CommandCenter() {
       setIndustrialResult(null);
       setIndustrialJob(null);
       setGovernanceMessage("Demo resources are ready.");
-      setRefreshKey((key) => key + 1);
+      changed();
     } catch (error) {
       setGovernanceError(error instanceof Error ? error.message : "Demo reset failed");
     } finally {
@@ -454,7 +495,7 @@ function CommandCenter() {
       setActionResult(null);
       setGovernanceMessage("Triage completed. The proposed action is waiting for human approval.");
       if (industrialWorkflow) await refreshIndustrialWorkflow(industrialWorkflow.project_id);
-      setRefreshKey((key) => key + 1);
+      changed();
     } catch (error) {
       setGovernanceError(error instanceof Error ? error.message : "Reliability triage failed");
     } finally {
@@ -475,7 +516,7 @@ function CommandCenter() {
       setActiveApproval(decided);
       setGovernanceMessage(decision === "APPROVED" ? "Approval recorded. The governed action is ready to execute." : "Proposal rejected. No object state was changed.");
       if (industrialWorkflow) await refreshIndustrialWorkflow(industrialWorkflow.project_id);
-      setRefreshKey((key) => key + 1);
+      changed();
     } catch (error) {
       setGovernanceError(error instanceof Error ? error.message : "Approval decision failed");
     } finally {
@@ -498,7 +539,7 @@ function CommandCenter() {
       setActionResult({ ...result, approval_request_id: approval.id, action_type_id: approval.action_type_id });
       setGovernanceMessage("Governed action executed. Audit and transactional outbox evidence are available.");
       if (industrialWorkflow) await refreshIndustrialWorkflow(industrialWorkflow.project_id);
-      setRefreshKey((key) => key + 1);
+      changed();
     } catch (error) {
       setGovernanceError(error instanceof Error ? error.message : "Action execution failed");
     } finally {
@@ -518,7 +559,7 @@ function CommandCenter() {
     link.download = industrialWorkflow ? `${industrialWorkflow.project_id}-asset-reliability-report.md` : "asset-reliability-report.md";
     link.click();
     URL.revokeObjectURL(url);
-    setRefreshKey((key) => key + 1);
+    changed();
   }
 
   async function exportEvaluatorEvidence() {
@@ -588,7 +629,7 @@ function CommandCenter() {
       setGovernanceMessage(asString(result.status) === "QUEUED"
         ? "Background onboarding queued. A worker will deliver the snapshot and reconcile ontology objects with resumable checkpoints."
         : "Your dataset is connected to a project-owned ontology, hydration pipeline, and explainable risk scorecard.");
-      setRefreshKey((key) => key + 1);
+      changed();
     } catch (error) {
       setGovernanceError(error instanceof Error ? error.message : "Industrial dataset onboarding failed");
     } finally {

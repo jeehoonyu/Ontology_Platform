@@ -128,17 +128,22 @@ check(screens == set(ids) | set(views),
       f"and no screen for {sorted((set(ids) | set(views)) - screens)}")
 
 # Home (GOAL_HOME H4): its apps grid reads the registry, says how many it holds in the cut's own
-# words, and names no app but Command Center, whose Get started it is; and the registry lists
-# Command Center after Home's first eight, so the grid does not repeat Get started.
+# words, and names no app. Get started opened Command Center until the walkthrough (H12), so Home
+# named it and the registry kept it out of the first eight (decision DB); it opens the walkthrough
+# now, so Home names no app at all and the first eight are the registry's, whatever they are.
 home_tsx = (SRC / "workspaces" / "Home.tsx").read_text(encoding="utf-8")
 check('from "../lib/apps"' in home_tsx and re.search(r"\{shownApps\.length\} of \{APPS\.length\}", home_tsx)
       and not re.search(r"\bof \d+", home_tsx),
       "Home's apps note does not count the registry: it must say {shownApps.length} of {APPS.length}")
-named_in_home = sorted(app_id for app_id in ids if f'"{app_id}"' in home_tsx and app_id != "command-center")
+named_in_home = sorted(app_id for app_id in ids if f'"{app_id}"' in home_tsx)
 check(not named_in_home, f"Home names apps itself: {named_in_home}")
-home_shown = int(re.search(r"const APPS_SHOWN = (\d+);", home_tsx).group(1))
-check("command-center" not in ids[:home_shown],
-      f"Command Center is among Home's first {home_shown} apps, repeating Get started: {ids[:home_shown]}")
+
+# The walkthrough (GOAL_HOME H12): what a step offers is the server's run, href and reason, so the
+# panel branches on none of the server's step ids.
+panel_tsx = (SRC / "components" / "shell" / "WalkthroughPanel.tsx").read_text(encoding="utf-8")
+STEP_IDS = ("bootstrap", "import", "ontology", "pipeline", "triage", "approval", "action", "report")
+named_steps = sorted(step for step in STEP_IDS if f'"{step}"' in panel_tsx or f"'{step}'" in panel_tsx)
+check(not named_steps, f"the panel branches on the server's step ids: {named_steps}")
 
 # The launcher (GOAL_HOME H6): every count from the registry through lib/apps.ts, no app named, Create
 # new only under the entry's own create, and the launcher App's overlay, opened by the sidebar's row.

@@ -752,4 +752,21 @@ test("real OIDC login and backend RBAC enforcement", async ({ page }) => {
   expect(viewerDecision).toBe(403);
   await page.reload();
   await expect(page.locator(".ops-metrics .metric-card").filter({ hasText: "Pending approvals" }).locator("strong")).toHaveText(pendingBefore || "");
+
+  // GOAL_HOME H12: the viewer's walkthrough offers no step the server would refuse: each Run is
+  // disabled with the gate that refuses it, and the server refuses triage as well.
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await page.goto("/workspace/ops");
+  await page.locator(".shell-walkthrough-row").click();
+  const walkthrough = page.getByRole("complementary", { name: "Walkthrough" });
+  await expect(walkthrough.getByRole("list", { name: "Steps" }).locator("li")).toHaveCount(8);
+  for (const [name, reason] of [["Run Start with sample data", "Needs the edit permission."],
+                                ["Run Run reliability triage", "Needs the execute permission."],
+                                ["Run Export proof report", "Needs the export permission."]]) {
+    await expect(walkthrough.getByRole("button", { name })).toBeDisabled();
+    await expect(walkthrough.getByRole("button", { name })).toHaveAccessibleDescription(reason);
+  }
+  const viewerTriage = await page.evaluate(async () => (await fetch("/scenarios/asset-reliability/run-triage", {
+    method: "POST", headers: { "content-type": "application/json" }, body: "{}" })).status);
+  expect(viewerTriage).toBe(403);
 });

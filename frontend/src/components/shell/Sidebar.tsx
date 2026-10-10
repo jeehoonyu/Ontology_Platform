@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
-import { ChevronRight, History, House, LayoutGrid, Menu, Search, X } from "lucide-react";
+import { ChevronRight, History, House, LayoutGrid, ListChecks, Menu, Search, X } from "lucide-react";
 import type { AuthSession } from "../../api/authApi";
 import { APP_CATEGORIES, APP_ICONS, APPS, DEFAULT_APPS, type AppEntry } from "../../lib/apps";
 import { RECENT_KIND_LABEL, useRecents, type Recent } from "../../lib/recents";
@@ -8,12 +8,14 @@ import { navigate, navigateHref } from "../../utils/navigation";
 import { Account, KeyboardShortcuts } from "./Account";
 import { Notifications } from "./Notifications";
 import { Status } from "./Status";
+import { WALKTHROUGH_ID } from "./Walkthrough";
 
 /**
  * The shell's sidebar (GOAL_HOME H7): the original's grouped single-line rows. Search, which
  * opens Quicksearch (H2); then Home (H4), Notifications (H8), Recent, Ontology and Applications,
  * which opens the launcher (H6); an APPLICATIONS section of the current app and the registry's
- * default apps; the backend's Status (H9) and the Account menu (H10) at the foot. A row is shown only
+ * default apps; the Walkthrough row (H12), the backend's Status (H9) and the Account menu (H10) at the
+ * foot. A row is shown only
  * when something is behind it, so the rest arrive with the conditions that build them. Below
  * 1101 the rows fold into the bar's menu, which lists every app by category with the recents and
  * the account.
@@ -30,8 +32,9 @@ interface Session {
   error: string;
 }
 
-export function Sidebar({ view, session, onSearch, onApplications }: {
+export function Sidebar({ view, session, onSearch, onApplications, walkthroughOpen, onWalkthrough, inert }: {
   view: string; session: Session; onSearch: () => void; onApplications: () => void;
+  walkthroughOpen: boolean; onWalkthrough: () => void; inert?: boolean;
 }) {
   const [navigationOpen, setNavigationOpen] = useState(false);
   const [recentOpen, setRecentOpen] = useState(true);
@@ -45,6 +48,9 @@ export function Sidebar({ view, session, onSearch, onApplications }: {
 
   // A move closes the menu however it was made: a row, a recent, the palette, Back.
   useEffect(() => setNavigationOpen(false), [view]);
+  // The walkthrough opened, from here or from Get started, folds it: a row it would give focus to
+  // later is never one the menu is about to fold away.
+  useEffect(() => { if (walkthroughOpen) setNavigationOpen(false); }, [walkthroughOpen]);
 
   function openView(next: string) {
     navigate(next);
@@ -84,7 +90,7 @@ export function Sidebar({ view, session, onSearch, onApplications }: {
 
   return (
     <>
-      <aside className={classNames("sidebar", navigationOpen && "navigation-open")} onKeyDown={closeMenu}>
+      <aside className={classNames("sidebar", navigationOpen && "navigation-open")} onKeyDown={closeMenu} inert={inert}>
         <div className="shell-header">
           <span className="shell-logo" aria-hidden="true">OA</span>
           <strong>Ontology AIP</strong>
@@ -138,6 +144,12 @@ export function Sidebar({ view, session, onSearch, onApplications }: {
           </nav>
           {navigationOpen ? <div className="shell-menu-directory"><AppDirectory view={view} onOpen={openView} /></div> : null}
           <div className="shell-group shell-foot">
+            {/* The walkthrough (GOAL_HOME H12): opens and closes the panel; opening folds the narrow menu. */}
+            <button type="button" className="shell-item shell-walkthrough-row" aria-expanded={walkthroughOpen}
+                    aria-controls={walkthroughOpen ? WALKTHROUGH_ID : undefined} onClick={onWalkthrough}>
+              <ListChecks size={16} aria-hidden="true" />
+              <span className="shell-label">Walkthrough</span>
+            </button>
             <Status view={view} />
             <Account view={view} session={session.value} loading={session.loading} error={session.error}
                      onShortcuts={() => setShortcutsOpen(true)} />

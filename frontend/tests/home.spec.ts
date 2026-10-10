@@ -433,11 +433,18 @@ test.describe("the sidebar (H7)", () => {
       .toEqual(["Search", "Home", "Notifications", "Recent", "Ontology", "Applications"]);
     await expect(page.locator(".shell-search .shell-hint")).toHaveText("Ctrl J");
     expect(Math.abs(at.gap - 21), `the tools and the section are ${at.gap}px apart, not 21`).toBeLessThanOrEqual(1);
-    for (const name of ["What's New", "Files", "Walkthroughs", "AIP Assist", "Support"]) {
+    for (const name of ["What's New", "Files", "AIP Assist", "Support"]) {
       expect.soft(await page.locator(".sidebar").getByRole("button", { name, exact: true }).or(
         page.locator(".sidebar").getByRole("link", { name, exact: true })).count(),
         `the sidebar shows ${name}, which has nothing behind it`).toBe(0);
     }
+    // The walkthrough (GOAL_HOME H12) has its panel behind it: a row in the foot, above Status, that opens it.
+    const walkthroughRow = page.locator(".shell-foot > .shell-item.shell-walkthrough-row");
+    await expect(walkthroughRow).toHaveAccessibleName("Walkthrough");
+    expect(await walkthroughRow.evaluate((row) => row.nextElementSibling?.classList.contains("shell-status")), "the Walkthrough row is not above Status").toBe(true);
+    await walkthroughRow.click();
+    await expect(walkthroughRow, "the sidebar shows Walkthrough, which has nothing behind it").toHaveAttribute("aria-expanded", "true");
+    await expect(page.getByRole("complementary", { name: "Walkthrough" })).toBeVisible();
   });
 
   test("the APPLICATIONS section is the current app, then the registry's defaults, marked current", async ({ page }) => {
@@ -2261,27 +2268,26 @@ test.describe("Home (H4)", () => {
     await expect(pill(page), "closing Quicksearch, its code cached, did not give focus back to the pill").toBeFocused();
   });
 
-  test("Get started opens Command Center in this page, at its own URL, and Back returns to Home", async ({ page }) => {
+  test("Get started opens the walkthrough in this page: it says what is behind it, the URL stays, and focus moves into the panel, which walks the server's steps", async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 800 });
-    const center = registry.apps.find((app) => app.id === "command-center")!;
     await page.goto("/workspace");
     const start = card(page, "Get started");
-    await expect(start).toContainText(`${center.description}.`);
-    const link = start.getByRole("link", { name: "Open Command Center" });
-    await expect(link, "Get started does not link to /workspace/command-center").toHaveAttribute("href", "/workspace/command-center");
-    // Reached by Tab from the pill, the inline link's ring sits outside its text, not over it.
+    await expect(start).toContainText("Walk the asset reliability sample, from sample data to a governed action, one step at a time.");
+    await expect(start.getByRole("link"), "Get started opened Command Center, not the walkthrough").toHaveCount(0);
+    const button = start.getByRole("button", { name: "Open the walkthrough" });
+    // Reached by Tab from the pill, its ring sits outside it, not over its text.
     await pill(page).focus();
     await page.keyboard.press("Tab");
-    await expect(link).toBeFocused();
-    expect(await link.evaluate((node) => getComputedStyle(node).outlineOffset), "Get started's focus ring is drawn over its text").toBe("2px");
+    await expect(button).toBeFocused();
+    expect(await button.evaluate((node) => getComputedStyle(node).outlineOffset), "Get started's focus ring is drawn over its text").toBe("2px");
     await keep(page);
-    await link.click();
-    await expect(page).toHaveURL(/\/workspace\/command-center$/);
-    await expect(main(page).getByRole("heading", { level: 1, name: "Asset Reliability Command Center" })).toBeVisible();
-    await expect(page).toHaveTitle("Command Center · Ontology AIP");
+    await button.click();
+    const panel = page.getByRole("complementary", { name: "Walkthrough" });
+    await expect(panel, "Get started did not open the walkthrough").toBeVisible();
+    await expect(panel).toBeFocused();
+    await expect(page).toHaveURL(/\/workspace$/);
     expect(await kept(page), "Get started reloaded the page").toBe(true);
-    await page.goBack();
-    await expect(heading(page)).toContainText("Welcome back");
+    await expect(panel.getByRole("list", { name: "Steps" }).locator("li"), "the walkthrough does not walk the server's eight steps").toHaveCount(8);
   });
 
   test("Recently opened is an EmptyState in a clean browser and Home is never a recent; then Files lists the resources opened, newest first, not the apps, and what another tab opens after arrival, each opening its place in this page", async ({ page, context }) => {

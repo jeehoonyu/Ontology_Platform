@@ -52,14 +52,17 @@ export interface WorkflowStep {
   label: string;
   status: string;
   evidence_id?: string | null;
-  href?: string;
+  // GOAL_HOME H12a: the page it opens, the route it runs, and why it cannot be taken now.
+  href?: string | null;
   graph_id?: string | null;
+  run?: { method: "GET" | "POST"; path: string; effect: string; download?: string } | null;
+  reason?: string | null;
 }
 
 export interface WorkflowState {
   scenario_id: string;
   asset_id: string;
-  current_step: string;
+  current_step: string | null;
   completed_steps: string[];
   blocked_step?: WorkflowStep | null;
   next_action?: WorkflowStep | null;
