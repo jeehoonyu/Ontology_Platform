@@ -1,8 +1,7 @@
 # Resume here — the Foundry look work
 
 Started 2026-09-24 and updated at the end of each working session. The last update was
-2026-10-03, after GOAL_HOME A10, stopped at the owner's word with H12's spec drafted and nothing of it
-built. Read this first, then the goal. Check `git status` and `git log` against
+2026-10-09, after GOAL_HOME H12a, the walkthrough's server half. Read this first, then the goal. Check `git status` and `git log` against
 it before trusting it.
 
 ## Where things stand
@@ -105,6 +104,8 @@ it before trusting it.
 | `b7482bf` | **A10a**, the approvals list bounded and totalling: `GET /approvals` takes `limit`, counts `total` before the cut, and says per row `can_decide` by the decision route's two gates (approve, not edit); `/ops/summary` counts pending approvals in SQL; Command Center's newest breaks ties by id; `/api/v1/approvals` changed with it (named); `oms/test_approvals_window.py`; suite cost raised by hand for one row, named; spec and review in `look-census/specs/a10*` |
 | `07c3a1f` | This note, updated |
 | `513e7bd` | **A10**, the approvals inbox: Ops' `?tab=approvals`, asked when it opens, on Refresh and after each decision; the newest 500 open approvals with "N of M", Approve and Reject in place with an optional reason, disabled with a reason naming both gates where refused; the decision held by the page, so a tab reopened mid-decision asks again; the row in its place takes focus a render took away; Ops' notice and error line there before they speak; "Pending approvals" and Command Center's "Open approvals" and note link to the tab (`navigation.follow`); `frontend/tests/approvals.spec.ts`; the OIDC tier's viewer step written, not run (EQ); spec and review in `look-census/specs/a10*` |
+| `21438b0`, `11b5308` | This note, updated, and the stop recorded |
+| `f0561cd` | **H12a**, the walkthrough's steps from one builder (`_workflow_steps`) for Command Center, workflow-state and the new `GET /ui-state/walkthrough`; true statuses; each step's `run`, `href` and `reason` by the route's own gates; the risk findings read rules once per project; tenancy 343; `oms/test_walkthrough_state.py`; spec, errata and review in `look-census/specs/h12*` |
 
 GOAL_LOOK: **Met, U1–U11.** Never push tags; this session has pushed nothing (`7c4c25d` reached
 GitHub from another session). [`GOAL_FOUNDATIONS_2026-09-25.md`](GOAL_FOUNDATIONS_2026-09-25.md):
@@ -145,6 +146,7 @@ I, M and N are still undecided, and the goal assumes their option (a).
    | `python oms/test_search_totals.py` | 178 assertions (search's totals, counts, kinds, scope and ranking) |
    | `python oms/test_ops_inbox_window.py` | 57 assertions (the inbox's bound, counts, order, scope, who may acknowledge, links) |
    | `python oms/test_approvals_window.py` | 68 assertions (the approvals list's bound, total, order, scope, who may decide, the three counts agreeing) |
+   | `python oms/test_walkthrough_state.py` | 312 assertions (one builder, true statuses, runs as given, refused by the route's gates, lean) |
    | `cd frontend && PYTHON_BIN=python npx playwright test look.spec.ts home.spec.ts --project=desktop-1280` | all pass (needs a current build); `home.spec.ts` holds H1, H16, H11, H6a, H5, H7, H9, H10, H2, H3, H4, H6 and H8; `approvals.spec.ts` holds A10 |
 
 3. If `frontend/dist` is stale, rebuild it with `python oms/measure_browser_evidence.py --build`.
@@ -152,26 +154,12 @@ I, M and N are still undecided, and the goal assumes their option (a).
 
 ## Next: GOAL_HOME stage 7, starting with H12
 
-1. **H12, the walkthrough panel, is mid-spec; nothing of it is built and the tree is clean.** The
-   spec workflow was stopped on 2026-10-03 after its three readers, its spec and one of its three
-   critiques. What it wrote is in the local, git-excluded `look-census/specs/`:
-   - `h12_spec.md`, the spec. It splits the step in two, as H8a/H8 and A10a/A10 were: **H12a** on the
-     server (a new `GET /ui-state/walkthrough` returning the steps alone, from one `_workflow_steps`
-     that `/ui-state/command-center` also uses; each step's `href`, `run` and a `reason` from the
-     route's own gates; true statuses; scoped reads and id tiebreaks), then **H12** in the frontend
-     (the dark 450px panel between the sidebar and the app, opened from Home's Get started and a
-     "Walkthrough" row in the sidebar's foot; a run confirms first; links open in this page).
-     Its decisions continue from ES.
-   - `h12_reports.md`, the three readers' maps (server, frontend, tests).
-   - `h12_critique_partial.json`, lens 2 (goal fidelity and simplicity) only: six findings, one
-     major, that the canvas-widest proof from 1101 to 1499 and at 1100 and below measures panes the
-     panel covers. **Lenses 0 (code truth) and 1 (tests and gates) never ran.**
-
-   To restart: run the two missing critiques against `h12_spec.md`. The workflow that wrote it is
-   `look-census/tools/spec_workflow_h12.js`, with all three lenses' wording in its Critique phase;
-   a two-agent workflow over its `LENSES[0]` and `LENSES[1]` with the saved spec in the prompt does
-   it (`review_workflow_example.js` is A10's review, for after the build). Take what holds, then
-   H12a and H12 in the step loop below. Workflow scripts must be LF.
+1. **H12, the walkthrough panel**, next. H12a, its server half, is in at `f0561cd`. The spec is
+   `look-census/specs/h12_spec.md` section 2, with its errata `look-census/specs/h12_amendments.md`
+   items 13-34 (they win where the two disagree): measure what the panel leaves showing where it
+   overlays the app; close it after Open wherever it covers the app; Ops' route has only about 2.3 KB
+   of payload room, so measure every route's room first; rebuild clean after the negatives, before
+   any gate. The three critiques are in `h12_critique.json`; H12a's review in `h12a_review.txt`.
 
    After H12: H13 (favorites that survive a reload and a second browser; it adds a migration, so
    the four baselines are re-recorded after it), H14 (the rail) and H15 (Assist's sources), each
