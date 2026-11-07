@@ -120,11 +120,19 @@ BROWSER_GATES: Dict[str, Dict[str, str]] = {
                  "canvas the widest pane, and clips no pane title, and the pipeline header keeps a "
                  "150-character name whole and off its buttons, at every width in SHELL_WIDTHS, "
                  "and with the walkthrough open where it is docked (GOAL_HOME H12), and with the sidebar "
-                 "collapsed to its rail at every width from 1101 (GOAL_HOME H14); "
+                 "collapsed to its rail at every width from 1101 (GOAL_HOME H14); every header with "
+                 "tabs keeps them whole and in place, the workspace not scrolling sideways, at every "
+                 "width in SHELL_WIDTHS and collapsed to the rail from 1101; "
                  "the pipeline page and the builders end at the first screen's bottom",
         "cadence": "manual: needs node and a Chrome channel",
         # S1 of GOAL_SHELL_2026-09-23: the width list is the gate, so it must parse.
         "widths": "SHELL_WIDTHS",
+    },
+    "shell-scrollbars.spec.ts": {
+        "gates": "a header's tabs stay put when the workspace, or at 1100 and below the page, starts "
+                 "or stops scrolling, with the scrollbar the suite's browser otherwise hides, and a "
+                 "dialog's backdrop reaches the window's edge where the page keeps its gutter",
+        "cadence": "manual: needs node and a Chrome channel",
     },
 }
 

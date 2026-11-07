@@ -45,7 +45,10 @@ async function railGuard(page: Page, width: number): Promise<boolean> {
   const at = await page.evaluate(() => {
     const sidebar = document.querySelector(".sidebar")!.getBoundingClientRect();
     const main = document.querySelector("main.workspace")!.getBoundingClientRect();
-    return { width: sidebar.width, right: sidebar.right, mainLeft: main.left, page: document.documentElement.clientWidth,
+    // The shell's width, not the root's: where the page keeps its scrollbar's gutter (a header
+    // with tabs, at 1100 and below), this browser, which hides its scrollbars, still lays the
+    // page out 15px short of the root's clientWidth.
+    return { width: sidebar.width, right: sidebar.right, mainLeft: main.left, page: document.querySelector(".app-shell")!.clientWidth,
              rail: parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--shell-rail-width")),
              toggle: Boolean(document.querySelector(".shell-collapse")?.getClientRects().length) };
   });
@@ -718,3 +721,215 @@ test.describe("the top bar at a narrow width", () => {
     });
   }
 });
+
+/**
+ * A header's tabs, whole and in place, at the width you have.
+ *
+ * The Control Panel and Security write their own `.workspace-header`: a title, a row of
+ * tabs, and a badge or a button, in three grid tracks. The tracks were `minmax(180px, 1fr)
+ * minmax(180px, auto) auto` and the tabs could shrink and could not wrap, so wherever the row
+ * was wider than its track the tabs were squeezed under their labels and the labels ran over
+ * one another: all nine of the Control Panel's at 640 to 768 and at 1101, four at 900 and
+ * 1200, Security's at 700 and below. At 375 the three tracks did not fit the header either:
+ * each tab was 22px, the Control Panel's workspace scrolled 125px sideways, and its badge sat
+ * over the Runtime tab, so the tab could not be pressed. On the Tabs primitive
+ * (GOAL_FOUNDATIONS A8) the tabs stopped shrinking and ran on past the bar's edge instead,
+ * where a press could not reach them, and the workspace still scrolled 125px at 375; Security's
+ * scrolled 97px there, its Refresh button past the edge, and the evaluator sweep failed on both.
+ *
+ * With the tabs wrapping, the Control Panel's badge, which names the open section and took
+ * that name's width, moved them: on the hand-written tabs at 768, pressing Extensions put it in
+ * another row, 80px from under the pointer; where they did not wrap, the row slid up to 41px. (A
+ * scrollbar that comes and goes moved them too; that is `shell-scrollbars.spec.ts`, since this
+ * browser draws none.)
+ *
+ * At every width visited: the workspace does not scroll sideways; every tab shows its whole
+ * label, inside the header's box above and below as well as to either side, where a press lands
+ * on it, and no box up to the workspace, its own scroll box included, cuts its focus ring (the
+ * tab bar's own scrolling cut it at the top, the bottom and a row's first tab, and from 1101 the
+ * workspace's edge cut the top of Security's, whose header sits on it); the tabs take a second
+ * row only when the title's track is as narrow as the title, and their rows touch; and each tab,
+ * pressed, stays where it was, in a header that keeps its height, with the Control Panel's badge
+ * showing, and reading, that section's name alone. At the project's own width each section's
+ * requests are let finish, and the workspace does not scroll sideways. Every project visits its
+ * own width, and the desktop project every width in the list, and those from 1101 again with the
+ * sidebar collapsed to its rail (GOAL_HOME H14), where the workspace is 235px wider.
+ */
+const TAB_HEADERS = [
+  { name: "Control Panel", route: "/workspace/control-panel", badge: true },
+  { name: "Security", route: "/workspace/security", badge: false },
+];
+
+interface TabsReading {
+  sideways: number;
+  headerHeight: number;
+  navHeight: number;
+  /** The title's track past the title's own width, when the tabs sit beside the title. */
+  titleSpare: number | null;
+  rows: number;
+  tabs: Array<{ label: string; x: number; y: number; h: number; text: number; box: number;
+                inside: boolean; pressable: boolean; cover: string; ringCut: string }>;
+}
+
+async function readTabs(page: Page): Promise<TabsReading> {
+  return page.evaluate(() => {
+    const workspace = document.querySelector("main.workspace") as HTMLElement;
+    const header = document.querySelector(".workspace-header") as HTMLElement;
+    // Centred, so the bar a narrow shell pins across the top does not sit over it.
+    header.scrollIntoView({ block: "center" });
+    const edge = header.getBoundingClientRect();
+    const title = header.firstElementChild as HTMLElement;
+    const nav = header.querySelector("nav") as HTMLElement;
+    const track = title.getBoundingClientRect().width;
+    title.style.width = "max-content";
+    const own = title.getBoundingClientRect().width;
+    title.style.width = "";
+    const beside = nav.getBoundingClientRect().left >= title.getBoundingClientRect().right;
+    // A focused tab's ring, `--focus-width` drawn `--focus-offset` out, and the boxes that would
+    // clip it: each one from the tab bar up to the workspace, the workspace's own scroll box
+    // included, that does not let its contents spill. From 1101 the workspace's top is the
+    // screen's, so a ring cut there is drawn off the screen.
+    const root = getComputedStyle(document.documentElement);
+    const ring = parseFloat(root.getPropertyValue("--focus-width")) + parseFloat(root.getPropertyValue("--focus-offset"));
+    const clipping: HTMLElement[] = [];
+    for (let node = nav as HTMLElement | null; node; node = node === workspace ? null : node.parentElement) {
+      const style = getComputedStyle(node);
+      if (style.overflowX !== "visible" || style.overflowY !== "visible") clipping.push(node);
+    }
+    const tabs = Array.from(nav.querySelectorAll<HTMLElement>("button")).map((tab) => {
+      const box = tab.getBoundingClientRect();
+      const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+      const pressable = Boolean(hit && tab.contains(hit));
+      const cutBy = clipping.find((node) => {
+        const edge = node.getBoundingClientRect();
+        const left = edge.left + node.clientLeft;
+        const top = edge.top + node.clientTop;
+        return box.left - ring < left - 0.5 || box.right + ring > left + node.clientWidth + 0.5
+          || box.top - ring < top - 0.5 || box.bottom + ring > top + node.clientHeight + 0.5;
+      });
+      return {
+        label: tab.textContent || "",
+        x: box.left - edge.left,
+        y: box.top - edge.top,
+        h: box.height,
+        text: tab.scrollWidth,
+        box: tab.clientWidth,
+        // Above and below as well: a header of fixed height lets a second row out of its box.
+        inside: box.left >= edge.left - 0.5 && box.right <= edge.right + 0.5
+          && box.top >= edge.top - 0.5 && box.bottom <= edge.bottom + 0.5,
+        pressable,
+        cover: pressable ? "" : !hit ? "off the screen"
+          : `under ${hit.tagName.toLowerCase()}.${(hit.getAttribute("class") || "").trim().split(/\s+/).join(".")}`,
+        ringCut: cutBy ? `${cutBy.tagName.toLowerCase()}.${(cutBy.getAttribute("class") || "").trim().split(/\s+/).join(".")}` : "",
+      };
+    });
+    return {
+      sideways: workspace.scrollWidth - workspace.clientWidth,
+      headerHeight: Math.round(edge.height),
+      navHeight: Math.round(nav.getBoundingClientRect().height),
+      titleSpare: beside ? Math.round(track - own) : null,
+      rows: new Set(tabs.map((tab) => Math.round(tab.y))).size,
+      tabs,
+    };
+  });
+}
+
+for (const collapsed of [false, true]) {
+test.describe(titled("a header's tabs, whole and in place, at the width you have", collapsed), () => {
+  if (collapsed) test.beforeEach(async ({ page }) => { await collapseByStorage(page); });
+  for (const screen of TAB_HEADERS) {
+    test(titled(`the ${screen.name} header keeps its tabs whole and in place, and does not scroll sideways`, collapsed), async ({ page }, testInfo) => {
+      const own = page.viewportSize()!;
+      const sweep = testInfo.project.name === "desktop-1280";
+      // The rail acts from 1101, and the desktop project's sweep visits every such width.
+      test.skip(collapsed && !sweep, "Runs once with the sidebar collapsed; this test sets every viewport itself.");
+      test.setTimeout(sweep ? 240_000 : 60_000);
+      // Requests the page has in flight, counted in the page. A section's requests start as the
+      // press lands, before its loading state draws, and "networkidle" answers at once after the
+      // first time it is reached, so neither says the section has loaded.
+      await page.addInitScript(() => {
+        const counted = window as unknown as { inFlight: number };
+        counted.inFlight = 0;
+        const send = window.fetch.bind(window);
+        window.fetch = (...args: Parameters<typeof fetch>) => {
+          counted.inFlight += 1;
+          const done = () => { counted.inFlight -= 1; };
+          return send(...args).then((response) => {
+            response.clone().arrayBuffer().then(done, done);
+            return response;
+          }, (error) => { done(); throw error; });
+        };
+      });
+
+      for (const width of sweep ? widthsFor(SHELL_WIDTHS, collapsed) : [own.width]) {
+        await test.step(`${width}px`, async () => {
+          if (sweep) await page.setViewportSize(width === own.width ? own : { width, height: heightAt(width) });
+          await page.goto(screen.route);
+          const nav = page.locator(".workspace-header nav");
+          await expect(nav.getByRole("button").first()).toBeVisible();
+          if (collapsed && !(await railGuard(page, width))) return;
+          const tag = collapsed ? `${width}px collapsed` : `${width}px`;
+          // Where the tabs wrap depends on the face they are set in.
+          await page.evaluate(() => document.fonts.ready.then(() => undefined));
+          const at = await readTabs(page);
+
+          expect.soft(at.sideways, `${tag}: the workspace scrolls ${at.sideways}px sideways`).toBe(0);
+          expect.soft(at.tabs.filter((tab) => tab.text > tab.box).map((tab) => `${tab.label} (${tab.text} in ${tab.box})`),
+            `${tag}: tabs narrower than their labels`).toEqual([]);
+          expect.soft(at.tabs.filter((tab) => !tab.inside).map((tab) => tab.label),
+            `${tag}: tabs outside the header's box`).toEqual([]);
+          expect.soft(at.tabs.filter((tab) => !tab.pressable).map((tab) => `${tab.label} (${tab.cover})`),
+            `${tag}: tabs a press does not land on`).toEqual([]);
+          expect.soft(at.tabs.filter((tab) => tab.ringCut).map((tab) => `${tab.label} (by ${tab.ringCut})`),
+            `${tag}: tabs whose focus ring is cut`).toEqual([]);
+          if (at.rows > 1 && at.titleSpare !== null) {
+            expect.soft(at.titleSpare, `${tag}: the tabs take ${at.rows} rows beside a title track ` +
+              `${at.titleSpare}px wider than the title`).toBeLessThanOrEqual(1);
+          }
+          const tall = Math.max(...at.tabs.map((tab) => tab.h));
+          expect.soft(at.navHeight, `${tag}: ${at.rows} rows of ${Math.round(tall)}px tabs take ${at.navHeight}px, so the rows do not touch`)
+            .toBeLessThanOrEqual(Math.round(at.rows * tall) + 1);
+
+          const labels = at.tabs.map((tab) => tab.label);
+          expect(labels.length, "the header drew no tabs to press").toBeGreaterThan(1);
+          const settle = width === own.width;
+          let before = at;
+          for (const label of labels) {
+            const was = before.tabs.find((tab) => tab.label === label)!;
+            // Reported above as a tab a press does not land on; pressing it would end the sweep.
+            if (!was.pressable) continue;
+            const tab = nav.getByRole("button", { name: label, exact: true });
+            await tab.click({ timeout: 10_000 });
+            await expect(tab).toHaveClass(/\bactive\b/);
+            if (settle) {
+              await page.waitForFunction(() => (window as unknown as { inFlight: number }).inFlight === 0);
+              await expect(page.locator(".loading-state")).toHaveCount(0);
+            }
+            const after = await readTabs(page);
+            if (screen.badge) {
+              // The badge names the open section alone: the other names hold its width, hidden
+              // from sight and from a screen reader.
+              const badge = page.locator(".workspace-header > .button-row");
+              const shown = await badge.locator(".badge:visible").allTextContents();
+              const read = await badge.locator(":scope > :not([aria-hidden='true'])").allTextContents();
+              expect.soft({ shown, read }, `${tag}, ${label} open: the badge shows ${shown.join(", ") || "nothing"} ` +
+                `and is read as ${read.join(", ") || "nothing"}`).toEqual({ shown: [label], read: [label] });
+            }
+            const now = after.tabs.find((tab) => tab.label === label)!;
+            const moved = Math.round(Math.hypot(now.x - was.x, now.y - was.y));
+            expect.soft(moved, `${tag}: ${label}, pressed, moved ${moved}px from under the pointer`).toBeLessThanOrEqual(1);
+            expect.soft(after.headerHeight, `${tag}: the header went from ${before.headerHeight}px to ` +
+              `${after.headerHeight}px when ${label} was pressed`).toBe(before.headerHeight);
+            expect.soft(after.tabs.filter((other) => !other.pressable).map((other) => `${other.label} (${other.cover})`),
+              `${tag}, ${label} open: tabs a press does not land on`).toEqual([]);
+            if (settle) {
+              expect.soft(after.sideways, `${tag}, ${label} open: the workspace scrolls ${after.sideways}px sideways`).toBe(0);
+            }
+            before = after;
+          }
+        });
+      }
+    });
+  }
+});
+}

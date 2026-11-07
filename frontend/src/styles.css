@@ -2645,10 +2645,14 @@ pre {
   margin-bottom: 0;
 }
 
+/* A title, a row of tabs, and a badge or buttons. The title's track is never narrower than
+   the title and takes no more until the tabs have theirs: at 180px it held 40px the Control
+   Panel's title does not use, and at 900 and 1200 its tabs need that room to keep one row.
+   The height is a minimum, for tabs that wrap. */
 .workspace-header {
-  height: 42px;
+  min-height: 42px;
   display: grid;
-  grid-template-columns: minmax(180px, 1fr) minmax(180px, auto) auto;
+  grid-template-columns: minmax(max-content, 1fr) minmax(180px, auto) auto;
   align-items: center;
   gap: 16px;
   background: #ffffff;
@@ -2658,10 +2662,16 @@ pre {
   min-width: 0;
 }
 
-/* Tabs in the 42px workspace header: the header's border is their rule, so the bar
-   draws none of its own (GOAL_FOUNDATIONS A8). */
+/* Tabs in the workspace header: the header's border is their rule, so the bar draws none
+   of its own (GOAL_FOUNDATIONS A8). A row too wide for its track wraps, its rows touching,
+   rather than scrolling the tabs past its edge out of sight. Wrapped, the row never scrolls,
+   so it does not clip: the bar's own `overflow-x: auto` cut a focused tab's ring at the top,
+   at the bottom and at a row's first tab. */
 .workspace-header .tabs {
   box-shadow: none;
+  flex-wrap: wrap;
+  row-gap: 0;
+  overflow: visible;
 }
 
 .workspace-header > div:first-child {
@@ -2691,6 +2701,22 @@ pre {
   padding: 8px 10px;
 }
 
+/* The Control Panel's badge names the open section, and its track took the name's width:
+   each press gave the tabs another width, so the row slid sideways, and where the tabs wrap
+   a pressed tab could move to another row, out from under the pointer. Every name sits in
+   the one cell and all but the open one are hidden, so the cell keeps the longest name's. */
+.section-badge {
+  display: grid;
+  justify-items: end;
+}
+
+.section-badge > * {
+  grid-area: 1 / 1;
+}
+
+.section-badge > [aria-hidden="true"] {
+  visibility: hidden;
+}
 
 .toolbar-strip {
   display: flex;
@@ -3631,6 +3657,13 @@ pre {
 .pipeline-workbench-page .workspace-header > div:first-child strong {
   min-width: 0;
   overflow-wrap: anywhere;
+}
+
+/* The builder's header has no tabs, and its title is the pipeline's name, as long as someone
+   made it. A floor of the title's own width would be the whole name on one line, which the rule
+   above lets break, so the title keeps a 180px track. */
+.pipeline-workbench-page .workspace-header {
+  grid-template-columns: minmax(180px, 1fr) minmax(180px, auto) auto;
 }
 
 .pipeline-workbench-page .toolbar-strip {
@@ -5328,6 +5361,15 @@ pre {
     /* The bar is as tall as its contents; a short page's spare height goes to
        the workspace, not to both rows. */
     grid-template-rows: auto 1fr;
+  }
+
+  /* Here the shell has no height and the page scrolls, not the workspace, so the gutter the
+     workspace keeps from 1101 is the root's: a press between a section that fits and one that
+     scrolls brought the window's bar or took it away, and the header's tabs slid 15px. Not while
+     a dialog is up: its `overflow: hidden` keeps a stable gutter, and the backdrop, fixed at
+     `inset: 0`, stops short of it, a strip beside the scrim that a press does not close. */
+  html:has(.workspace-header .tabs):not(:has(.dialog-backdrop)) {
+    scrollbar-gutter: stable;
   }
 
   .sidebar {
@@ -7172,6 +7214,17 @@ pre {
     grid-template-columns: minmax(0, 1fr);
   }
 
+  /* One column, the tabs a row of their own. At 375 the three tracks were wider than the
+     header: the Control Panel's workspace scrolled 125px sideways and Security's 97px. */
+  .workspace-header {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 6px;
+  }
+
+  .section-badge {
+    justify-items: start;
+  }
+
   .pipeline-workbench-page .workspace-header {
     grid-template-columns: minmax(0, 1fr);
     align-items: stretch;
@@ -7228,6 +7281,21 @@ pre {
   .workspace {
     height: 100vh;
     overflow: auto;
+  }
+
+  /* A workspace whose header holds tabs keeps its scrollbar's width whether or not the open
+     section scrolls. Windows draws a 15px bar, and a press between a section that fits and
+     one that scrolls took it away or brought it back: the header changed width, and the tabs
+     slid 15px under the pointer or, where one row only just held them, changed rows. */
+  .workspace:has(.workspace-header .tabs) {
+    scrollbar-gutter: stable;
+  }
+
+  /* A workbench page bleeds through the workspace's gutter, so its header sits on the edge where
+     the workspace's scroll box clips, and a focused tab's ring, drawn --focus-offset outside the
+     tab, lost its top there (Security's). The tabs keep room above them for it, less the border. */
+  .workbench-page > .workspace-header:has(> .tabs) {
+    padding-top: calc(var(--focus-width) + var(--focus-offset) - 1px);
   }
 
   /* The page is the first screen's height: nothing stands above it since the status bar

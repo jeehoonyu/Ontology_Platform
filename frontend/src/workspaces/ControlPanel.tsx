@@ -65,8 +65,14 @@ export function ControlPanel() {
           <span>Admin</span>
         </div>
         <Tabs label="Administration sections" items={SECTIONS} value={section} onChange={setSection} />
-        <div className="button-row">
-          <StatusBadge value={active.label} intent="neutral" />
+        {/* Every section's name, all but the open one hidden, so the badge is as wide as the
+            longest name whichever section is open and pressing a tab does not move the tabs. */}
+        <div className="button-row section-badge">
+          {SECTIONS.map((item) => (
+            <span key={item.id} aria-hidden={item.id === active.id ? undefined : true}>
+              <StatusBadge value={item.label} intent="neutral" />
+            </span>
+          ))}
         </div>
       </div>
       {section === "organizations" && <OrganizationsSection />}
