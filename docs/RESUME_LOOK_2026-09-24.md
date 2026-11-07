@@ -1,7 +1,8 @@
 # Resume here — the Foundry look work
 
 Started 2026-09-24 and updated at the end of each working session. The last update was
-2026-10-10, after GOAL_HOME H15, AIP Assist, the last of its stages. Read this first, then the goal. Check `git status` and `git log` against
+2026-11-07, after the evaluator sweep went green (`dc689d9`); before that, 2026-10-10, after GOAL_HOME
+H15, AIP Assist, the last of its stages. Read this first, then the goal. Check `git status` and `git log` against
 it before trusting it.
 
 ## Where things stand
@@ -116,6 +117,9 @@ it before trusting it.
 | `be6d7ca` | **H14**, the rail: from 1101 a header toggle collapses the sidebar to a 51px rail by a class (`sidebar-collapsed`), this browser's choice read before the first paint; every item named, its tooltip its name (Tooltip's new `off`, Menu's `tip`); Recent expands the sidebar with its list open; `--shell-sidebar-column` read by the grid, the walkthrough and the notices; the map follows its container; `frontend/tests/rail.spec.ts` and twelve collapsed copies in `shell-widths.spec.ts`; route payload re-baselined; review in `look-census/specs/h14_review.txt` |
 | `b4d4d7d` | This note, updated |
 | `0221e0a` | **H15**, AIP Assist: the sidebar foot's first row opens `components/shell/Assist.tsx`, a lazy body in App's Dialog that says where its answers come from (keyword matching over local metadata, no language model) before anything is asked; Find sends the keywords once to `GET /search`, kind words narrowing the kinds and words inside a kind's name left out and named; each match a link to its `app_url`; `Dialog` gives focus to the trigger when a width has hidden the opener; `frontend/tests/assist.spec.ts`; the OIDC tier's viewer step written, not run (GN is the owner's call); spec, errata and review in `look-census/specs/h15*` |
+| `9e98c9d` | This note, updated |
+| `7e9b5b6` | The header-tabs fix ported by hand from `claude/ecstatic-aryabhata-bf9a64` (never merged), with the tab bar's ring, the page's gutter at 1100 and below (not under a dialog) and the room above Security's tabs that the review added; the header describe in `shell-widths.spec.ts` and `shell-scrollbars.spec.ts` |
+| `dc689d9` | The evaluator sweep green, on the port: Data & Media's and Analytics' pickers named, Analytics' note muted by the token, Automate's tables named regions that take focus, a metric's value broken where it has no break; four tests in `evaluator.spec.ts`; the browser-evidence baseline re-recorded from the green run; `fullcheck.py` excuses nothing; spec, critiques, reviews and 29 mutations in `look-census/specs/sweep_green*` |
 
 GOAL_LOOK: **Met, U1–U11.** Never push tags; this session has pushed nothing (`7c4c25d` reached
 GitHub from another session). [`GOAL_FOUNDATIONS_2026-09-25.md`](GOAL_FOUNDATIONS_2026-09-25.md):
@@ -206,11 +210,14 @@ I, M and N are still undecided, and the goal assumes their option (a).
    identity-provider session signs straight back in. BA: a notice still covers a control
    from 1101 to about 1150 and at 768 on Ontology's health page, until dismissed. Decision H
    itself was decided (a) by the owner, so H7b reopens it. Ask the owner.
-3. **The evaluator sweep's sixteen failures** (another session's `ccd7afb`) are that thread's;
-   two of them, which need a used database, are filed as their own task. The browser-evidence
-   baseline was re-recorded at 0049 (H13a, decision FV, the owner's to overrule): its writer now
-   records every test that executed as `ran`, failures included, so the sixteen stay in the
-   narrowing check and `compare` still fails each by name; `known_failing` is empty.
+3. **The evaluator sweep is green** since `dc689d9`. Its sixteen failures (another session's
+   `ccd7afb`) each have a test that fails on `9e98c9d` and makes or answers its own data, the
+   two that needed a used database included, and the header-tabs fix they needed
+   (`claude/ecstatic-aryabhata-bf9a64`) is ported. The two sessions that left them, "Fix Control
+   Panel's sideways scroll at 375px" and "Make evaluator's overflow check read the workspace",
+   are archived and their worktrees removed. `known_failing` stays empty (FV: the browser-
+   evidence writer records every test that executed as `ran`, failures included), so a failure
+   in the sweep is a regression.
 4. The default tier suggests re-measuring `tier-a-baseline.json` (46.4 days old at H15).
 5. **The Platform Graph retry is fixed.** The test at 1366 timed out because
    `/project/readiness` built the whole project snapshot on every page load. That was 1.0 s of
@@ -255,7 +262,8 @@ I, M and N are still undecided, and the goal assumes their option (a).
     the tree.
   - `example_python_mutations.py` (A10a's 23): the same for a pytest, restoring each file itself.
   - `fullrun.py <step>` then `fullcheck.py <step>`: the six-project run on port 8021 into
-    `look-census/<step>/`, compared with the evaluator sweep's sixteen known failures.
+    `look-census/<step>/`; it names every failure and flake, and exits 1 on any failure or a
+    sweep short of every route in every project.
   - `example_docs_note.py` and `example_resume_update.py`: how a step's GOAL_HOME note, decisions
     row and this note were written, by anchored edits that keep each file's line endings.
   - `spec_workflow_h12.js` and `review_workflow_example.js`: the spec and review workflows, to
@@ -332,10 +340,8 @@ I, M and N are still undecided, and the goal assumes their option (a).
 - **Late-run backend stalls** can fail a test whose route handler fetches after the test ends
   (the shell-widths strip test once, teardown past 45 s). It passed alone and in the next run;
   the stall was readiness's queue, fixed with the retry (item 5).
-- **The evaluator sweep fails 14 to 16 tests on master** since `ccd7afb` (another session's):
-  control-panel and security at 375, data-media and analytics in axe, and, with a well-used
-  database, Imports' metric overflow and an Automate scroll box (filed as a task). Compare a
-  full run's failures against that list before calling anything a regression.
+- **The evaluator sweep has no known failures** since `dc689d9`; a failure in a full run is a
+  regression until shown otherwise.
 - **Playwright can orphan its web server on Windows.** A later run then fails with "port 8021
   is already used". Find the uvicorn on the port (`Get-NetTCPConnection -LocalPort 8021`), check
   its command line is this session's, and stop it. Never touch 8010.
@@ -392,7 +398,7 @@ I, M and N are still undecided, and the goal assumes their option (a).
 | --- | --- |
 | Route payload | held at `0221e0a`: shared 600,442 B, 2,944 B over the record and inside the tolerance (H15's row, the lazy stub, `Dialog`'s fallback and the styles; AIP Assist is a 4,840 B lazy chunk); re-baselined at `be6d7ca`: shared 597,498 B (H13's 4,682 B, its store, star and section, and H14's 4,573, the rail's toggle, tooltips and styles; the map's route 188 B more for its resize); at `8141988`: shared 588,243 B (A10's 1,249 B and H12's 8,122: the walkthrough's styles about 5.6 KB, its frame, the generation and run stores, the media hook and App's wiring about 2.5 KB; the steps are a 5,027 B lazy chunk, outside every closure; Ops' route 681,949 B); at `fb30eef`: shared 578,872 B (H8's row, its icon, the inbox store, the lifted popover hook and the styles, about 4.6 KB; the Notifications list is a 3,209 B lazy chunk, outside every closure); at `0c33642`: shared 574,188 B (H6's styles, the lazy stub and overlay arm, less H7's dialog, about 5 KB; the launcher is a 4,072 B lazy chunk, outside every closure); at `5e11784` 569,179 B (H4's styles, the Home row and its icon, the lazy stub, the views row and navigation's drawn views about 3.2 KB; Home is a 4,569 B lazy chunk); at `77abe23` 565,997 B (H3's styles, All results, the lazy stub, the views row and `isOpen` about 3.2 KB; the page is a 4,234 B lazy chunk that imports Quicksearch's 4,785 B); at `0933ef9` 562,751 B (H2's styles, overlay and Dialog about 4.9 KB; Quicksearch's body is a 4,368 B lazy chunk); at `dbcd351` 557,821 B (H10's `Menu`, hotkey tables and Account about 7.4 KB); at `7af8cc3` 550,382 B (H7's sidebar about 6.4 KB, H9's status 3.8 KB); at `743a293` 540,188 B; earlier at `ac32af8` and `f951fda` |
 | Route cost | 292 requests on open across 18 routes after H13, every route at its ceiling and none above: H13's favorites read took the one request of room each had (FG, the goal's gate sentence amended in the open); no request ceiling moved. Before H13, 274 across 18 routes after H12, each one under its ceiling: H9 freed two and H8's count takes one (decision AY). The transfer ceilings were re-recorded for all eighteen at H12 from one measurement, since command-center and object-explorer had passed September's record plus 15%; each route carries about 75 KB more than then. One reading taken straight after a full run once gave Automate 8, and it read 13 when measured again |
-| Six-project run | 651 passed at `0221e0a`, none flaky; 642 at `be6d7ca`; 619 at `420d94b`; 611 at `8141988`; 591 at `513e7bd`; 582 at `fb30eef`; 573 at `4d832fd`; 572 at `0c33642`; 564 at `5e11784`; 551 at `77abe23`; 538 at `0933ef9`; 528 at `dbcd351`; 520 at `7af8cc3`; 512 at `1893593`; 504 at `743a293`, with the evaluator sweep's 16 known failures (another session's). 483 passed at `98d896d`. 432 passed at `67427c8`, 0 failed, none flaky. Earlier: 399 passed, 1,239 skipped, 0 failed; baseline re-recorded at A5, migration head `0048` (1,638 entries). The Platform Graph test at 1366 usually retries once | Known single retries under full-run load: movement-contract, the evaluator's Ctrl+K, the map's feature count, and `net::ERR_NO_BUFFER_SPACE` on a reload. Each was clean when repeated |
+| Six-project run | 692 passed at `dc689d9`, 0 failed, none flaky, the evaluator sweep 150 of 150; 651 at `0221e0a`, 3 flaky (concurrent-drags, graph-editor, home); 642 at `be6d7ca`; 619 at `420d94b`; 611 at `8141988`; 591 at `513e7bd`; 582 at `fb30eef`; 573 at `4d832fd`; 572 at `0c33642`; 564 at `5e11784`; 551 at `77abe23`; 538 at `0933ef9`; 528 at `dbcd351`; 520 at `7af8cc3`; 512 at `1893593`; 504 at `743a293`, each with the evaluator sweep's 16 known failures (another session's), fixed at `dc689d9`. 483 passed at `98d896d`. 432 passed at `67427c8`, 0 failed, none flaky. Earlier: 399 passed, 1,239 skipped, 0 failed; baseline re-recorded at A5, migration head `0048` (1,638 entries). The Platform Graph test at 1366 usually retries once | Known single retries under full-run load: movement-contract, the evaluator's Ctrl+K, the map's feature count, and `net::ERR_NO_BUFFER_SPACE` on a reload. Each was clean when repeated |
 | Style tokens | 0 undefined names and references; 0 legacy alias uses (the block is gone) |
 | Raw colours outside `tokens.css` | 534 after H9, 546 after H7, 551 after H1 (661 at U1's census); held by GOAL_FOUNDATIONS A7 and GOAL_HOME H7 |
 | Raw empty states | 7 (`audit_ui_states`), from 32 |
