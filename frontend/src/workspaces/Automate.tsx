@@ -170,7 +170,7 @@ export function Automate() {
           action={<button onClick={() => setRefreshKey((key) => key + 1)}>Refresh</button>}
         >
           {rows.length ? (
-            <div className="table-wrap">
+            <div className="table-wrap" tabIndex={0} role="region" aria-label="Automations">
               <table>
                 <thead>
                   <tr>
@@ -299,7 +299,7 @@ export function Automate() {
           <div className="two-col">
             <Panel title="Run History">
               {runs.length ? (
-                <div className="table-wrap">
+                <div className="table-wrap" tabIndex={0} role="region" aria-label="Run history">
                   <table>
                     <thead>
                       <tr>

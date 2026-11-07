@@ -230,7 +230,8 @@ function DatasetSection({ refreshKey, reload }: { refreshKey: number; reload: ()
                     <option value="append">append</option>
                   </select>
                 </label>
-                <input type="file" accept=".csv,.json,.jsonl,.ndjson,.parquet,.pq" disabled={busy} onChange={onUpload} />
+                {/* Named for what it takes: no caption sits beside it, as one does beside Mode (GOAL_HOME, the evaluator sweep). */}
+                <input type="file" aria-label="Dataset file to upload" accept=".csv,.json,.jsonl,.ndjson,.parquet,.pq" disabled={busy} onChange={onUpload} />
               </div>
               <p className="empty" style={{ margin: 0 }}>
                 Uploads to <code>/data-assets/{selectedAsset.id}/upload</code> as multipart form data. CSV, JSON, JSONL, and Parquet are parsed into records.
@@ -361,7 +362,8 @@ function MediaSection({ refreshKey, reload }: { refreshKey: number; reload: () =
         <Panel title={`Media Sets ${sets.value?.length ?? 0}`}>
           <div className="button-row" style={{ flexWrap: "wrap" }}>
             <input className="compact-input" placeholder="New media set name" value={newName} onChange={(event) => setNewName(event.target.value)} />
-            <select value={newType} onChange={(event) => setNewType(event.target.value)}>
+            {/* A select has no placeholder, so it is named for the field it sets, as the name box beside it is by its placeholder (GOAL_HOME, the evaluator sweep). */}
+            <select aria-label="New media set type" value={newType} onChange={(event) => setNewType(event.target.value)}>
               {MEDIA_TYPES.map((type) => <option key={type} value={type}>{type}</option>)}
             </select>
             <button onClick={createSet} disabled={busy || !newName.trim()}>Create media set</button>
@@ -387,7 +389,8 @@ function MediaSection({ refreshKey, reload }: { refreshKey: number; reload: () =
         <Panel title="Upload Media Item">
           {selectedId ? (
             <div className="summary-list">
-              <input type="file" disabled={busy} onChange={onUpload} />
+              {/* Named for what it takes: it stands alone under the panel's title (GOAL_HOME, the evaluator sweep). */}
+              <input type="file" aria-label="Media file to upload" disabled={busy} onChange={onUpload} />
               <p className="empty" style={{ margin: 0 }}>
                 Uploads binary content to <code>/media-sets/{selectedId}/items/upload</code>. Text-like files also populate extractable text.
               </p>

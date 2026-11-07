@@ -173,6 +173,146 @@ test("Security's project grants form is accessible once a project is chosen", as
   expect(blocking, blocking.map((item) => `${item.id}: ${item.help}`).join("\n")).toEqual([]);
 });
 
+// Data & Media's media-set type picker and its two file pickers had no name (select-name and
+// label, critical). The sweep reached the type picker at every width, and the file pickers only
+// where earlier specs had left a dataset (in a full run, from 1280) and a media set (from 1366)
+// behind. The lists are answered here with one of each, so the server keeps nothing
+// (GOAL_HOME, the evaluator sweep).
+test("Data & Media names its pickers, with a dataset and a media set open", async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== "desktop-1280", "Once; the pickers are the same at every width.");
+  const dataset = { id: "named_pickers", display_name: "Named pickers", kind: "dataset", asset_schema: {}, records: [], created_at: 0 };
+  const mediaSet = { id: "named_pickers_media", display_name: "Named pickers media", media_type: "document", created_at: 0 };
+  const answers = new Map<string, unknown>([
+    ["/data-assets", [dataset]], [`/data-assets/${dataset.id}`, dataset],
+    ["/media-sets", [mediaSet]], [`/media-sets/${mediaSet.id}/items`, []],
+  ]);
+  await page.route((url) => answers.has(url.pathname), (route) => route.request().method() === "GET"
+    ? route.fulfill({ json: answers.get(new URL(route.request().url()).pathname) })
+    : route.continue());
+  await page.goto("/workspace/data-media");
+  await expect(page.getByRole("heading", { name: `Records — ${dataset.display_name}`, exact: true }),
+    "the answered dataset did not open, so its file picker is not drawn").toBeVisible();
+  await expect(page.locator('main.workspace input[type="file"]'),
+    "a dataset and a media set are open, and the two file pickers are not both drawn").toHaveCount(2);
+  await expect(page.locator(".loading-state")).toHaveCount(0);
+  const panel = (title: RegExp) => page.locator("section.panel").filter({ has: page.getByRole("heading", { name: title }) });
+  await expect.soft(panel(/^Media Sets \d+$/).locator("select"), "the new media set's type picker is not named New media set type")
+    .toHaveAccessibleName("New media set type");
+  await expect.soft(panel(/^Upload File$/).locator('input[type="file"]'), "the dataset's file picker is not named Dataset file to upload")
+    .toHaveAccessibleName("Dataset file to upload");
+  await expect.soft(panel(/^Upload Media Item$/).locator('input[type="file"]'), "the media set's file picker is not named Media file to upload")
+    .toHaveAccessibleName("Media file to upload");
+  const scan = await new AxeBuilder({ page }).include("main.workspace").withRules(["label", "select-name"]).analyze();
+  expect(scan.violations.flatMap((violation) => violation.nodes.map((node) => `${violation.id}: ${node.html.slice(0, 100)}`)),
+    "Data & Media draws a picker a screen reader announces with no name").toEqual([]);
+});
+
+// Analytics' statistic picker sits in its panel's header with no caption (select-name, critical,
+// at every width), and the board runner's note was drawn at 0.75 opacity, 3.58:1 on the panel
+// (color-contrast, serious). The sweep read the note only at 1100 and below: from 1101 the
+// workspace scrolls inside a shell clipped to the screen, and axe passes text below the clip
+// unread, so the note is scrolled to here. No object type is answered, so the page draws no
+// chart, as on a fresh database (GOAL_HOME, the evaluator sweep).
+test("Analytics names its statistic picker, and its board runner's note reads at AA contrast", async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== "desktop-1280", "Once; the picker and the note are the same at every width.");
+  await page.route((url) => url.pathname === "/object-types", (route) => route.fulfill({ json: [] }));
+  await page.goto("/workspace/analytics");
+  const panel = (title: string) => page.locator("section.panel").filter({ has: page.getByRole("heading", { name: title, exact: true }) });
+  await expect.soft(panel("Single Statistic").locator("select"), "the statistic picker is not named Statistic").toHaveAccessibleName("Statistic");
+  await panel("Contour Board Runner").locator("p").first().scrollIntoViewIfNeeded();
+  await expect(page.locator(".loading-state")).toHaveCount(0);
+  const scan = await new AxeBuilder({ page }).include("main.workspace").withRules(["color-contrast"]).analyze();
+  const measured = [...scan.passes, ...scan.violations].filter((rule) => rule.id === "color-contrast")
+    .flatMap((rule) => rule.nodes).some((node) => node.html.includes("POST /analytics/contour/apply"));
+  expect(measured, "axe did not measure the board runner's note, so this proves nothing").toBe(true);
+  expect(scan.violations.flatMap((violation) => violation.nodes.map((node) => `${node.target.join(" ")}: ${node.any[0]?.message ?? ""}`)),
+    "text on Analytics reads below AA contrast where it is scrolled to").toEqual([]);
+});
+
+// Automate writes its two tables by hand, each in a `.table-wrap` with nothing in it that takes
+// focus, and a table is never narrower than 620px, so in half the page each scrolls sideways in a
+// box that was no tab stop, unnamed (scrollable-region-focusable, serious). This Chrome makes such
+// a scroller a tab stop of its own, so on it the keys reached the box, but a browser that does not
+// leaves a keyboard no way to scroll it, and none announced what it held; the box now takes focus,
+// is a region and is named, as DataTable's is. The sweep met the list so at 1366 in a full run,
+// where trust.spec.ts had made an automation at 1280. This one is the test's own, off so that it
+// acts on nothing, and run once so its history is drawn (GOAL_HOME, the evaluator sweep).
+test("Automate's tables, which scroll sideways, are named regions a keyboard can scroll", async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== "desktop-1280", "Makes an automation; runs once on desktop.");
+  const name = `Keyboard scroll ${Date.now()}`;
+  const created = await page.request.post("/automations", { data: { display_name: name, enabled: false } });
+  expect(created.ok(), await created.text()).toBeTruthy();
+  const { id } = await created.json() as { id: string };
+  const ran = await page.request.post(`/automations/${encodeURIComponent(id)}/run`, { data: { manual: true } });
+  expect(ran.ok(), await ran.text()).toBeTruthy();
+  await page.goto("/workspace/automate");
+  const panel = (title: string) => page.locator("section.panel").filter({ has: page.getByRole("heading", { name: title, exact: true }) });
+  // The oldest automation opens by itself; this one is chosen, so its run history is drawn.
+  const row = panel("Automations").locator("tbody tr").filter({ hasText: name });
+  await row.click();
+  await expect(row, "the test's automation did not open when its row was pressed").toHaveClass(/selected/);
+  await expect(panel("Run History").locator("tbody tr"), "the automation's run is not in its history").toHaveCount(1);
+  await expect(page.locator(".loading-state")).toHaveCount(0);
+  for (const [title, label] of [["Automations", "Automations"], ["Run History", "Run history"]] as const) {
+    const wrap = panel(title).locator(".table-wrap");
+    expect(await wrap.evaluate((box) => box.scrollWidth - box.clientWidth),
+      `the ${title} table fits its box at 1280, so this proves nothing`).toBeGreaterThan(0);
+    await expect.soft(wrap, `the ${title} table's scroll box is not a region`).toHaveRole("region");
+    await expect.soft(wrap, `the ${title} table's scroll box is not named for what it holds`).toHaveAccessibleName(label);
+    // By the keys alone: out to the stop before it, Tab back in, which draws the ring, the arrow
+    // key scrolls, and Tab leaves. focus() after the row's click would draw no ring.
+    await wrap.focus();
+    await page.keyboard.press("Shift+Tab");
+    await page.keyboard.press("Tab");
+    await expect.soft(wrap, `the ${title} table's scroll box is not in the tab order`).toBeFocused();
+    expect.soft(await wrap.evaluate((box) => {
+      const ring = getComputedStyle(box);
+      return `${ring.outlineStyle} ${ring.outlineWidth} ${ring.outlineColor}`;
+    }), `the ${title} table's scroll box, reached by Tab, draws no focus ring`).toBe("solid 2px rgb(23, 107, 143)");
+    await page.keyboard.press("ArrowRight");
+    await expect.poll(() => wrap.evaluate((box) => box.scrollLeft),
+      { message: `the ${title} table does not scroll from the keyboard` }).toBeGreaterThan(0);
+    await page.keyboard.press("Tab");
+    await expect.soft(wrap, `Tab does not leave the ${title} table's scroll box`).not.toBeFocused();
+  }
+  const scan = await new AxeBuilder({ page }).include("main.workspace").withRules(["scrollable-region-focusable"]).analyze();
+  expect(scan.violations.flatMap((violation) => violation.nodes.map((node) => node.target.join(" "))),
+    "Automate draws a scroll box a keyboard cannot reach").toEqual([]);
+});
+
+// Data Onboarding's "Latest job" card names the newest import job in 25px type, a third of the
+// row wide, and an id has nowhere to break. In a full run truncation-sites.spec.ts made the newest
+// one import_window_1791657982059_47 at 1280, after the sweep there, and at 1366 it ran 45px out of
+// its card and scrolled the workspace sideways. The page state is answered with that id here
+// (GOAL_HOME, the evaluator sweep).
+test("Data Onboarding's latest job keeps a long id inside its metric card", async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== "desktop-1280", "Once, at a width where the id is wider than its card.");
+  const id = "import_window_1791657982059_47";
+  await page.route((url) => url.pathname === "/ui-state/imports", async (route) => {
+    const response = await route.fetch();
+    const body = await response.json() as { summary: Record<string, unknown> };
+    await route.fulfill({ response, json: { ...body, summary: { ...body.summary, latest_job_id: id } } });
+  });
+  await page.goto("/workspace/imports");
+  await expect(page.locator(".loading-state")).toHaveCount(0);
+  const value = page.locator(".workspace-summary-row .metric-card").filter({ hasText: "Latest job" }).locator("strong");
+  await expect(value, "the card does not show the id the page state answered").toHaveText(id);
+  const unbroken = await value.evaluate((strong) => {
+    strong.style.whiteSpace = "nowrap";
+    const width = strong.scrollWidth;
+    strong.style.whiteSpace = "";
+    return { width, box: strong.clientWidth };
+  });
+  expect(unbroken.width, `the id is ${unbroken.width}px on one line and its card ${unbroken.box}px wide, so this proves nothing`)
+    .toBeGreaterThan(unbroken.box);
+  const past = await value.evaluate((strong) => strong.scrollWidth - strong.clientWidth);
+  expect.soft(past, `the latest job's id runs ${past}px past its card, or is cut at its edge`).toBeLessThanOrEqual(1);
+  const workspace = await workspaceOverflow(page);
+  expect.soft(workspace.overflow, `main.workspace scrolls ${workspace.overflow}px sideways:\n${workspace.widest.join("\n")}`)
+    .toBeLessThanOrEqual(2);
+  await page.unrouteAll({ behavior: "ignoreErrors" });
+});
+
 test("Object Explorer queries bootstrapped ontology objects and opens a typed profile", async ({ page }, testInfo) => {
   test.skip(testInfo.project.name !== "desktop-1280", "Run the stateful explorer workflow once on desktop.");
   expect((await page.request.post("/scenarios/asset-reliability/bootstrap", { data: {} })).ok()).toBeTruthy();

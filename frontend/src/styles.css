@@ -2375,10 +2375,14 @@ h2 {
   padding: 14px;
 }
 
+/* A metric's value breaks where it has no break of its own. The newest import job's id,
+   import_window_1791657982059_47, ran 45px past its card at 1366 and scrolled the workspace
+   sideways (GOAL_HOME, the evaluator sweep); a value that fits is set as before. */
 .metric-card strong {
   display: block;
   font-size: 25px;
   margin-bottom: 3px;
+  overflow-wrap: anywhere;
 }
 
 .metric-card span {
