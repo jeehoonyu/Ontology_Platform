@@ -3260,7 +3260,14 @@ def build_context_pack(
     filters: Optional[Dict[str, Any]] = None,
     limit: int = 5,
     project_id: Optional[str] = None,
+    mask: Any = None,
 ) -> Dict[str, Any]:
+    """Each allowed type's first objects, for an agent to read.
+
+    `mask` is the caller's `property_masking.PropertyMask` (R16 of GOAL_REPAIR): a filter on a
+    masked property is refused, since which objects it keeps answers the value, and the objects
+    come back masked. None reads raw, for a caller that writes rather than shows.
+    """
     filters = filters or {}
     object_type_ids = allowed_object_types
     if not object_type_ids:
@@ -3271,6 +3278,8 @@ def build_context_pack(
 
     packs = []
     for object_type_id in object_type_ids:
+        if mask is not None and isinstance(filters.get(object_type_id), dict):
+            mask.refuse(object_type_id, {"filter": list(filters[object_type_id])})
         object_query = db.query(models.ObjectInstance).filter(models.ObjectInstance.object_type_id == object_type_id)
         if project_id is not None:
             object_query = object_query.filter(models.ObjectInstance.project_id == project_id)
@@ -3288,8 +3297,8 @@ def build_context_pack(
             "objects": [
                 {
                     "id": obj.id,
-                    "properties": obj.properties,
-                    "lineage": obj.lineage,
+                    "properties": obj.properties if mask is None else mask.properties(object_type_id, obj.properties),
+                    "lineage": obj.lineage if mask is None else mask.lineage(object_type_id, obj.lineage),
                 }
                 for obj in objects[:limit]
             ],
@@ -3305,6 +3314,7 @@ def plan_agent_session(
     user_prompt: str,
     filters: Optional[Dict[str, Any]] = None,
     max_context_objects: int = 5,
+    mask: Any = None,
 ) -> Tuple[Dict[str, Any], Dict[str, Any], List[Dict[str, Any]], str]:
     context = build_context_pack(
         db,
@@ -3312,10 +3322,11 @@ def plan_agent_session(
         filters=filters,
         limit=max_context_objects,
         project_id=agent.project_id,
+        mask=mask,
     )
     try:
         from . import decision_intelligence
-        context["decision_intelligence"] = decision_intelligence.build_decision_context(db, context, project_id=agent.project_id)
+        context["decision_intelligence"] = decision_intelligence.build_decision_context(db, context, project_id=agent.project_id, mask=mask)
     except Exception as exc:
         context["decision_intelligence"] = {"error": str(exc), "object_risk": [], "duplicate_warnings": []}
     prompt = user_prompt.lower()

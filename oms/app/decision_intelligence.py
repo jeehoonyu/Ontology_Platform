@@ -1225,7 +1225,10 @@ def run_scenario_inline(
     }
 
 
-def build_decision_context(db: Session, context: Dict[str, Any], project_id: Optional[str] = None) -> Dict[str, Any]:
+def build_decision_context(db: Session, context: Dict[str, Any], project_id: Optional[str] = None,
+                           mask: Optional[property_masking.PropertyMask] = None) -> Dict[str, Any]:
+    """Risk and duplicates for a context pack's objects. A duplicate quotes both objects' values for
+    every field it matched on, so with the caller's `mask` a masked one is quoted as `***`. R16."""
     object_risk = []
     duplicate_warnings = []
     for pack in context.get("packs", []):
@@ -1247,6 +1250,8 @@ def build_decision_context(db: Session, context: Dict[str, Any], project_id: Opt
                 "explanation": explanation["risk"]["explanation"],
             })
             duplicate_warnings.extend(explanation.get("duplicate_warnings", []))
+    if mask is not None:
+        duplicate_warnings = [_masked_candidate(mask, warning) for warning in duplicate_warnings]
     high_risk = [item for item in object_risk if item["band"] in {"high", "critical"}]
     return {
         "object_risk": object_risk,

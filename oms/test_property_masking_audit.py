@@ -93,7 +93,8 @@ cleared = {f"{site['module']}:{site['handler']}" for site in live["sites"] if si
 for handler in ("main.py:get_object_instance", "main.py:aggregate_object_sets", "main.py:render_gis_map_layer",
                 "object_explorer_ops.py:object_explorer_query", "decision_intelligence.py:object_diff",
                 "decision_intelligence.py:create_entity_resolution_job", "event_outbox.py:list_event_log",
-                "ontology_runtime_v1.py:object_history"):
+                "ontology_runtime_v1.py:object_history", "main.py:get_agent_context", "main.py:run_agent_session",
+                "main.py:run_eval_suite"):
     check(handler in cleared, f"{handler} masks, and the audit must see that it does")
 
 check(audit_property_masking.main.__module__ == "audit_property_masking", "the audit's entry point is importable")

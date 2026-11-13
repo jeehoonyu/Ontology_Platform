@@ -81,7 +81,7 @@ R6 and R9 must ship their measurement before their fix or the fix is unrecordabl
 | **R15** | No route grants a privilege the role model withholds, or authorizes from its own request body | 0 | 6 found while classifying R6 | **Open** — 1 left. All six named findings are closed, and two found beside them (2026-09-23; see "R15: what each finding became"). What is left: the marking grant routes check no `manage` on the marking, so an administrator can grant themselves REMOVE, now under their own name. Closing it needs someone to decide who manages a new marking |
 | **R12** | The suite passes on a host that is not the one it was written on | 243 of 243 | 237 of 243; six encoded Windows or x86 assumptions, one of them a product defect | **Met** — **243 of 243**, `verify.py` 21 of 21 in 12.0 min. Tier A went from 5 met / 1 unmet to **7 met / 0 unmet** |
 | **R11** | Approvals are consumed, and idempotency keys are tenant-scoped and expiring | both | an approval is reusable with a fresh key; keys have no project and no TTL | **Met** — 2026-09-23, migration `0047_approval_consumption` (decision E). An approval is consumed by the run it authorizes, and a key is `(project, key)` for a day. `oms/test_approval_consumption.py` and its migration test; see "R11: one approval, one run" |
-| **R16** | Every read applies the property mask to a caller without `view_sensitive` | every read path; `unmasked_object_readers_ceiling` (property-masking) at 0 | 1 helper, on 2 routes' returned page only: their aggregates, filters, sort and cursor ran on the raw value, a property not ACTIVE was never masked, and history, events, search, object sets, Object Explorer, GIS, agents, logic, MCP and the model gateway returned raw values | **Open** — steps 1 to 4 of 5 in (2026-11-12): `app/property_masking.py`, on the v1 query, graph and history; every past state; the object routes, object sets, GIS and Object Explorer; global search. The long tail is ratcheted: `unmasked_object_readers_ceiling` **42** of 73 handlers that read objects. `oms/test_property_masking_v1.py` 94 assertions, `_history` 111, `_reads` 139, `_audit` 17, `_search` 139; see "R16: two ways a read gives a value away" |
+| **R16** | Every read applies the property mask to a caller without `view_sensitive` | every read path; `unmasked_object_readers_ceiling` (property-masking) at 0 | 1 helper, on 2 routes' returned page only: their aggregates, filters, sort and cursor ran on the raw value, a property not ACTIVE was never masked, and history, events, search, object sets, Object Explorer, GIS, agents, logic, MCP and the model gateway returned raw values | **Open** — steps 1 to 4 of 5 in (2026-11-12), and step 5's first part: `app/property_masking.py`, on the v1 query, graph and history; every past state; the object routes, object sets, GIS and Object Explorer; global search; an agent's context pack, session and eval run. The long tail is ratcheted: `unmasked_object_readers_ceiling` **42** of 76 handlers that read objects. `oms/test_property_masking_v1.py` 94 assertions, `_history` 111, `_reads` 139, `_audit` 20, `_search` 139, `_agents` 42; see "R16: two ways a read gives a value away" |
 
 ## R6: 258 to 75, and what choosing the permission turned up
 
@@ -927,7 +927,26 @@ helper read only ACTIVE definitions. The object's history returned it in `before
     read when no object is asked, an unsafe key matched raw, Postgres taking the SQLite branch,
     and the cached table mutated.
   - **Not run.** Postgres, which is compiled only.
-- **What is left.** Step 5: agents, logic, MCP and the model gateway. Then the ratchet's tail. Export, and whether a cleared caller may send raw values to an external
+- **Step 5: what agents, logic, MCP and the model gateway read.** An agent reads objects for
+  whoever invokes it, and so do a logic function, an MCP tool and the model gateway. None of them
+  asked whether that person may read a masked property. In five parts.
+  - **5a, the context pack.** A viewer read the salary from `GET /agents/{id}/context`, and an
+    operator from the context stored in the session they ran. `runtime.build_context_pack` and
+    `plan_agent_session` take the caller's mask. The pack's objects and their lineage come back
+    masked, and an equality filter on a masked property is refused with 403, since which objects
+    it keeps answers the value. The session's decision context quotes both objects' values for
+    each duplicate it names, so a masked reason is `***` there too: the explain route was masked
+    in step 2, but this copy of it was not. The context route, the session route and an eval
+    suite's run each build the mask from their caller. A cleared caller's session holds the raw
+    values, which is safe because no route reads a session back except backup and export.
+    `build_context_pack` and `plan_agent_session` join the audit's object readers. Its three
+    callers among the routes all mask, so the ceiling holds at 42 of 76.
+  - **Proof.** `oms/test_property_masking_agents.py` (42 assertions), as a viewer, an operator,
+    a cleared caller and the administrator. 7 negative runs each fail it: pack objects raw, a
+    pack filter not refused, duplicate reasons raw, and each of the three routes, or the plan,
+    without the mask. One more fails the audit's own test: the two readers taken out of its list.
+- **What is left.** Step 5's other parts: the AIP agents' tools, retrieval, workers and stored
+  runs; logic; MCP; the model gateway. Then the ratchet's tail. Export, and whether a cleared caller may send raw values to an external
   model, are the owner's decisions.
 
 ## Non-completion rule

@@ -1926,12 +1926,14 @@ def run_agent_session(
         principal = production_auth._local_principal()
     agent = _agent_for(db, agent_id, principal, "execute")
 
+    # The session holds what its caller may read, and no route but a backup reads it back. R16.
     context, plan, proposed_actions, status = plan_agent_session(
         db,
         agent=agent,
         user_prompt=request.user_prompt,
         filters=request.filters,
         max_context_objects=request.max_context_objects,
+        mask=_object_mask(db, principal, agent.project_id),
     )
     session_id = str(uuid.uuid4())
     db_model = models.AgentSession(
@@ -1977,7 +1979,8 @@ def get_agent_context(
     db: Session = Depends(get_db),
 ):
     agent = _agent_for(db, agent_id, principal, "view")
-    return build_context_pack(db, allowed_object_types=agent.allowed_object_types or [], limit=limit, project_id=agent.project_id)
+    return build_context_pack(db, allowed_object_types=agent.allowed_object_types or [], limit=limit, project_id=agent.project_id,
+                              mask=_object_mask(db, principal, agent.project_id))
 
 
 # --- AIP Tooling Surface ---
@@ -2628,6 +2631,7 @@ def run_eval_suite(
     run_id = str(uuid.uuid4())
     results = []
     scores = []
+    mask = _object_mask(db, principal, agent.project_id)
     for case in suite.cases or []:
         context, plan, proposed_actions, status = plan_agent_session(
             db,
@@ -2635,6 +2639,7 @@ def run_eval_suite(
             user_prompt=case.get("prompt", ""),
             filters=case.get("filters", {}),
             max_context_objects=int(case.get("max_context_objects", 5)),
+            mask=mask,
         )
         session = models.AgentSession(
             id=str(uuid.uuid4()),
