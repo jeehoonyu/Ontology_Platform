@@ -421,4 +421,51 @@ refused(as_caller(OPERATOR, "post", "/aip/evals/grade-logic", json={"logic_funct
     {"id": "c1", "inputs": {}, "graders": [{"type": "numeric", "path": "outputs.agg.value", "op": "gte", "value": 90000}]}]}),
     "an operator grading the top salary", ["salary"])
 
+# --- 5d: MCP -------------------------------------------------------------------------------
+# The router asks `administer`, which a scoped token can hold without `view_sensitive`.
+TOKEN = principal("mcp-token", "view", "administer")
+CLEARED_TOKEN = principal("mcp-cleared", "view", "administer", "view_sensitive")
+
+
+def mcp(who, tool, arguments, expected=200):
+    response = (as_caller(who, "post", f"/mcp/tools/{tool}/call", json={"arguments": arguments}) if who
+                else client.post(f"/mcp/tools/{tool}/call", json={"arguments": arguments}))
+    return response if expected is None else ok(response, f"{tool} as {who.id if who else 'admin'}", expected)
+
+
+ok(as_caller(OPERATOR, "post", "/mcp/tools/query_foundry_objects/call", json={"arguments": {}}),
+   "an operator calling MCP", expected=403)
+found = mcp(TOKEN, "query_foundry_objects", {"object_type_id": "probe_person"})["result"]["objects"]
+check(len(found) == 3 and all(obj["properties"]["salary"] == MASK and obj["properties"]["ssn"] == MASK for obj in found), found)
+check(person(found, "p3")["properties"]["name"] == "Cy Young", "MCP masked an open property")
+no_raw(found, "a token's MCP query")
+check(person(mcp(CLEARED_TOKEN, "query_foundry_objects", {"object_type_id": "probe_person"})["result"]["objects"], "p1")
+      ["properties"]["salary"] == 91000, "a cleared token reads the salary")
+check(person(mcp(None, "query_foundry_objects", {"object_type_id": "probe_person"})["result"]["objects"], "p2")
+      ["properties"]["ssn"] == "111-22-3334", "the administrator reads the SSN over MCP")
+refused(mcp(TOKEN, "query_foundry_objects", {"object_type_id": "probe_person", "filters": {"ssn": "111-22-3333"}},
+            expected=None), "an MCP query filtered by the SSN", ["ssn"])
+check(mcp(TOKEN, "query_foundry_objects", {"object_type_id": "probe_person", "filters": {"name": "Ada Lovelace"}})
+      ["result"]["count"] == 2, "an open MCP filter")
+check(mcp(CLEARED_TOKEN, "query_foundry_objects", {"object_type_id": "probe_person", "filters": {"ssn": "111-22-3333"}})
+      ["result"]["count"] == 1, "a cleared token filters by the SSN")
+
+by_team = mcp(TOKEN, "aggregate_foundry_objects", {"object_type_id": "probe_person", "group_by": "team"})["result"]["groups"]
+check({g["group"]: g["count"] for g in by_team} == {"core": 2, "edge": 1}, by_team)
+counted = mcp(TOKEN, "aggregate_foundry_objects",
+              {"object_type_id": "probe_person", "group_by": "team", "metric": "salary", "agg": "count"})
+check(all("value" not in g for g in counted["result"]["groups"]), counted)
+for arguments, fields, label in (
+        ({"group_by": "ssn"}, ["ssn"], "grouped by the SSN"),
+        ({"group_by": "team", "metric": "salary", "agg": "sum"}, ["salary"], "summing the salary"),
+        ({"group_by": "team", "metric": "salary", "agg": "max"}, ["salary"], "taking the top salary"),
+        ({"group_by": "team", "filters": [{"field": "ssn", "op": "eq", "value": "111-22-3333"}]}, ["ssn"],
+         "filtered by the SSN"),
+):
+    refused(mcp(TOKEN, "aggregate_foundry_objects", {"object_type_id": "probe_person", **arguments}, expected=None),
+            f"an MCP aggregate {label}", fields)
+summed = mcp(CLEARED_TOKEN, "aggregate_foundry_objects",
+             {"object_type_id": "probe_person", "group_by": "team", "metric": "salary", "agg": "sum"})["result"]["groups"]
+check({g["group"]: g["value"] for g in summed}["core"] == 143000, f"a cleared token sums the salary: {summed}")
+
 print(f"property masking agents verified: {passed} assertions passed")

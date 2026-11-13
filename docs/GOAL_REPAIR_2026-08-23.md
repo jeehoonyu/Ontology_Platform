@@ -81,7 +81,7 @@ R6 and R9 must ship their measurement before their fix or the fix is unrecordabl
 | **R15** | No route grants a privilege the role model withholds, or authorizes from its own request body | 0 | 6 found while classifying R6 | **Open** — 1 left. All six named findings are closed, and two found beside them (2026-09-23; see "R15: what each finding became"). What is left: the marking grant routes check no `manage` on the marking, so an administrator can grant themselves REMOVE, now under their own name. Closing it needs someone to decide who manages a new marking |
 | **R12** | The suite passes on a host that is not the one it was written on | 243 of 243 | 237 of 243; six encoded Windows or x86 assumptions, one of them a product defect | **Met** — **243 of 243**, `verify.py` 21 of 21 in 12.0 min. Tier A went from 5 met / 1 unmet to **7 met / 0 unmet** |
 | **R11** | Approvals are consumed, and idempotency keys are tenant-scoped and expiring | both | an approval is reusable with a fresh key; keys have no project and no TTL | **Met** — 2026-09-23, migration `0047_approval_consumption` (decision E). An approval is consumed by the run it authorizes, and a key is `(project, key)` for a day. `oms/test_approval_consumption.py` and its migration test; see "R11: one approval, one run" |
-| **R16** | Every read applies the property mask to a caller without `view_sensitive` | every read path; `unmasked_object_readers_ceiling` (property-masking) at 0 | 1 helper, on 2 routes' returned page only: their aggregates, filters, sort and cursor ran on the raw value, a property not ACTIVE was never masked, and history, events, search, object sets, Object Explorer, GIS, agents, logic, MCP and the model gateway returned raw values | **Open** — steps 1 to 4 of 5 in (2026-11-12), and step 5's first three parts: `app/property_masking.py`, on the v1 query, graph and history; every past state; the object routes, object sets, GIS and Object Explorer; global search; an agent's context pack, session and eval run; the AIP agents' tools, retrieval, workers and stored runs; the function runner, the interface query and the Sentinel case reads; AIP Logic's blocks, its run route and its graded evals. The long tail is ratcheted: `unmasked_object_readers_ceiling` **38** of 79 handlers that read objects. `oms/test_property_masking_v1.py` 94 assertions, `_history` 111, `_reads` 139, `_audit` 27, `_search` 139, `_agents` 214; see "R16: two ways a read gives a value away" |
+| **R16** | Every read applies the property mask to a caller without `view_sensitive` | every read path; `unmasked_object_readers_ceiling` (property-masking) at 0 | 1 helper, on 2 routes' returned page only: their aggregates, filters, sort and cursor ran on the raw value, a property not ACTIVE was never masked, and history, events, search, object sets, Object Explorer, GIS, agents, logic, MCP and the model gateway returned raw values | **Open** — steps 1 to 4 of 5 in (2026-11-12), and step 5's first four parts: `app/property_masking.py`, on the v1 query, graph and history; every past state; the object routes, object sets, GIS and Object Explorer; global search; an agent's context pack, session and eval run; the AIP agents' tools, retrieval, workers and stored runs; the function runner, the interface query and the Sentinel case reads; AIP Logic's blocks, its run route and its graded evals; the MCP object tools. The long tail is ratcheted: `unmasked_object_readers_ceiling` **38** of 79 handlers that read objects. `oms/test_property_masking_v1.py` 94 assertions, `_history` 111, `_reads` 139, `_audit` 27, `_search` 139, `_agents` 248; see "R16: two ways a read gives a value away" |
 
 ## R6: 258 to 75, and what choosing the permission turned up
 
@@ -1022,7 +1022,23 @@ helper read only ACTIVE definitions. The object's history returned it in `before
   - **Named, not done.** `score_risk` returns a score, its band and its drivers, not a value, but a
     scorecard feature over a masked field still moves the score. Who may author one over a masked
     field is the owner's question, already named with rules and match jobs.
-- **What is left.** Step 5's other parts: MCP; the model gateway. Then the ratchet's tail. Export, and whether a cleared caller may send raw values to an external
+  - **5d, MCP.** `POST /mcp/tools/{name}/call` and the proposal commit took no principal. Their
+    router asks `administer`, which a scoped token can hold without `view_sensitive`, and such a
+    token read every salary from `query_foundry_objects`. Both routes now take the caller and pass
+    its mask to the tool. `query_foundry_objects` masks its rows and refuses a filter on a masked
+    property. `aggregate_foundry_objects` refuses the same filter, a group key on a masked
+    property (each group's key is the value itself), and a sum, mean or bound over one; a count
+    is not refused. `*` reads raw, as before. The masking audit does not see these two routes,
+    because they reach `_logic_object_rows` through a dispatch table, so the ceiling is unchanged
+    and the test pins them instead.
+  - **Proof.** The same test, now 248 assertions, as an operator (403 at the router), a scoped
+    token, a cleared token and the administrator. 8 negative runs each fail it: rows raw; the
+    query's filter, the aggregate's filter, a group key or a value aggregate not refused; a count
+    refused; the call cleared; the mask built for nobody rather than the caller.
+  - **Named, not done.** The tools still read across projects, and `run_sql_query_on_foundry_dataset`
+    returns a dataset's rows by id. Both are tenancy's (D3b of the tenancy designs): a dataset
+    holds no property specs to mask by.
+- **What is left.** Step 5's last part: the model gateway. Then the ratchet's tail. Export, and whether a cleared caller may send raw values to an external
   model, are the owner's decisions.
 
 ## Non-completion rule
