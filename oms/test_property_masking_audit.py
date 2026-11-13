@@ -94,7 +94,9 @@ for handler in ("main.py:get_object_instance", "main.py:aggregate_object_sets", 
                 "object_explorer_ops.py:object_explorer_query", "decision_intelligence.py:object_diff",
                 "decision_intelligence.py:create_entity_resolution_job", "event_outbox.py:list_event_log",
                 "ontology_runtime_v1.py:object_history", "main.py:get_agent_context", "main.py:run_agent_session",
-                "main.py:run_eval_suite"):
+                "main.py:run_eval_suite", "aip_agents.py:invoke_agent", "aip_agents.py:run_next_agent_job",
+                "aip_agents.py:list_agent_runs", "ontology_functions.py:run_ontology_function",
+                "ontology_interfaces_ops.py:query_objects", "main.py:list_sentinel_cases", "main.py:get_sentinel_case"):
     check(handler in cleared, f"{handler} masks, and the audit must see that it does")
 
 check(audit_property_masking.main.__module__ == "audit_property_masking", "the audit's entry point is importable")

@@ -2137,21 +2137,26 @@ def create_sentinel_case(request: schemas.SentinelCaseCreate, db: Session = Depe
 
 
 @app.get("/cases", response_model=List[schemas.ObjectInstance])
-def list_sentinel_cases(db: Session = Depends(get_db)):
-    return db.query(models.ObjectInstance).filter(
+def list_sentinel_cases(db: Session = Depends(get_db),
+                        principal: production_auth.Principal = Depends(production_auth.require_permission("view"))):
+    rows = db.query(models.ObjectInstance).filter(
         models.ObjectInstance.object_type_id == "sentinel_case"
     ).all()
+    mask = property_masking.for_principal(db, principal, object_type_ids=["sentinel_case"])
+    return rows if mask.empty else [mask.object(_object_to_dict(row)) for row in rows]
 
 
 @app.get("/cases/{case_id}", response_model=schemas.ObjectInstance)
-def get_sentinel_case(case_id: str, db: Session = Depends(get_db)):
+def get_sentinel_case(case_id: str, db: Session = Depends(get_db),
+                      principal: production_auth.Principal = Depends(production_auth.require_permission("view"))):
     case = db.query(models.ObjectInstance).filter(
         models.ObjectInstance.id == case_id,
         models.ObjectInstance.object_type_id == "sentinel_case",
     ).first()
     if not case:
         _not_found("SentinelCase", case_id)
-    return case
+    mask = property_masking.for_principal(db, principal, object_type_ids=["sentinel_case"])
+    return case if mask.empty else mask.object(_object_to_dict(case))
 
 
 @app.post("/cases/{case_id}/evidence", dependencies=[Depends(production_auth.require_permission("edit"))])

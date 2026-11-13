@@ -21,7 +21,7 @@ NEW tables (all prefixed Iface/iface_ to avoid Base collisions):
 """
 
 from .database import Base, get_db
-from . import models, models_action, production_auth, semantic_scope, tenancy
+from . import models, models_action, production_auth, property_masking, semantic_scope, tenancy
 from .ontology_interfaces import OntologyInterface, SharedPropertyType, VALID_BASE_TYPES  # noqa: F401  (read-only reuse)
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import String, Integer, JSON, Boolean, Float, ForeignKey
@@ -712,7 +712,13 @@ def query_objects(
     filters = body.filters or {}
     # Only consider filter keys that are interface properties.
     active_filters = {k: v for k, v in filters.items() if k in iface_prop_names}
+    # Each implementer's own property names are what a type marks masked. R16.
+    mask = property_masking.for_principal(db, principal, project_ids=allowed_projects,
+                                          object_type_ids=[impl.object_type_id for impl in impls])
 
+    for impl in impls:
+        mappings = impl.property_mappings or {}
+        mask.refuse(impl.object_type_id, {"filter": [mappings.get(name, name) for name in active_filters]})
     for impl in impls:
         object_type_ids_searched.append(impl.object_type_id)
         mappings = impl.property_mappings or {}
@@ -750,7 +756,8 @@ def query_objects(
             for iface_prop in iface_prop_names:
                 ot_prop = mappings.get(iface_prop, iface_prop)
                 if ot_prop in inst_props:
-                    normalized[iface_prop] = inst_props.get(ot_prop)
+                    normalized[iface_prop] = (property_masking.MASK_VALUE if mask.is_masked(inst.object_type_id, ot_prop)
+                                              else inst_props.get(ot_prop))
 
             results.append({
                 "id": inst.id,

@@ -81,7 +81,7 @@ R6 and R9 must ship their measurement before their fix or the fix is unrecordabl
 | **R15** | No route grants a privilege the role model withholds, or authorizes from its own request body | 0 | 6 found while classifying R6 | **Open** — 1 left. All six named findings are closed, and two found beside them (2026-09-23; see "R15: what each finding became"). What is left: the marking grant routes check no `manage` on the marking, so an administrator can grant themselves REMOVE, now under their own name. Closing it needs someone to decide who manages a new marking |
 | **R12** | The suite passes on a host that is not the one it was written on | 243 of 243 | 237 of 243; six encoded Windows or x86 assumptions, one of them a product defect | **Met** — **243 of 243**, `verify.py` 21 of 21 in 12.0 min. Tier A went from 5 met / 1 unmet to **7 met / 0 unmet** |
 | **R11** | Approvals are consumed, and idempotency keys are tenant-scoped and expiring | both | an approval is reusable with a fresh key; keys have no project and no TTL | **Met** — 2026-09-23, migration `0047_approval_consumption` (decision E). An approval is consumed by the run it authorizes, and a key is `(project, key)` for a day. `oms/test_approval_consumption.py` and its migration test; see "R11: one approval, one run" |
-| **R16** | Every read applies the property mask to a caller without `view_sensitive` | every read path; `unmasked_object_readers_ceiling` (property-masking) at 0 | 1 helper, on 2 routes' returned page only: their aggregates, filters, sort and cursor ran on the raw value, a property not ACTIVE was never masked, and history, events, search, object sets, Object Explorer, GIS, agents, logic, MCP and the model gateway returned raw values | **Open** — steps 1 to 4 of 5 in (2026-11-12), and step 5's first part: `app/property_masking.py`, on the v1 query, graph and history; every past state; the object routes, object sets, GIS and Object Explorer; global search; an agent's context pack, session and eval run. The long tail is ratcheted: `unmasked_object_readers_ceiling` **42** of 76 handlers that read objects. `oms/test_property_masking_v1.py` 94 assertions, `_history` 111, `_reads` 139, `_audit` 20, `_search` 139, `_agents` 42; see "R16: two ways a read gives a value away" |
+| **R16** | Every read applies the property mask to a caller without `view_sensitive` | every read path; `unmasked_object_readers_ceiling` (property-masking) at 0 | 1 helper, on 2 routes' returned page only: their aggregates, filters, sort and cursor ran on the raw value, a property not ACTIVE was never masked, and history, events, search, object sets, Object Explorer, GIS, agents, logic, MCP and the model gateway returned raw values | **Open** — steps 1 to 4 of 5 in (2026-11-12), and step 5's first two parts: `app/property_masking.py`, on the v1 query, graph and history; every past state; the object routes, object sets, GIS and Object Explorer; global search; an agent's context pack, session and eval run; the AIP agents' tools, retrieval, workers and stored runs; the function runner, the interface query and the Sentinel case reads. The long tail is ratcheted: `unmasked_object_readers_ceiling` **38** of 79 handlers that read objects. `oms/test_property_masking_v1.py` 94 assertions, `_history` 111, `_reads` 139, `_audit` 27, `_search` 139, `_agents` 128; see "R16: two ways a read gives a value away" |
 
 ## R6: 258 to 75, and what choosing the permission turned up
 
@@ -941,12 +941,58 @@ helper read only ACTIVE definitions. The object's history returned it in `before
     values, which is safe because no route reads a session back except backup and export.
     `build_context_pack` and `plan_agent_session` join the audit's object readers. Its three
     callers among the routes all mask, so the ceiling holds at 42 of 76.
-  - **Proof.** `oms/test_property_masking_agents.py` (42 assertions), as a viewer, an operator,
-    a cleared caller and the administrator. 7 negative runs each fail it: pack objects raw, a
-    pack filter not refused, duplicate reasons raw, and each of the three routes, or the plan,
-    without the mask. One more fails the audit's own test: the two readers taken out of its list.
-- **What is left.** Step 5's other parts: the AIP agents' tools, retrieval, workers and stored
-  runs; logic; MCP; the model gateway. Then the ratchet's tail. Export, and whether a cleared caller may send raw values to an external
+  - **Proof.** `oms/test_property_masking_agents.py` (42 assertions then), as a viewer, an
+    operator, a cleared caller and the administrator. 7 negative runs each fail it: pack objects
+    raw, a pack filter not refused, duplicate reasons raw, and each of the three routes, or the
+    plan, without the mask. One more fails the audit's own test: the two readers taken out of its
+    list.
+  - **5b, the AIP agents.** An operator read the salary from an agent's tool rows and its
+    retrieval, a function tool answered `max(salary)`, and any viewer read whatever a cleared
+    caller's run had stored. In `app/aip_agents.py`:
+    - **The tools.** An object query masks its rows. A function masks nothing it returns,
+      because it returns one value: one that reads a masked field's values (sum, avg, min, max)
+      is denied, and a count is not.
+    - **Denials.** A tool whose filter names a masked property is denied in the tools' own
+      shape, `masked_fields` with `policy_decision: DENIED`. The run goes on and counts the
+      denial, as an invalid action does, instead of failing whole.
+    - **Scope and retrieval.** Both tools now read in the agent's project. Retrieval reads
+      through the masked context pack.
+    - **Whose mask.** A synchronous invocation uses its caller's mask. A worker (an async
+      invocation, a task graph's context, tool and synthesis stages) uses nobody's, whoever
+      submitted the job. The worker knows the submitter only as an actor string, and any execute
+      caller may post a job's payload. An invocation that names no mask uses nobody's.
+    - **Masked on read.** A stored run is masked again for whoever reads it, as are the four
+      shapes of agent job result: `GET /aip/agents/{id}/runs` and `GET /api/v1/agents/tasks/{id}`.
+      That covers a cleared caller's run, and every run and job stored before R16. A function's
+      output now names its type, field and op, so it can be masked on read; an older one is
+      looked up by the function it names.
+    - **The readers beside them.** Three routes the ratchet named handed values back.
+      `POST /ontology-functions/{id}/run` now masks a query function's rows and refuses an
+      aggregate that reads a masked field's values. `POST /interfaces/{id}/query-objects` refuses
+      a filter whose mapped property is masked and masks the mapped values. `GET /cases` and
+      `GET /cases/{id}` mask the Sentinel case objects. The function runner and the case reads
+      took no principal at all, so each now takes one. They still authorize no project, which is
+      T2's: `unauthorized_reference` in the tenancy census rose 50 → 53 for exactly these three.
+    - **The audit.** `AgentToolRun` and `_invoke_agent` join its readers, and their three routes
+      mask. With the three readers above, the ceiling falls **42 → 38** of 79. Step 5a had
+      re-recorded the baseline with the ceiling unchanged, which `audit_ratchet_motion` rightly
+      read as a ratchet recorded twice and never lowered. This lowering is what clears it.
+      `unscoped_reads_ceiling` falls 343 → 342, because the function tool now reads in the agent's
+      project.
+  - **Proof.** The same test, now 128 assertions. 23 negative runs each fail it:
+    - the agents (15): tool rows raw; a tool filter, or a function over a masked field, not
+      denied; either denial not recorded; the synchronous invocation, the worker or an omitted
+      mask cleared; either retrieval raw; stored runs or task results not masked on read; a stored
+      function output not masked, or an old one not looked up; stored retrieval not masked;
+    - the readers (8): function rows raw, an aggregate not refused, the runner cleared; an
+      interface filter not refused, or read by the interface's name rather than the mapped one;
+      interface values raw; either case read raw.
+  - **Named, not done.** A cleared caller who submits an async job or a task graph gets masked
+    results. Honouring their clearance would need it stored on the job, which is a migration and
+    the owner's choice. `GET /jobs/{id}`, the generic job read, still returns an agent job's
+    result as stored. From now on that result is masked when it is written; one stored before
+    R16 is not.
+- **What is left.** Step 5's other parts: logic; MCP; the model gateway. Then the ratchet's tail. Export, and whether a cleared caller may send raw values to an external
   model, are the owner's decisions.
 
 ## Non-completion rule

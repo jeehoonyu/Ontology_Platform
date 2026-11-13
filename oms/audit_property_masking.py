@@ -48,6 +48,7 @@ OBJECT_SOURCES = frozenset({
     "evaluate_geofence", "render_map_layer", "_logic_object_rows", "_object_to_dict",
     "_object_dict", "_timeline", "explain_object_by_id", "evaluate_decision_scope_inline",
     "run_scenario_inline", "evaluate_object_rows_inline", "build_context_pack", "plan_agent_session",
+    "AgentToolRun", "_invoke_agent",
 })
 MASK_MODULE = "property_masking"
 

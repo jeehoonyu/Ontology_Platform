@@ -158,4 +158,158 @@ refused(as_caller(OPERATOR, "post", "/eval-suites/probe-suite-ssn/run"), "an ope
 check(ok(as_caller(CLEARED, "post", "/eval-suites/probe-suite-ssn/run"), "a cleared eval run")["score"] == 100,
       "a cleared caller's eval run filters by the SSN")
 
+# --- 5b: an agent's tools, retrieval, workers and stored runs -----------------------------
+from app import aip_agents, platform_runtime  # noqa: E402
+from app.database import SessionLocal  # noqa: E402
+
+ok(client.post("/ontology-functions", json={"id": "top_pay", "display_name": "Top pay", "kind": "compute",
+    "object_type_id": "probe_person", "expression": {"type": "aggregate", "op": "max", "field": "salary"}}), "max salary", expected=201)
+ok(client.post("/ontology-functions", json={"id": "headcount", "display_name": "Headcount", "kind": "compute",
+    "object_type_id": "probe_person", "expression": {"type": "aggregate", "op": "count", "field": "salary"}}), "headcount", expected=201)
+ok(client.put("/aip/agents/probe_agent/tools", json={"tools": [
+    {"name": "people", "type": "object_query", "object_type_id": "probe_person", "trigger": "people"},
+    {"name": "by_ssn", "type": "object_query", "object_type_id": "probe_person", "filters": {"ssn": "111-22-3333"},
+     "trigger": "ssnlookup"},
+    {"name": "by_team", "type": "object_query", "object_type_id": "probe_person", "filters": {"team": "core"},
+     "trigger": "teamlookup"},
+    {"name": "top_pay", "type": "function", "function_id": "top_pay", "trigger": "toppay"},
+    {"name": "headcount", "type": "function", "function_id": "headcount", "trigger": "headcount"},
+], "retrieval": {"ontology": ["probe_person"]}}), "configure the tools")
+
+
+def call(run, name):
+    return next(item for item in run["tool_calls"] if item["tool"] == name)
+
+
+inv = ok(as_caller(OPERATOR, "post", "/aip/agents/probe_agent/invoke",
+                   json={"prompt": "people toppay headcount teamlookup ssnlookup"}), "an operator's invocation")
+people = call(inv, "people")["output"]
+check(people["count"] == 3 and all(row["properties"]["salary"] == MASK and row["properties"]["ssn"] == MASK
+                                   for row in people["rows"]), people)
+check(person(people["rows"], "p3")["properties"]["name"] == "Cy Young", "an open property was masked in a tool's rows")
+check(call(inv, "by_team")["output"]["count"] == 3, "a filter on an open property still runs")
+by_ssn = call(inv, "by_ssn")
+check(by_ssn["policy_decision"] == "DENIED" and by_ssn["output"]["masked_fields"] == ["ssn"] and "rows" not in by_ssn["output"],
+      f"a tool filtering by the SSN: {by_ssn}")
+top = call(inv, "top_pay")
+check(top["policy_decision"] == "DENIED" and top["output"]["masked_fields"] == ["salary"] and "output" not in top["output"],
+      f"a function taking the top salary: {top}")
+headcount = call(inv, "headcount")
+check(headcount["policy_decision"] == "ALLOWED" and headcount["output"]["output"] == 3, f"a count reads no value: {headcount}")
+check(inv["policy_summary"]["denied_tools"] == 2 and inv["policy_summary"]["decision"] == "DENIED", inv["policy_summary"])
+check(all(obj["properties"]["salary"] == MASK for obj in inv["retrieval"]["ontology_packs"][0]["objects"]), inv["retrieval"])
+no_raw(inv, "an operator's invocation")
+
+cleared_inv = ok(as_caller(CLEARED, "post", "/aip/agents/probe_agent/invoke", json={"prompt": "people toppay ssnlookup"}),
+                 "a cleared caller's invocation")
+check(call(cleared_inv, "top_pay")["output"]["output"] == 91000, "a cleared caller reads the top salary")
+check(call(cleared_inv, "by_ssn")["output"]["count"] == 1, "a cleared caller filters by the SSN")
+check(person(call(cleared_inv, "people")["output"]["rows"], "p1")["properties"]["salary"] == 91000, "cleared rows")
+check(person(cleared_inv["retrieval"]["ontology_packs"][0]["objects"], "p1")["properties"]["ssn"] == "111-22-3333", "cleared retrieval")
+
+# What a cleared caller's run stored is masked again for whoever reads it.
+runs = ok(as_caller(VIEWER, "get", "/aip/agents/probe_agent/runs"), "a viewer reading the stored runs")
+check(len(runs) == 2, f"{len(runs)} runs")
+no_raw(runs, "a viewer reading the stored runs")
+stored = next(run for run in runs if run["run_id"] == cleared_inv["run_id"])
+check(call(stored, "top_pay")["output"]["output"] == MASK, call(stored, "top_pay"))
+check(person(call(stored, "people")["output"]["rows"], "p2")["properties"]["ssn"] == MASK, "a stored row's SSN")
+check(call(stored, "by_ssn")["output"]["rows"][0]["properties"]["name"] == "Ada Lovelace", "a stored open property was masked")
+check(person(stored["retrieval"]["ontology_packs"][0]["objects"], "p1")["properties"]["salary"] == MASK, "stored retrieval")
+cleared_runs = ok(as_caller(CLEARED, "get", "/aip/agents/probe_agent/runs"), "a cleared caller reading the stored runs")
+check(call(next(run for run in cleared_runs if run["run_id"] == cleared_inv["run_id"]), "top_pay")["output"]["output"] == 91000,
+      "a cleared reader reads what was stored")
+
+# A run stored before a function's output named its field is masked by the function it names.
+with SessionLocal() as db:
+    row = db.get(aip_agents.AgentToolRun, cleared_inv["run_id"])
+    calls = [dict(item) for item in row.tool_calls]
+    for item in calls:
+        if item["tool"] == "top_pay":
+            item["output"] = {"function_id": "top_pay", "output": 91000}
+    row.tool_calls = calls
+    db.commit()
+legacy = next(run for run in ok(as_caller(VIEWER, "get", "/aip/agents/probe_agent/runs"), "legacy runs")
+              if run["run_id"] == cleared_inv["run_id"])
+check(call(legacy, "top_pay")["output"]["output"] == MASK, f"a legacy function output: {call(legacy, 'top_pay')}")
+
+# A direct Python caller that names no mask reads as nobody in particular.
+with SessionLocal() as db:
+    direct = aip_agents._invoke_agent("probe_agent", aip_agents.InvokeRequest(prompt="people"), db)
+check(all(row["properties"]["salary"] == MASK for row in call(direct, "people")["output"]["rows"]), "a direct call read raw rows")
+no_raw(direct, "a direct call")
+
+# A worker stores what nobody in particular may read, whoever submitted the job.
+queued = ok(as_caller(CLEARED, "post", "/aip/agents/probe_agent/invoke/async", json={"prompt": "people toppay"}),
+            "a cleared caller's async invocation", expected=202)
+executed = ok(client.post("/aip/agents/workers/run-next", json={"worker_id": "probe-worker"}), "the worker runs it")
+result = executed["result"]
+check(result and call(result, "top_pay")["policy_decision"] == "DENIED", f"the worker took the top salary: {result}")
+check(all(row["properties"]["salary"] == MASK for row in call(result, "people")["output"]["rows"]), "the worker's rows")
+no_raw(executed, "the worker's run")
+no_raw(ok(as_caller(CLEARED, "get", f"/api/v1/agents/tasks/{queued['id']}"), "the task read back"), "the task read back")
+
+graph = ok(as_caller(CLEARED, "post", "/api/v1/agents/probe_agent/task-graphs", json={"prompt": "people toppay"}),
+           "a cleared caller's task graph", expected=202)
+for _ in range(10):
+    if not ok(client.post("/aip/agents/workers/run-next", json={"worker_id": "probe-worker"}), "a graph stage")["job"]:
+        break
+task = ok(as_caller(CLEARED, "get", f"/api/v1/agents/tasks/{graph['id']}"), "the graph's synthesis")
+check(task["status"] == "SUCCEEDED" and call(task["result"], "top_pay")["policy_decision"] == "DENIED", task)
+no_raw(task, "the graph's synthesis")
+context_id = graph["agent_task_graph"]["context_job_id"]
+no_raw(ok(as_caller(CLEARED, "get", f"/api/v1/agents/tasks/{context_id}"), "the graph's context"), "the graph's context")
+
+# A job result stored raw, before R16, is masked on read.
+with SessionLocal() as db:
+    job = db.get(platform_runtime.PlatformJob, context_id)
+    job.result = {**job.result, "retrieval": cleared_inv["retrieval"]}
+    db.commit()
+legacy_task = ok(as_caller(VIEWER, "get", f"/api/v1/agents/tasks/{context_id}"), "a viewer reading a raw stored context")
+check(person(legacy_task["result"]["retrieval"]["ontology_packs"][0]["objects"], "p1")["properties"]["salary"] == MASK,
+      legacy_task["result"])
+no_raw(legacy_task, "a raw stored context")
+check(person(ok(as_caller(CLEARED, "get", f"/api/v1/agents/tasks/{context_id}"), "cleared")["result"]["retrieval"]
+             ["ontology_packs"][0]["objects"], "p1")["properties"]["salary"] == 91000, "a cleared reader reads it raw")
+
+# --- 5b: the function runner, the interface query and the Sentinel cases --------------------
+ok(client.post("/ontology-functions", json={"id": "people_rows", "display_name": "People", "kind": "query",
+    "object_type_id": "probe_person", "expression": {}}), "a query function", expected=201)
+rows = ok(as_caller(OPERATOR, "post", "/ontology-functions/people_rows/run", json={"inputs": {}}),
+          "an operator runs a query function", expected=201)["output"]["rows"]
+check(len(rows) == 3 and all(row["properties"]["salary"] == MASK for row in rows), rows)
+check(person(rows, "p3")["properties"]["name"] == "Cy Young", "an open property was masked in a function's rows")
+refused(as_caller(OPERATOR, "post", "/ontology-functions/top_pay/run", json={"inputs": {}}), "an operator's top salary", ["salary"])
+check(ok(as_caller(OPERATOR, "post", "/ontology-functions/headcount/run", json={"inputs": {}}), "a count",
+         expected=201)["output"]["output"] == 3, "a count over a masked field reads no value")
+check(ok(as_caller(CLEARED, "post", "/ontology-functions/top_pay/run", json={"inputs": {}}), "a cleared top salary",
+         expected=201)["output"]["output"] == 91000, "a cleared caller takes the top salary")
+
+ok(client.post("/interfaces", json={"id": "probe_payable", "display_name": "Payable", "properties": {
+    "label": {"base_type": "string"}, "pay": {"base_type": "double"}}}), "an interface")
+ok(client.post("/object-types/probe_person/implement-interface", json={
+    "interface_id": "probe_payable", "property_mappings": {"label": "name", "pay": "salary"}}), "probe_person implements it")
+found = ok(as_caller(OPERATOR, "post", "/interfaces/probe_payable/query-objects", json={}), "an operator's interface query")
+check(found["count"] == 3 and all(obj["interface_properties"]["pay"] == MASK for obj in found["objects"]), found)
+check({obj["interface_properties"]["label"] for obj in found["objects"]} == {"Ada Lovelace", "Cy Young"}, "open mapped names")
+no_raw(found, "an operator's interface query")
+refused(as_caller(OPERATOR, "post", "/interfaces/probe_payable/query-objects", json={"filters": {"pay": 91000}}),
+        "an operator filtering the interface by pay", ["salary"])
+check(ok(as_caller(OPERATOR, "post", "/interfaces/probe_payable/query-objects", json={"filters": {"label": "Cy Young"}}),
+         "an open interface filter")["count"] == 1, "a filter on an open mapped property still runs")
+cleared_found = ok(as_caller(CLEARED, "post", "/interfaces/probe_payable/query-objects", json={"filters": {"pay": 91000}}),
+                   "a cleared interface filter")
+check(cleared_found["count"] == 1 and cleared_found["objects"][0]["interface_properties"]["pay"] == 91000, cleared_found)
+
+ok(client.post("/object-types", json={
+    "id": "sentinel_case", "project_id": "default", "display_name": "Sentinel case", "description": "a masked informant",
+    "properties": {"title": {"type": "string"}, "informant": {"type": "string", "sensitive": True}},
+}), "create sentinel_case")
+ok(client.post("/objects", json={"id": "case-1", "project_id": "default", "object_type_id": "sentinel_case",
+                                 "properties": {"title": "Harbor", "informant": "777-88-9999"}}), "create case-1")
+cases = ok(as_caller(VIEWER, "get", "/cases"), "a viewer's cases")
+check([case["properties"] for case in cases] == [{"title": "Harbor", "informant": MASK}], cases)
+check(ok(as_caller(VIEWER, "get", "/cases/case-1"), "a viewer's case")["properties"]["informant"] == MASK, "one case")
+check(ok(as_caller(CLEARED, "get", "/cases/case-1"), "a cleared case")["properties"]["informant"] == "777-88-9999", "cleared")
+
 print(f"property masking agents verified: {passed} assertions passed")

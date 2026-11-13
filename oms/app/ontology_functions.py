@@ -6,7 +6,7 @@ functions that operate directly on ObjectInstance rows for a given object_type_i
 """
 
 from .database import Base, get_db
-from . import models, models_action
+from . import models, models_action, production_auth, property_masking
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import String, Integer, JSON
 from sqlalchemy.orm import Mapped, mapped_column, Session
@@ -243,10 +243,17 @@ def run_ontology_function(
     function_id: str,
     body: FunctionRunRequest,
     db: Session = Depends(get_db),
+    principal: production_auth.Principal = Depends(production_auth.require_permission("execute")),
 ):
     fn = db.query(OntologyFunction).filter(OntologyFunction.id == function_id).first()
     if not fn:
         raise HTTPException(status_code=404, detail=f"OntologyFunction '{function_id}' not found")
+    # A query's rows are masked; an aggregate that reads a masked field's values is refused,
+    # since its one number is the value, or bounds it. A count reads no value. R16.
+    mask = property_masking.for_principal(db, principal, object_type_ids=[fn.object_type_id]) if fn.object_type_id else property_masking.CLEARED
+    expression = fn.expression or {}
+    if fn.kind != "query" and str(expression.get("op", "count")).lower() != "count":
+        mask.refuse(fn.object_type_id, {"aggregate": [expression.get("field")]})
 
     # Load matching ObjectInstance rows when object_type_id is set
     instances: List[models.ObjectInstance] = []
@@ -258,6 +265,8 @@ def run_ontology_function(
         )
 
     output = _apply_expression(instances, fn.expression, fn.kind)
+    if isinstance(output.get("rows"), list):
+        output = {**output, "rows": mask.objects(output["rows"])}
 
     run_id = uuid.uuid4().hex
     run = OntologyFunctionRun(
