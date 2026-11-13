@@ -3560,25 +3560,41 @@ def list_aip_tool_catalog() -> List[Dict[str, str]]:
     return AIP_TOOL_CATALOG
 
 
-def summarize_platform(db: Session) -> Dict[str, Any]:
-    return {
-        "object_types": db.query(models.ObjectType).count(),
-        "object_instances": db.query(models.ObjectInstance).count(),
-        "link_types": db.query(models.LinkType).count(),
-        "action_types": db.query(models.ActionType).count(),
-        "data_assets": db.query(models.DataAsset).count(),
-        "pipelines": db.query(models.PipelineDefinition).count(),
-        "agents": db.query(models.AgentDefinition).count(),
-        "saved_object_sets": db.query(models.SavedObjectSet).count(),
-        "map_layers": db.query(models.MapLayerDefinition).count(),
-        "logic_functions": db.query(models.LogicFunction).count(),
-        "automations": db.query(models.AutomationDefinition).count(),
-        "eval_suites": db.query(models.EvalSuite).count(),
+def _within(query: Any, model: Any, project_ids: Optional[Iterable[str]]) -> Any:
+    """`query` kept to `project_ids`: None reads every project, and an empty set reads none."""
+    if project_ids is None:
+        return query
+    project_ids = set(project_ids)
+    return query.filter(model.project_id.in_(project_ids)) if project_ids else query.filter(model.id == "__none__")
+
+
+def summarize_platform(db: Session, project_ids: Optional[Iterable[str]] = None) -> Dict[str, Any]:
+    """Counts over the projects named, or every project for None. T2 of GOAL_TENANCY_2026-08-27.
+
+    Automations record no project, so no per-project count of them exists; they are counted only
+    when every project is.
+    """
+    summary = {
+        "object_types": _within(db.query(models.ObjectType), models.ObjectType, project_ids).count(),
+        "object_instances": _within(db.query(models.ObjectInstance), models.ObjectInstance, project_ids).count(),
+        "link_types": _within(db.query(models.LinkType), models.LinkType, project_ids).count(),
+        "action_types": _within(db.query(models.ActionType), models.ActionType, project_ids).count(),
+        "data_assets": _within(db.query(models.DataAsset), models.DataAsset, project_ids).count(),
+        "pipelines": _within(db.query(models.PipelineDefinition), models.PipelineDefinition, project_ids).count(),
+        "agents": _within(db.query(models.AgentDefinition), models.AgentDefinition, project_ids).count(),
+        "saved_object_sets": _within(db.query(models.SavedObjectSet), models.SavedObjectSet, project_ids).count(),
+        "map_layers": _within(db.query(models.MapLayerDefinition), models.MapLayerDefinition, project_ids).count(),
+        "logic_functions": _within(db.query(models.LogicFunction), models.LogicFunction, project_ids).count(),
+        "eval_suites": _within(db.query(models.EvalSuite), models.EvalSuite, project_ids).count(),
         "tools": len(AIP_TOOL_CATALOG),
     }
+    if project_ids is None:
+        summary["automations"] = db.query(models.AutomationDefinition).count()
+    return summary
 
 
-def build_mcp_context(db: Session) -> Dict[str, Any]:
+def build_mcp_context(db: Session, project_ids: Optional[Iterable[str]] = None) -> Dict[str, Any]:
+    """The ontology and its tooling as one export, over `project_ids` (None: every project)."""
     return {
         "tools": AIP_TOOL_CATALOG,
         "ontology": {
@@ -3588,7 +3604,7 @@ def build_mcp_context(db: Session) -> Dict[str, Any]:
                     "display_name": item.display_name,
                     "properties": item.properties,
                 }
-                for item in db.query(models.ObjectType).all()
+                for item in _within(db.query(models.ObjectType), models.ObjectType, project_ids).all()
             ],
             "link_types": [
                 {
@@ -3598,7 +3614,7 @@ def build_mcp_context(db: Session) -> Dict[str, Any]:
                     "target_object_type_id": item.target_object_type_id,
                     "cardinality": item.cardinality,
                 }
-                for item in db.query(models.LinkType).all()
+                for item in _within(db.query(models.LinkType), models.LinkType, project_ids).all()
             ],
             "action_types": [
                 {
@@ -3607,7 +3623,7 @@ def build_mcp_context(db: Session) -> Dict[str, Any]:
                     "parameters": item.parameters,
                     "rules": item.rules,
                 }
-                for item in db.query(models.ActionType).all()
+                for item in _within(db.query(models.ActionType), models.ActionType, project_ids).all()
             ],
         },
         "pipelines": [
@@ -3618,7 +3634,7 @@ def build_mcp_context(db: Session) -> Dict[str, Any]:
                 "output_asset_id": item.output_asset_id,
                 "steps": item.steps,
             }
-            for item in db.query(models.PipelineDefinition).all()
+            for item in _within(db.query(models.PipelineDefinition), models.PipelineDefinition, project_ids).all()
         ],
         "agents": [
             {
@@ -3627,7 +3643,7 @@ def build_mcp_context(db: Session) -> Dict[str, Any]:
                 "allowed_object_types": item.allowed_object_types,
                 "allowed_actions": item.allowed_actions,
             }
-            for item in db.query(models.AgentDefinition).all()
+            for item in _within(db.query(models.AgentDefinition), models.AgentDefinition, project_ids).all()
         ],
         "saved_object_sets": [
             {
@@ -3636,7 +3652,7 @@ def build_mcp_context(db: Session) -> Dict[str, Any]:
                 "object_type_id": item.object_type_id,
                 "filters": item.filters,
             }
-            for item in db.query(models.SavedObjectSet).all()
+            for item in _within(db.query(models.SavedObjectSet), models.SavedObjectSet, project_ids).all()
         ],
         "map_layers": [
             {
@@ -3647,9 +3663,9 @@ def build_mcp_context(db: Session) -> Dict[str, Any]:
                 "geometry_field": item.geometry_field,
                 "style": item.style,
             }
-            for item in db.query(models.MapLayerDefinition).all()
+            for item in _within(db.query(models.MapLayerDefinition), models.MapLayerDefinition, project_ids).all()
         ],
-        "summary": summarize_platform(db),
+        "summary": summarize_platform(db, project_ids),
     }
 
 
@@ -3659,6 +3675,7 @@ def answer_assist_query(
     prompt: str,
     application_context: Optional[str] = None,
     include_mcp_context: bool = True,
+    project_ids: Optional[Iterable[str]] = None,
 ) -> Dict[str, Any]:
     normalized = prompt.lower()
     matched_tools = [
@@ -3678,7 +3695,7 @@ def answer_assist_query(
     if not matched_tools:
         matched_tools = AIP_TOOL_CATALOG[:4]
 
-    summary = summarize_platform(db) if include_mcp_context else {}
+    summary = summarize_platform(db, project_ids) if include_mcp_context else {}
     tool_names = ", ".join(tool["display_name"] for tool in matched_tools[:5])
     answer = (
         f"Relevant local AIP tools: {tool_names}. "
@@ -4041,7 +4058,8 @@ def _exec_logic_block_list(
             outputs[block.get("output", "context")] = result
         elif block_type == "assist":
             prompt = resolve_value(block.get("prompt", "$prompt"), scope) or scope.get("prompt", "")
-            result = answer_assist_query(db, prompt=str(prompt), application_context=block.get("application_context"))
+            result = answer_assist_query(db, prompt=str(prompt), application_context=block.get("application_context"),
+                                         project_ids={logic_function.project_id})
             outputs[block.get("output", "assist")] = result
         elif block_type == "document_extract":
             text = resolve_value(block.get("text", "$text"), scope) or ""

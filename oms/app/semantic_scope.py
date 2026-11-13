@@ -1,7 +1,7 @@
 """Project boundaries for the core ontology and dataset data plane."""
 from __future__ import annotations
 
-from typing import Optional, Type, TypeVar
+from typing import Optional, Set, Type, TypeVar
 
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
@@ -23,6 +23,18 @@ def principal_id(principal: Principal) -> str:
 
 def assert_project(db: Session, principal: Principal, project_id: str, permission: str) -> None:
     tenancy.assert_project_permission(db, effective_principal(principal), project_id, permission)
+
+
+def visible_projects(db: Session, principal: Principal, project_id: Optional[str] = None,
+                     permission: str = "view") -> Optional[Set[str]]:
+    """The projects a read may cover: the one named, if the caller may, else every one they reach.
+
+    None means every project, which is what a `*` principal reaches. T2 of GOAL_TENANCY_2026-08-27.
+    """
+    if project_id is not None:
+        assert_project(db, principal, project_id, permission)
+        return {project_id}
+    return tenancy.accessible_project_ids(db, effective_principal(principal), permission)
 
 
 def accessible_query(db: Session, principal: Principal, model: Type[T], permission: str = "view"):

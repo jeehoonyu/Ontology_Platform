@@ -71,7 +71,7 @@ route, whatever permission they carry.
 | # | Condition | Threshold | Baseline 2026-08-27 | State |
 | --- | --- | --- | --- | --- |
 | **T1** | The unscoped-read census exists, is ratcheted, and runs on every push | exists and gates | did not exist | **Met** — `oms/audit_tenancy_scope.py`, ceiling 396; `oms/test_tenancy_scope.py`, 18 assertions; twelfth check in the pre-push hook |
-| **T2** | Every unscoped read that returns a row a caller then uses names a project | `row_used_reference` at 0 | `row_used_reference` 196 of `unscoped_reads_ceiling` 361, of which 27 sit in a function that holds a principal and authorizes nothing | **Open** — the target is no longer the ceiling. 177 of the 384 only ask whether an id is taken, and ids here are primary keys, so scoping those turns a refused insert into a duplicate-key error. `unscoped_reads_ceiling` stays a full-coverage ratchet so a new unscoped read cannot arrive unnoticed; it is not a debt that reaches zero |
+| **T2** | Every unscoped read that returns a row a caller then uses names a project | `row_used_reference` at 0 | `row_used_reference` 168 of `unscoped_reads_ceiling` 324 (2026-11-13; it was 196 of 361), of which 27 sit in a function that holds a principal and authorizes nothing | **Open** — the target is no longer the ceiling. 177 of the 384 only ask whether an id is taken, and ids here are primary keys, so scoping those turns a refused insert into a duplicate-key error. `unscoped_reads_ceiling` stays a full-coverage ratchet so a new unscoped read cannot arrive unnoticed; it is not a debt that reaches zero |
 | **T3** | No route authorises from a value in its own request body | 0 | 2: `POST /cipher/decrypt` read `principal` from the body; `cipher_ops` bulk transform did the same | **Met** — both authorise the calling principal. Naming a different one was delegation for `administer`; since 2026-09-23 (R15 of GOAL_REPAIR) no one may name another, and `oms/test_cipher.py` asserts an administrator is refused too |
 | **T4** | A listener cannot be created with authentication disabled | 0 | `ListenerCreate.auth_type` defaulted to `"none"`, `create_listener` permitted it, `_check_listener_auth` returned True for it unconditionally | **Met** — `auth_type` is required, so silence is a 422; `"none"` still exists and now costs `administer`. `oms/test_webhooks_ops.py` asserts both, and that an administrator still can |
 | **T5** | Object mutation through an app runtime performs the approval gate | 2 of 2 runtimes | `workshop_runtime` did; `slate_runtime` and `automate_ops._run_action_effect` did not | **Met** — both stage an `ApprovalRequest` for a high-risk action instead of mutating, and name the caller rather than `"slate"` or nobody. `oms/test_slate_carbon.py` and `oms/test_automate_action_effect.py` assert the object is untouched and the request names who asked |
@@ -493,6 +493,22 @@ An administrator of every project sees what they saw before.
     membership went unseen. Restored, `tenancy.py` is byte for byte what it was.
   - **Other tests.** Twenty other tenancy test files pass. A principal holding `*` never
     reached either path.
+
+## The MCP context and the assist summary, 2026-11-13
+
+`GET /mcp/context` took no principal and listed every project's object, link and action types,
+pipelines, agents, saved sets and map layers, with a summary counting every project's rows.
+`POST /aip/assist/query` and a logic function's `assist` block returned the same summary.
+`/object-types` already keeps those rows to the caller's projects; these three skipped the rule.
+
+- `semantic_scope.visible_projects` returns the one project named, if the caller may view it,
+  else every project they reach; None for `*`.
+- `runtime._within` keeps the 7 lists and 11 counts to those projects. An empty set reads none.
+  Automations record no project, so a scoped summary leaves their count out.
+- Both routes take the caller. The assist audit row names the caller rather than `assist`, and
+  records a project when one is named. The `assist` block counts its function's project.
+- `oms/test_mcp_context_tenancy.py`, 41 assertions. 13 negative runs each fail it.
+- `unscoped_reads_ceiling` 342 → 324, `row_used_reference` 186 → 168, `helper_reference` 254 → 236.
 
 ## Non-completion rule
 

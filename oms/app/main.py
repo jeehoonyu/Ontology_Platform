@@ -1991,25 +1991,32 @@ def list_aip_tools():
 
 
 @app.get("/mcp/context")
-def get_mcp_context(db: Session = Depends(get_db)):
-    return build_mcp_context(db)
+def get_mcp_context(db: Session = Depends(get_db), project_id: Optional[str] = None,
+                    principal: production_auth.Principal = Depends(production_auth.require_permission("view"))):
+    # Over the projects the caller may view, as `/object-types` reads the same rows. T2 of GOAL_TENANCY.
+    return build_mcp_context(db, project_ids=semantic_scope.visible_projects(db, principal, project_id))
 
 
-@app.post("/aip/assist/query", dependencies=[Depends(production_auth.require_permission("view"))], response_model=schemas.AssistResponse)
-def query_assist(request: schemas.AssistRequest, db: Session = Depends(get_db)):
+@app.post("/aip/assist/query", response_model=schemas.AssistResponse)
+def query_assist(request: schemas.AssistRequest, db: Session = Depends(get_db),
+                 principal: production_auth.Principal = Depends(production_auth.require_permission("view"))):
     result = answer_assist_query(
         db,
         prompt=request.prompt,
         application_context=request.application_context,
         include_mcp_context=request.include_mcp_context,
+        project_ids=semantic_scope.visible_projects(db, principal, request.project_id),
     )
+    payload = {"prompt": request.prompt, "referenced_tools": result["referenced_tools"]}
+    if request.project_id:
+        payload["project_id"] = request.project_id
     create_audit_log(
         db,
-        actor="assist",
+        actor=semantic_scope.principal_id(principal),
         event_type="aip.assist.query",
         subject_type="assist",
         subject_id=str(uuid.uuid4()),
-        payload={"prompt": request.prompt, "referenced_tools": result["referenced_tools"]},
+        payload=payload,
     )
     db.commit()
     return result
