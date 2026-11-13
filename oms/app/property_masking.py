@@ -53,6 +53,10 @@ def canonical(field: Any) -> Optional[str]:
     name = str(field or "").strip()
     if name in {"properties", "properties."}:
         return EVERY_PROPERTY
+    # An accepted merge keeps each conflicting value under lineage, so the whole lineage and
+    # that key read every masked property too.
+    if name == "lineage" or name.startswith("lineage.merge_conflicts"):
+        return EVERY_PROPERTY
     name = name.removeprefix("properties.")
     head = name.split(".", 1)[0].split("[", 1)[0]
     if not head or head in METADATA_FIELDS:
@@ -152,6 +156,26 @@ class PropertyMask:
             masked["evidence"] = {**evidence, "lineage": self.lineage(type_id, evidence.get("lineage"))}
         return masked
 
+    def geometry_masked(self, object_type_id: Any, geometry_field: Any = "geometry") -> List[str]:
+        """The masked properties a geometry is read from: the field asked for, then the fallbacks."""
+        masked = self.fields(object_type_id)
+        return sorted(name for name in geometry_sources(geometry_field) if name in masked) if masked else []
+
+    def profile(self, payload: Any) -> Any:
+        """An object profile: the object, its spatial summary and its neighbours of any type."""
+        if not isinstance(payload, dict) or self.empty:
+            return payload
+        masked = dict(payload)
+        obj = payload.get("object")
+        if isinstance(obj, dict):
+            masked["object"] = self.object(obj)
+            if obj.get("spatial") and self.geometry_masked(obj.get("object_type_id")):
+                masked["object"] = {**masked["object"], "spatial": None}
+                masked["metrics"] = {**(payload.get("metrics") or {}), "has_geometry": False}
+        if isinstance(payload.get("linked_objects"), list):
+            masked["linked_objects"] = self.objects(payload["linked_objects"])
+        return masked
+
     def diff(self, object_type_id: Any, changed: Any) -> Any:
         """A `{key: {before, after}}` diff, computed on raw values: a masked key still says it changed."""
         if not isinstance(changed, dict) or not self.fields(object_type_id):
@@ -164,6 +188,22 @@ class PropertyMask:
 
 
 CLEARED = PropertyMask({}, True)
+
+# Where `runtime.extract_geometry` looks after the field it is given.
+GEOMETRY_FALLBACKS = ("geometry", "location", "geojson", "longitude", "lon", "lng", "latitude", "lat")
+
+
+def geometry_sources(geometry_field: Any = "geometry") -> List[str]:
+    return [str(geometry_field or "geometry"), *GEOMETRY_FALLBACKS]
+
+
+def filter_fields(filters: Any) -> List[str]:
+    """Every field an object-set filter names, in either shape `runtime._normalize_filters` reads."""
+    if isinstance(filters, dict):
+        return [str(field) for field in filters]
+    if isinstance(filters, list):
+        return [str(item["field"]) for item in filters if isinstance(item, dict) and "field" in item]
+    return []
 
 
 def _spec_flags_sensitive(spec: Any) -> bool:

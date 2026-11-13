@@ -154,6 +154,13 @@ check(explain["object"]["properties"]["salary"] == MASK, explain["object"])
 check(explain["duplicate_warning_count"] == 1, explain["duplicate_warning_count"])
 no_raw(explain, "a viewer's explain")
 
+EDITOR = principal("editor", "view", "edit")
+editor_job = ok(as_caller(EDITOR, "post", "/entity-resolution/jobs", json={
+    "project_id": "default", "object_type_id": "probe_person", "fields": ["name", "ssn"], "threshold": 70,
+}), "an uncleared editor's entity resolution job")
+check(len(editor_job["candidates"]) == 1, editor_job["candidates"])
+no_raw(editor_job, "an uncleared editor's entity resolution job")
+
 evaluated = ok(as_caller(OPERATOR, "post", "/decision/evaluate", json={
     "project_id": "default", "object_type_id": "probe_person"}), "an operator's evaluate")
 check(len(evaluated["findings"]) == 3, len(evaluated["findings"]))

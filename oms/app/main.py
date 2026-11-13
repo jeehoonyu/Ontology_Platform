@@ -3,12 +3,12 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import func
 from sqlalchemy.orm import Session
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 from pathlib import Path
 import time
 import os
 
-from . import models, models_action, object_writes, schemas, semantic_scope
+from . import models, models_action, object_writes, property_masking, schemas, semantic_scope
 # New Foundry tool-equivalent modules (self-contained routers + ORM models).
 # Importing them here registers their tables on the shared Base before create_all().
 from . import workspace_routes
@@ -125,6 +125,7 @@ from .domain_sentinel import (
     summarize_case,
 )
 from .runtime import (
+    _object_to_dict,
     aggregate_object_set,
     apply_action_mutations,
     answer_assist_query,
@@ -668,10 +669,12 @@ def list_object_instances(
     principal: production_auth.Principal = Depends(production_auth.require_permission("view")),
 ):
     object_type = semantic_scope.object_type_for(db, principal, object_type_id, "view")
-    return db.query(models.ObjectInstance).filter(
+    rows = db.query(models.ObjectInstance).filter(
         models.ObjectInstance.object_type_id == object_type_id,
         models.ObjectInstance.project_id == object_type.project_id,
     ).limit(limit).all()
+    mask = _object_mask(db, principal, object_type.project_id, [object_type_id])
+    return rows if mask.empty else [mask.object(_object_to_dict(row)) for row in rows]
 
 
 @app.get("/api/v1/objects/{object_type_id}/{object_id}", response_model=schemas.ObjectInstance)
@@ -682,7 +685,8 @@ def get_object_instance(object_type_id: str, object_id: str,
     db_obj = semantic_scope.object_for(db, principal, object_id, "view")
     if db_obj.object_type_id != object_type_id:
         _not_found("ObjectInstance", object_id)
-    return db_obj
+    mask = _object_mask(db, principal, db_obj.project_id, [object_type_id])
+    return db_obj if mask.empty else mask.object(_object_to_dict(db_obj))
 
 
 @app.get("/objects/{object_type_id}/{object_id}/profile", response_model=schemas.ObjectProfileResponse)
@@ -697,7 +701,7 @@ def get_object_profile(
     if db_obj.object_type_id != object_type_id:
         _not_found("ObjectInstance", object_id)
     try:
-        return build_object_profile(
+        profile = build_object_profile(
             db,
             object_type_id=object_type_id,
             object_id=object_id,
@@ -706,6 +710,8 @@ def get_object_profile(
         )
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
+    # The neighbours are of any type in the project.
+    return _object_mask(db, principal, db_obj.project_id).profile(profile)
 
 # --- Link Type Endpoints ---
 
@@ -845,6 +851,32 @@ def list_link_instances(link_type_id: Optional[str] = None, db: Session = Depend
     return query.all()
 
 
+# --- Property masking, R16 ---
+
+def _object_mask(db: Session, principal: Any, project_id: str, object_type_ids: Optional[List[str]] = None) -> property_masking.PropertyMask:
+    return property_masking.for_principal(db, principal, project_ids=[project_id], object_type_ids=object_type_ids)
+
+
+def _spatial_mask(db: Session, principal: Any, project_id: str, object_type_id: str, geometry_field: Any, filters: Any) -> property_masking.PropertyMask:
+    """A spatial read returns the geometry and filters on columns made from it, so a masked
+    geometry source refuses the whole read rather than masking a value it has already used."""
+    mask = _object_mask(db, principal, project_id, [object_type_id])
+    mask.refuse(object_type_id, {
+        "filter": property_masking.filter_fields(filters),
+        "spatial": mask.geometry_masked(object_type_id, geometry_field),
+    })
+    return mask
+
+
+def _masked_features(mask: property_masking.PropertyMask, object_type_id: str, collection: Dict[str, Any]) -> Dict[str, Any]:
+    if not mask.fields(object_type_id):
+        return collection
+    return {**collection, "features": [
+        {**feature, "properties": mask.properties(object_type_id, feature.get("properties"))}
+        for feature in collection.get("features") or []
+    ]}
+
+
 # --- Object Set and Graph Exploration Endpoints ---
 
 @app.post("/object-sets/search", response_model=schemas.ObjectSetResponse)
@@ -852,8 +884,10 @@ def search_object_sets(request: schemas.ObjectSetQuery,
                        db: Session = Depends(get_db),
                        principal: production_auth.Principal = Depends(production_auth.require_permission("view"))):
     object_type = semantic_scope.object_type_for(db, principal, request.object_type_id, "view")
+    mask = _object_mask(db, principal, object_type.project_id, [request.object_type_id])
+    mask.refuse(request.object_type_id, {"filter": property_masking.filter_fields(request.filters)})
     try:
-        return query_object_set(
+        result = query_object_set(
             db,
             object_type_id=request.object_type_id,
             project_id=object_type.project_id,
@@ -866,6 +900,7 @@ def search_object_sets(request: schemas.ObjectSetQuery,
         )
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
+    return {**result, "objects": mask.objects(result["objects"])}
 
 
 @app.post("/object-sets/aggregate", response_model=schemas.ObjectSetAggregateResponse)
@@ -873,6 +908,12 @@ def aggregate_object_sets(request: schemas.ObjectSetAggregateRequest,
                           db: Session = Depends(get_db),
                           principal: production_auth.Principal = Depends(production_auth.require_permission("view"))):
     object_type = semantic_scope.object_type_for(db, principal, request.object_type_id, "view")
+    # Before the rollup is read: it stores each group's raw key. R16.
+    _object_mask(db, principal, object_type.project_id, [request.object_type_id]).refuse(request.object_type_id, {
+        "filter": property_masking.filter_fields(request.filters),
+        "group_by": [request.group_by] if request.group_by else [],
+        "aggregate": [metric.get("field") for metric in (request.metrics or []) if isinstance(metric, dict) and metric.get("field")],
+    })
     try:
         return aggregate_object_set(
             db,
@@ -904,6 +945,9 @@ def refresh_object_set_facets(request: schemas.FacetRollupRefreshRequest,
     start.
     """
     object_type = semantic_scope.object_type_for(db, principal, request.object_type_id, "edit")
+    # The rollup it writes is read by every viewer of the type, and keyed by the raw value.
+    _object_mask(db, principal, object_type.project_id, [request.object_type_id]).refuse(
+        request.object_type_id, {"group_by": [request.field]})
     started = time.perf_counter()
     try:
         stored = refresh_facet_counts(
@@ -935,7 +979,7 @@ def search_around_object_set(request: schemas.ObjectSetSearchAroundRequest,
         if target_type.project_id != project_id:
             raise HTTPException(status_code=409, detail="Target object type belongs to another project")
     try:
-        return search_around_objects(
+        result = search_around_objects(
             db,
             object_ids=request.object_ids,
             project_id=project_id,
@@ -946,6 +990,7 @@ def search_around_object_set(request: schemas.ObjectSetSearchAroundRequest,
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
+    return {**result, "nodes": _object_mask(db, principal, project_id).objects(result["nodes"])}
 
 
 @app.post("/object-sets/saved", response_model=schemas.SavedObjectSet)
@@ -1002,7 +1047,11 @@ def evaluate_saved_object_set_endpoint(
     principal: production_auth.Principal = Depends(production_auth.require_permission("view")),
 ):
     saved = semantic_scope.owned_row(db, principal, models.SavedObjectSet, object_set_id, "view", "SavedObjectSet")
-    return evaluate_saved_object_set(db, saved_object_set=saved, limit=limit, include_lineage=include_lineage)
+    # Which objects a filter over a masked property admits answers the filter, whoever wrote it.
+    mask = _object_mask(db, principal, saved.project_id, [saved.object_type_id])
+    mask.refuse(saved.object_type_id, {"filter": property_masking.filter_fields(saved.filters)})
+    result = evaluate_saved_object_set(db, saved_object_set=saved, limit=limit, include_lineage=include_lineage)
+    return {**result, "objects": mask.objects(result["objects"])}
 
 
 @app.get("/ontology/validate", response_model=schemas.OntologyValidationResponse)
@@ -1019,8 +1068,9 @@ def query_gis_spatial_objects(request: schemas.GISSpatialQuery,
                               db: Session = Depends(get_db),
                               principal: production_auth.Principal = Depends(production_auth.require_permission("view"))):
     object_type = semantic_scope.object_type_for(db, principal, request.object_type_id, "view")
+    mask = _spatial_mask(db, principal, object_type.project_id, request.object_type_id, request.geometry_field, request.filters)
     try:
-        return spatial_query_objects(
+        result = spatial_query_objects(
             db,
             object_type_id=request.object_type_id,
             project_id=object_type.project_id,
@@ -1035,6 +1085,7 @@ def query_gis_spatial_objects(request: schemas.GISSpatialQuery,
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
+    return {**result, "objects": mask.objects(result["objects"])}
 
 
 @app.post("/gis/feature-collection", response_model=schemas.GISFeatureCollectionResponse)
@@ -1042,8 +1093,9 @@ def export_gis_feature_collection(request: schemas.GISFeatureCollectionRequest,
                                   db: Session = Depends(get_db),
                                   principal: production_auth.Principal = Depends(production_auth.require_permission("view"))):
     object_type = semantic_scope.object_type_for(db, principal, request.object_type_id, "view")
+    mask = _spatial_mask(db, principal, object_type.project_id, request.object_type_id, request.geometry_field, request.filters)
     try:
-        return object_set_feature_collection(
+        collection = object_set_feature_collection(
             db,
             object_type_id=request.object_type_id,
             project_id=object_type.project_id,
@@ -1054,6 +1106,7 @@ def export_gis_feature_collection(request: schemas.GISFeatureCollectionRequest,
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
+    return _masked_features(mask, request.object_type_id, collection)
 
 
 @app.post("/gis/geofence/evaluate", response_model=schemas.GISGeofenceResponse)
@@ -1061,6 +1114,7 @@ def evaluate_gis_geofence(request: schemas.GISGeofenceRequest,
                           db: Session = Depends(get_db),
                           principal: production_auth.Principal = Depends(production_auth.require_permission("execute"))):
     object_type = semantic_scope.object_type_for(db, principal, request.object_type_id, "execute")
+    mask = _spatial_mask(db, principal, object_type.project_id, request.object_type_id, request.geometry_field, request.filters)
     try:
         result = evaluate_geofence(
             db,
@@ -1085,7 +1139,7 @@ def evaluate_gis_geofence(request: schemas.GISGeofenceRequest,
             payload={"project_id": object_type.project_id, **summary},
         )
         db.commit()
-        return result
+        return {**result, "inside": mask.objects(result["inside"]), "outside": mask.objects(result["outside"])}
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
 
@@ -1161,9 +1215,14 @@ def render_gis_map_layer(layer_id: str, limit: int = 1000,
                          principal: production_auth.Principal = Depends(production_auth.require_permission("view"))):
     layer = semantic_scope.owned_row(db, principal, models.MapLayerDefinition, layer_id, "view", "MapLayerDefinition")
     try:
-        return render_map_layer(db, layer=layer, limit=limit)
+        collection = render_map_layer(db, layer=layer, limit=limit)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
+    # The layer resolves its type and filters through its saved set, so they are read back
+    # from what it rendered; nothing reaches the caller before the refusal.
+    resolved = collection["layer"]
+    mask = _spatial_mask(db, principal, layer.project_id, resolved["object_type_id"], resolved["geometry_field"], resolved["filters"])
+    return _masked_features(mask, resolved["object_type_id"], collection)
 
 # --- Action Type Endpoints ---
 

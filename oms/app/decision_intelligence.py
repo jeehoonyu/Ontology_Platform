@@ -1650,11 +1650,12 @@ def create_entity_resolution_job(body: EntityResolutionJobRequest, principal: pr
             models.ObjectInstance.project_id == project_id,
             models.ObjectInstance.id.in_(candidate_ids[start:start + 500]),
         ).all()
+    mask = _mask_for(db, principal, job.project_id, [job.object_type_id])
     return {
         **_job_dict(job),
         "scan_order": "id",
         "scan_limit": _entity_scan_limit(body.limit),
-        "candidates": [_candidate_dict(candidate, db) for candidate in candidates],
+        "candidates": [_masked_candidate(mask, _candidate_dict(candidate, db)) for candidate in candidates],
     }
 
 

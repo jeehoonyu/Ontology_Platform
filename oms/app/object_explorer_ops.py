@@ -17,7 +17,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 from pydantic import BaseModel, ConfigDict, Field
 
 from .database import Base, get_db
-from . import models, production_auth, runtime, semantic_scope
+from . import models, production_auth, property_masking, runtime, semantic_scope
 
 router = APIRouter(tags=["object_explorer_ops"])
 
@@ -113,6 +113,12 @@ def _new_id() -> str:
 
 def _require_object_type(db: Session, object_type_id: str, principal: production_auth.Principal) -> models.ObjectType:
     return semantic_scope.object_type_for(db, principal, object_type_id, "view")
+
+
+def _refuse_masked(db: Session, principal: production_auth.Principal, object_type: models.ObjectType, fields: List[str], filters: Any) -> None:
+    """A chart over a masked property draws its values, and a filter over one is an oracle. R16."""
+    property_masking.for_principal(db, principal, project_ids=[object_type.project_id], object_type_ids=[object_type.id]).refuse(
+        object_type.id, {"chart": [field for field in fields if field], "filter": property_masking.filter_fields(filters)})
 
 
 class HistogramRequest(BaseModel):
@@ -311,6 +317,9 @@ def update_exploration(exploration_id: str, body: ExplorationUpdate, db: Session
 def object_explorer_query(body: ObjectExplorerQueryRequest, db: Session = Depends(get_db),
                           principal: production_auth.Principal = Depends(production_auth.require_permission("view"))):
     object_type = _require_object_type(db, body.object_type_id, principal)
+    # Over the project, not the type: a selected object's neighbours are of any type.
+    mask = property_masking.for_principal(db, principal, project_ids=[object_type.project_id])
+    mask.refuse(body.object_type_id, {"chart": body.chart_fields, "filter": property_masking.filter_fields(body.filters)})
     result = runtime.query_object_set(
         db,
         object_type_id=body.object_type_id,
@@ -330,13 +339,14 @@ def object_explorer_query(body: ObjectExplorerQueryRequest, db: Session = Depend
         with_total=False,
         include_lineage=body.include_lineage,
     )
-    objects = [obj for obj in result["objects"] if _matches_text(obj, body.query)]
+    # Masked before the text search and the facets read them, so neither answers a masked value.
+    objects = [obj for obj in mask.objects(result["objects"]) if _matches_text(obj, body.query)]
     selected_columns = body.columns or _object_schema_columns(object_type, objects)
-    chart_fields = body.chart_fields or selected_columns[:4]
+    chart_fields = body.chart_fields or [field for field in selected_columns if not mask.is_masked(body.object_type_id, field)][:4]
     selected_objects = []
     for selected_id in body.selected_ids[:10]:
         try:
-            selected_objects.append(runtime.build_object_profile(db, object_type_id=body.object_type_id, object_id=selected_id, project_id=object_type.project_id))
+            selected_objects.append(mask.profile(runtime.build_object_profile(db, object_type_id=body.object_type_id, object_id=selected_id, project_id=object_type.project_id)))
         except ValueError:
             continue
     return {
@@ -361,6 +371,7 @@ def object_explorer_query(body: ObjectExplorerQueryRequest, db: Session = Depend
 def histogram(body: HistogramRequest, db: Session = Depends(get_db),
               principal: production_auth.Principal = Depends(production_auth.require_permission("view"))):
     object_type = _require_object_type(db, body.object_type_id, principal)
+    _refuse_masked(db, principal, object_type, [body.field], body.filters)
     values = [v for v in _values(db, body, object_type.project_id) if v is not None]
     nums = [v for v in values if _is_num(v)]
     if nums and len(nums) == len(values):
@@ -388,6 +399,7 @@ def histogram(body: HistogramRequest, db: Session = Depends(get_db),
 def property_stats(body: PropertyStatsRequest, db: Session = Depends(get_db),
                    principal: production_auth.Principal = Depends(production_auth.require_permission("view"))):
     object_type = _require_object_type(db, body.object_type_id, principal)
+    _refuse_masked(db, principal, object_type, [body.field], body.filters)
     values = _values(db, body, object_type.project_id)
     non_null = [v for v in values if v is not None]
     nums = [v for v in non_null if _is_num(v)]
@@ -448,6 +460,7 @@ def listogram(body: ListogramRequest, db: Session = Depends(get_db),
               principal: production_auth.Principal = Depends(production_auth.require_permission("view"))):
     """Categorical value counts with keep/exclude category filtering."""
     object_type = _require_object_type(db, body.object_type_id, principal)
+    _refuse_masked(db, principal, object_type, [body.field], body.filters)
     values = [str(v) for v in _field_values(db, body.object_type_id, body.field, body.filters, object_type.project_id) if v is not None]
     counts: Dict[str, int] = {}
     for v in values:
@@ -468,6 +481,7 @@ def statistics_table(body: StatisticsTableRequest, db: Session = Depends(get_db)
                      principal: production_auth.Principal = Depends(production_auth.require_permission("view"))):
     """Per-field count/min/max/avg/sum table over the object set."""
     object_type = _require_object_type(db, body.object_type_id, principal)
+    _refuse_masked(db, principal, object_type, body.fields, body.filters)
     rows, _ = runtime._logic_object_rows(db, body.object_type_id, body.filters, limit=10 ** 9, project_id=object_type.project_id)
     table = []
     for field in body.fields:
@@ -487,6 +501,7 @@ def single_statistic(body: SingleStatisticRequest, db: Session = Depends(get_db)
                      principal: production_auth.Principal = Depends(production_auth.require_permission("view"))):
     """A single aggregate value over one field."""
     object_type = _require_object_type(db, body.object_type_id, principal)
+    _refuse_masked(db, principal, object_type, [body.field], body.filters)
     vals = _field_values(db, body.object_type_id, body.field, body.filters, object_type.project_id)
     non_null = [v for v in vals if v is not None]
     nums = [v for v in non_null if _is_num(v)]
@@ -513,6 +528,7 @@ def grid_plot(body: GridPlotRequest, db: Session = Depends(get_db),
               principal: production_auth.Principal = Depends(production_auth.require_permission("view"))):
     """Two-way (row_field x col_field) count grid."""
     object_type = _require_object_type(db, body.object_type_id, principal)
+    _refuse_masked(db, principal, object_type, [body.row_field, body.col_field], body.filters)
     rows, _ = runtime._logic_object_rows(db, body.object_type_id, body.filters, limit=10 ** 9, project_id=object_type.project_id)
     grid: Dict[str, Dict[str, int]] = {}
     row_keys, col_keys = set(), set()

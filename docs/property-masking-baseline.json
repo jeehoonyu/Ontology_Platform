@@ -1,0 +1,10 @@
+{
+  "provenance": {
+    "recorded_at": "2026-11-13T06:22:37Z",
+    "stale_after": "recomputed each run"
+  },
+  "masked_readers_reference": 31,
+  "note": "Ratchet, R16 of GOAL_REPAIR. Route handlers that name an object store or reader and never name property_masking. Coarse in both directions; what it can honestly say is that the count fell, and that a new raw reader cannot arrive unnoticed.",
+  "object_readers_reference": 73,
+  "unmasked_object_readers_ceiling": 42
+}

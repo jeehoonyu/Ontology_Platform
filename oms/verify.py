@@ -77,6 +77,7 @@ FAST_CHECKS = [
     "audit_table_truncation",
     "audit_movement_contract",
     "audit_graph_editor",
+    "audit_property_masking",
     "audit_style_tokens",
     "validate_docs_conformance",
     "validate_schema_freeze",

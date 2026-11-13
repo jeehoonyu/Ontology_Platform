@@ -81,7 +81,7 @@ R6 and R9 must ship their measurement before their fix or the fix is unrecordabl
 | **R15** | No route grants a privilege the role model withholds, or authorizes from its own request body | 0 | 6 found while classifying R6 | **Open** — 1 left. All six named findings are closed, and two found beside them (2026-09-23; see "R15: what each finding became"). What is left: the marking grant routes check no `manage` on the marking, so an administrator can grant themselves REMOVE, now under their own name. Closing it needs someone to decide who manages a new marking |
 | **R12** | The suite passes on a host that is not the one it was written on | 243 of 243 | 237 of 243; six encoded Windows or x86 assumptions, one of them a product defect | **Met** — **243 of 243**, `verify.py` 21 of 21 in 12.0 min. Tier A went from 5 met / 1 unmet to **7 met / 0 unmet** |
 | **R11** | Approvals are consumed, and idempotency keys are tenant-scoped and expiring | both | an approval is reusable with a fresh key; keys have no project and no TTL | **Met** — 2026-09-23, migration `0047_approval_consumption` (decision E). An approval is consumed by the run it authorizes, and a key is `(project, key)` for a day. `oms/test_approval_consumption.py` and its migration test; see "R11: one approval, one run" |
-| **R16** | Every read applies the property mask to a caller without `view_sensitive` | every read path | 1 helper, on 2 routes' returned page only: their aggregates, filters, sort and cursor ran on the raw value, a property not ACTIVE was never masked, and history, events, search, object sets, Object Explorer, GIS, agents, logic, MCP and the model gateway returned raw values | **Open** — steps 1 and 2 of 5 in (2026-11-12): `app/property_masking.py`, on the v1 query, graph and history, then every past state: timeline, diff, Explain, entity resolution, scenarios, the outbox, the event log and stream, and what a binding copies. `oms/test_property_masking_v1.py`, 94 assertions; `oms/test_property_masking_history.py`, 108; see "R16: two ways a read gives a value away" |
+| **R16** | Every read applies the property mask to a caller without `view_sensitive` | every read path; `unmasked_object_readers_ceiling` (property-masking) at 0 | 1 helper, on 2 routes' returned page only: their aggregates, filters, sort and cursor ran on the raw value, a property not ACTIVE was never masked, and history, events, search, object sets, Object Explorer, GIS, agents, logic, MCP and the model gateway returned raw values | **Open** — steps 1 to 3 of 5 in (2026-11-12): `app/property_masking.py`, on the v1 query, graph and history; every past state; the object routes, object sets, GIS and Object Explorer. The long tail is ratcheted: `unmasked_object_readers_ceiling` **42** of 73 handlers that read objects. `oms/test_property_masking_v1.py` 94 assertions, `_history` 111, `_reads` 139, `_audit` 17; see "R16: two ways a read gives a value away" |
 
 ## R6: 258 to 75, and what choosing the permission turned up
 
@@ -864,10 +864,46 @@ helper read only ACTIVE definitions. The object's history returned it in `before
     masked field still answers through `matched` and the score. Whether such authoring needs
     clearance is the owner's call. Stored decision runs keep raw findings for the industrial
     workflow, which step 3's ratchet counts.
-- **What is left.** Steps 3 to 5: the object list, get and profile, object sets, GIS and Object
-  Explorer, under a ratchet; platform search; agents, logic, MCP and the model gateway. Export,
-  and whether a cleared caller may send raw values to an external model, are the owner's
-  decisions.
+- **Step 3: what Object Explorer reads.** O2 of `FOUNDRY_UI_PLAN_2026-09-24.md` found it and
+  `GOAL_FOUNDATIONS_2026-09-25.md` filed it. A viewer read the salary from the object list, the
+  object, its profile and its neighbours, an object-set search, search-around and a saved set. A
+  group-by returned every SSN as a group key, from the stored rollup when one existed, and property
+  statistics returned min, max and sum. Searching an SSN's text found its object, and a masked
+  latitude came back as a map's coordinates.
+  - **Where it is applied.** At the route, where the filters, group-by, metrics and geometry
+    field are all known, so the runtime readers and their internal callers are unchanged.
+  - **Returned.** Masked: the list, get and profile; search, search-around and a saved set's
+    objects; the GIS objects and features; the explorer's objects and selected profiles.
+  - **Refused.** 403 for a filter, group-by, metric or rollup refresh over a masked property, and
+    for a filter in either shape `_normalize_filters` reads. The refusal comes before the rollup
+    read, whose stored keys are raw. The same holds for a saved set whose stored filter names one,
+    since its membership answers the filter, and for every Object Explorer chart over one.
+  - **Geometry.** A spatial read whose geometry could come from a masked property is refused
+    whole: the field asked for, or any fallback `extract_geometry` reads (`geometry`, `location`,
+    `geojson`, `latitude`, `lat`, `longitude`, `lon`, `lng`). Its pre-filter has already used the
+    value. A profile drops its spatial summary instead.
+  - **The explorer.** Objects are masked before the text search and the facets read them.
+    Default chart fields skip masked properties, and an explicit one is refused.
+  - **Lineage.** `lineage` and `lineage.merge_conflicts...` as a filter name every masked
+    property, since step 2's conflicts live there.
+  - **The ratchet.** `oms/audit_property_masking.py`, the twenty-sixth fast check, counts route
+    handlers that name an object store or reader and never name `property_masking`. It reads 73
+    such handlers, 31 masked: `unmasked_object_readers_ceiling` **42**, in
+    `docs/property-masking-baseline.json`. The tail it holds: industrial workflow 5; asset
+    reliability, `gis_ops`, pilot recovery and three `main.py` routes (create, and the two
+    Sentinel case reads) 3 each; the outbox's summary and binding enqueue, Fusion, object views,
+    `ontology_core`, Quiver, system hardening and Vertex 2 each; and eleven modules with 1. Found by it: the entity-resolution job's own
+    response returned its candidates raw to the editor who ran it. It is masked now.
+  - **Proof.** `oms/test_property_masking_reads.py` (139 assertions) and
+    `oms/test_property_masking_audit.py` (17), the audit's home. 27 negative runs each fail one of
+    them: 25 over the routes and the mask, and two over the audit. A handler that drops its mask
+    breaks the ratchet at 43.
+  - **Visible to users.** A saved set, map layer or exploration defined over a masked property
+    is 403 for an uncleared viewer. Analytics' chart pickers still offer masked properties, so a
+    viewer who picks one sees the refusal. Hiding them belongs to the UI.
+- **What is left.** Steps 4 and 5: platform search; agents, logic, MCP and the model gateway.
+  Then the ratchet's tail. Export, and whether a cleared caller may send raw values to an external
+  model, are the owner's decisions.
 
 ## Non-completion rule
 
