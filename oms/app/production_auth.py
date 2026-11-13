@@ -312,8 +312,16 @@ def _claim_roles(claims: Dict[str, Any]) -> List[str]:
 
 
 def _safe_next(next: str) -> str:
-    """Where sign-in goes after: a path on this site, or where /workspace arrives, Home (GOAL_HOME H4, decision Z)."""
-    return next if next.startswith("/") else "/workspace"
+    """Where sign-in goes after: a path on this site, or where /workspace arrives, Home (GOAL_HOME H4, decision Z).
+
+    A path on this site starts with exactly one "/". Browsers read "//host" and "/\\host" as
+    another site, and drop tabs and newlines before parsing, so "/<tab>/host" is "//host" too:
+    a second "/" or "\\" after the first, or any control character, sends sign-in Home.
+    """
+    on_site = next.startswith("/") and next[1:2] not in ("/", "\\")
+    if on_site and not any(ord(char) < 0x20 or ord(char) == 0x7F for char in next):
+        return next
+    return "/workspace"
 
 
 @router.get("/auth/login")
