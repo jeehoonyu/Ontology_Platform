@@ -312,4 +312,113 @@ check([case["properties"] for case in cases] == [{"title": "Harbor", "informant"
 check(ok(as_caller(VIEWER, "get", "/cases/case-1"), "a viewer's case")["properties"]["informant"] == MASK, "one case")
 check(ok(as_caller(CLEARED, "get", "/cases/case-1"), "a cleared case")["properties"]["informant"] == "777-88-9999", "cleared")
 
+# --- 5c: logic -----------------------------------------------------------------------------
+ok(client.post("/action-types", json={
+    "id": "set_pay", "project_id": "default", "display_name": "Set pay", "description": "masking probe",
+    "parameters": {"object_id": {"type": "string"}, "salary": {"type": "number"}, "team": {"type": "string"}},
+    "rules": {"object_mutations": [{"object_type_id": "probe_person", "object_id_param": "object_id",
+                                    "set": {"salary": "$salary", "team": "$team"}}]},
+}), "create set_pay")
+LOGIC = {
+    "lf_rows": [{"type": "object_query", "object_type_id": "probe_person", "output": "query"}],
+    "lf_by_ssn": [{"type": "object_query", "object_type_id": "probe_person", "filters": {"ssn": "111-22-3333"}, "output": "query"}],
+    "lf_top": [{"type": "object_aggregate", "object_type_id": "probe_person", "op": "max", "field": "salary", "output": "agg"}],
+    "lf_count": [{"type": "object_aggregate", "object_type_id": "probe_person", "op": "count", "field": "salary",
+                  "filters": {"team": "core"}, "output": "agg"}],
+    "lf_context": [{"type": "retrieve_context", "object_types": ["probe_person"], "output": "context"}],
+    "lf_context_ssn": [{"type": "retrieve_context", "object_types": ["probe_person"],
+                        "filters": {"probe_person": {"ssn": "111-22-3333"}}, "output": "context"}],
+    "lf_loop": [{"type": "for_each", "object_type_id": "probe_person", "item_var": "item",
+                 "blocks": [{"type": "set_variable", "key": "last", "value": "$item"}]}],
+    "lf_cond": [{"type": "conditional", "condition": {"object_count": {"object_type_id": "probe_person",
+                 "filters": {"ssn": "111-22-3333"}}, "op": "gt", "value": 0},
+                 "then": [{"type": "set_variable", "key": "hit", "value": True}]}],
+    "lf_loop_ssn": [{"type": "for_each", "object_type_id": "probe_person", "filters": {"ssn": "111-22-3333"},
+                     "blocks": [{"type": "set_variable", "key": "last", "value": "$item"}]}],
+    "lf_branch": [{"type": "conditional", "condition": {},
+                   "then": [{"type": "object_query", "object_type_id": "probe_person", "output": "query"}]}],
+    "lf_loop_body": [{"type": "for_each", "items": [1],
+                      "blocks": [{"type": "object_query", "object_type_id": "probe_person", "output": "query"}]}],
+    "lf_explain": [{"type": "explain_object", "object_type_id": "probe_person", "object_id": "p1", "output": "explanation"}],
+    "lf_scenario": [{"type": "run_scenario", "seed_object_ids": ["p1"], "overrides": {"p1": {"team": "research"}},
+                     "output": "scenario"}],
+    "lf_write": [{"type": "object_query", "object_type_id": "probe_person", "output": "query"},
+                 {"type": "apply_action", "action_type_id": "set_pay",
+                  "parameters": {"object_id": "p3", "salary": 70500, "team": "$query"}}],
+    "lf_propose": [{"type": "object_query", "object_type_id": "probe_person", "output": "query"},
+                   {"type": "propose_action", "action_type_id": "set_pay",
+                    "parameters": {"object_id": "p3", "salary": "$query", "team": "core"}}],
+    "lf_open_write": [{"type": "apply_action", "action_type_id": "set_pay",
+                       "parameters": {"object_id": "p3", "salary": 70500, "team": "edge"}}],
+}
+for logic_id, blocks in LOGIC.items():
+    ok(client.post("/logic-functions", json={"id": logic_id, "display_name": logic_id, "approval_required": False,
+                                             "blocks": blocks}), f"create {logic_id}")
+
+
+def run_logic(who, logic_id):
+    return ok(as_caller(who, "post", f"/logic-functions/{logic_id}/run", json={"inputs": {}}), f"{logic_id} as {who.id}")
+
+
+def failed_naming(run, words, label):
+    check(run["status"] == "FAILED" and all(word in run["outputs"].get("error", "") for word in words),
+          f"{label}: {run['status']} {run['outputs']}")
+    no_raw(run, label)
+
+
+run = run_logic(OPERATOR, "lf_rows")
+check(run["status"] == "SUCCESS" and all(row["properties"]["salary"] == MASK for row in run["outputs"]["query"]["rows"]), run)
+check(person(run["outputs"]["query"]["rows"], "p3")["properties"]["name"] == "Cy Young", "an open property was masked")
+no_raw(run, "an operator's object query")
+check(person(run_logic(CLEARED, "lf_rows")["outputs"]["query"]["rows"], "p1")["properties"]["salary"] == 91000, "cleared rows")
+failed_naming(run_logic(OPERATOR, "lf_by_ssn"), ["ssn", "filter"], "a query filtered by the SSN")
+check(run_logic(CLEARED, "lf_by_ssn")["outputs"]["query"]["count"] == 1, "a cleared caller filters by the SSN")
+failed_naming(run_logic(OPERATOR, "lf_top"), ["salary", "aggregate"], "the top salary")
+check(run_logic(CLEARED, "lf_top")["outputs"]["agg"]["value"] == 91000, "a cleared caller takes the top salary")
+check(run_logic(OPERATOR, "lf_count")["outputs"]["agg"]["value"] == 3, "a count reads no value")
+context = run_logic(OPERATOR, "lf_context")
+check(all(obj["properties"]["ssn"] == MASK for obj in context["outputs"]["context"]["packs"][0]["objects"]), context)
+no_raw(context, "a logic context pack")
+failed_naming(run_logic(OPERATOR, "lf_context_ssn"), ["ssn"], "a context pack filtered by the SSN")
+loop = run_logic(OPERATOR, "lf_loop")
+check(loop["status"] == "SUCCESS" and loop["outputs"]["last"]["properties"]["salary"] == MASK, loop["outputs"])
+no_raw(loop, "a loop over objects")
+failed_naming(run_logic(OPERATOR, "lf_loop_ssn"), ["ssn", "filter"], "a loop over objects found by the SSN")
+for logic_id in ("lf_branch", "lf_loop_body"):
+    nested = run_logic(OPERATOR, logic_id)
+    check(nested["status"] == "SUCCESS" and all(row["properties"]["ssn"] == MASK for row in nested["outputs"]["query"]["rows"]),
+          f"{logic_id}: a nested block read raw rows: {nested['outputs']}")
+    no_raw(nested, logic_id)
+failed_naming(run_logic(OPERATOR, "lf_cond"), ["ssn", "filter"], "a condition counting by the SSN")
+check(run_logic(CLEARED, "lf_cond")["outputs"].get("hit") is True, "a cleared caller's condition counts by the SSN")
+explanation = run_logic(OPERATOR, "lf_explain")["outputs"]["explanation"]
+check(explanation["object"]["properties"]["salary"] == MASK, explanation["object"])
+check(explanation["duplicate_warnings"] and all({r["field"]: r for r in w["reasons"]}["ssn"]["left"] == MASK
+                                                for w in explanation["duplicate_warnings"]), explanation["duplicate_warnings"])
+no_raw(explanation, "a logic explain")
+scenario = run_logic(OPERATOR, "lf_scenario")["outputs"]["scenario"]
+check(scenario["baseline"]["p1"]["properties"]["salary"] == MASK and scenario["scenario_output"]["p1"]["properties"]["ssn"] == MASK,
+      scenario)
+check(scenario["impact"]["by_object"]["p1"]["properties"]["team"] == {"before": "core", "after": "research"}, scenario["impact"])
+no_raw(scenario, "a logic scenario")
+
+# A masked value read by the run is never written back, nor proposed, as `***`.
+failed_naming(run_logic(OPERATOR, "lf_write"), ["masked value", "team"], "an action taking a masked row")
+failed_naming(run_logic(OPERATOR, "lf_propose"), ["masked value", "salary"], "a proposal taking a masked row")
+check(ok(client.get("/objects/probe_person/p3"), "p3 after")["properties"]["team"] == "core", "the refused write changed p3")
+check(run_logic(OPERATOR, "lf_open_write")["status"] == "SUCCESS", "an action over open values still runs")
+check(ok(client.get("/objects/probe_person/p3"), "p3 written")["properties"]["team"] == "edge", "the open write landed")
+
+# Graded as the caller reads: a masked value fails its grader, so a grade cannot answer it.
+GRADE = {"logic_function_id": "lf_rows", "cases": [{"id": "c1", "inputs": {}, "graders": [
+    {"type": "exact_match", "path": "outputs.query.rows.0.properties.salary", "expected": 91000}]}]}
+graded = ok(as_caller(OPERATOR, "post", "/aip/evals/grade-logic", json=GRADE), "an operator's grade")
+check(graded["metrics"]["passed"] == 0, f"an operator's grade answered the salary: {graded['metrics']}")
+no_raw(graded["cases"][0].get("results"), "an operator's grade results")
+check(ok(as_caller(CLEARED, "post", "/aip/evals/grade-logic", json=GRADE), "a cleared grade")["metrics"]["passed"] == 1,
+      "a cleared caller's grade reads the salary")
+refused(as_caller(OPERATOR, "post", "/aip/evals/grade-logic", json={"logic_function_id": "lf_top", "cases": [
+    {"id": "c1", "inputs": {}, "graders": [{"type": "numeric", "path": "outputs.agg.value", "op": "gte", "value": 90000}]}]}),
+    "an operator grading the top salary", ["salary"])
+
 print(f"property masking agents verified: {passed} assertions passed")

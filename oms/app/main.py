@@ -2466,7 +2466,9 @@ def run_logic_function(
 
     run_id = str(uuid.uuid4())
     try:
-        result = execute_logic_blocks(db, logic_function=logic, inputs=request.inputs)
+        # The run goes back to its caller, and no route reads it back but a backup. R16.
+        result = execute_logic_blocks(db, logic_function=logic, inputs=request.inputs,
+                                      mask=_object_mask(db, principal, logic.project_id))
         status = "ACTION_PROPOSED" if result["proposed_actions"] else "SUCCESS"
         db_model = models.LogicRun(
             id=run_id,

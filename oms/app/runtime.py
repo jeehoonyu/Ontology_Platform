@@ -3925,13 +3925,56 @@ def _logic_object_rows(db: Session, object_type_id: str, filters: Dict[str, Any]
     return matched, total
 
 
-def _eval_logic_condition(condition: Dict[str, Any], scope: Dict[str, Any], db: Session) -> bool:
+def _logic_refuse(mask: Any, object_type_id: Any, uses: Dict[str, Any]) -> None:
+    """A block that computes over a masked property is refused, naming it; the run records FAILED. R16."""
+    if mask is not None:
+        mask.refuse(object_type_id, uses)
+
+
+def _logic_filter_fields(filters: Any) -> List[str]:
+    from . import property_masking
+    return property_masking.filter_fields(filters)
+
+
+def _logic_rows(mask: Any, object_type_id: Any, rows: Any) -> List[Dict[str, Any]]:
+    return [{"id": i.id, "properties": i.properties if mask is None else mask.properties(object_type_id, i.properties)}
+            for i in rows]
+
+
+def _refuse_masked_parameters(mask: Any, action_id: str, parameters: Dict[str, Any]) -> None:
+    """A masked value the run read must never be written back, or proposed, as `***`. R16."""
+    if mask is None or mask.empty:
+        return
+    from fastapi import HTTPException  # the mask's own refusal is one, so both read the same
+
+    from . import property_masking
+
+    def holds(value: Any) -> bool:
+        if isinstance(value, dict):
+            return any(holds(item) for item in value.values())
+        if isinstance(value, (list, tuple)):
+            return any(holds(item) for item in value)
+        return value == property_masking.MASK_VALUE
+
+    named = sorted(key for key, value in parameters.items() if holds(value))
+    if named:
+        raise HTTPException(status_code=403, detail={
+            "message": f"Action '{action_id}' would take a masked value; it is not run without {property_masking.SENSITIVE_PERMISSION}",
+            "action_type_id": action_id,
+            "parameters": named,
+        })
+
+
+def _eval_logic_condition(condition: Dict[str, Any], scope: Dict[str, Any], db: Session,
+                          mask: Any = None, project_id: Optional[str] = None) -> bool:
     """Evaluate an AIP Logic condition against the current variable scope."""
     if not condition:
         return True
     if "object_count" in condition:
         spec = condition["object_count"]
-        _, count = _logic_object_rows(db, spec.get("object_type_id"), spec.get("filters", {}), limit=10 ** 9)
+        _logic_refuse(mask, spec.get("object_type_id"), {"filter": _logic_filter_fields(spec.get("filters", {}))})
+        _, count = _logic_object_rows(db, spec.get("object_type_id"), spec.get("filters", {}), limit=10 ** 9,
+                                      project_id=project_id)
         return _logic_cmp(condition.get("op", "gt"), count, condition.get("value", 0))
     left = resolve_value(condition.get("left"), scope)
     right = resolve_value(condition.get("right"), scope)
@@ -3978,6 +4021,7 @@ def _exec_logic_block_list(
     proposed_actions: List[Dict[str, Any]],
     loop_scope: Dict[str, Any],
     depth: int = 0,
+    mask: Any = None,
 ) -> None:
     for index, block in enumerate(blocks or []):
         block_type = block.get("type") or block.get("operation")
@@ -3992,6 +4036,7 @@ def _exec_logic_block_list(
                 filters=block.get("filters", {}),
                 limit=int(block.get("limit", 5)),
                 project_id=logic_function.project_id,
+                mask=mask,
             )
             outputs[block.get("output", "context")] = result
         elif block_type == "assist":
@@ -4024,6 +4069,7 @@ def _exec_logic_block_list(
                 key: resolve_value(value, scope)
                 for key, value in (block.get("parameters") or {}).items()
             }
+            _refuse_masked_parameters(mask, action.id, parameters)
             proposal = {
                 "action_type_id": action.id,
                 "display_name": action.display_name,
@@ -4043,21 +4089,29 @@ def _exec_logic_block_list(
             result = _deterministic_llm(block, scope)
             outputs[block.get("output", "llm")] = result
         elif block_type == "object_query":
+            _logic_refuse(mask, block.get("object_type_id"), {"filter": _logic_filter_fields(block.get("filters", {}))})
             rows, count = _logic_object_rows(
-                db, block.get("object_type_id"), block.get("filters", {}), int(block.get("limit", 1000))
+                db, block.get("object_type_id"), block.get("filters", {}), int(block.get("limit", 1000)),
+                project_id=logic_function.project_id,
             )
             result = {
                 "object_type_id": block.get("object_type_id"),
                 "count": count,
-                "rows": [{"id": i.id, "properties": i.properties} for i in rows],
+                "rows": _logic_rows(mask, block.get("object_type_id"), rows),
             }
             outputs[block.get("output", "query")] = result
         elif block_type == "object_aggregate":
-            rows, count = _logic_object_rows(
-                db, block.get("object_type_id"), block.get("filters", {}), limit=10 ** 9
-            )
             op = block.get("op", "count")
             field = block.get("field")
+            # Its one number is the value, or bounds it, unless it only counts rows.
+            _logic_refuse(mask, block.get("object_type_id"), {
+                "filter": _logic_filter_fields(block.get("filters", {})),
+                "aggregate": [field] if op in {"sum", "avg", "min", "max"} else [],
+            })
+            rows, count = _logic_object_rows(
+                db, block.get("object_type_id"), block.get("filters", {}), limit=10 ** 9,
+                project_id=logic_function.project_id,
+            )
             nums = [
                 (i.properties or {}).get(field)
                 for i in rows
@@ -4084,6 +4138,10 @@ def _exec_logic_block_list(
             if not object_type_id or not object_id:
                 raise ValueError("explain_object requires object_type_id and object_id")
             result = decision_intelligence.explain_object_by_id(db, str(object_type_id), str(object_id), project_id=logic_function.project_id)
+            if mask is not None:
+                result = {**result, "object": mask.object(result.get("object")),
+                          "duplicate_warnings": [decision_intelligence._masked_candidate(mask, warning)
+                                                 for warning in result.get("duplicate_warnings") or []]}
             outputs[block.get("output", "explanation")] = result
         elif block_type == "score_risk":
             from . import decision_intelligence
@@ -4110,6 +4168,8 @@ def _exec_logic_block_list(
                 propagation_rules=propagation_rules,
                 project_id=logic_function.project_id,
             )
+            if mask is not None:
+                result = decision_intelligence._masked_scenario(mask, result)
             outputs[block.get("output", "scenario")] = result
         elif block_type == "create_incident":
             from . import ops_control
@@ -4189,6 +4249,7 @@ def _exec_logic_block_list(
                 key: resolve_value(value, scope)
                 for key, value in (block.get("parameters") or {}).items()
             }
+            _refuse_masked_parameters(mask, action.id, parameters)
             # The approval gate `POST /actions/execute` enforces for the identical call. This
             # block applied any action outright, so a logic run was a way to take a high-risk
             # action without the approval an interactive caller needs -- and `approve` is a
@@ -4215,18 +4276,20 @@ def _exec_logic_block_list(
                 result = {"action_type_id": action.id, "mutated_object_ids": mutated}
             outputs[block.get("output", "applied_action")] = result
         elif block_type == "conditional":
-            condition_met = _eval_logic_condition(block.get("condition", {}), scope, db)
+            condition_met = _eval_logic_condition(block.get("condition", {}), scope, db, mask, logic_function.project_id)
             branch = block.get("then", []) if condition_met else block.get("else", [])
             _exec_logic_block_list(
                 db, logic_function=logic_function, blocks=branch, inputs=inputs, outputs=outputs,
-                trace=trace, proposed_actions=proposed_actions, loop_scope=loop_scope, depth=depth + 1,
+                trace=trace, proposed_actions=proposed_actions, loop_scope=loop_scope, depth=depth + 1, mask=mask,
             )
             result = {"condition": condition_met, "branch": "then" if condition_met else "else"}
         elif block_type == "for_each":
             items = resolve_value(block.get("items"), scope)
             if items is None and block.get("object_type_id"):
-                rows, _ = _logic_object_rows(db, block.get("object_type_id"), block.get("filters", {}), int(block.get("limit", 1000)))
-                items = [{"id": i.id, "properties": i.properties} for i in rows]
+                _logic_refuse(mask, block.get("object_type_id"), {"filter": _logic_filter_fields(block.get("filters", {}))})
+                rows, _ = _logic_object_rows(db, block.get("object_type_id"), block.get("filters", {}), int(block.get("limit", 1000)),
+                                             project_id=logic_function.project_id)
+                items = _logic_rows(mask, block.get("object_type_id"), rows)
             item_var = block.get("item_var", "item")
             iterations = 0
             for idx, item in enumerate(items or []):
@@ -4234,7 +4297,7 @@ def _exec_logic_block_list(
                 _exec_logic_block_list(
                     db, logic_function=logic_function, blocks=block.get("blocks", []), inputs=inputs,
                     outputs=outputs, trace=trace, proposed_actions=proposed_actions,
-                    loop_scope=nested_loop_scope, depth=depth + 1,
+                    loop_scope=nested_loop_scope, depth=depth + 1, mask=mask,
                 )
                 iterations += 1
             result = {"iterations": iterations, "item_var": item_var}
@@ -4259,7 +4322,15 @@ def execute_logic_blocks(
     *,
     logic_function: models.LogicFunction,
     inputs: Dict[str, Any],
+    mask: Any = None,
 ) -> Dict[str, Any]:
+    """Run a logic function's blocks.
+
+    `mask` is the caller's `property_masking.PropertyMask` when the run's outputs go back to a
+    person (R16 of GOAL_REPAIR): the blocks that read objects mask what they return and refuse
+    what computes over a masked property, and an action never takes a masked value. None reads
+    raw, for a caller that turns the outputs into edits (`ontology_core._run_function_backed`).
+    """
     outputs: Dict[str, Any] = {}
     trace: List[Dict[str, Any]] = []
     proposed_actions: List[Dict[str, Any]] = []
@@ -4272,6 +4343,7 @@ def execute_logic_blocks(
         trace=trace,
         proposed_actions=proposed_actions,
         loop_scope={},
+        mask=mask,
     )
     return {"outputs": outputs, "trace": trace, "proposed_actions": proposed_actions}
 

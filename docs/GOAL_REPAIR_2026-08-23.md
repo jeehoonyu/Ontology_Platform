@@ -81,7 +81,7 @@ R6 and R9 must ship their measurement before their fix or the fix is unrecordabl
 | **R15** | No route grants a privilege the role model withholds, or authorizes from its own request body | 0 | 6 found while classifying R6 | **Open** — 1 left. All six named findings are closed, and two found beside them (2026-09-23; see "R15: what each finding became"). What is left: the marking grant routes check no `manage` on the marking, so an administrator can grant themselves REMOVE, now under their own name. Closing it needs someone to decide who manages a new marking |
 | **R12** | The suite passes on a host that is not the one it was written on | 243 of 243 | 237 of 243; six encoded Windows or x86 assumptions, one of them a product defect | **Met** — **243 of 243**, `verify.py` 21 of 21 in 12.0 min. Tier A went from 5 met / 1 unmet to **7 met / 0 unmet** |
 | **R11** | Approvals are consumed, and idempotency keys are tenant-scoped and expiring | both | an approval is reusable with a fresh key; keys have no project and no TTL | **Met** — 2026-09-23, migration `0047_approval_consumption` (decision E). An approval is consumed by the run it authorizes, and a key is `(project, key)` for a day. `oms/test_approval_consumption.py` and its migration test; see "R11: one approval, one run" |
-| **R16** | Every read applies the property mask to a caller without `view_sensitive` | every read path; `unmasked_object_readers_ceiling` (property-masking) at 0 | 1 helper, on 2 routes' returned page only: their aggregates, filters, sort and cursor ran on the raw value, a property not ACTIVE was never masked, and history, events, search, object sets, Object Explorer, GIS, agents, logic, MCP and the model gateway returned raw values | **Open** — steps 1 to 4 of 5 in (2026-11-12), and step 5's first two parts: `app/property_masking.py`, on the v1 query, graph and history; every past state; the object routes, object sets, GIS and Object Explorer; global search; an agent's context pack, session and eval run; the AIP agents' tools, retrieval, workers and stored runs; the function runner, the interface query and the Sentinel case reads. The long tail is ratcheted: `unmasked_object_readers_ceiling` **38** of 79 handlers that read objects. `oms/test_property_masking_v1.py` 94 assertions, `_history` 111, `_reads` 139, `_audit` 27, `_search` 139, `_agents` 128; see "R16: two ways a read gives a value away" |
+| **R16** | Every read applies the property mask to a caller without `view_sensitive` | every read path; `unmasked_object_readers_ceiling` (property-masking) at 0 | 1 helper, on 2 routes' returned page only: their aggregates, filters, sort and cursor ran on the raw value, a property not ACTIVE was never masked, and history, events, search, object sets, Object Explorer, GIS, agents, logic, MCP and the model gateway returned raw values | **Open** — steps 1 to 4 of 5 in (2026-11-12), and step 5's first three parts: `app/property_masking.py`, on the v1 query, graph and history; every past state; the object routes, object sets, GIS and Object Explorer; global search; an agent's context pack, session and eval run; the AIP agents' tools, retrieval, workers and stored runs; the function runner, the interface query and the Sentinel case reads; AIP Logic's blocks, its run route and its graded evals. The long tail is ratcheted: `unmasked_object_readers_ceiling` **38** of 79 handlers that read objects. `oms/test_property_masking_v1.py` 94 assertions, `_history` 111, `_reads` 139, `_audit` 27, `_search` 139, `_agents` 214; see "R16: two ways a read gives a value away" |
 
 ## R6: 258 to 75, and what choosing the permission turned up
 
@@ -992,7 +992,37 @@ helper read only ACTIVE definitions. The object's history returned it in `before
     the owner's choice. `GET /jobs/{id}`, the generic job read, still returns an agent job's
     result as stored. From now on that result is masked when it is written; one stored before
     R16 is not.
-- **What is left.** Step 5's other parts: logic; MCP; the model gateway. Then the ratchet's tail. Export, and whether a cleared caller may send raw values to an external
+  - **5c, AIP Logic.** An operator who may run a logic function read the salary from its
+    `object_query` rows, took `max(salary)` from an aggregate, and could write back what it read.
+    `runtime.execute_logic_blocks` takes a mask, and every block that reads objects applies it:
+    - **Reads.** `object_query` and a `for_each` over a type mask their rows. `retrieve_context`
+      reads through the masked pack of 5a. `explain_object` masks the object and its duplicate
+      reasons, and `run_scenario` masks the scenario as its own route does.
+    - **Refusals.** A filter on a masked property is refused in `object_query`, `object_aggregate`,
+      a `for_each` over a type, and a condition's `object_count`, since which objects it keeps
+      answers the value. An aggregate that reads a masked field's values (sum, avg, min, max) is
+      refused; a count is not. A refusal fails the run with the 403's message, naming the field.
+    - **Write-back.** `apply_action` and `propose_action` refuse a parameter that holds `***`,
+      anywhere inside it. Without this, a run that read a masked row and passed it on would write
+      the literal `***` over the real value, or stage it for approval.
+    - **Whose mask.** `POST /logic-functions/{id}/run` and `POST /aip/evals/grade-logic` build it
+      from their caller. A grade reads what its caller reads, so a masked value fails its grader
+      and a pass cannot answer it; a stored eval run keeps only metrics, and no route reads a
+      stored logic run but a backup. The mask threads through nested branches and loop bodies.
+      `ontology_core._run_function_backed` passes none: it turns a function's outputs into edits,
+      and its caller sees only the mutated ids.
+    - **Scope.** The four blocks that read objects now read in the function's project. They read
+      across projects before.
+  - **Proof.** The same test, now 214 assertions. 20 negative runs each fail it: the refusal a
+    no-op; rows raw; masked parameters allowed, or read only at the top level; a proposal or an
+    apply not refused; a condition's filter not refused, or its mask dropped; a query's or a
+    loop's filter not refused; a value aggregate allowed, or a count refused; an explanation's
+    object or its duplicate reasons raw; a scenario raw; the mask dropped in a branch, in a loop
+    body or at the top; and either route cleared.
+  - **Named, not done.** `score_risk` returns a score, its band and its drivers, not a value, but a
+    scorecard feature over a masked field still moves the score. Who may author one over a masked
+    field is the owner's question, already named with rules and match jobs.
+- **What is left.** Step 5's other parts: MCP; the model gateway. Then the ratchet's tail. Export, and whether a cleared caller may send raw values to an external
   model, are the owner's decisions.
 
 ## Non-completion rule
