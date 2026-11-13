@@ -126,5 +126,28 @@ body = response.json()
 check(body["migration"]["database_head"] == "head_two",
       "readiness reports the database's own head", body["migration"])
 
+# Not ready must answer 503, not 200 with NOT_READY in the body. Every caller --
+# compose `service_healthy` gates, orchestrator probes, the availability probe --
+# reads the status code, so a 200 passed them all on an unmigrated database.
+# Production is where a head mismatch counts, and `head_two` is not the
+# runtime's head, so this is that database.
+from app.pilot_evidence import current_migration_head  # noqa: E402
+
+os.environ["APP_ENV"] = "production"
+try:
+    response = client.get("/health/ready")
+    check(response.status_code == 503, "an unmigrated database answers 503", response.status_code)
+    body = response.json()
+    check(body["status"] == "NOT_READY", "the 503 keeps the readiness body", body)
+    check(body["migration"]["status"] == "WARN" and body["migration"]["database_head"] == "head_two",
+          "the 503 says which head the database is at", body["migration"])
+
+    set_head(current_migration_head())
+    response = client.get("/health/ready")
+    check(response.status_code == 200, "a migrated database answers 200", response.status_code)
+    check(response.json()["status"] == "READY", "and reports READY", response.json())
+finally:
+    os.environ["APP_ENV"] = "test"
+
 print(f"Readiness cost verified: {passed} assertions passed "
       f"(cold {fresh_count} statements, cached {cached_count}).")

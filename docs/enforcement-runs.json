@@ -1,186 +1,186 @@
 {
   "audit_auth_coverage": {
-    "at": 1794545208,
+    "at": 1794545377,
     "environment": "local",
     "migration_head": "0049_principal_favorites",
     "verdict": "PASS"
   },
   "audit_browser_evidence": {
-    "at": 1794545209,
+    "at": 1794545378,
     "environment": "local",
     "migration_head": "0049_principal_favorites",
     "verdict": "FAIL"
   },
   "audit_check_coverage": {
-    "at": 1794545189,
+    "at": 1794545360,
     "environment": "local",
     "migration_head": "0049_principal_favorites",
     "verdict": "PASS"
   },
   "audit_dependency_provenance": {
-    "at": 1794545190,
+    "at": 1794545361,
     "environment": "local",
     "migration_head": "0049_principal_favorites",
     "verdict": "PASS"
   },
   "audit_drag_affordances": {
-    "at": 1794545201,
+    "at": 1794545370,
     "environment": "local",
     "migration_head": "0049_principal_favorites",
     "verdict": "PASS"
   },
   "audit_evidence_corpus": {
-    "at": 1794545189,
+    "at": 1794545360,
     "environment": "local",
     "migration_head": "0049_principal_favorites",
     "verdict": "PASS"
   },
   "audit_extensibility": {
-    "at": 1794545190,
+    "at": 1794545361,
     "environment": "local",
     "migration_head": "0049_principal_favorites",
     "verdict": "PASS"
   },
   "audit_frontier": {
-    "at": 1794545210,
+    "at": 1794545378,
     "environment": "local",
     "migration_head": "0049_principal_favorites",
     "verdict": "PASS"
   },
   "audit_graph_editor": {
-    "at": 1794545203,
+    "at": 1794545372,
     "environment": "local",
     "migration_head": "0049_principal_favorites",
     "verdict": "PASS"
   },
   "audit_inert_controls": {
-    "at": 1794545201,
+    "at": 1794545370,
     "environment": "local",
     "migration_head": "0049_principal_favorites",
     "verdict": "PASS"
   },
   "audit_iteration_state": {
-    "at": 1794545188,
+    "at": 1794545360,
     "environment": "local",
     "migration_head": "0049_principal_favorites",
     "verdict": "PASS"
   },
   "audit_latency_observations": {
-    "at": 1794545210,
+    "at": 1794545378,
     "environment": "local",
     "migration_head": "0049_principal_favorites",
     "verdict": "PASS"
   },
   "audit_movement_contract": {
-    "at": 1794545203,
+    "at": 1794545372,
     "environment": "local",
     "migration_head": "0049_principal_favorites",
     "verdict": "PASS"
   },
   "audit_object_writes": {
-    "at": 1794545211,
+    "at": 1794545379,
     "environment": "local",
     "migration_head": "0049_principal_favorites",
     "verdict": "PASS"
   },
   "audit_pane_layout": {
-    "at": 1794545201,
+    "at": 1794545370,
     "environment": "local",
     "migration_head": "0049_principal_favorites",
     "verdict": "PASS"
   },
   "audit_query_bounds": {
-    "at": 1794545193,
+    "at": 1794545363,
     "environment": "local",
     "migration_head": "0049_principal_favorites",
     "verdict": "PASS"
   },
   "audit_ratchet_motion": {
-    "at": 1794545218,
+    "at": 1794545385,
     "environment": "local",
     "migration_head": "0049_principal_favorites",
     "verdict": "PASS"
   },
   "audit_request_cost": {
-    "at": 1794545225,
+    "at": 1794545391,
     "environment": "local",
     "migration_head": "0049_principal_favorites",
     "verdict": "PASS"
   },
   "audit_route_cost": {
-    "at": 1794545201,
+    "at": 1794545370,
     "environment": "local",
     "migration_head": "0049_principal_favorites",
     "verdict": "PASS"
   },
   "audit_route_coverage": {
-    "at": 1794545197,
+    "at": 1794545366,
     "environment": "local",
     "migration_head": "0049_principal_favorites",
     "verdict": "PASS"
   },
   "audit_route_payload": {
-    "at": 1794545200,
+    "at": 1794545369,
     "environment": "local",
     "migration_head": "0049_principal_favorites",
     "verdict": "PASS"
   },
   "audit_snapshot_scope": {
-    "at": 1794545200,
+    "at": 1794545369,
     "environment": "local",
     "migration_head": "0049_principal_favorites",
     "verdict": "PASS"
   },
   "audit_style_scope": {
-    "at": 1794545201,
+    "at": 1794545370,
     "environment": "local",
     "migration_head": "0049_principal_favorites",
     "verdict": "PASS"
   },
   "audit_style_tokens": {
-    "at": 1794545204,
+    "at": 1794545373,
     "environment": "local",
     "migration_head": "0049_principal_favorites",
     "verdict": "PASS"
   },
   "audit_suite_cost": {
-    "at": 1794545226,
+    "at": 1794545392,
     "environment": "local",
     "migration_head": "0049_principal_favorites",
     "verdict": "FAIL"
   },
   "audit_table_truncation": {
-    "at": 1794545203,
+    "at": 1794545372,
     "environment": "local",
     "migration_head": "0049_principal_favorites",
     "verdict": "PASS"
   },
   "audit_tenancy_scope": {
-    "at": 1794545232,
+    "at": 1794545398,
     "environment": "local",
     "migration_head": "0049_principal_favorites",
     "verdict": "PASS"
   },
   "audit_tenant_orphans": {
-    "at": 1794545238,
+    "at": 1794545402,
     "environment": "local",
     "migration_head": "0049_principal_favorites",
     "verdict": "PASS"
   },
   "audit_tier_a": {
-    "at": 1794545239,
+    "at": 1794545403,
     "environment": "local",
     "migration_head": "0049_principal_favorites",
     "verdict": "PASS"
   },
   "audit_ui_primitives": {
-    "at": 1794545201,
+    "at": 1794545370,
     "environment": "local",
     "migration_head": "0049_principal_favorites",
     "verdict": "PASS"
   },
   "audit_ui_states": {
-    "at": 1794545200,
+    "at": 1794545369,
     "environment": "local",
     "migration_head": "0049_principal_favorites",
     "verdict": "PASS"
@@ -192,25 +192,25 @@
     "verdict": "PASS"
   },
   "validate_docs_conformance": {
-    "at": 1794545239,
+    "at": 1794545403,
     "environment": "local",
     "migration_head": "0049_principal_favorites",
     "verdict": "PASS"
   },
   "validate_external_evaluations": {
-    "at": 1794545204,
+    "at": 1794545373,
     "environment": "local",
     "migration_head": "0049_principal_favorites",
     "verdict": "FAIL"
   },
   "validate_schema_freeze": {
-    "at": 1794545204,
+    "at": 1794545373,
     "environment": "local",
     "migration_head": "0049_principal_favorites",
     "verdict": "PASS"
   },
   "validate_tier_b_evidence": {
-    "at": 1794545204,
+    "at": 1794545373,
     "environment": "local",
     "migration_head": "0049_principal_favorites",
     "verdict": "FAIL"
