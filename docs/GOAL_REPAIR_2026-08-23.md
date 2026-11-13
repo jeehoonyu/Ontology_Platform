@@ -81,7 +81,7 @@ R6 and R9 must ship their measurement before their fix or the fix is unrecordabl
 | **R15** | No route grants a privilege the role model withholds, or authorizes from its own request body | 0 | 6 found while classifying R6 | **Open** — 1 left. All six named findings are closed, and two found beside them (2026-09-23; see "R15: what each finding became"). What is left: the marking grant routes check no `manage` on the marking, so an administrator can grant themselves REMOVE, now under their own name. Closing it needs someone to decide who manages a new marking |
 | **R12** | The suite passes on a host that is not the one it was written on | 243 of 243 | 237 of 243; six encoded Windows or x86 assumptions, one of them a product defect | **Met** — **243 of 243**, `verify.py` 21 of 21 in 12.0 min. Tier A went from 5 met / 1 unmet to **7 met / 0 unmet** |
 | **R11** | Approvals are consumed, and idempotency keys are tenant-scoped and expiring | both | an approval is reusable with a fresh key; keys have no project and no TTL | **Met** — 2026-09-23, migration `0047_approval_consumption` (decision E). An approval is consumed by the run it authorizes, and a key is `(project, key)` for a day. `oms/test_approval_consumption.py` and its migration test; see "R11: one approval, one run" |
-| **R16** | Every read applies the property mask to a caller without `view_sensitive` | every read path; `unmasked_object_readers_ceiling` (property-masking) at 0 | 1 helper, on 2 routes' returned page only: their aggregates, filters, sort and cursor ran on the raw value, a property not ACTIVE was never masked, and history, events, search, object sets, Object Explorer, GIS, agents, logic, MCP and the model gateway returned raw values | **Open** — steps 1 to 3 of 5 in (2026-11-12): `app/property_masking.py`, on the v1 query, graph and history; every past state; the object routes, object sets, GIS and Object Explorer. The long tail is ratcheted: `unmasked_object_readers_ceiling` **42** of 73 handlers that read objects. `oms/test_property_masking_v1.py` 94 assertions, `_history` 111, `_reads` 139, `_audit` 17; see "R16: two ways a read gives a value away" |
+| **R16** | Every read applies the property mask to a caller without `view_sensitive` | every read path; `unmasked_object_readers_ceiling` (property-masking) at 0 | 1 helper, on 2 routes' returned page only: their aggregates, filters, sort and cursor ran on the raw value, a property not ACTIVE was never masked, and history, events, search, object sets, Object Explorer, GIS, agents, logic, MCP and the model gateway returned raw values | **Open** — steps 1 to 4 of 5 in (2026-11-12): `app/property_masking.py`, on the v1 query, graph and history; every past state; the object routes, object sets, GIS and Object Explorer; global search. The long tail is ratcheted: `unmasked_object_readers_ceiling` **42** of 73 handlers that read objects. `oms/test_property_masking_v1.py` 94 assertions, `_history` 111, `_reads` 139, `_audit` 17, `_search` 139; see "R16: two ways a read gives a value away" |
 
 ## R6: 258 to 75, and what choosing the permission turned up
 
@@ -901,8 +901,33 @@ helper read only ACTIVE definitions. The object's history returned it in `before
   - **Visible to users.** A saved set, map layer or exploration defined over a masked property
     is 403 for an uncleared viewer. Analytics' chart pickers still offer masked properties, so a
     viewer who picks one sees the refusal. Hiding them belongs to the UI.
-- **What is left.** Steps 4 and 5: platform search; agents, logic, MCP and the model gateway.
-  Then the ratchet's tail. Export, and whether a cleared caller may send raw values to an external
+- **Step 4: what search finds.** H2a of `GOAL_HOME_2026-10-01.md` named it as BV and left it
+  to O2. A viewer who searched an SSN's text was handed the person whose SSN it is, and with
+  `include_payload` the SSN itself. The hit answers the value with no payload at all, because it
+  says which object holds it. Quicksearch and Assist both ask `GET /search`.
+  - **Matched.** For a caller without `view_sensitive`, the object table is rebuilt per request
+    with `dataclasses.replace`; the cached one is never changed. Each masked type's properties
+    are matched with its masked keys removed: `json_remove` on SQLite, jsonb `-` with a `text[]`
+    on Postgres. A type whose masked key no JSON path names safely (outside `runtime._SAFE_FIELD`,
+    since no property-name pattern is enforced) is not matched by its properties at all, and is
+    found by its id, its type and its title.
+  - **Titled.** The title is the name, else the title, else the id, with whichever of the first
+    two is masked skipped. The title is matched and sorted on too, so it is scrubbed in all three.
+  - **Returned.** The object payload is masked like every other read.
+  - **Counted.** `total` and `counts` come from the same scrubbed match, so a count cannot answer
+    either.
+  - **Cost.** A cleared caller, the administrator among them, takes the old path with no extra
+    statement, so the request-cost baseline for `/search` holds. A search that asks for no object
+    reads no mask.
+  - **Proof.** `oms/test_property_masking_search.py` has 139 assertions, as a viewer, a cleared
+    caller and the administrator, through both routes. It covers an SSN, a salary, a PIN, a masked
+    name with and without a title to fall to, and an unsafe key. Every kind is searched with its
+    payload, so an event or incident carrying a value would show. 8 negative runs each fail it:
+    raw properties matched, a title from a masked name, an unmasked payload, no mask, the mask
+    read when no object is asked, an unsafe key matched raw, Postgres taking the SQLite branch,
+    and the cached table mutated.
+  - **Not run.** Postgres, which is compiled only.
+- **What is left.** Step 5: agents, logic, MCP and the model gateway. Then the ratchet's tail. Export, and whether a cleared caller may send raw values to an external
   model, are the owner's decisions.
 
 ## Non-completion rule

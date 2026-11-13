@@ -9,6 +9,7 @@ global search.
 """
 from __future__ import annotations
 
+import dataclasses
 import functools
 import os
 import time
@@ -19,11 +20,12 @@ from typing import Any, Callable, Dict, List, Literal, Optional, Tuple
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
-from sqlalchemy import Boolean, Integer, JSON, String, Text, UniqueConstraint, case, cast, func, literal, or_
+from sqlalchemy import Boolean, Integer, JSON, String, Text, UniqueConstraint, case, cast, func, literal, null, or_
+from sqlalchemy.dialects import postgresql
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Mapped, Session, defer, mapped_column
 
-from . import models, models_action, ops_control, production_auth, semantic_scope, tenancy, workspace_routes
+from . import models, models_action, ops_control, production_auth, property_masking, runtime, semantic_scope, tenancy, workspace_routes
 from .database import Base, get_db
 
 router = APIRouter(tags=["platform_core"])
@@ -469,6 +471,39 @@ def _search_tables() -> Tuple[_SearchTable, ...]:
     return tables
 
 
+def _masked_object_table(table: _SearchTable, mask: property_masking.PropertyMask, dialect: str) -> _SearchTable:
+    """The object table for a caller who may not read some properties (R16 of GOAL_REPAIR).
+
+    A hit found by a masked value answers it as surely as a payload that shows it, and so does a
+    title read from one: the masked keys leave what a term is matched against, and the title, as
+    well as the payload. Built per request; the cached table is never changed.
+    """
+    obj = models.ObjectInstance
+    masked = {str(type_id): sorted(fields) for type_id, fields in mask.by_type.items() if fields}
+    branches = []
+    for type_id, keys in sorted(masked.items()):
+        if all(runtime._SAFE_FIELD.match(key) for key in keys):
+            if dialect == "postgresql":
+                scrubbed = obj.properties.op("-")(postgresql.array(keys, type_=Text))
+            else:
+                scrubbed = func.json_remove(obj.properties, *(f'$."{key}"' for key in keys))
+        else:
+            # A key no JSON path names safely: this type's properties are not matched at all, and
+            # its objects are found by id, type and title.
+            scrubbed = null()
+        branches.append((obj.object_type_id == type_id, scrubbed))
+    properties = case(*branches, else_=obj.properties)
+
+    def readable(key: str) -> Any:
+        value = obj.properties[key].as_string()
+        hiding = sorted(type_id for type_id, keys in masked.items() if key in keys)
+        return case((obj.object_type_id.in_(hiding), null()), else_=value) if hiding else value
+
+    # A masked name falls to the title, and a masked title to the id, as an empty one does.
+    title = cast(func.coalesce(func.nullif(readable("name"), ""), func.nullif(readable("title"), ""), obj.id), Text)
+    return dataclasses.replace(table, fields=(obj.id, obj.object_type_id, properties, title), title=title)
+
+
 def _search_kinds() -> Tuple[str, ...]:
     return tuple(kind for table in _search_tables() for kind in table.kinds)
 
@@ -555,7 +590,17 @@ def _search(db: Session, q: str, kinds: List[str], limit: int, include_payload: 
 
     counts: Dict[str, int] = {kind: 0 for kind in asked}
     rows: List[Dict[str, Any]] = []
-    for table in _search_tables():
+    tables, mask = _search_tables(), None
+    if "object" in counts and not property_masking.can_view_sensitive(principal):
+        # A cleared caller, the administrator among them, pays nothing for this.
+        mask = property_masking.for_principal(db, principal, project_ids=tenancy.accessible_project_ids(
+            db, semantic_scope.effective_principal(principal), "view"))
+        if mask.empty:
+            mask = None
+        else:
+            tables = tuple(_masked_object_table(table, mask, dialect) if table.model is models.ObjectInstance else table
+                           for table in tables)
+    for table in tables:
         here = [kind for kind in table.kinds if kind in counts]
         if not here:
             continue
@@ -595,7 +640,7 @@ def _search(db: Session, q: str, kinds: List[str], limit: int, include_payload: 
             row = {"kind": kind, "id": entity.id, "title": str(item[2]), "subtitle": subtitle, "url": url,
                    "app_url": _search_app_url(kind, entity), "project_id": entity.project_id, "score": int(item[1])}
             if include_payload:
-                row["payload"] = payload
+                row["payload"] = mask.object(payload) if mask is not None and kind == "object" else payload
             rows.append(row)
     rows.sort(key=lambda row: (-row["score"], row["kind"], row["title"], row["id"]))
     results = rows[:limit]

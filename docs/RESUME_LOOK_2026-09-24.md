@@ -197,16 +197,17 @@ I, M and N are still undecided, and the goal assumes their option (a).
    BW–CL (Quicksearch, at H2), CM–CU (the search page, at H3), CV–DF (Home, at H4), DG–DQ (the
    launcher, at H6, where DO and DP are the owner's but do not gate it), DR–DV (the inbox, at
    H8a), DW–ED (Notifications, at H8), EE–ER (approvals, at A10a and A10), ES–FE (the walkthrough,
-   at H12a and H12), FF–FW (favorites, at H13a and H13), FX–GG (the rail, at H14) and GH–GS (AIP Assist, at H15). BA, BM, BN, BV, CP, DX (no polling), ED, EQ, FE
+   at H12a and H12), FF–FW (favorites, at H13a and H13), FX–GG (the rail, at H14) and GH–GS (AIP Assist, at H15). BA, BM, BN, CP, DX (no polling), ED, EQ, FE
    and FW (the OIDC tier's runs), FG (a request on every route for favorites), ET (the next step past the optional import), FA (steps only), FB (Command
    Center's own stepper), FI (a viewer may star), FV (browser evidence re-recorded at 0049), EF (self-approval), EG (500, newest first, no offset), EH
    (the optional reason) and ER (decision Q's bulk decision) are the owner's outright, and CX, DA, DE
    and EC, EW (where the walkthrough docks and covers), FY (the rail's width) and GN (where AIP Assist opens) are the owner's look and wording calls;
-   H2 is Met on BV, H3 on BV and CP, H4 on CX, DA and DE, H8 on ED, A10 on EQ, H12 on FE, H13 on FW, H14 on FY, H15 on GN. CP: no offset, so matches past the best 250
+   H2 waited on BV alone, H3 on BV and CP, H4 on CX, DA and DE, H8 on ED, A10 on EQ, H12 on FE, H13 on FW, H14 on FY, H15 on GN. CP: no offset, so matches past the best 250
    of one kind for one text are reachable only by narrowing; H3b would add one to `_search`. BN: automations, workbooks and Vertex graphs are
-   held out of search until each has a project and a screen, though the goal named them. BV:
-   object rows match on, and show, properties a type marks masked, as before, and the plan makes
-   O2 a dependency of H2. BM: a sign-out goes on to `/auth/login`, and with no RP-initiated logout a live
+   held out of search until each has a project and a screen, though the goal named them. BV is
+   closed: on 2026-11-12, R16 step 4 of `GOAL_REPAIR_2026-08-23.md` stopped object rows matching
+   on, being titled by or showing a masked property for a caller without `view_sensitive`, so H2
+   waits on nothing and H3 on CP alone. BM: a sign-out goes on to `/auth/login`, and with no RP-initiated logout a live
    identity-provider session signs straight back in. BA: a notice still covers a control
    from 1101 to about 1150 and at 768 on Ontology's health page, until dismissed. Decision H
    itself was decided (a) by the owner, so H7b reopens it. Ask the owner.
