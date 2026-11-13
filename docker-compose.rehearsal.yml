@@ -261,24 +261,33 @@ services:
       - "127.0.0.1:19050:5000"
     volumes:
       - rehearsal_plugin_registry:/var/lib/registry
+    # The host pushes through the published port; only the daemon pulls by name.
+    networks:
+      - plugin_runtime
 
   plugin-oci-daemon:
     profiles: ["plugin-execution"]
     image: docker:27-dind@sha256:aa3df78ecf320f5fafdce71c659f1629e96e9de0968305fe1de670e0ca9176ce
-    command: ["--host=tcp://0.0.0.0:2375", "--tls=false", "--insecure-registry=plugin-registry:5000"]
+    # Wired as in docker-compose.production.yml: the Docker API answers only on
+    # a unix socket that nothing but the executor also mounts, with no tcp
+    # listener. `dockerd` comes first because when the command starts with a
+    # flag the image's entrypoint adds a tcp listener of its own. The socket's
+    # group is the executor's GID (USER 10001:10001).
+    command: ["dockerd", "--host=unix:///run/plugin-oci/docker.sock", "--group=10001", "--insecure-registry=plugin-registry:5000"]
     privileged: true
     restart: unless-stopped
     environment:
       DOCKER_TLS_CERTDIR: ""
     volumes:
       - rehearsal_plugin_oci:/var/lib/docker
+      - rehearsal_plugin_oci_socket:/run/plugin-oci
+    # Its own egress and the registry; it serves nothing on either.
     networks:
-      - default
       - plugin_runtime
     depends_on:
       - plugin-registry
     healthcheck:
-      test: ["CMD", "docker", "info"]
+      test: ["CMD", "docker", "--host=unix:///run/plugin-oci/docker.sock", "info"]
       interval: 5s
       timeout: 5s
       retries: 30
@@ -311,15 +320,16 @@ services:
       PLUGIN_EGRESS_PROXY_NAME: plugin-egress-proxy
       PLUGIN_EGRESS_TOKEN_SECRET: ${REHEARSAL_PLUGIN_EGRESS_TOKEN_SECRET:-}
       PLUGIN_EGRESS_ALLOW_PRIVATE: "false"
-      DOCKER_HOST: tcp://plugin-oci-daemon:2375
+      DOCKER_HOST: unix:///run/plugin-oci/docker.sock
       HOME: /tmp
     tmpfs:
       - /tmp:rw,noexec,nosuid,nodev,size=16m,mode=1777
+    volumes:
+      - rehearsal_plugin_oci_socket:/run/plugin-oci:ro
     expose:
       - "8092"
     networks:
       - default
-      - plugin_runtime
     depends_on:
       oms-api:
         condition: service_healthy
@@ -345,6 +355,7 @@ volumes:
   rehearsal_plugin_bundles:
   rehearsal_plugin_registry:
   rehearsal_plugin_oci:
+  rehearsal_plugin_oci_socket:
   rehearsal_minio:
 
 networks:
