@@ -28,7 +28,7 @@ from sqlalchemy.sql.expression import Grouping
 from sqlalchemy.orm import Mapped, Session, mapped_column
 from sqlalchemy import event
 
-from . import models, ontology_core, ontology_versioning, semantic_scope, tenancy
+from . import models, ontology_core, ontology_versioning, property_masking, semantic_scope, tenancy
 from .database import Base, get_db
 from .production_auth import Principal, require_permission
 from .runtime import create_audit_log
@@ -1642,21 +1642,6 @@ def _aggregate(rows: List[Dict[str, Any]], specs: List[Dict[str, Any]]) -> Dict[
     return output
 
 
-def _masked_fields_for_types(db: Session, principal: Principal, project_id: str, object_type_ids: set[str]) -> Dict[str, set[str]]:
-    if "*" in principal.permissions or "view_sensitive" in principal.permissions or not object_type_ids:
-        return {}
-    rows = db.query(OntologyPropertyDefinition).filter(
-        OntologyPropertyDefinition.project_id == project_id,
-        OntologyPropertyDefinition.object_type_id.in_(object_type_ids),
-        OntologyPropertyDefinition.status == "ACTIVE",
-    ).all()
-    output: Dict[str, set[str]] = {}
-    for row in rows:
-        if bool((row.definition or {}).get("masked") or (row.definition or {}).get("sensitive")):
-            output.setdefault(row.object_type_id, set()).add(row.property_name)
-    return output
-
-
 @router.post("/ontology/compile")
 def compile_ontology(body: OntologyCompileRequest, principal: Principal = Depends(require_permission("edit")), db: Session = Depends(get_db)):
     tenancy.assert_project_permission(db, principal, body.project_id, "edit")
@@ -1863,6 +1848,15 @@ def query_objects(body: TypedObjectQuery, principal: Principal = Depends(require
             invalid.extend(field for field in (body.spatial.latitude_field, body.spatial.longitude_field) if field.removeprefix("properties.") not in known_fields)
         if invalid:
             raise HTTPException(status_code=422, detail={"message": "Unknown ontology query fields", "fields": sorted(set(invalid))})
+    # Before any SQL: a filter, sort, aggregate or radius over a masked property answers its
+    # value by another route, and the sort key would also ride out in the cursor. R16.
+    mask = property_masking.for_principal(db, principal, project_ids=[body.project_id], object_type_ids=[body.object_type_id])
+    mask.refuse(body.object_type_id, {
+        "filter": [clause.field for clause in body.filters],
+        "order_by": [order.field for order in body.order_by],
+        "aggregate": [str(spec.get("field") or "id") for spec in body.aggregates],
+        "spatial": [body.spatial.latitude_field, body.spatial.longitude_field] if body.spatial else [],
+    })
 
     source, columns, conditions, temporal = _query_source(db, body)
     conditions.extend(_compile_filter(_sql_field_expression(db, columns, clause.field, known_fields), clause) for clause in body.filters)
@@ -1925,17 +1919,11 @@ def query_objects(body: TypedObjectQuery, principal: Principal = Depends(require
         aggregate_row = db.execute(select(*aggregate_expressions).select_from(source).where(*conditions)).mappings().one()
         aggregates = {name: aggregate_row[name] for name in aggregate_names}
 
-    masked_by_type = _masked_fields_for_types(
-        db, principal, body.project_id, {body.object_type_id},
-    )
-    masked_fields = masked_by_type.get(body.object_type_id, set())
+    masked_fields = mask.fields(body.object_type_id)
     output = []
     for mapped in page_rows:
         row = dict(mapped)
-        properties = {
-            key: ("***" if key in masked_fields else value)
-            for key, value in dict(row.get("properties") or {}).items()
-        }
+        properties = mask.properties(body.object_type_id, dict(row.get("properties") or {}))
         if body.select:
             properties = {field: properties.get(field.removeprefix("properties.")) for field in body.select if field not in {"id", "created_at", "updated_at"}}
         item = {key: value for key, value in row.items() if not key.startswith("_order_") and key not in {"temporal_event_id", "object_version"}}
@@ -2035,12 +2023,12 @@ def query_graph(body: TypedGraphQuery, principal: Principal = Depends(require_pe
             if link.source_object_id in nodes and link.target_object_id in nodes:
                 edges[link.id] = link
         frontier = next_frontier
-    masked_by_type = _masked_fields_for_types(db, principal, body.project_id, {row.object_type_id for row in nodes.values()})
-    masked_fields = sorted({f"{object_type_id}.{field}" for object_type_id, fields in masked_by_type.items() for field in fields})
+    mask = property_masking.for_principal(db, principal, project_ids=[body.project_id],
+                                          object_type_ids={row.object_type_id for row in nodes.values()})
+    masked_fields = mask.listed()
 
     def node_payload(row: models.ObjectInstance) -> Dict[str, Any]:
-        masked = masked_by_type.get(row.object_type_id, set())
-        properties = {key: ("***" if key in masked else value) for key, value in (row.properties or {}).items()}
+        properties = mask.properties(row.object_type_id, dict(row.properties or {}))
         return {
             "id": row.id, "object_type_id": row.object_type_id, "properties": properties,
             "lineage": row.lineage or {}, "materialization_id": row.materialization_id,
@@ -2074,4 +2062,12 @@ def object_history(object_type_id: str, object_id: str, limit: int = 200, princi
         ObjectChangeEvent.object_type_id == object_type_id,
         ObjectChangeEvent.object_id == object_id,
     ).order_by(ObjectChangeEvent.object_version.desc()).limit(max(1, min(limit, 1000))).all()
-    return {"project_id": obj.project_id, "object_type_id": object_type_id, "object_id": object_id, "current_version": rows[0].object_version if rows else 0, "events": [_event_dict(row) for row in rows]}
+    # A change event holds the properties before and after, so it carries what the object does.
+    mask = property_masking.for_principal(db, principal, project_ids=[obj.project_id], object_type_ids=[object_type_id])
+    events = []
+    for row in rows:
+        event = _event_dict(row)
+        event["before_state"] = mask.properties(object_type_id, event["before_state"])
+        event["after_state"] = mask.properties(object_type_id, event["after_state"])
+        events.append(event)
+    return {"project_id": obj.project_id, "object_type_id": object_type_id, "object_id": object_id, "current_version": rows[0].object_version if rows else 0, "events": events}

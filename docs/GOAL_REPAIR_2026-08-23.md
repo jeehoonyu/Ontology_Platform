@@ -81,6 +81,7 @@ R6 and R9 must ship their measurement before their fix or the fix is unrecordabl
 | **R15** | No route grants a privilege the role model withholds, or authorizes from its own request body | 0 | 6 found while classifying R6 | **Open** — 1 left. All six named findings are closed, and two found beside them (2026-09-23; see "R15: what each finding became"). What is left: the marking grant routes check no `manage` on the marking, so an administrator can grant themselves REMOVE, now under their own name. Closing it needs someone to decide who manages a new marking |
 | **R12** | The suite passes on a host that is not the one it was written on | 243 of 243 | 237 of 243; six encoded Windows or x86 assumptions, one of them a product defect | **Met** — **243 of 243**, `verify.py` 21 of 21 in 12.0 min. Tier A went from 5 met / 1 unmet to **7 met / 0 unmet** |
 | **R11** | Approvals are consumed, and idempotency keys are tenant-scoped and expiring | both | an approval is reusable with a fresh key; keys have no project and no TTL | **Met** — 2026-09-23, migration `0047_approval_consumption` (decision E). An approval is consumed by the run it authorizes, and a key is `(project, key)` for a day. `oms/test_approval_consumption.py` and its migration test; see "R11: one approval, one run" |
+| **R16** | Every read applies the property mask to a caller without `view_sensitive` | every read path | 1 helper, on 2 routes' returned page only: their aggregates, filters, sort and cursor ran on the raw value, a property not ACTIVE was never masked, and history, events, search, object sets, Object Explorer, GIS, agents, logic, MCP and the model gateway returned raw values | **Open** — step 1 of 5 in (2026-11-12): `app/property_masking.py`, on the v1 query, graph and history. `oms/test_property_masking_v1.py`, 94 assertions; see "R16: two ways a read gives a value away" |
 
 ## R6: 258 to 75, and what choosing the permission turned up
 
@@ -800,6 +801,48 @@ project, and give every key a day, old keys included.
   test had failed since that commit. It now requires only that some debt remains: the debt
   may only fall, and any floor fails the day it is paid. A baseline with no debt still fails
   it, which a negative run confirmed.
+
+## R16: two ways a read gives a value away
+
+Found on 2026-11-12 while comparing against NVIDIA's auto-ontology. A property whose spec says
+`sensitive` (or `masked`) was masked for a caller without `view_sensitive` by one helper,
+`_masked_fields_for_types`, called by `POST /api/v1/objects/query` and `POST /api/v1/graph/query`
+on the page they returned. A probe as a viewer holding only `view` read a masked salary as
+`max(salary)`, decoded it from the `next_cursor` of a query sorted by it, tested an SSN digit by
+digit with `starts_with`, and read a deprecated sensitive property in the clear, because the
+helper read only ACTIVE definitions. The object's history returned it in `before_state` and
+`after_state`.
+
+- **One module.** `app/property_masking.py` decides which properties a caller may not read and
+  applies it. Clearance is the caller's own `view_sensitive` (an administrator's `*` includes
+  it); anything that is not a `Principal` is uncleared, so it fails closed where
+  `semantic_scope` falls back to the local administrator.
+- **Where a spec lives.** Both places: the materialized definitions of any status (a deprecated
+  or archived property's values are still on the objects), and the live specs on the profile
+  and the type, flat or nested, which a writer that skips materialization leaves behind.
+- **Returned.** A masked value is replaced with `***` in the page, the graph's nodes and both
+  states of every history event.
+- **Computed.** A filter, sort, aggregate or radius that names a masked property is 403 before
+  any SQL runs, naming the fields and the uses and no value. `properties.salary` and
+  `salary.amount` both name `salary`; the bare `properties` names every masked field, since a
+  distinct count over the whole blob tells rows apart by them. Refusing the sort also keeps the
+  masked key out of the cursor. A filter or sort is still held first to the ACTIVE indexed
+  fields, so a deprecated property there is 422 as unknown; an aggregate is not, and is where
+  the refusal is proven for the deprecated and archived cases.
+- **Unchanged.** `query_plan.masked_fields` keeps its shape: bare names on the query, `type.field`
+  on the graph. A cleared caller costs no extra query.
+- **Proof.** `oms/test_property_masking_v1.py`, 94 assertions, as a viewer, a caller holding
+  `view_sensitive` and the local administrator. Seven negative runs each fail it: no refusal;
+  definitions read as ACTIVE only (the archived property leaks); no live specs (the spec-only
+  type leaks); no history mask; the graph unmasked; `properties.` not stripped; the bare blob
+  not expanded. The neighbouring tests stay green: the runtime core, the SQL compiler, the
+  industrial materialization lifecycle, AUTOMATE, docs conformance, ops investigations and the
+  read path bounds.
+- **What is left.** Steps 2 to 5: the decision-intelligence timeline, diff and explain, entity
+  resolution and the outbox's events, log and stream; the object list, get and profile, object
+  sets, GIS and Object Explorer, under a ratchet; platform search; agents, logic, MCP and the
+  model gateway. Export, and whether a cleared caller may send raw values to an external model,
+  are the owner's decisions.
 
 ## Non-completion rule
 
