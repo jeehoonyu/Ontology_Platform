@@ -81,7 +81,7 @@ R6 and R9 must ship their measurement before their fix or the fix is unrecordabl
 | **R15** | No route grants a privilege the role model withholds, or authorizes from its own request body | 0 | 6 found while classifying R6 | **Open** — 1 left. All six named findings are closed, and two found beside them (2026-09-23; see "R15: what each finding became"). What is left: the marking grant routes check no `manage` on the marking, so an administrator can grant themselves REMOVE, now under their own name. Closing it needs someone to decide who manages a new marking |
 | **R12** | The suite passes on a host that is not the one it was written on | 243 of 243 | 237 of 243; six encoded Windows or x86 assumptions, one of them a product defect | **Met** — **243 of 243**, `verify.py` 21 of 21 in 12.0 min. Tier A went from 5 met / 1 unmet to **7 met / 0 unmet** |
 | **R11** | Approvals are consumed, and idempotency keys are tenant-scoped and expiring | both | an approval is reusable with a fresh key; keys have no project and no TTL | **Met** — 2026-09-23, migration `0047_approval_consumption` (decision E). An approval is consumed by the run it authorizes, and a key is `(project, key)` for a day. `oms/test_approval_consumption.py` and its migration test; see "R11: one approval, one run" |
-| **R16** | Every read applies the property mask to a caller without `view_sensitive` | every read path | 1 helper, on 2 routes' returned page only: their aggregates, filters, sort and cursor ran on the raw value, a property not ACTIVE was never masked, and history, events, search, object sets, Object Explorer, GIS, agents, logic, MCP and the model gateway returned raw values | **Open** — step 1 of 5 in (2026-11-12): `app/property_masking.py`, on the v1 query, graph and history. `oms/test_property_masking_v1.py`, 94 assertions; see "R16: two ways a read gives a value away" |
+| **R16** | Every read applies the property mask to a caller without `view_sensitive` | every read path | 1 helper, on 2 routes' returned page only: their aggregates, filters, sort and cursor ran on the raw value, a property not ACTIVE was never masked, and history, events, search, object sets, Object Explorer, GIS, agents, logic, MCP and the model gateway returned raw values | **Open** — steps 1 and 2 of 5 in (2026-11-12): `app/property_masking.py`, on the v1 query, graph and history, then every past state: timeline, diff, Explain, entity resolution, scenarios, the outbox, the event log and stream, and what a binding copies. `oms/test_property_masking_v1.py`, 94 assertions; `oms/test_property_masking_history.py`, 108; see "R16: two ways a read gives a value away" |
 
 ## R6: 258 to 75, and what choosing the permission turned up
 
@@ -838,11 +838,36 @@ helper read only ACTIVE definitions. The object's history returned it in `before
   not expanded. The neighbouring tests stay green: the runtime core, the SQL compiler, the
   industrial materialization lifecycle, AUTOMATE, docs conformance, ops investigations and the
   read path bounds.
-- **What is left.** Steps 2 to 5: the decision-intelligence timeline, diff and explain, entity
-  resolution and the outbox's events, log and stream; the object list, get and profile, object
-  sets, GIS and Object Explorer, under a ratchet; platform search; agents, logic, MCP and the
-  model gateway. Export, and whether a cleared caller may send raw values to an external model,
-  are the owner's decisions.
+- **Step 2: every past state.** The current state was masked on two routes, and no record of a
+  past one was. A viewer read the salary from the timeline, the diff, Explain's object and its
+  duplicate warnings, a candidate's `reasons` (which quote both objects' values for each field
+  matched), a scenario's baseline, overrides and impact, the outbox, the event log and the SSE
+  stream. An operator read it from evaluate's findings, an accepted or split candidate, and the
+  outbox worker's and replay's answers.
+  - **Lineage.** Accepting a merge writes each conflicting value into the canonical object's
+    `lineage.merge_conflicts`, and every read returns lineage as metadata. The mask now covers
+    that key wherever it masks an object, and in a diff of lineage.
+  - **Diffs.** Computed on the raw values, then masked: a masked key still says it changed, which
+    `masked_fields` already tells anyone.
+  - **The outbox.** An `ontologyos.object_change` payload has both states masked on every read.
+    The stream re-reads the mask for each batch, so a property flagged mid-stream is masked from
+    then on. Delivery to a subscriber, a webhook or Kafka stays raw: each is configured at its own
+    tier and is not a read.
+  - **Stream bindings.** Copying events into a stream is a read for whoever may read the stream,
+    so the copy is masked for nobody in particular. A stream processor over a masked field now
+    sees `***`; the owner may prefer masking on the stream's read instead.
+  - **Proof.** `oms/test_property_masking_history.py`, 108 assertions; 20 negative runs, one per
+    site, each fail it. 24 neighbouring tests stay green, among them decision intelligence and its
+    tenancy, entity-resolution coverage, the three outbox tests, event-to-stream routing, Kafka
+    delivery and the industrial workflow.
+  - **Not covered.** A rule, scorecard or entity-resolution job an uncleared editor writes over a
+    masked field still answers through `matched` and the score. Whether such authoring needs
+    clearance is the owner's call. Stored decision runs keep raw findings for the industrial
+    workflow, which step 3's ratchet counts.
+- **What is left.** Steps 3 to 5: the object list, get and profile, object sets, GIS and Object
+  Explorer, under a ratchet; platform search; agents, logic, MCP and the model gateway. Export,
+  and whether a cleared caller may send raw values to an external model, are the owner's
+  decisions.
 
 ## Non-completion rule
 

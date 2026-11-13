@@ -1930,6 +1930,8 @@ def query_objects(body: TypedObjectQuery, principal: Principal = Depends(require
         item["properties"] = properties
         if temporal:
             item["lineage"] = {"temporal_event_id": row["temporal_event_id"], "object_version": row["object_version"]}
+        elif "lineage" in item:
+            item["lineage"] = mask.lineage(body.object_type_id, item["lineage"])
         if not body.include_lineage:
             item.pop("lineage", None)
         output.append(item)
@@ -2031,7 +2033,7 @@ def query_graph(body: TypedGraphQuery, principal: Principal = Depends(require_pe
         properties = mask.properties(row.object_type_id, dict(row.properties or {}))
         return {
             "id": row.id, "object_type_id": row.object_type_id, "properties": properties,
-            "lineage": row.lineage or {}, "materialization_id": row.materialization_id,
+            "lineage": mask.lineage(row.object_type_id, row.lineage or {}), "materialization_id": row.materialization_id,
             "is_active": row.is_active, "retired_at": row.retired_at,
         }
 
@@ -2064,10 +2066,5 @@ def object_history(object_type_id: str, object_id: str, limit: int = 200, princi
     ).order_by(ObjectChangeEvent.object_version.desc()).limit(max(1, min(limit, 1000))).all()
     # A change event holds the properties before and after, so it carries what the object does.
     mask = property_masking.for_principal(db, principal, project_ids=[obj.project_id], object_type_ids=[object_type_id])
-    events = []
-    for row in rows:
-        event = _event_dict(row)
-        event["before_state"] = mask.properties(object_type_id, event["before_state"])
-        event["after_state"] = mask.properties(object_type_id, event["after_state"])
-        events.append(event)
+    events = [mask.change(_event_dict(row)) for row in rows]
     return {"project_id": obj.project_id, "object_type_id": object_type_id, "object_id": object_id, "current_version": rows[0].object_version if rows else 0, "events": events}

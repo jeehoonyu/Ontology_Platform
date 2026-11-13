@@ -118,14 +118,46 @@ class PropertyMask:
             return properties
         return {key: (MASK_VALUE if key in masked else value) for key, value in properties.items()}
 
+    def lineage(self, object_type_id: Any, lineage: Any) -> Any:
+        """Lineage is metadata, but an accepted merge records each conflicting value in it."""
+        conflicts = lineage.get("merge_conflicts") if isinstance(lineage, dict) else None
+        if not isinstance(conflicts, dict) or not self.fields(object_type_id):
+            return lineage
+        return {**lineage, "merge_conflicts": {
+            object_id: self.properties(object_type_id, values) for object_id, values in conflicts.items()}}
+
     def object(self, payload: Any) -> Any:
-        """An object dict (`object_type_id`, `properties`) with its masked values replaced."""
+        """An object or snapshot dict (`object_type_id`, `properties`, `lineage`), masked."""
         if not isinstance(payload, dict) or not self.fields(payload.get("object_type_id")):
             return payload
-        return {**payload, "properties": self.properties(payload.get("object_type_id"), payload.get("properties"))}
+        type_id = payload.get("object_type_id")
+        masked = {**payload, "properties": self.properties(type_id, payload.get("properties"))}
+        if "lineage" in payload:
+            masked["lineage"] = self.lineage(type_id, payload.get("lineage"))
+        return masked
 
     def objects(self, payloads: Iterable[Any]) -> List[Any]:
         return [self.object(payload) for payload in payloads]
+
+    def change(self, payload: Any) -> Any:
+        """A change event, or the outbox payload made from one: both states and the evidence's lineage."""
+        if not isinstance(payload, dict) or not self.fields(payload.get("object_type_id")):
+            return payload
+        type_id = payload.get("object_type_id")
+        masked = {**payload,
+                  "before_state": self.properties(type_id, payload.get("before_state")),
+                  "after_state": self.properties(type_id, payload.get("after_state"))}
+        evidence = payload.get("evidence")
+        if isinstance(evidence, dict) and "lineage" in evidence:
+            masked["evidence"] = {**evidence, "lineage": self.lineage(type_id, evidence.get("lineage"))}
+        return masked
+
+    def diff(self, object_type_id: Any, changed: Any) -> Any:
+        """A `{key: {before, after}}` diff, computed on raw values: a masked key still says it changed."""
+        if not isinstance(changed, dict) or not self.fields(object_type_id):
+            return changed
+        return {key: ({"before": MASK_VALUE, "after": MASK_VALUE} if self.is_masked(object_type_id, key) else change)
+                for key, change in changed.items()}
 
     def listed(self) -> List[str]:
         return sorted(f"{type_id}.{field}" for type_id, fields in self.by_type.items() for field in fields) if not self.cleared else []

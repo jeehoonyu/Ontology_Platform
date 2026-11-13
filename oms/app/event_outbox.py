@@ -26,7 +26,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
-from . import models_action, ops_control, tenancy
+from . import models_action, ops_control, property_masking, tenancy
 from .database import Base, SessionLocal, get_db
 from .production_auth import Principal, require_detached_permission, require_permission
 
@@ -238,6 +238,24 @@ def _event_dict(row: PlatformEventLog) -> Dict[str, Any]:
         "actor": row.actor, "payload": row.payload or {}, "headers": row.headers or {},
         "occurred_at": row.occurred_at, "published_at": row.published_at,
     }
+
+
+OBJECT_CHANGE_TOPIC = "ontologyos.object_change"
+
+
+def _masked(mask: property_masking.PropertyMask, item: Dict[str, Any]) -> Dict[str, Any]:
+    """An outbox row or log event, with an object change's states masked. R16.
+
+    Delivery to a subscriber, a webhook or Kafka stays raw: each is configured at its own tier
+    and is not a read. Copying into a stream is a read for whoever may read the stream.
+    """
+    if item.get("topic") != OBJECT_CHANGE_TOPIC or mask.empty:
+        return item
+    return {**item, "payload": mask.change(item.get("payload") or {})}
+
+
+def _project_mask(db: Session, principal: Any, project_id: str) -> property_masking.PropertyMask:
+    return property_masking.for_principal(db, principal, project_ids=[project_id])
 
 
 def _binding_dict(row: EventStreamBinding) -> Dict[str, Any]:
@@ -658,10 +676,12 @@ def route_event_stream_binding(
     sequences = streaming.allocate_sequences(db, stream.id, len(pending))
     now = _now()
     record_ids = []
+    # A stream record is read by whoever may read the stream, so it holds what nobody cleared may see.
+    copy_mask = property_masking.uncleared(db, project_ids=[binding.project_id]) if pending else property_masking.CLEARED
     for index, (event_row, sequence) in enumerate(zip(pending, sequences), start=1):
         digest = hashlib.sha256(f"{binding.id}:{event_row.event_id}".encode("utf-8")).hexdigest()[:32]
         record_id = f"event_stream_record_{digest}"
-        envelope = _event_dict(event_row)
+        envelope = _masked(copy_mask, _event_dict(event_row))
         db.add(streaming.StreamRecord(
             id=record_id, stream_id=stream.id, sequence=sequence,
             payload=envelope, ts=event_row.occurred_at, created_at=now,
@@ -885,7 +905,8 @@ def list_outbox_events(project_id: str = "default", status: Optional[str] = None
     if status:
         query = query.filter(EventOutbox.status == status.upper())
     rows = query.order_by(EventOutbox.created_at.desc(), EventOutbox.id).limit(max(1, min(limit, 1000))).all()
-    return {"project_id": project_id, "count": len(rows), "events": [_outbox_dict(row) for row in rows]}
+    mask = _project_mask(db, principal, project_id)
+    return {"project_id": project_id, "count": len(rows), "events": [_masked(mask, _outbox_dict(row)) for row in rows]}
 
 
 @router.get("/outbox/transport-receipts")
@@ -911,7 +932,8 @@ def list_event_log(project_id: str = "default", after_sequence: int = 0, limit: 
         PlatformEventLog.project_id == project_id,
         PlatformEventLog.sequence > max(0, after_sequence),
     ).order_by(PlatformEventLog.sequence).limit(max(1, min(limit, 1000))).all()
-    return {"project_id": project_id, "count": len(rows), "events": [_event_dict(row) for row in rows], "next_sequence": rows[-1].sequence if rows else after_sequence}
+    mask = _project_mask(db, principal, project_id)
+    return {"project_id": project_id, "count": len(rows), "events": [_masked(mask, _event_dict(row)) for row in rows], "next_sequence": rows[-1].sequence if rows else after_sequence}
 
 
 @router.get("/events/stream")
@@ -937,7 +959,8 @@ def stream_event_log(
                     PlatformEventLog.project_id == project_id,
                     PlatformEventLog.sequence > cursor,
                 ).order_by(PlatformEventLog.sequence).limit(100).all()
-                payloads = [_event_dict(row) for row in rows]
+                mask = _project_mask(poll_db, principal, project_id) if rows else property_masking.CLEARED
+                payloads = [_masked(mask, _event_dict(row)) for row in rows]
             if payloads:
                 idle_ticks = 0
                 for payload in payloads:
@@ -984,7 +1007,8 @@ def run_next_outbox_event(body: OutboxWorkerRequest, principal: Principal = Depe
         row.lease_expires_at = None
         row.updated_at = _now()
         db.commit()
-        return {"claimed": True, "outbox": _outbox_dict(row), "event": _event_dict(published)}
+        mask = _project_mask(db, principal, row.project_id)
+        return {"claimed": True, "outbox": _masked(mask, _outbox_dict(row)), "event": _masked(mask, _event_dict(published))}
     except Exception as exc:
         db.rollback()
         failed = db.get(EventOutbox, row_id)
@@ -1001,7 +1025,7 @@ def run_next_outbox_event(body: OutboxWorkerRequest, principal: Principal = Depe
             failed.status = "RETRY"
             failed.available_at = _now() + min(300, 2 ** max(0, failed.attempts - 1))
         db.commit()
-        return {"claimed": True, "failed": True, "outbox": _outbox_dict(failed)}
+        return {"claimed": True, "failed": True, "outbox": _masked(_project_mask(db, principal, failed.project_id), _outbox_dict(failed))}
 
 
 @router.post("/outbox/kafka/workers/run-next")
@@ -1040,7 +1064,7 @@ def run_next_kafka_delivery(
         receipt.lease_expires_at = None
         receipt.updated_at = _now()
         db.commit()
-        return {"claimed": True, "delivery": _receipt_dict(receipt), "outbox": _outbox_dict(outbox)}
+        return {"claimed": True, "delivery": _receipt_dict(receipt), "outbox": _masked(_project_mask(db, principal, outbox.project_id), _outbox_dict(outbox))}
     except Exception as exc:
         db.rollback()
         failed = db.get(EventTransportReceipt, receipt_id)
@@ -1057,7 +1081,7 @@ def run_next_kafka_delivery(
             failed.status = "RETRY"
             failed.available_at = _now() + min(300, 2 ** max(0, failed.attempts - 1))
         db.commit()
-        return {"claimed": True, "failed": True, "delivery": _receipt_dict(failed), "outbox": _outbox_dict(outbox)}
+        return {"claimed": True, "failed": True, "delivery": _receipt_dict(failed), "outbox": _masked(_project_mask(db, principal, outbox.project_id), _outbox_dict(outbox))}
 
 
 @router.post("/outbox/transport-receipts/{receipt_id}/replay")
@@ -1102,4 +1126,4 @@ def replay_outbox_event(event_id: str, body: OutboxReplayRequest, principal: Pri
         row.attempts = 0
     row.updated_at = _now()
     db.commit()
-    return _outbox_dict(row)
+    return _masked(_project_mask(db, principal, row.project_id), _outbox_dict(row))
