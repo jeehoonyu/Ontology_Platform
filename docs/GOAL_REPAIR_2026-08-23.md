@@ -81,7 +81,7 @@ R6 and R9 must ship their measurement before their fix or the fix is unrecordabl
 | **R15** | No route grants a privilege the role model withholds, or authorizes from its own request body | 0 | 6 found while classifying R6 | **Open** — 1 left. All six named findings are closed, and two found beside them (2026-09-23; see "R15: what each finding became"). What is left: the marking grant routes check no `manage` on the marking, so an administrator can grant themselves REMOVE, now under their own name. Closing it needs someone to decide who manages a new marking |
 | **R12** | The suite passes on a host that is not the one it was written on | 243 of 243 | 237 of 243; six encoded Windows or x86 assumptions, one of them a product defect | **Met** — **243 of 243**, `verify.py` 21 of 21 in 12.0 min. Tier A went from 5 met / 1 unmet to **7 met / 0 unmet** |
 | **R11** | Approvals are consumed, and idempotency keys are tenant-scoped and expiring | both | an approval is reusable with a fresh key; keys have no project and no TTL | **Met** — 2026-09-23, migration `0047_approval_consumption` (decision E). An approval is consumed by the run it authorizes, and a key is `(project, key)` for a day. `oms/test_approval_consumption.py` and its migration test; see "R11: one approval, one run" |
-| **R16** | Every read applies the property mask to a caller without `view_sensitive` | every read path; `unmasked_object_readers_ceiling` (property-masking) at 0 | 1 helper, on 2 routes' returned page only: their aggregates, filters, sort and cursor ran on the raw value, a property not ACTIVE was never masked, and history, events, search, object sets, Object Explorer, GIS, agents, logic, MCP and the model gateway returned raw values | **Open** — steps 1 to 4 of 5 in (2026-11-12), and step 5's first four parts: `app/property_masking.py`, on the v1 query, graph and history; every past state; the object routes, object sets, GIS and Object Explorer; global search; an agent's context pack, session and eval run; the AIP agents' tools, retrieval, workers and stored runs; the function runner, the interface query and the Sentinel case reads; AIP Logic's blocks, its run route and its graded evals; the MCP object tools. The long tail is ratcheted: `unmasked_object_readers_ceiling` **38** of 79 handlers that read objects. `oms/test_property_masking_v1.py` 94 assertions, `_history` 111, `_reads` 139, `_audit` 27, `_search` 139, `_agents` 248; see "R16: two ways a read gives a value away" |
+| **R16** | Every read applies the property mask to a caller without `view_sensitive` | every read path; `unmasked_object_readers_ceiling` (property-masking) at 0 | 1 helper, on 2 routes' returned page only: their aggregates, filters, sort and cursor ran on the raw value, a property not ACTIVE was never masked, and history, events, search, object sets, Object Explorer, GIS, agents, logic, MCP and the model gateway returned raw values | **Open** — all five steps in (2026-11-13): `app/property_masking.py`, on the v1 query, graph and history; every past state; the object routes, object sets, GIS and Object Explorer; global search; an agent's context pack, session and eval run; the AIP agents' tools, retrieval, workers and stored runs; the function runner, the interface query and the Sentinel case reads; AIP Logic's blocks, its run route and its graded evals; the MCP object tools; the model gateway's context. The long tail is ratcheted: `unmasked_object_readers_ceiling` **38** of 79 handlers that read objects. `oms/test_property_masking_v1.py` 94 assertions, `_history` 111, `_reads` 139, `_audit` 27, `_search` 139, `_agents` 270; see "R16: two ways a read gives a value away" |
 
 ## R6: 258 to 75, and what choosing the permission turned up
 
@@ -1038,7 +1038,29 @@ helper read only ACTIVE definitions. The object's history returned it in `before
   - **Named, not done.** The tools still read across projects, and `run_sql_query_on_foundry_dataset`
     returns a dataset's rows by id. Both are tenancy's (D3b of the tenancy designs): a dataset
     holds no property specs to mask by.
-- **What is left.** Step 5's last part: the model gateway. Then the ratchet's tail. Export, and whether a cleared caller may send raw values to an external
+  - **5e, the model gateway.** `POST /models/gateway/infer` put each named object's raw properties
+    into what it sent the provider, for any caller who may execute. `_ontology_context` now takes a
+    mask:
+    - **Uncleared callers.** Their context is masked. A request whose `fields` name a masked
+      property is refused with 403 before anything is sent: the caller asked for the value, and
+      `***` would answer a different question without saying so.
+    - **Cleared callers.** Their context goes raw, as it did. Whether it may go raw to an
+      external provider is the owner's decision (D2b of the masking designs). Until then the run
+      records which it was: `policy_decision.sensitive_context` is `masked`, `raw`, or `none` when
+      no named type has a sensitive property.
+    - **The digest.** The deterministic adapter sends nothing out, but its digest is stored in
+      the run, and `GET /models/gateway/runs` hands it to every viewer of the project. Over a
+      cleared caller's raw salary it was an offline oracle, since a salary has few values to try.
+      It now hashes the context as anyone may read it, so a cleared caller's digest and an
+      operator's are the same.
+  - **Proof.** The same test, now 270 assertions, with the adapter replaced by one that records
+    what it was sent. 7 negative runs each fail it: the context raw; a named masked field not
+    refused; every caller cleared; a cleared caller masked; the decision not recorded; the digest
+    over raw values; the readable context sent to an external provider in place of the caller's.
+  - **Named, not done.** A cleared caller's run stores whatever its provider answered, and a
+    viewer reads it from the run list. A provider that echoes a value it was sent leaks it there.
+    Scrubbing free text for values is unreliable, so this goes with D2b.
+- **What is left.** The ratchet's tail, 38 handlers. Export, and whether a cleared caller may send raw values to an external
   model, are the owner's decisions.
 
 ## Non-completion rule

@@ -468,4 +468,64 @@ summed = mcp(CLEARED_TOKEN, "aggregate_foundry_objects",
              {"object_type_id": "probe_person", "group_by": "team", "metric": "salary", "agg": "sum"})["result"]["groups"]
 check({g["group"]: g["value"] for g in summed}["core"] == 143000, f"a cleared token sums the salary: {summed}")
 
+# --- 5e: the model gateway -----------------------------------------------------------------
+from app import model_gateway  # noqa: E402
+
+captured = []
+
+
+class CapturingAdapter:
+    def infer(self, provider, request, context):
+        captured.append(context)
+        return {"content": "noted", "structured_output": {}, "usage": {}, "provider_trace": {"adapter": "capture"}}
+
+
+real_adapter = model_gateway._adapter
+model_gateway._adapter = lambda provider: CapturingAdapter() if provider.provider_type != "deterministic" else real_adapter(provider)
+ok(client.post("/models/gateway/providers", json={
+    "id": "probe_external", "project_id": "default", "display_name": "Probe external", "provider_type": "local_http",
+    "base_url": "http://model.test/v1", "secret_ref": "PROBE_MODEL_KEY", "configuration": {"external_calls_enabled": True},
+}), "create the external provider", expected=201)
+ok(client.post("/models/gateway/providers", json={
+    "id": "probe_deterministic", "project_id": "default", "display_name": "Probe deterministic",
+}), "create the deterministic provider", expected=201)
+
+
+def infer(who, provider_id, fields=(), expected=200):
+    response = as_caller(who, "post", "/models/gateway/infer", json={
+        "project_id": "default", "provider_id": provider_id, "model_name": "probe-model",
+        "messages": [{"role": "user", "content": "review this person"}],
+        "ontology_objects": [{"object_type_id": "probe_person", "object_id": "p1", "fields": list(fields)}],
+    })
+    return response if expected is None else ok(response, f"{provider_id} as {who.id}", expected)
+
+
+run = infer(OPERATOR, "probe_external")
+sent = captured[-1][0]["properties"]
+check(sent["salary"] == MASK and sent["ssn"] == MASK and sent["name"] == "Ada Lovelace", f"the provider was sent {sent}")
+check(run["policy_decision"]["sensitive_context"] == "masked", run["policy_decision"])
+no_raw([captured[-1], run], "an operator's inference")
+sent_before = len(captured)
+refused(infer(OPERATOR, "probe_external", ["name", "salary"], expected=None), "an operator naming the salary", ["salary"])
+check(len(captured) == sent_before, "a refused inference reached the provider")
+named = infer(OPERATOR, "probe_external", ["name"])
+check(captured[-1][0]["properties"] == {"name": "Ada Lovelace"}, captured[-1])
+check(named["status"] == "SUCCEEDED", named)
+
+# A cleared caller's context goes raw, as before R16; whether it may reach an external provider is D2b.
+cleared_run = infer(CLEARED, "probe_external", ["salary"])
+check(captured[-1][0]["properties"] == {"salary": 91000}, f"a cleared caller sent {captured[-1]}")
+check(cleared_run["policy_decision"]["sensitive_context"] == "raw", cleared_run["policy_decision"])
+
+# The deterministic digest is stored for every viewer, so it hashes what a viewer may read.
+digests = []
+for who in (OPERATOR, CLEARED):
+    deterministic = infer(who, "probe_deterministic")
+    digests.append(next(step for step in deterministic["trace"] if step["step"] == "provider")["digest"])
+check(digests[0] == digests[1], f"a cleared caller's digest hashed the raw values: {digests}")
+runs = ok(as_caller(VIEWER, "get", "/models/gateway/runs"), "a viewer's gateway runs")["runs"]
+check(len(runs) >= 5, f"{len(runs)} runs listed")
+no_raw(runs, "a viewer's gateway runs")
+model_gateway._adapter = real_adapter
+
 print(f"property masking agents verified: {passed} assertions passed")
