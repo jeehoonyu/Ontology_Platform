@@ -78,7 +78,7 @@ R6 and R9 must ship their measurement before their fix or the fix is unrecordabl
 | **R10** | The unbounded-read scan sees the write paths | scan covers writes | ceiling records 0 while inspecting a 2-entry dict; 7 unbounded sites known and unseen | **Open** — widen the scan before fixing |
 | **R13** | The request-cost ratchet can see the route whose cost defect created it | POST measured | GET only; `POST /pipeline-builder/workers/run-next` is outside it | **Open** |
 | **R14** | A new alembic revision does not redden the suite | 0 tests pinning the head literal | 27 of 243 asserted `version == "0042_stream_outer_joins"` after `upgrade head`; 55 files repo-wide | **Met** — 0 pins. Proven by adding a throwaway revision and re-running everything: 6 of 243 at the moved head, the same 6 as at `0042`. `oms/test_migration_head_not_pinned.py`, 259 files scanned |
-| **R15** | No route grants a privilege the role model withholds, or authorizes from its own request body | 0 | 6 found while classifying R6 | **Open** — 1 left. All six named findings are closed, and two found beside them (2026-09-23; see "R15: what each finding became"). What is left: the marking grant routes check no `manage` on the marking, so an administrator can grant themselves REMOVE, now under their own name. Closing it needs someone to decide who manages a new marking |
+| **R15** | No route grants a privilege the role model withholds, or authorizes from its own request body | 0 | 6 found while classifying R6 | **Open** — 1 left. All six named findings are closed, and two found beside them (2026-09-23; see "R15: what each finding became"). What is left: the marking grant routes check no `manage` on the marking, so an administrator can grant themselves REMOVE, now under their own name. Closing it needs someone to decide who manages a new marking. Three more found beside it on 2026-11-27 are closed; see "What reviewing two merges found" |
 | **R12** | The suite passes on a host that is not the one it was written on | 243 of 243 | 237 of 243; six encoded Windows or x86 assumptions, one of them a product defect | **Met** — **243 of 243**, `verify.py` 21 of 21 in 12.0 min. Tier A went from 5 met / 1 unmet to **7 met / 0 unmet** |
 | **R11** | Approvals are consumed, and idempotency keys are tenant-scoped and expiring | both | an approval is reusable with a fresh key; keys have no project and no TTL | **Met** — 2026-09-23, migration `0047_approval_consumption` (decision E). An approval is consumed by the run it authorizes, and a key is `(project, key)` for a day. `oms/test_approval_consumption.py` and its migration test; see "R11: one approval, one run" |
 | **R16** | Every read applies the property mask to a caller without `view_sensitive` | every read path; `unmasked_object_readers_ceiling` (property-masking) at 0 | 1 helper, on 2 routes' returned page only: their aggregates, filters, sort and cursor ran on the raw value, a property not ACTIVE was never masked, and history, events, search, object sets, Object Explorer, GIS, agents, logic, MCP and the model gateway returned raw values | **Open** — all five steps in (2026-11-13): `app/property_masking.py`, on the v1 query, graph and history; every past state; the object routes, object sets, GIS and Object Explorer; global search; an agent's context pack, session and eval run; the AIP agents' tools, retrieval, workers and stored runs; the function runner, the interface query and the Sentinel case reads; AIP Logic's blocks, its run route and its graded evals; the MCP object tools; the model gateway's context. The long tail is ratcheted: `unmasked_object_readers_ceiling` **38** of 79 handlers that read objects. `oms/test_property_masking_v1.py` 94 assertions, `_history` 111, `_reads` 139, `_audit` 27, `_search` 139, `_agents` 270; see "R16: two ways a read gives a value away" |
@@ -1062,6 +1062,71 @@ helper read only ACTIVE definitions. The object's history returned it in `before
     Scrubbing free text for values is unreliable, so this goes with D2b.
 - **What is left.** The ratchet's tail, 38 handlers. Export, and whether a cleared caller may send raw values to an external
   model, are the owner's decisions.
+
+## What reviewing two merges found
+
+On 2026-11-27 two branches from parallel sessions were merged. 071cd61 makes the sign-in
+redirect refuse `//host` and `/\host`, has `/health/ready` answer 503 when not ready, and puts
+the plugin OCI daemon on a unix socket only the executor mounts. 2d94c12 makes `find_token`
+refuse a stored `hashed:` marker presented as a secret. One reviewer per fix and two refuters
+per finding found no way past either. They confirmed three defects beside them, all older than
+the merges.
+
+- **A session's cookie in the audit log.** `oidc_callback` recorded `auth.session.created` with
+  `subject_id=session.id`, and that id is the whole value of the `ontology_session` cookie.
+  `/audit-logs` and `/audit-logs/search` list rows to any signed-in viewer. A viewer could copy
+  an administrator's cookie off the log and be that administrator until the session expired.
+  Logout recorded the presented cookie the same way. Both rows now record
+  `production_auth.session_reference(id)`: `sha256:` and the hex digest of the id. A sign-in
+  and its sign-out still pair, and the reference presented as a cookie signs nobody in.
+  - **Proof.** `oms/test_auth_session_audit.py`, 20 assertions, runs a real sign-in with the
+    identity provider's three calls stubbed. 6 negative runs each fail it:
+    - either row logging the raw cookie;
+    - sign-out naming no session;
+    - sign-in naming the principal;
+    - a reference that is the cookie with a prefix;
+    - an empty logout recording a digest of nothing.
+  - **Named, not done.** Rows written before the fix still hold live cookies until those
+    sessions expire, at most `SESSION_TTL_SECONDS` (8 hours by default) after each sign-in.
+    Ending those sessions early, or rewriting the old rows, is the owner's call. So is who may
+    read the audit log at all.
+- **A deactivated user's token kept working.** Deactivating a user answers that "tokens are
+  invalid while the account is inactive", and `/admin/tokens/validate` agreed. Bearer
+  authentication checked only revocation and expiry. So a deactivated administrator's token
+  kept every scope: it could issue service-account tokens and reactivate its own account.
+  - **The rule.** Both paths now ask `admin_auth.token_refusal`. It refuses a token that is
+    revoked, expired, or a user's token whose account is missing or not active.
+  - **Expiry.** Both paths now refuse at `<=`. Validate used `<`, so a token expiring that
+    second was valid there and refused at sign-in.
+  - **Unchanged.** Service-account tokens. Deactivation still does not revoke, so reactivating
+    the account brings its tokens back.
+  - **Proof.** `oms/test_inactive_user_tokens.py`, 29 assertions. 7 negative runs each fail it,
+    the first being the code as it was.
+- **Production published the API and Postgres past Caddy.** `docker-compose.production.yml` set
+  `ports: []` on oms-api and postgres, meaning to publish nothing. Compose appends `ports`
+  across `-f` files, so the base file's `8000:8000` and `5432:5432` survived. Run on the two
+  files, `docker compose config` listed both on every interface. The API answered without
+  Caddy's TLS and headers, and Postgres answered anyone who could reach the host. Both services
+  now say `ports: !reset []`. Of the services that start without a profile, the rendered model
+  publishes only Caddy's 80 and 443.
+  - **Readers.** `yaml.safe_load` refuses the tag. The two tests that parsed the production
+    file now read it through `oms/compose_files.py`, which keeps a merge tag on the value it
+    marks and applies Compose's rule for `ports` and `profiles`.
+  - **Proof.** `oms/test_production_compose_ports.py`, 29 assertions. It checks the file model
+    and, when docker is installed, `docker compose config` itself. It also checks the model's
+    merge rule against Compose on three small overlays: `[]` keeps the base's port,
+    `!reset []` empties it, and `!override` replaces it. 8 negative runs each fail it:
+    - either service back to `[]`;
+    - postgres on loopback through `!override`;
+    - the executor or Caddy publishing a port;
+    - the model appending tagged lists, letting a bare list replace, or reading through the
+      tags.
+  - **Named, not done.**
+    - Services behind a profile publish on every interface when the profile is enabled: the
+      demo identity provider (8080), and the CDC, object-storage and connector stacks from
+      the development file. The test names them and does not hold them.
+    - The rehearsal's pipeline daemons listen on TCP 2375 on its default network. That is a
+      local fixture, and the reviewers split on it.
 
 ## Non-completion rule
 
