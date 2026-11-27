@@ -173,12 +173,25 @@ def token_digest(secret: str) -> str:
     return hashlib.sha256(secret.encode("utf-8")).hexdigest()
 
 
+# A hashed token keeps only the non-secret marker "hashed:<id>" in its token column,
+# and GET /admin/tokens lists every id. The legacy plaintext lookup below must never
+# match that marker: presenting "hashed:<id>" would authenticate as the token's
+# principal, and the rehash would overwrite the real token's digest with the marker's.
+# The legacy lookup itself stays: main.py builds development schemas with
+# create_all, so 0011_hashed_service_tokens never ran over their plaintext rows.
+HASHED_MARKER_PREFIX = "hashed:"
+
+
 def find_token(db: Session, secret: str) -> Optional[ApiToken]:
     digest = token_digest(secret)
     token = db.query(ApiToken).filter(ApiToken.token_hash == digest).first()
     if token:
         return token
-    legacy = db.query(ApiToken).filter(ApiToken.token == secret).first()
+    if secret.startswith(HASHED_MARKER_PREFIX):
+        return None
+    legacy = (db.query(ApiToken)
+              .filter(ApiToken.token == secret, ~ApiToken.token.startswith(HASHED_MARKER_PREFIX, autoescape=True))
+              .first())
     if legacy:
         legacy.token_hash = digest
         legacy.token_prefix = secret[:12]
