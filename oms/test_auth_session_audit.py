@@ -24,7 +24,7 @@ os.environ["OIDC_CLIENT_ID"] = "session-audit"
 os.environ.pop("OIDC_DEFAULT_ROLE", None)
 
 from fastapi.testclient import TestClient  # noqa: E402
-from app import models_action, production_auth  # noqa: E402
+from app import event_outbox, models_action, production_auth  # noqa: E402
 from app.database import SessionLocal  # noqa: E402
 from app.main import app  # noqa: E402
 
@@ -96,6 +96,16 @@ with SessionLocal() as db:
           "alice's sign-out is named by the same digest as her sign-in", [r.subject_id for r in rows])
     everything = json.dumps([[r.subject_id, r.payload, r.actor] for r in db.query(models_action.AuditLog).all()], default=str)
     check(admin_sid not in everything and viewer_sid not in everything, "no audit row anywhere holds a session cookie")
+    # An audit row is copied into the event outbox as it is written, and from there into the event
+    # log and any broker; a viewer of the project reads both. The copy must carry the same digest.
+    copies = {model.__tablename__: [{column.name: getattr(row, column.name) for column in model.__table__.columns}
+                                    for row in db.query(model).all()]
+              for model in (event_outbox.EventOutbox, event_outbox.PlatformEventLog)}
+    outboxed = [row["aggregate_id"] for row in copies["event_outbox"] if row["aggregate_type"] == "auth_session"]
+    check(reference(admin_sid) in outboxed and reference(viewer_sid) in outboxed,
+          "the outbox copies each session row under its digest", outboxed)
+    copied = json.dumps(copies, default=str)
+    check(admin_sid not in copied and viewer_sid not in copied, "no outbox or event-log row holds a session cookie")
 
 # A logout that presents no session records none.
 anonymous = TestClient(app, follow_redirects=False).post("/auth/logout", json={"all_sessions": False})

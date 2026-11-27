@@ -1079,17 +1079,26 @@ the merges.
   Logout recorded the presented cookie the same way. Both rows now record
   `production_auth.session_reference(id)`: `sha256:` and the hex digest of the id. A sign-in
   and its sign-out still pair, and the reference presented as a cookie signs nobody in.
-  - **Proof.** `oms/test_auth_session_audit.py`, 20 assertions, runs a real sign-in with the
-    identity provider's three calls stubbed. 6 negative runs each fail it:
+  - **Copies.** The outbox's flush listener copies each audit row into `event_outbox`, keyed by
+    its `subject_id`. The dispatcher copies that into `platform_event_log`, and into the Kafka
+    envelope where Kafka is configured. These rows name no project, so they land in `default`,
+    whose viewers read them from `/api/v1/outbox/events` and `/api/v1/events/log`. After the fix
+    every copy carries the digest.
+  - **Proof.** `oms/test_auth_session_audit.py`, 22 assertions, runs a real sign-in with the
+    identity provider's three calls stubbed. It checks the outbox and the event log as well as
+    the audit log. 7 negative runs each fail it:
     - either row logging the raw cookie;
     - sign-out naming no session;
     - sign-in naming the principal;
     - a reference that is the cookie with a prefix;
-    - an empty logout recording a digest of nothing.
-  - **Named, not done.** Rows written before the fix still hold live cookies until those
-    sessions expire, at most `SESSION_TTL_SECONDS` (8 hours by default) after each sign-in.
-    Ending those sessions early, or rewriting the old rows, is the owner's call. So is who may
-    read the audit log at all.
+    - an empty logout recording a digest of nothing;
+    - the row hashed on insert, which is too late: the outbox has already copied the cookie.
+  - **Named, not done.** Sign-ins before the fix left live cookies in the audit log, the outbox,
+    the event log and any Kafka topic. They work until those sessions expire, at most
+    `SESSION_TTL_SECONDS` (8 hours by default) after each sign-in. Rewriting the old audit rows
+    does not close the other copies, and a copy already sent to Kafka cannot be rewritten. Only
+    ending the sessions closes every copy. Whether to do that is the owner's call, and so is
+    who may read the audit log and the event log at all.
 - **A deactivated user's token kept working.** Deactivating a user answers that "tokens are
   invalid while the account is inactive", and `/admin/tokens/validate` agreed. Bearer
   authentication checked only revocation and expiry. So a deactivated administrator's token
@@ -1102,6 +1111,10 @@ the merges.
     the account brings its tokens back.
   - **Proof.** `oms/test_inactive_user_tokens.py`, 29 assertions. 7 negative runs each fail it,
     the first being the code as it was.
+  - **Named, not done.** The collaboration WebSocket and the server-sent event streams check
+    authorization once, at connect. They keep serving after the account
+    is deactivated, or the token revoked or expired, until the client disconnects. This
+    predates the fix. Closing it means choosing how often a live stream re-checks its caller.
 - **Production published the API and Postgres past Caddy.** `docker-compose.production.yml` set
   `ports: []` on oms-api and postgres, meaning to publish nothing. Compose appends `ports`
   across `-f` files, so the base file's `8000:8000` and `5432:5432` survived. Run on the two
@@ -1111,14 +1124,18 @@ the merges.
   publishes only Caddy's 80 and 443.
   - **Readers.** `yaml.safe_load` refuses the tag. The two tests that parsed the production
     file now read it through `oms/compose_files.py`, which keeps a merge tag on the value it
-    marks and applies Compose's rule for `ports` and `profiles`.
-  - **Proof.** `oms/test_production_compose_ports.py`, 29 assertions. It checks the file model
+    marks and applies Compose's rule for `ports` and `profiles`. `!override` replaces the list
+    with its value. `!reset` clears the list and ignores any value it carries. The first
+    version treated the two alike, and the review below caught it.
+  - **Proof.** `oms/test_production_compose_ports.py`, 32 assertions. It checks the file model
     and, when docker is installed, `docker compose config` itself. It also checks the model's
-    merge rule against Compose on three small overlays: `[]` keeps the base's port,
-    `!reset []` empties it, and `!override` replaces it. 8 negative runs each fail it:
+    merge rule against Compose on four small overlays: `[]` keeps the base's port, `!reset []`
+    empties it, `!reset` with a port still empties it, and `!override` replaces it. 10 negative
+    runs each fail it:
     - either service back to `[]`;
     - postgres on loopback through `!override`;
     - the executor or Caddy publishing a port;
+    - `!reset` taking its value, or `!override` clearing;
     - the model appending tagged lists, letting a bare list replace, or reading through the
       tags.
   - **Named, not done.**
@@ -1127,6 +1144,16 @@ the merges.
       the development file. The test names them and does not hold them.
     - The rehearsal's pipeline daemons listen on TCP 2375 on its default network. That is a
       local fixture, and the reviewers split on it.
+
+A second review of the three fixes ran one reviewer per fix and two refuters per finding.
+Eleven findings came back and three stood:
+- the cookie copies above;
+- the streams above;
+- the `!reset` model above.
+
+Of the rest, one split. Token issuance and user creation always record the actor `admin`, so
+nothing ties a service-account token to the administrator who minted it. That predates the
+fix and is named here, not done. The other seven were refuted.
 
 ## Non-completion rule
 

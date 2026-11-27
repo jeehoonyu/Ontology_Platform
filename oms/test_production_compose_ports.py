@@ -56,6 +56,7 @@ with tempfile.TemporaryDirectory() as tmp:
     probe_base = Path(tmp, "base.yml")
     probe_base.write_text('services:\n  app:\n    image: busybox\n    ports:\n      - "8000:8000"\n', encoding="utf-8")
     for overlay_ports, expected in (("[]", ["8000"]), ("!reset []", []),
+                                    ('!reset\n      - "127.0.0.1:9000:8000"', []),
                                     ('!override\n      - "127.0.0.1:9000:8000"', ["9000"])):
         overlay = Path(tmp, "overlay.yml")
         overlay.write_text(f"services:\n  app:\n    ports: {overlay_ports}\n", encoding="utf-8")

@@ -14,7 +14,8 @@ import yaml
 
 
 class Tagged:
-    """A value an overlay marked `!reset` or `!override`: it replaces, it does not append."""
+    """A value an overlay marked `!reset` or `!override`. Neither appends: `!override` replaces
+    the key with the value, and `!reset` clears the key whatever value it carries."""
 
     def __init__(self, tag: str, value: Any):
         self.tag = tag
@@ -22,6 +23,9 @@ class Tagged:
 
     def __repr__(self) -> str:
         return f"{self.tag} {self.value!r}"
+
+    def replacement(self) -> List[Any]:
+        return [] if self.tag == "!reset" else list(plain(self.value) or [])
 
 
 class _Loader(yaml.SafeLoader):
@@ -81,7 +85,7 @@ def merged_ports(*paths: Path) -> Dict[str, List[Any]]:
                 continue
             value = service["ports"]
             if isinstance(value, Tagged):
-                ports = list(plain(value.value) or [])
+                ports = value.replacement()
             else:
                 ports += list(value or [])
         out[name] = ports
@@ -96,7 +100,7 @@ def merged_profiles(*paths: Path) -> Dict[str, List[str]]:
         for model in files:
             value = ((model.get("services") or {}).get(name) or {}).get("profiles")
             if isinstance(value, Tagged):
-                profiles = list(plain(value.value) or [])
+                profiles = value.replacement()
             elif value:
                 profiles += [item for item in value if item not in profiles]
         out[name] = profiles
