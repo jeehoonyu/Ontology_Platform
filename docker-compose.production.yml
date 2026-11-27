@@ -49,7 +49,10 @@ services:
       EVENT_KAFKA_MAX_BLOCK_MS: ${EVENT_KAFKA_MAX_BLOCK_MS:-10000}
       PILOT_EVIDENCE_ROOT: /var/lib/ontology/pilot-evidence
       PILOT_RECOVERY_TOKEN: ${PILOT_RECOVERY_TOKEN:-}
-    ports: []
+    # Compose appends `ports` across files, so a bare `[]` kept the base file's
+    # 0.0.0.0:8000 and published the API past Caddy. `!reset` empties the list.
+    # test_production_compose_ports.py holds the merged model to Caddy alone.
+    ports: !reset []
     expose:
       - "8000"
     volumes:
@@ -67,7 +70,8 @@ services:
 
   postgres:
     restart: unless-stopped
-    ports: []
+    # As for oms-api: without `!reset` the base file's 0.0.0.0:5432 survived.
+    ports: !reset []
     environment:
       POSTGRES_USER: ${POSTGRES_USER:?set POSTGRES_USER}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}

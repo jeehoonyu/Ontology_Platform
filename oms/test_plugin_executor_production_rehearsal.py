@@ -3,6 +3,8 @@ from pathlib import Path
 
 import yaml
 
+import compose_files
+
 
 root = Path(__file__).resolve().parents[1]
 compose = yaml.safe_load((root / "docker-compose.rehearsal.yml").read_text(encoding="utf-8"))
@@ -33,7 +35,7 @@ assert "/var/run/docker.sock" not in (root / "docker-compose.rehearsal.yml").rea
 # The rehearsal rehearses production's daemon wiring: the Docker API only on a unix
 # socket the executor alone also mounts (test_plugin_executor_deployment.py holds
 # production to that). The one difference is the rehearsal's own registry.
-production = yaml.safe_load((root / "docker-compose.production.yml").read_text(encoding="utf-8"))["services"]
+production = compose_files.services(root / "docker-compose.production.yml")
 rehearsal_registry_flag = "--insecure-registry=plugin-registry:5000"
 assert [arg for arg in daemon["command"] if arg != rehearsal_registry_flag] == production["plugin-oci-daemon"]["command"], \
     f"the rehearsal daemon runs {daemon['command']}, not production's {production['plugin-oci-daemon']['command']}"

@@ -5,6 +5,8 @@ from pathlib import Path
 
 import yaml
 
+import compose_files
+
 
 root = Path(__file__).resolve().parents[1]
 compose = (root / "docker-compose.production.yml").read_text(encoding="utf-8")
@@ -36,7 +38,7 @@ assert "Rehearse governed plugin egress" in workflow
 # listen on tcp://0.0.0.0:2375 with TLS off, open to anything on plugin_runtime and,
 # at a bridge's gateway address, to the containers it runs. It now answers only on
 # a unix socket in a volume that nothing but the executor also mounts.
-services = yaml.safe_load(compose)["services"]
+services = compose_files.services(root / "docker-compose.production.yml")
 daemon, executor = services["plugin-oci-daemon"], services["plugin-executor"]
 socket_volume, socket_dir = "plugin_oci_socket", "/run/plugin-oci"
 socket_url = f"unix://{socket_dir}/docker.sock"
