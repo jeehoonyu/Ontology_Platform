@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import Integer, String, func, inspect, or_, select, text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
@@ -125,6 +126,10 @@ def _migration_identity(db: Session) -> Dict[str, Any]:
 
 @router.get("/health/ready", include_in_schema=False)
 def health_ready(db: Session = Depends(get_db)):
+    # Not ready answers 503 with the same body. Every caller reads the status
+    # code -- compose `service_healthy` gates, orchestrator probes, the
+    # availability probe -- and a 200 saying NOT_READY in its body passed them
+    # all on a database that had not been migrated.
     try:
         db.execute(text("SELECT 1"))
         health = schema_health(db)
@@ -133,12 +138,13 @@ def health_ready(db: Session = Depends(get_db)):
         ready = health.get("status") == "PASS" and (
             migration["status"] == "PASS" or not require_migration_match
         )
-        return {
+        body = {
             "status": "READY" if ready else "NOT_READY",
             "schema": health,
             "migration": migration,
             "timestamp": int(time.time()),
         }
+        return body if ready else JSONResponse(status_code=503, content=body)
     except Exception as exc:
         raise HTTPException(status_code=503, detail=f"Database readiness check failed: {exc}") from exc
 

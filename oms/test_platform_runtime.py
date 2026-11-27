@@ -309,9 +309,16 @@ client.cookies.clear()
 # Sign-in with no next arrives where /workspace does, Home (GOAL_HOME H4, decision Z); a next off
 # this site is refused for the same place, and one on it is kept: in local mode, where the login
 # redirects at once, and through an OIDC flow, which stores where to go after the provider.
+# "//host" and "/\host" start with "/" but browsers read both as another site, and a tab or
+# newline is dropped before parsing, so "/<tab>/host" is "//host": all of them go Home.
 from app import production_auth as auth_module  # noqa: E402
 cases = (("/auth/login", "/workspace"), ("/auth/login?next=https://example.com/", "/workspace"),
-         ("/auth/login?next=/workspace/decision", "/workspace/decision"))
+         ("/auth/login?next=//evil.example", "/workspace"),
+         ("/auth/login?next=/%5Cevil.example", "/workspace"),
+         ("/auth/login?next=/%09/evil.example", "/workspace"),
+         ("/auth/login?next=/%0A/evil.example", "/workspace"),
+         ("/auth/login?next=/workspace/decision", "/workspace/decision"),
+         ("/auth/login?next=/workspace/objects%3Ftab%3Dlinks", "/workspace/objects?tab=links"))
 for asked, expected in cases:
     landed = client.get(asked, follow_redirects=False)
     assert landed.status_code in (302, 307) and landed.headers["location"] == expected, \

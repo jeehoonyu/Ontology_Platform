@@ -173,17 +173,29 @@ services:
   plugin-oci-daemon:
     profiles: ["plugin-execution"]
     image: docker:27-dind@sha256:aa3df78ecf320f5fafdce71c659f1629e96e9de0968305fe1de670e0ca9176ce
-    command: ["--host=tcp://0.0.0.0:2375", "--tls=false"]
+    # The Docker API answers only on a unix socket in plugin_oci_socket, which
+    # nothing but the executor also mounts. It used to listen on
+    # tcp://0.0.0.0:2375 with TLS off: an unauthenticated API to a privileged
+    # daemon, open to anything on plugin_runtime and, at a bridge's gateway
+    # address, to containers this daemon runs (the egress proxy has a bridge
+    # uplink). The
+    # command starts with `dockerd` because when it starts with a flag the
+    # image's entrypoint adds a tcp listener of its own. The socket's group is
+    # the executor's GID (USER 10001:10001 in oms/plugin-executor.Dockerfile).
+    command: ["dockerd", "--host=unix:///run/plugin-oci/docker.sock", "--group=10001"]
     privileged: true
     restart: unless-stopped
     environment:
       DOCKER_TLS_CERTDIR: ""
     volumes:
       - plugin_oci_data:/var/lib/docker
+      - plugin_oci_socket:/run/plugin-oci
+    # Only for the daemon's own egress: pulling sandbox images, and the
+    # egress proxy's uplink. Nothing else joins it, and it serves nothing.
     networks:
       - plugin_runtime
     healthcheck:
-      test: ["CMD", "docker", "info"]
+      test: ["CMD", "docker", "--host=unix:///run/plugin-oci/docker.sock", "info"]
       interval: 10s
       timeout: 5s
       retries: 20
@@ -216,15 +228,17 @@ services:
       PLUGIN_EGRESS_PROXY_NAME: ${PLUGIN_EGRESS_PROXY_NAME:-plugin-egress-proxy}
       PLUGIN_EGRESS_TOKEN_SECRET: ${PLUGIN_EGRESS_TOKEN_SECRET:-}
       PLUGIN_EGRESS_ALLOW_PRIVATE: "false"
-      DOCKER_HOST: tcp://plugin-oci-daemon:2375
+      DOCKER_HOST: unix:///run/plugin-oci/docker.sock
       HOME: /tmp
     tmpfs:
       - /tmp:rw,noexec,nosuid,nodev,size=16m,mode=1777
+    # Connecting to a unix socket needs no write to the mount, so read-only holds.
+    volumes:
+      - plugin_oci_socket:/run/plugin-oci:ro
     expose:
       - "8092"
     networks:
       - default
-      - plugin_runtime
     depends_on:
       oms-api:
         condition: service_healthy
@@ -279,6 +293,7 @@ volumes:
   ontology_snapshots:
   ontology_snapshot_cache:
   plugin_oci_data:
+  plugin_oci_socket:
   ontology_pilot_evidence:
 
 networks:
