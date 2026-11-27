@@ -179,7 +179,7 @@ def _bearer_principal(db: Session, authorization: Optional[str]) -> Optional[Pri
         return None
     secret = authorization.split(" ", 1)[1].strip()
     token = admin_auth.find_token(db, secret)
-    if not token or token.revoked or (token.expires_at is not None and token.expires_at <= _now()):
+    if not token or admin_auth.token_refusal(db, token):
         return None
     scopes = [str(item) for item in (token.scopes or [])]
     project_ids = sorted({scope.split(":", 2)[1] for scope in scopes if scope.startswith("project:") and len(scope.split(":", 2)) == 3})

@@ -200,6 +200,21 @@ def find_token(db: Session, secret: str) -> Optional[ApiToken]:
     return legacy
 
 
+def token_refusal(db: Session, tok: ApiToken) -> Optional[str]:
+    """Why a found token authenticates nobody, or None when it does. Bearer sign-in and
+    `/admin/tokens/validate` both ask this, so a token one refuses the other cannot accept."""
+    if tok.revoked:
+        return "revoked"
+    if tok.expires_at is not None and tok.expires_at <= _now():
+        return "expired"
+    # tokens are invalid while the owning user account is inactive
+    if tok.principal_type == "user":
+        user = db.get(_dir.AdminUser, tok.principal_id)
+        if not user or user.status != "active":
+            return "principal inactive"
+    return None
+
+
 @router.post("/admin/service-accounts", status_code=201)
 def create_service_account(body: ServiceAccountCreate, db: Session = Depends(get_db)):
     sid = body.id or uuid.uuid4().hex
@@ -239,15 +254,9 @@ def validate_token(body: TokenValidateRequest, db: Session = Depends(get_db)):
     tok = find_token(db, body.token)
     if not tok:
         return {"valid": False, "reason": "unknown token"}
-    if tok.revoked:
-        return {"valid": False, "reason": "revoked"}
-    if tok.expires_at is not None and tok.expires_at < _now():
-        return {"valid": False, "reason": "expired"}
-    # tokens are invalid while the owning user account is inactive
-    if tok.principal_type == "user":
-        user = db.get(_dir.AdminUser, tok.principal_id)
-        if not user or user.status != "active":
-            return {"valid": False, "reason": "principal inactive"}
+    refusal = token_refusal(db, tok)
+    if refusal:
+        return {"valid": False, "reason": refusal}
     if body.required_scope and body.required_scope not in (tok.scopes or []):
         return {"valid": False, "reason": "missing scope", "required_scope": body.required_scope}
     tok.last_used_at = _now()
