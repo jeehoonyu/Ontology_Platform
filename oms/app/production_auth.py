@@ -401,7 +401,7 @@ def oidc_callback(request: Request, code: str, state: str, db: Session = Depends
         actor=session.principal_id,
         event_type="auth.session.created",
         subject_type="auth_session",
-        subject_id=session.id,
+        subject_id=session_reference(session.id),
         payload={"roles": roles},
     ))
     db.commit()
@@ -416,6 +416,12 @@ def oidc_callback(request: Request, code: str, state: str, db: Session = Depends
         max_age=max(0, session.expires_at - _now()),
     )
     return response
+
+
+def session_reference(session_id: str) -> str:
+    """What the audit log names a session by. The id is the cookie, so the log holds its digest:
+    a sign-in and its sign-out still pair, and nothing a reader of the log copies signs anyone in."""
+    return "sha256:" + hashlib.sha256(session_id.encode("utf-8")).hexdigest()
 
 
 @router.get("/auth/session")
@@ -441,7 +447,7 @@ def logout(body: LogoutRequest, request: Request, db: Session = Depends(get_db))
         actor=principal_id,
         event_type="auth.session.ended",
         subject_type="auth_session",
-        subject_id=session_id or "none",
+        subject_id=session_reference(session_id) if session_id else "none",
         payload={"all_sessions": body.all_sessions, "ended": ended},
     ))
     db.commit()
