@@ -2113,8 +2113,9 @@ def bootstrap_maintenance_domain(
 
 
 @app.get("/domains/maintenance/summary", response_model=schemas.MaintenanceSummary)
-def get_maintenance_summary(db: Session = Depends(get_db)):
-    return maintenance_summary(db)
+def get_maintenance_summary(db: Session = Depends(get_db),
+                            principal: production_auth.Principal = Depends(production_auth.require_permission("view"))):
+    return maintenance_summary(db, principal)
 
 
 # --- Sentinel Operations Graph Domain ---

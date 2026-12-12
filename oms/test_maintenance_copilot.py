@@ -5,7 +5,7 @@ import uuid
 tmpdir = tempfile.TemporaryDirectory()
 os.environ["DATABASE_URL"] = f"sqlite:///{os.path.join(tmpdir.name, 'maintenance_copilot.db')}"
 
-from app import models, models_action, schemas  # noqa: E402
+from app import models, models_action, production_auth, schemas  # noqa: E402
 from app.database import SessionLocal, engine  # noqa: E402
 from app.main import (  # noqa: E402
     bootstrap_maintenance_domain,
@@ -34,7 +34,7 @@ def main():
         assert len(bootstrap["pipeline_runs"]) == 5
         assert all(run["status"] == "SUCCESS" for run in bootstrap["pipeline_runs"])
 
-        summary = get_maintenance_summary(db)
+        summary = get_maintenance_summary(db, principal=production_auth._local_principal())
         assert summary["object_counts"]["facility"] == 1
         assert summary["object_counts"]["asset"] == 2
         assert summary["object_counts"]["technician"] == 1
