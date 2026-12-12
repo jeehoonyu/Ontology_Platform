@@ -32,6 +32,8 @@ Tests: `python oms/test_aip_osdk_function_scope.py`.
 
 Automate and Autopilot read only the caller's projects. An automation's object conditions (`object_count`, `run_on_all`, `object_added`, `object_modified`) read objects in the caller's visible projects, and a condition that names a type reads only that type's own project; a condition over another project's type reads as a type with no objects, and adding one answers 404 like a missing type. An Autopilot board can be built only over a visible type; another project's board is left out of the list and answers 404 on read, state rules and kanban, and the kanban places only objects stored in the tracked type's own project. Retrying a failed batch of a run that triggered no objects now runs that batch again, as the run itself did. Tests: `python oms/test_automate_autopilot_project_scope.py`.
 
+Vertex graphs keep to the caller's projects. A graph has no project column of its own: it is made of objects and links, so a caller sees a graph only when every object and link it holds lives in one of their projects. Seeding a graph with another project's object answers 404 like a missing one, exploring walks only links in the caller's projects into objects in the caller's projects, and a link type from another project answers 404. A template that names another project's object type or link type is left out of the list and answers 404 when run, and making one answers 404. Graph audit entries name the caller. Tests: `python oms/test_vertex_project_scope.py`.
+
 ## Governed Ontology Packages
 
 An ontology package has an owning organization and project. Each version is immutable and contains:
