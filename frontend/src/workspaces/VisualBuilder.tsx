@@ -5,7 +5,7 @@ import { listProjectDatasets } from "../api/dataMediaApi";
 import "@xyflow/react/dist/style.css";
 import { SegmentedControl } from "../components/layout/Tabs";
 import { Tooltip } from "../components/layout/Tooltip";
-import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Background,
@@ -1182,6 +1182,24 @@ function LibraryEntry({ type, label, detail, onAdd }: {
 /** The artifact canvas, and the region a library node can be dropped onto. */
 function BuilderCanvas({ breakpoint, children }: { breakpoint: string; children: ReactNode }) {
   const droppable = useDroppable({ id: "visual-canvas" });
+  useLayoutEffect(() => {
+    const canvas = droppable.node.current;
+    const shell = canvas?.closest(".visual-builder-shell");
+    if (!canvas || !shell) return;
+    const measure = () => {
+      // Ignore page scroll when measuring the toolbar and pane controls above the canvas.
+      const top = canvas.getBoundingClientRect().top - shell.getBoundingClientRect().top;
+      canvas.style.setProperty("--builder-canvas-top", top + "px");
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    for (const element of shell.querySelectorAll(".visual-builder-header, .pane-host-bar")) observer.observe(element);
+    window.addEventListener("resize", measure);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", measure);
+    };
+  }, [droppable.node]);
   return (
     <div
       ref={droppable.setNodeRef}

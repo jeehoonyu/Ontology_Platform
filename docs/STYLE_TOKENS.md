@@ -25,6 +25,8 @@ defines it, or a component sets it inline. `tokens.css` is imported, so its defi
 
 None. Every `var()` names a property something defines.
 
+Referenced with a fallback and defined nowhere (the fallback renders; not counted): `--builder-canvas-top` ×1.
+
 ## Raw colour literals
 
 | File | Literals |

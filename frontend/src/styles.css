@@ -1128,11 +1128,8 @@ button:disabled {
   padding: 8px;
 }
 
-/* The canvas reaches the first screen's bottom on a wide screen, where the header is one
-   line: 173px stands above it at 1920 by 1080, measured when the status bar went into the
-   sidebar (GOAL_HOME H9). It was 279 with the bar (H1), and 330 with the workflow strip. */
 .visual-builder-panes .visual-flow-canvas {
-  height: max(440px, calc(100vh - 173px));
+  height: max(440px, calc(100vh - var(--builder-canvas-top, 173px)));
 }
 
 .visual-flow-canvas {

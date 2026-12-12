@@ -883,12 +883,12 @@ test.describe("GOAL_FOUNDATIONS A7, Tooltip", () => {
     await page.keyboard.press("Shift+Tab");
     await expect(tip).toHaveText("Zoom in");
 
-    // Scrolled up past the pane host's top edge, the button is clipped while still inside
-    // the window, so only a check of what is at its middle can tell; the tooltip goes.
+    // Scroll inside the canvas, whose controls are positioned relative to its
+    // scrollport. The pane host itself may end before the button reaches its top.
     const b = await box(zoomIn);
-    await host.evaluate((element, by) => { element.scrollTop += by; }, b.y + b.height - (await box(host)).y + 40);
+    await canvas.evaluate((element, by) => { element.scrollLeft += by; }, b.x + b.width - (await box(canvas)).x + 20);
     await expect(zoomIn, "the button is still in sight, so this proves nothing").not.toBeInViewport();
-    expect((await box(zoomIn)).y, "the button left the window, which the edge check alone catches").toBeGreaterThan(0);
+    expect((await box(zoomIn)).x, "the button left the window, which the edge check alone catches").toBeGreaterThan(0);
     await expect(tip, "the tooltip floated on after its button was scrolled out of sight").toHaveCount(0);
   });
 });

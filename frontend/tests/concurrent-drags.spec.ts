@@ -63,6 +63,10 @@ test.describe("a pane, a node and a palette entry share one context", () => {
     await expect(announcement, "no announcement, so the pane drag never started")
       .toContainText(/draggable item/i);
 
+    // Wait for initial collision measurement and the deferred keyboard listener.
+    await expect(announcement).toContainText(/moved over droppable area slot:left/);
+    await page.evaluate(() => new Promise<void>(resolve =>
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
     await page.keyboard.press("ArrowRight");
     await page.waitForTimeout(60);
     await expect(announcement, "the arrow key did not move the drag off its own slot")
