@@ -22,7 +22,7 @@ CRITIC CORRECTIONS honored:
 from .database import Base, get_db
 import uuid
 
-from . import models, models_action, production_auth, semantic_scope
+from . import models, models_action, production_auth, property_masking, semantic_scope
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import String, Integer, JSON, Boolean, Float, ForeignKey
 from sqlalchemy.orm import Mapped, mapped_column, Session
@@ -752,6 +752,44 @@ def get_automation(automation_id: str, db: Session = Depends(get_db)):
 
 # --- Conditions -------------------------------------------------------------
 
+def _refuse_masked_condition(db: Session, principal: production_auth.Principal,
+                             condition_type: str, config: Optional[Dict[str, Any]]) -> None:
+    """403 when a condition would compare a property the caller's mask hides.
+
+    Whether a condition fires on `salary == 123456` tells its author or runner the hidden
+    value as surely as reading it, so a caller without `view_sensitive` may neither write
+    such a condition nor run an automation that holds one.
+    """
+    cfg = config or {}
+    filters = cfg.get("filters")
+    uses: Dict[str, List[Any]] = {"filter": list(filters.keys()) if isinstance(filters, dict) else []}
+    if (condition_type == "threshold_crossed" and cfg.get("property") is not None
+            and cfg.get("aggregate") != "count" and "current_value" not in cfg):
+        uses["property"] = [cfg.get("property")]
+    if not any(uses.values()):
+        return
+    ot_id = cfg.get("object_type_id")
+    if ot_id:
+        property_masking.for_principal(db, principal, object_type_ids=[str(ot_id)]).refuse(str(ot_id), uses)
+        return
+    # Without a type the condition reads every object the caller can see.
+    mask = property_masking.for_principal(db, principal, project_ids=semantic_scope.visible_projects(db, principal))
+    for type_id in sorted(mask.by_type):
+        mask.refuse(type_id, uses)
+
+
+def _refuse_masked_run(db: Session, principal: production_auth.Principal, automation_id: str) -> None:
+    """Check every condition a run would evaluate, the dependents' too, before anything runs."""
+    for cond in db.query(AtmCondition).filter(AtmCondition.automation_id == automation_id).all():
+        _refuse_masked_condition(db, principal, cond.condition_type, cond.config)
+    for dep in db.query(AtmDependency).filter(AtmDependency.automation_id == automation_id).all():
+        for cond in db.query(AtmCondition).filter(AtmCondition.automation_id == dep.dependent_id).all():
+            _refuse_masked_condition(db, principal, cond.condition_type, cond.config)
+        extra = dep.additional_condition or {}
+        if extra:
+            _refuse_masked_condition(db, principal, extra.get("condition_type", "run_on_all"), extra.get("config", {}))
+
+
 @router.post("/automations/{automation_id}/conditions", response_model=ConditionRead)
 def add_condition(automation_id: str, body: ConditionCreate, db: Session = Depends(get_db),
                   principal: production_auth.Principal = Depends(production_auth.current_principal)):
@@ -765,6 +803,7 @@ def add_condition(automation_id: str, body: ConditionCreate, db: Session = Depen
         projects = semantic_scope.visible_projects(db, principal)
         if ot is None or (projects is not None and semantic_scope.object_type_project(ot) not in projects):
             raise HTTPException(status_code=404, detail=f"ObjectType '{ot_id}' not found")
+    _refuse_masked_condition(db, principal, body.condition_type, body.config)
     cid = body.id or uuid.uuid4().hex
     if db.query(AtmCondition).filter(AtmCondition.id == cid).first():
         raise HTTPException(status_code=400, detail="Condition already exists")
@@ -945,9 +984,13 @@ def unmute_automation(automation_id: str, db: Session = Depends(get_db)):
 # --- Dependencies -----------------------------------------------------------
 
 @router.post("/automations/{automation_id}/dependencies")
-def add_dependency(automation_id: str, body: DependencyCreate, db: Session = Depends(get_db)):
+def add_dependency(automation_id: str, body: DependencyCreate, db: Session = Depends(get_db),
+                   principal: production_auth.Principal = Depends(production_auth.current_principal)):
     _get_automation(db, automation_id)
     _get_automation(db, body.dependent_id)
+    extra = body.additional_condition or {}
+    if extra:
+        _refuse_masked_condition(db, principal, extra.get("condition_type", "run_on_all"), extra.get("config", {}))
     row = AtmDependency(id=uuid.uuid4().hex, automation_id=automation_id,
                         dependent_id=body.dependent_id,
                         additional_condition=body.additional_condition, created_at=_now())
@@ -1074,6 +1117,7 @@ def _run_once(db: Session, automation: AtmAutomation, now: Optional[int], manual
 def run_automation(automation_id: str, body: RunRequest, db: Session = Depends(get_db),
                    principal: production_auth.Principal = Depends(production_auth.require_permission("execute"))):
     automation = _get_automation(db, automation_id)
+    _refuse_masked_run(db, principal, automation_id)
     run = _run_once(db, automation, body.now, body.manual, principal)
 
     dependent_runs: List[str] = []
