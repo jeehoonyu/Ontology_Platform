@@ -32,6 +32,9 @@ jobs:
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
+        with:
+          # test_ratchet_motion compares committed versions of each baseline.
+          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -339,7 +342,12 @@ jobs:
     name: Browser, responsive, and accessibility acceptance
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    needs: [backend, frontend]
+    # Each viewport owns its SQLite server and can run alongside backend tests.
+    needs: frontend
+    strategy:
+      fail-fast: false
+      matrix:
+        viewport: [mobile-375, tablet-768, tablet-1024, desktop-1280, laptop-1366, wide-1600]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -370,12 +378,12 @@ jobs:
         env:
           CI: "true"
           PYTHON_BIN: python
-        run: npm run test:e2e
+        run: npm run test:e2e -- --project=${{ matrix.viewport }}
       - name: Upload browser evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: browser-acceptance-evidence
+          name: browser-acceptance-evidence-${{ matrix.viewport }}
           path: |
             frontend/test-results
             frontend/playwright-report
