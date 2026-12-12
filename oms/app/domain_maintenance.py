@@ -4,7 +4,7 @@ from typing import Any, Dict, List, Optional
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
-from . import models, semantic_scope
+from . import models, property_masking, semantic_scope
 from .production_auth import Principal
 from .runtime import create_audit_log, now_ts
 
@@ -721,8 +721,9 @@ def bootstrap_maintenance_copilot(db: Session, *, actor: str = "system") -> Dict
 
 def maintenance_summary(db: Session, principal: Optional[Principal] = None) -> Dict[str, Any]:
     """Counts of the maintenance object types and the open work orders. Given a principal, both
-    read only the projects it may view; the Command Center passes its viewer. Without one, as
-    `/domains/maintenance/summary` calls it, they read every project."""
+    read only the projects it may view, and a work order's sensitive values read `***` unless it
+    may see them; `/domains/maintenance/summary` and the Command Center pass their caller.
+    Without one, as an internal caller asks, they read every project unmasked."""
     object_types = ["facility", "asset", "technician", "part", "work_order", "purchase_request"]
     objects = db.query(models.ObjectInstance) if principal is None else \
         semantic_scope.accessible_query(db, principal, models.ObjectInstance)
@@ -744,19 +745,21 @@ def maintenance_summary(db: Session, principal: Optional[Principal] = None) -> D
     )
     counts = {object_type_id: int(tallied.get(object_type_id, 0)) for object_type_id in object_types}
 
-    open_work_orders = [
-        {
+    mask = None if principal is None else property_masking.for_principal(db, principal, object_type_ids=["work_order"])
+    open_work_orders = []
+    for item in objects.filter(models.ObjectInstance.object_type_id == "work_order").all():
+        raw = item.properties or {}
+        props = raw if mask is None or mask.empty else mask.properties("work_order", raw)
+        # A hidden status is not shown to be CLOSED by leaving the order out, so it stays listed.
+        if raw.get("status") == "CLOSED" and props.get("status") != property_masking.MASK_VALUE:
+            continue
+        open_work_orders.append({
             "id": item.id,
-            "title": (item.properties or {}).get("title"),
-            "priority": (item.properties or {}).get("priority"),
-            "status": (item.properties or {}).get("status"),
-            "asset_id": (item.properties or {}).get("asset_id"),
-        }
-        for item in objects.filter(
-            models.ObjectInstance.object_type_id == "work_order"
-        ).all()
-        if (item.properties or {}).get("status") != "CLOSED"
-    ]
+            "title": props.get("title"),
+            "priority": props.get("priority"),
+            "status": props.get("status"),
+            "asset_id": props.get("asset_id"),
+        })
 
     return {
         "domain": "maintenance_copilot",
