@@ -414,6 +414,21 @@ def _agent_for(db: Session, agent_id: str, principal: production_auth.Principal,
     return agent
 
 
+def _thread_for(db: Session, thread_id: str, principal: production_auth.Principal, permission: str) -> models.AIPThread:
+    """An AIP thread belongs to its project; one started before migration 0058 has none and
+    is reachable only by a principal who holds every project."""
+    principal = semantic_scope.effective_principal(principal)
+    thread = db.get(models.AIPThread, thread_id)
+    if not thread:
+        _not_found("AIPThread", thread_id)
+    if thread.project_id is None:
+        if tenancy.accessible_project_ids(db, principal, permission) is not None:
+            raise HTTPException(status_code=403, detail="This thread is not assigned to a project")
+        return thread
+    tenancy.assert_project_permission(db, principal, thread.project_id, permission)
+    return thread
+
+
 def _logic_for(db: Session, logic_id: str, principal: production_auth.Principal, permission: str) -> models.LogicFunction:
     logic = db.get(models.LogicFunction, logic_id)
     if not logic:
@@ -2378,23 +2393,27 @@ def get_graph_shortest_path(request: schemas.SentinelPathQuery, db: Session = De
     )
 
 
-@app.post("/threads", dependencies=[Depends(production_auth.require_permission("edit"))], response_model=schemas.AIPThread)
-def create_thread(request: schemas.ThreadCreate, db: Session = Depends(get_db)):
+@app.post("/threads", response_model=schemas.AIPThread)
+def create_thread(request: schemas.ThreadCreate, db: Session = Depends(get_db),
+                  principal: production_auth.Principal = Depends(production_auth.require_permission("edit"))):
+    semantic_scope.assert_project(db, principal, request.project_id, "edit")
+    caller = semantic_scope.principal_id(principal)
     thread_id = str(uuid.uuid4())
     now = now_ts()
     db_model = models.AIPThread(
         id=thread_id,
         title=request.title,
-        owner=request.owner,
+        owner=caller,
         resources=request.resources,
         messages=[],
         created_at=now,
         updated_at=now,
+        project_id=request.project_id,
     )
     db.add(db_model)
     create_audit_log(
         db,
-        actor=request.owner,
+        actor=caller,
         event_type="aip.thread.created",
         subject_type="thread",
         subject_id=thread_id,
@@ -2406,27 +2425,50 @@ def create_thread(request: schemas.ThreadCreate, db: Session = Depends(get_db)):
 
 
 @app.get("/threads", response_model=List[schemas.AIPThread])
-def list_threads(db: Session = Depends(get_db)):
-    return db.query(models.AIPThread).order_by(models.AIPThread.updated_at.desc()).all()
+def list_threads(db: Session = Depends(get_db),
+                 principal: production_auth.Principal = Depends(production_auth.require_permission("view"))):
+    query = db.query(models.AIPThread)
+    projects = tenancy.accessible_project_ids(db, semantic_scope.effective_principal(principal), "view")
+    if projects is not None:
+        query = query.filter(models.AIPThread.project_id.in_(projects)) if projects else query.filter(models.AIPThread.id == "__none__")
+    return query.order_by(models.AIPThread.updated_at.desc()).all()
 
 
 @app.get("/threads/{thread_id}", response_model=schemas.AIPThread)
-def get_thread(thread_id: str, db: Session = Depends(get_db)):
-    thread = db.query(models.AIPThread).filter(models.AIPThread.id == thread_id).first()
-    if not thread:
-        _not_found("AIPThread", thread_id)
+def get_thread(thread_id: str, db: Session = Depends(get_db),
+               principal: production_auth.Principal = Depends(production_auth.require_permission("view"))):
+    return _thread_for(db, thread_id, principal, "view")
+
+
+@app.post("/threads/{thread_id}/project", response_model=schemas.AIPThread)
+def assign_thread_project(thread_id: str, request: schemas.ThreadProjectAssign, db: Session = Depends(get_db),
+                          principal: production_auth.Principal = Depends(production_auth.require_permission("edit"))):
+    """Move a thread to another project. The caller edits the thread and the project it moves to."""
+    thread = _thread_for(db, thread_id, principal, "edit")
+    semantic_scope.assert_project(db, principal, request.project_id, "edit")
+    previous = thread.project_id
+    thread.project_id = request.project_id
+    create_audit_log(
+        db,
+        actor=semantic_scope.principal_id(principal),
+        event_type="aip.thread.project_assigned",
+        subject_type="thread",
+        subject_id=thread_id,
+        payload={"from": previous, "to": request.project_id, "project_id": request.project_id},
+    )
+    db.commit()
+    db.refresh(thread)
     return thread
 
 
-@app.post("/threads/{thread_id}/messages", dependencies=[Depends(production_auth.require_permission("edit"))], response_model=schemas.AIPThread)
+@app.post("/threads/{thread_id}/messages", response_model=schemas.AIPThread)
 def add_thread_message(
     thread_id: str,
     request: schemas.ThreadMessageCreate,
     db: Session = Depends(get_db),
+    principal: production_auth.Principal = Depends(production_auth.require_permission("edit")),
 ):
-    thread = db.query(models.AIPThread).filter(models.AIPThread.id == thread_id).first()
-    if not thread:
-        _not_found("AIPThread", thread_id)
+    thread = _thread_for(db, thread_id, principal, "edit")
 
     messages = list(thread.messages or [])
     messages.append({
@@ -2456,7 +2498,7 @@ def add_thread_message(
     thread.updated_at = now_ts()
     create_audit_log(
         db,
-        actor=request.role,
+        actor=semantic_scope.principal_id(principal),
         event_type="aip.thread.message_added",
         subject_type="thread",
         subject_id=thread_id,
