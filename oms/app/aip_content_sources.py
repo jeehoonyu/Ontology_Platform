@@ -25,7 +25,8 @@ CRITIC CORRECTIONS honored:
 """
 
 from .database import Base, get_db
-from . import models, models_action
+from . import models, models_action, production_auth, semantic_scope, tenancy
+from .production_auth import Principal
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import String, Integer, JSON, Boolean, Float, ForeignKey
 from sqlalchemy.orm import Mapped, mapped_column, Session
@@ -165,6 +166,7 @@ class AcsSource(Base):
     ingestion_status: Mapped[str] = mapped_column(String, default="PENDING")  # PENDING|INGESTED|FAILED
     raw_content: Mapped[Optional[str]] = mapped_column(String, nullable=True)
     last_ingested_at: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    project_id: Mapped[Optional[str]] = mapped_column(String, nullable=True, index=True)
     created_at: Mapped[int] = mapped_column(Integer)
     updated_at: Mapped[int] = mapped_column(Integer)
 
@@ -211,6 +213,9 @@ class AcsIngestLog(Base):
 # ---------------------------------------------------------------------------
 
 
+_PROJECT_PATTERN = r"^[A-Za-z][A-Za-z0-9_.-]*$"
+
+
 class SourceCreate(BaseModel):
     id: Optional[str] = None
     display_name: str
@@ -218,6 +223,11 @@ class SourceCreate(BaseModel):
     source_type: str = "markdown_docs"
     owner: Optional[str] = None
     content: str = ""  # markdown body to ingest immediately
+    project_id: str = Field(default="default", pattern=_PROJECT_PATTERN)
+
+
+class SourceProjectAssign(BaseModel):
+    project_id: str = Field(pattern=_PROJECT_PATTERN)
 
 
 class SourceUpdate(BaseModel):
@@ -236,6 +246,7 @@ class SourceRead(BaseModel):
     owner: Optional[str] = None
     ingestion_status: str
     last_ingested_at: Optional[int] = None
+    project_id: Optional[str] = None
     created_at: int
     updated_at: int
 
@@ -315,11 +326,38 @@ def _ingest_source(db: Session, source: AcsSource, content: str, event_type: str
     return {"status": "INGESTED", "chunk_count": len(parsed)}
 
 
-def _get_source_or_404(db: Session, source_id: str) -> AcsSource:
+def _authorize_source(db: Session, principal: Principal, src: AcsSource, permission: str) -> None:
+    """A content source's project decides who reaches it.
+
+    Sources had no project and no route named a caller, so anyone with `edit` listed every
+    tenant's documentation, read its raw content and chunks, rewrote, re-ingested and
+    deleted it, changed its visibility, and had AIP Assist quote it back through suggest,
+    retrieve and query-with-sources. A source made before that has none and is reachable
+    only by a principal who holds every project, until one is assigned.
+    """
+    caller = semantic_scope.effective_principal(principal)
+    if src.project_id is None:
+        if tenancy.accessible_project_ids(db, caller, permission) is not None:
+            raise HTTPException(status_code=403, detail="This content source is not assigned to a project")
+        return
+    tenancy.assert_project_permission(db, caller, src.project_id, permission)
+
+
+def source_for(db: Session, principal: Principal, source_id: str, permission: str) -> AcsSource:
     src = db.query(AcsSource).filter(AcsSource.id == source_id, AcsSource.ingestion_status != "DELETED").first()
     if not src:
         raise HTTPException(status_code=404, detail=f"AcsSource '{source_id}' not found")
+    _authorize_source(db, principal, src, permission)
     return src
+
+
+def _viewable_sources(db: Session, principal: Principal):
+    """Sources in the caller's viewable projects; a source with no project is in none."""
+    query = db.query(AcsSource)
+    projects = tenancy.accessible_project_ids(db, semantic_scope.effective_principal(principal), "view")
+    if projects is None:
+        return query
+    return query.filter(AcsSource.project_id.in_(projects)) if projects else query.filter(AcsSource.id == "__none__")
 
 
 def _visibility_for(db: Session, source_id: str) -> Optional[AcsVisibility]:
@@ -360,7 +398,9 @@ def _retrieve(db: Session, source_id: str, query: str, k: int) -> List[Dict[str,
 
 
 @router.post("/aip/assist/sources", response_model=SourceRead)
-def create_source(body: SourceCreate, db: Session = Depends(get_db)):
+def create_source(body: SourceCreate, db: Session = Depends(get_db),
+                  principal: Principal = Depends(production_auth.current_principal)):
+    tenancy.assert_project_permission(db, semantic_scope.effective_principal(principal), body.project_id, "edit")
     if body.source_type not in VALID_SOURCE_TYPES:
         raise HTTPException(status_code=422, detail=f"source_type must be one of {sorted(VALID_SOURCE_TYPES)}")
     src_id = body.id or uuid.uuid4().hex
@@ -376,6 +416,7 @@ def create_source(body: SourceCreate, db: Session = Depends(get_db)):
         owner=body.owner,
         ingestion_status="PENDING",
         raw_content=body.content or "",
+        project_id=body.project_id,
         created_at=now,
         updated_at=now,
     )
@@ -391,10 +432,10 @@ def create_source(body: SourceCreate, db: Session = Depends(get_db)):
     summary = _ingest_source(db, src, body.content or "", event_type="registered")
 
     db.add(models_action.AuditLog(
-        id=uuid.uuid4().hex, actor="system",
+        id=uuid.uuid4().hex, actor=semantic_scope.principal_id(principal),
         event_type="aip_assist.content_source.created",
         subject_type="acs_source", subject_id=src_id,
-        payload={"display_name": body.display_name, **summary},
+        payload={"display_name": body.display_name, "project_id": body.project_id, **summary},
     ))
     db.commit()
     db.refresh(src)
@@ -402,16 +443,18 @@ def create_source(body: SourceCreate, db: Session = Depends(get_db)):
 
 
 @router.get("/aip/assist/sources", response_model=List[SourceRead])
-def list_sources(db: Session = Depends(get_db)):
-    return db.query(AcsSource).filter(AcsSource.ingestion_status != "DELETED").order_by(AcsSource.created_at).all()
+def list_sources(db: Session = Depends(get_db), principal: Principal = Depends(production_auth.current_principal)):
+    return (_viewable_sources(db, principal).filter(AcsSource.ingestion_status != "DELETED")
+            .order_by(AcsSource.created_at).all())
 
 
 @router.get("/aip/assist/sources/suggest")
 def suggest_sources(prompt: str = Query(...), scope_context: Optional[str] = Query(None),
-                    db: Session = Depends(get_db)):
-    """Rank sources by their best chunk score for the prompt (respecting visibility)."""
+                    db: Session = Depends(get_db),
+                    principal: Principal = Depends(production_auth.current_principal)):
+    """Rank the caller's sources by their best chunk score for the prompt (respecting visibility)."""
     results = []
-    for src in db.query(AcsSource).filter(AcsSource.ingestion_status == "INGESTED").all():
+    for src in _viewable_sources(db, principal).filter(AcsSource.ingestion_status == "INGESTED").all():
         if not _is_in_scope(db, src.id, scope_context):
             continue
         top = _retrieve(db, src.id, prompt, k=1)
@@ -428,8 +471,11 @@ def suggest_sources(prompt: str = Query(...), scope_context: Optional[str] = Que
 
 
 @router.get("/aip/assist/sources/ingest-logs")
-def list_ingest_logs(source_id: Optional[str] = Query(None), db: Session = Depends(get_db)):
-    q = db.query(AcsIngestLog)
+def list_ingest_logs(source_id: Optional[str] = Query(None), db: Session = Depends(get_db),
+                     principal: Principal = Depends(production_auth.current_principal)):
+    # A log belongs to its source's project; a deleted source's log stays readable to that project.
+    visible = _viewable_sources(db, principal).with_entities(AcsSource.id)
+    q = db.query(AcsIngestLog).filter(AcsIngestLog.source_id.in_(visible))
     if source_id:
         q = q.filter(AcsIngestLog.source_id == source_id)
     logs = q.order_by(AcsIngestLog.seq).all()
@@ -443,13 +489,35 @@ def list_ingest_logs(source_id: Optional[str] = Query(None), db: Session = Depen
 
 
 @router.get("/aip/assist/sources/{source_id}", response_model=SourceRead)
-def get_source(source_id: str, db: Session = Depends(get_db)):
-    return _get_source_or_404(db, source_id)
+def get_source(source_id: str, db: Session = Depends(get_db),
+               principal: Principal = Depends(production_auth.current_principal)):
+    return source_for(db, principal, source_id, "view")
+
+
+@router.post("/aip/assist/sources/{source_id}/project", response_model=SourceRead)
+def assign_source_project(source_id: str, body: SourceProjectAssign, db: Session = Depends(get_db),
+                          principal: Principal = Depends(production_auth.current_principal)):
+    """Move a content source into a project the caller can edit."""
+    src = source_for(db, principal, source_id, "edit")
+    tenancy.assert_project_permission(db, semantic_scope.effective_principal(principal), body.project_id, "edit")
+    previous = src.project_id
+    src.project_id = body.project_id
+    src.updated_at = int(time.time())
+    db.add(models_action.AuditLog(
+        id=uuid.uuid4().hex, actor=semantic_scope.principal_id(principal),
+        event_type="aip_assist.content_source.project_assigned",
+        subject_type="acs_source", subject_id=source_id,
+        payload={"from": previous, "to": body.project_id, "project_id": body.project_id},
+    ))
+    db.commit()
+    db.refresh(src)
+    return src
 
 
 @router.patch("/aip/assist/sources/{source_id}", response_model=SourceRead)
-def update_source(source_id: str, body: SourceUpdate, db: Session = Depends(get_db)):
-    src = _get_source_or_404(db, source_id)
+def update_source(source_id: str, body: SourceUpdate, db: Session = Depends(get_db),
+        principal: Principal = Depends(production_auth.current_principal)):
+    src = source_for(db, principal, source_id, "edit")
     now = int(time.time())
     if body.display_name is not None:
         src.display_name = body.display_name
@@ -464,8 +532,9 @@ def update_source(source_id: str, body: SourceUpdate, db: Session = Depends(get_
 
 
 @router.delete("/aip/assist/sources/{source_id}")
-def delete_source(source_id: str, db: Session = Depends(get_db)):
-    src = _get_source_or_404(db, source_id)
+def delete_source(source_id: str, db: Session = Depends(get_db),
+        principal: Principal = Depends(production_auth.current_principal)):
+    src = source_for(db, principal, source_id, "edit")
     now = int(time.time())
     db.query(AcsChunk).filter(AcsChunk.source_id == source_id).delete()
     db.query(AcsVisibility).filter(AcsVisibility.source_id == source_id).delete()
@@ -487,8 +556,9 @@ def delete_source(source_id: str, db: Session = Depends(get_db)):
 
 
 @router.put("/aip/assist/sources/{source_id}/visibility", response_model=VisibilityRead)
-def set_visibility(source_id: str, body: VisibilityUpdate, db: Session = Depends(get_db)):
-    _get_source_or_404(db, source_id)
+def set_visibility(source_id: str, body: VisibilityUpdate, db: Session = Depends(get_db),
+        principal: Principal = Depends(production_auth.current_principal)):
+    source_for(db, principal, source_id, "edit")
     if body.scope_type not in VALID_SCOPE_TYPES:
         raise HTTPException(status_code=422, detail=f"scope_type must be one of {sorted(VALID_SCOPE_TYPES)}")
     now = int(time.time())
@@ -505,8 +575,9 @@ def set_visibility(source_id: str, body: VisibilityUpdate, db: Session = Depends
 
 
 @router.get("/aip/assist/sources/{source_id}/visibility", response_model=VisibilityRead)
-def get_visibility(source_id: str, db: Session = Depends(get_db)):
-    _get_source_or_404(db, source_id)
+def get_visibility(source_id: str, db: Session = Depends(get_db),
+        principal: Principal = Depends(production_auth.current_principal)):
+    source_for(db, principal, source_id, "view")
     vis = _visibility_for(db, source_id)
     if vis is None:
         raise HTTPException(status_code=404, detail="visibility not configured")
@@ -519,8 +590,9 @@ def get_visibility(source_id: str, db: Session = Depends(get_db)):
 
 
 @router.get("/aip/assist/sources/{source_id}/content")
-def get_content(source_id: str, db: Session = Depends(get_db)):
-    src = _get_source_or_404(db, source_id)
+def get_content(source_id: str, db: Session = Depends(get_db),
+        principal: Principal = Depends(production_auth.current_principal)):
+    src = source_for(db, principal, source_id, "view")
     chunks = db.query(AcsChunk).filter(AcsChunk.source_id == source_id) \
         .order_by(AcsChunk.sequence_index).all()
     return {
@@ -538,8 +610,9 @@ def get_content(source_id: str, db: Session = Depends(get_db)):
 
 
 @router.post("/aip/assist/sources/{source_id}/reingest")
-def reingest_source(source_id: str, body: Optional[SourceUpdate] = None, db: Session = Depends(get_db)):
-    src = _get_source_or_404(db, source_id)
+def reingest_source(source_id: str, body: Optional[SourceUpdate] = None, db: Session = Depends(get_db),
+        principal: Principal = Depends(production_auth.current_principal)):
+    src = source_for(db, principal, source_id, "edit")
     content = (body.content if body and body.content is not None else src.raw_content) or ""
     summary = _ingest_source(db, src, content, event_type="reingested")
     db.commit()
@@ -552,8 +625,9 @@ def reingest_source(source_id: str, body: Optional[SourceUpdate] = None, db: Ses
 
 
 @router.post("/aip/assist/sources/{source_id}/retrieve")
-def retrieve(source_id: str, body: RetrieveRequest, db: Session = Depends(get_db)):
-    src = _get_source_or_404(db, source_id)
+def retrieve(source_id: str, body: RetrieveRequest, db: Session = Depends(get_db),
+        principal: Principal = Depends(production_auth.current_principal)):
+    src = source_for(db, principal, source_id, "view")
     if not _is_in_scope(db, source_id, body.scope_context):
         return {"source_id": source_id, "in_scope": False, "results": [], "count": 0}
     results = _retrieve(db, source_id, body.query, body.k)
@@ -567,15 +641,16 @@ def retrieve(source_id: str, body: RetrieveRequest, db: Session = Depends(get_db
 
 
 @router.post("/aip/assist/query-with-sources")
-def query_with_sources(body: QueryWithSourcesRequest, db: Session = Depends(get_db)):
+def query_with_sources(body: QueryWithSourcesRequest, db: Session = Depends(get_db),
+                       principal: Principal = Depends(production_auth.current_principal)):
     """Retrieve from each in-scope source, synthesize a deterministic templated answer
     with citations {source_id, heading_path}."""
     if body.source_ids:
         sources = []
         for sid in body.source_ids:
-            sources.append(_get_source_or_404(db, sid))
+            sources.append(source_for(db, principal, sid, "view"))
     else:
-        sources = db.query(AcsSource).filter(AcsSource.ingestion_status == "INGESTED").all()
+        sources = _viewable_sources(db, principal).filter(AcsSource.ingestion_status == "INGESTED").all()
 
     collected: List[Dict[str, Any]] = []
     for src in sources:
