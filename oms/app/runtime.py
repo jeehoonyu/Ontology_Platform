@@ -3283,14 +3283,21 @@ def build_context_pack(
         object_query = db.query(models.ObjectInstance).filter(models.ObjectInstance.object_type_id == object_type_id)
         if project_id is not None:
             object_query = object_query.filter(models.ObjectInstance.project_id == project_id)
-        objects = object_query.all()
 
         object_filters = filters.get(object_type_id, {}) if isinstance(filters.get(object_type_id), dict) else {}
-        if object_filters:
-            objects = [
-                obj for obj in objects
-                if all((obj.properties or {}).get(key) == value for key, value in object_filters.items())
-            ]
+        # A pack shows the first `limit` objects. Reading the whole type to keep a
+        # handful made an agent's context cost grow with the table; stop at the limit.
+        wanted = max(0, int(limit))
+        if not object_filters:
+            objects = object_query.limit(wanted).all() if wanted else []
+        else:
+            objects = []
+            if wanted:
+                for obj in object_query.yield_per(500):
+                    if all((obj.properties or {}).get(key) == value for key, value in object_filters.items()):
+                        objects.append(obj)
+                        if len(objects) >= wanted:
+                            break
 
         packs.append({
             "object_type_id": object_type_id,

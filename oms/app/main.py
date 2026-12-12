@@ -3,7 +3,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import func
 from sqlalchemy.orm import Session
-from typing import Any, Dict, List, Optional
+from typing import Annotated, Any, Dict, List, Optional
 from pathlib import Path
 import time
 import os
@@ -667,7 +667,7 @@ def create_object_instance(obj: schemas.ObjectInstanceCreate,
 @app.get("/objects/{object_type_id}", response_model=List[schemas.ObjectInstance])
 def list_object_instances(
     object_type_id: str,
-    limit: int = 100,
+    limit: Annotated[int, Query(ge=1, le=10000)] = 100,
     db: Session = Depends(get_db),
     principal: production_auth.Principal = Depends(production_auth.require_permission("view")),
 ):
@@ -696,7 +696,7 @@ def get_object_instance(object_type_id: str, object_id: str,
 def get_object_profile(
     object_type_id: str,
     object_id: str,
-    linked_limit: int = 50,
+    linked_limit: Annotated[int, Query(ge=0, le=1000)] = 50,
     db: Session = Depends(get_db),
     principal: production_auth.Principal = Depends(production_auth.require_permission("view")),
 ):
@@ -1977,7 +1977,7 @@ def run_agent_session(
 @app.get("/agents/{agent_id}/context")
 def get_agent_context(
     agent_id: str,
-    limit: int = 5,
+    limit: Annotated[int, Query(ge=1, le=100)] = 5,
     principal: production_auth.Principal = Depends(production_auth.require_permission("view")),
     db: Session = Depends(get_db),
 ):
