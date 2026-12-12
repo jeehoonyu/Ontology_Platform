@@ -57,7 +57,8 @@ check("ObjectInstance" not in orphans,
 check("SlateApp" in orphans, "SlateApp is counted -- it is why this audit exists", "SlateApp")
 # Repaired since: these carry a project now, or reach one through their parent, so the
 # census must stop counting them.
-for named in ("NotepadDocument", "NptTemplate", "FusWorkbook", "AtmAutomation", "AtmRun", "AtmDependency"):
+for named in ("NotepadDocument", "NptTemplate", "FusWorkbook", "AtmAutomation", "AtmRun", "AtmDependency",
+              "CodeRepository", "CodePullRequest", "CodeWorkspace", "CodeWorkbook", "ComputeModuleDef"):
     check(named not in orphans, f"{named} has a project and is no longer counted", named)
 
 substrate = json.loads(audit_tenant_orphans.SUBSTRATE.read_text(encoding="utf-8"))["substrate"]

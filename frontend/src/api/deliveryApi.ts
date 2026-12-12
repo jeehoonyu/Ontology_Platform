@@ -56,6 +56,7 @@ export interface CodeRepository {
   language: string;
   template: string;
   default_branch: string;
+  project_id?: string | null;
   created_at: number;
   updated_at: number;
 }
@@ -66,6 +67,7 @@ export interface CodeWorkbook {
   language: string;
   environment: JsonObject;
   nodes: unknown[];
+  project_id?: string | null;
   created_at: number;
   updated_at: number;
 }
@@ -121,6 +123,8 @@ export interface RepoCreateBody {
   language?: string;
   template?: string;
   default_branch?: string;
+  /** The project the repository belongs to; the server defaults to "default". */
+  project_id?: string;
 }
 
 export interface WorkbookCreateBody {
@@ -129,6 +133,8 @@ export interface WorkbookCreateBody {
   language?: string;
   environment?: JsonObject;
   nodes?: unknown[];
+  /** The project the workbook belongs to; the server defaults to "default". */
+  project_id?: string;
 }
 
 export interface ComputeModuleCreateBody {
