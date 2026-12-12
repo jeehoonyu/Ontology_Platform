@@ -1129,7 +1129,14 @@ button:disabled {
 }
 
 .visual-builder-panes .visual-flow-canvas {
-  height: max(440px, calc(100vh - var(--builder-canvas-top, 173px)));
+  /* Stacked tablet and phone layouts scroll through panes vertically. */
+  height: max(440px, calc(100vh - 173px));
+}
+
+@media (min-width: 1101px) {
+  .visual-builder-panes .visual-flow-canvas {
+    height: max(440px, calc(100vh - var(--builder-canvas-top, 173px)));
+  }
 }
 
 .visual-flow-canvas {
