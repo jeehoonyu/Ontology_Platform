@@ -42,6 +42,8 @@ Data lineage keeps to the caller's projects. The lineage graph, a resource's nei
 
 Workshop's live variables and widgets keep to the module's project and the caller's mask, and Carbon, which reuses them, does too. Object sets, aggregations, function values, single-object properties and table widgets read only rows in the module's project, so an object in another project reads as missing. A row whose own project was never set (left at `default`) counts as its type's project, the same fallback `semantic_scope.object_type_project` applies to types, so a legacy console still renders its rows. For a caller without `view_sensitive`, sensitive values come back as `***`; a sum, average, minimum or maximum over one resolves to nothing, and an object set, count or table filtered on one comes back empty with `masked_fields` naming it. Tests: `python oms/test_workshop_runtime_project_scope.py`.
 
+Outbox dispatchers claim only events in projects the caller may execute in. `POST /api/v1/outbox/workers/run-next` and `POST /api/v1/outbox/kafka/workers/run-next` skip other projects' events, so a worker limited to one project is no longer stuck behind an older event it may not send, and naming another project's event answers `{"claimed": false}` without leasing it. Tests: `python oms/test_outbox_worker_project_scope.py`.
+
 ## Governed Ontology Packages
 
 An ontology package has an owning organization and project. Each version is immutable and contains:
