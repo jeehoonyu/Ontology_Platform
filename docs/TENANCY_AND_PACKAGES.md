@@ -16,6 +16,12 @@ Service-account tokens can use scopes such as `project:operations:execute`. The 
 
 Administrative APIs are under `/tenancy/*`. `POST /tenancy/bootstrap` idempotently creates a first organization, project, and administrator membership.
 
+## Analytics, Client Generation And Agent Tools
+
+Contour, Quiver and Fusion analyses have no project column of their own, so each one belongs to the project of the dataset or object type it reads. Creating, listing, running and evaluating one needs view access to that project, and an analysis over another project's data answers 404, the same as one that does not exist. A Fusion formula that names another project's object type evaluates like a type with no objects. `POST /osdk/generate-client` includes only the object types, link types, actions and type-bound functions the caller can see, and the MCP tools under `/mcp/tools` apply the same view and edit scope. Analysis events in the audit log record the caller, not `system`.
+
+Tests: `python oms/test_analytics_project_scope.py`.
+
 ## Governed Ontology Packages
 
 An ontology package has an owning organization and project. Each version is immutable and contains:

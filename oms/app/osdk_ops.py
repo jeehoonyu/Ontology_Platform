@@ -12,7 +12,8 @@ from sqlalchemy.orm import Session
 from pydantic import BaseModel, Field
 
 from .database import get_db
-from . import models
+from . import models, production_auth, semantic_scope
+from .production_auth import Principal
 
 router = APIRouter(tags=["osdk_ops"])
 
@@ -38,19 +39,32 @@ class GenerateClientRequest(BaseModel):
 
 
 @router.post("/osdk/generate-client")
-def generate_client(body: GenerateClientRequest, db: Session = Depends(get_db)):
+def generate_client(body: GenerateClientRequest, db: Session = Depends(get_db),
+                    principal: Principal = Depends(production_auth.current_principal)):
+    # A client covers only the caller's projects: types, links and actions elsewhere
+    # are left out as if they did not exist, so their names and fields stay private.
+    projects = semantic_scope.visible_projects(db, principal)
+
+    def visible(project_id) -> bool:
+        return projects is None or project_id in projects
+
     q = db.query(models.ObjectType)
     if body.object_type_ids:
         q = q.filter(models.ObjectType.id.in_(body.object_type_ids))
-    object_types = q.all()
+    object_types = [ot for ot in q.all() if visible(semantic_scope.object_type_project(ot))]
     ot_ids = {o.id for o in object_types}
-    link_types = db.query(models.LinkType).all()
-    action_types = db.query(models.ActionType).all()
+    visible_type_ids = {ot.id for ot in db.query(models.ObjectType).all()
+                        if visible(semantic_scope.object_type_project(ot))}
+    link_types = [lt for lt in db.query(models.LinkType).all() if visible(lt.project_id)]
+    action_types = [at for at in db.query(models.ActionType).all() if visible(at.project_id)]
     try:
         from . import ontology_functions as _of
         functions = db.query(_of.OntologyFunction).all()
     except Exception:
         functions = []
+    # Functions record no project; one bound to an object type goes with that type.
+    functions = [fn for fn in functions
+                 if not getattr(fn, "object_type_id", None) or fn.object_type_id in visible_type_ids]
 
     def pascal(s: str) -> str:
         return "".join(p.capitalize() for p in str(s).replace("-", "_").split("_"))
