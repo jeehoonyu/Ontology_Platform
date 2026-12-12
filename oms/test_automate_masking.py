@@ -64,13 +64,13 @@ TEAM_FILTER = {"condition_type": "object_count",
                "config": {"object_type_id": "employee", "filters": {"team": "red"}, "threshold": 1}}
 
 # The administrator may write and run a condition on salary.
-admin_auto = ok(client.post("/automations", json={"display_name": "Admin salary watch"}), "admin creates an automation")["id"]
+admin_auto = ok(client.post("/automations", json={"display_name": "Admin salary watch", "project_id": "alpha"}), "admin creates an automation")["id"]
 ok(client.post(f"/automations/{admin_auto}/conditions", json=SALARY_FILTER), "admin adds a salary condition")
 check(ok(client.post(f"/automations/{admin_auto}/run", json={"manual": True}), "admin runs it")["condition_result"] is True,
       "the administrator's salary condition fires")
-team_auto = ok(client.post("/automations", json={"display_name": "Team watch"}), "admin creates a team automation")["id"]
+team_auto = ok(client.post("/automations", json={"display_name": "Team watch", "project_id": "alpha"}), "admin creates a team automation")["id"]
 ok(client.post(f"/automations/{team_auto}/conditions", json=TEAM_FILTER), "admin adds a team condition")
-chained = ok(client.post("/automations", json={"display_name": "Chained"}), "admin creates a chained automation")["id"]
+chained = ok(client.post("/automations", json={"display_name": "Chained", "project_id": "alpha"}), "admin creates a chained automation")["id"]
 ok(client.post(f"/automations/{chained}/conditions", json=TEAM_FILTER), "admin adds a team condition to it")
 ok(client.post(f"/automations/{chained}/dependencies", json={"dependent_id": admin_auto}),
    "admin makes the salary watch depend on it")
@@ -79,7 +79,7 @@ ANALYST = production_auth.Principal("alpha-analyst", "Alpha analyst", None, ["op
                                     organization_id="am-org", project_ids=["alpha"])
 app.dependency_overrides[production_auth.current_principal] = lambda: ANALYST
 try:
-    mine = ok(client.post("/automations", json={"display_name": "Analyst watch"}), "the analyst creates an automation")["id"]
+    mine = ok(client.post("/automations", json={"display_name": "Analyst watch", "project_id": "alpha"}), "the analyst creates an automation")["id"]
     refused(client.post(f"/automations/{mine}/conditions", json=SALARY_FILTER), "a typed filter on salary is refused")
     refused(client.post(f"/automations/{mine}/conditions", json=SALARY_UNTYPED), "an untyped filter on salary is refused")
     refused(client.post(f"/automations/{mine}/conditions", json=SALARY_THRESHOLD), "a threshold on salary is refused")

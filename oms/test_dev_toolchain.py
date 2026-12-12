@@ -149,13 +149,24 @@ pr = ok(client.post("/code-repositories/repo2/pull-requests",
                     json={"id": "pr1", "title": "Add f", "source_branch": "feat", "author": "me"}),
         "create pull request", expect=201)
 check(pr["status"] == "open" and pr["target_branch"] == "master", "PR opened against default branch")
+check(pr["author"] == os.getenv("LOCAL_AUTH_USER", "local-admin"), "PR author is the caller, not the request's author field")
 ok(client.post("/code-repositories/repo2/merge", params={"branch": "feat"}),
    "protected merge unapproved rejected", expect=409)
 
-# Approve, then merge succeeds and PR flips to merged.
+# The author may not approve their own pull request, nor approve in someone else's name.
+ok(client.post("/code-repositories/repo2/pull-requests/pr1/approve", json={}),
+   "author cannot approve own PR", expect=409)
+ok(client.post("/code-repositories/repo2/pull-requests/pr1/approve", json={"reviewer": "lead"}),
+   "approval in another reviewer's name refused", expect=403)
+
+# Approve as a different reviewer, then merge succeeds and PR flips to merged.
+from app import production_auth  # noqa: E402
+_lead = production_auth.Principal("lead", "Lead", None, ["administrator"], ["*"], project_ids=["*"])
+api.dependency_overrides[production_auth.current_principal] = lambda: _lead
 appr = ok(client.post("/code-repositories/repo2/pull-requests/pr1/approve", json={"reviewer": "lead"}),
           "approve PR")
-check(len(appr["approvals"]) == 1, "approval recorded")
+api.dependency_overrides.pop(production_auth.current_principal)
+check(appr["approvals"] == ["lead"], "approval recorded for the caller")
 mg2 = ok(client.post("/code-repositories/repo2/merge", params={"branch": "feat"}), "approved merge succeeds")
 check(mg2["files_merged"] >= 1 and mg2["pull_request_id"] == "pr1", "approved merge moved files + linked PR")
 pr_after = ok(client.get("/code-repositories/repo2/pull-requests/pr1"), "get PR after merge")

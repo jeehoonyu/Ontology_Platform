@@ -60,11 +60,13 @@ with SessionLocal() as db:
                                  properties={"status": "open"}, created_at=1, updated_at=1))
     db.commit()
 
-# The local administrator (every project) builds a beta board and a beta automation.
+# The local administrator (every project) builds a beta board, and an automation in alpha
+# whose condition names beta's type: what the condition reads answers to whoever runs it.
 ok(client.post("/autopilot/boards", json={"id": "beta_board", "display_name": "Beta", "object_type_id": "beta_ticket",
                                           "state_property": "status", "columns": ["open", "done"]}),
    "admin builds a beta board", 201)
-beta_auto = ok(client.post("/automations", json={"display_name": "beta watch"}), "admin creates an automation")["id"]
+beta_auto = ok(client.post("/automations", json={"display_name": "beta watch", "project_id": "alpha"}),
+               "admin creates an alpha automation that watches beta")["id"]
 ok(client.post(f"/automations/{beta_auto}/conditions",
                json={"condition_type": "run_on_all", "config": {"object_type_id": "beta_ticket"}}),
    "admin watches beta's tickets")
@@ -73,7 +75,8 @@ check(sorted(admin_run["triggered_object_ids"]) == ["beta_t0", "beta_t1"], "an u
 
 # An object_removed watch over every type, first run by the administrator, so
 # its snapshot holds both projects' tickets.
-removed_auto = ok(client.post("/automations", json={"display_name": "removals"}), "admin creates a removal watch")["id"]
+removed_auto = ok(client.post("/automations", json={"display_name": "removals", "project_id": "alpha"}),
+                  "admin creates a removal watch in alpha")["id"]
 ok(client.post(f"/automations/{removed_auto}/conditions", json={"condition_type": "object_removed", "config": {}}),
    "a removal condition with no type")
 first = ok(client.post(f"/automations/{removed_auto}/run", json={"manual": True}), "admin takes the first snapshot")
@@ -110,7 +113,8 @@ try:
     check(placed == ["alpha_t0", "alpha_t1"], "alpha's kanban places only alpha's own tickets, not the stray row", kanban)
 
     # AUTOMATE
-    auto = ok(client.post("/automations", json={"display_name": "alpha watch"}), "alpha creates an automation")["id"]
+    auto = ok(client.post("/automations", json={"display_name": "alpha watch", "project_id": "alpha"}),
+              "alpha creates an automation")["id"]
     ok(client.post(f"/automations/{auto}/conditions",
                    json={"condition_type": "run_on_all", "config": {"object_type_id": "beta_ticket"}}),
        "a condition on another project's type", 404)
@@ -124,12 +128,14 @@ try:
     check(sorted(run["triggered_object_ids"]) == ["alpha_t0", "alpha_t1"],
           "alpha's run reads only alpha's own tickets", run)
 
-    # Admin's beta automation, run by alpha: its condition reads like a type with no objects.
+    # Admin's automation over beta's type, run by alpha: the condition reads like a type
+    # with no objects.
     beta_run = ok(client.post(f"/automations/{beta_auto}/run", json={"manual": True}), "alpha runs beta's automation")
     check(beta_run["triggered_object_ids"] == [], "beta's object ids do not leak into alpha's run", beta_run)
 
     # A condition with no type named counts only objects in alpha's projects.
-    any_auto = ok(client.post("/automations", json={"display_name": "every ticket"}), "an automation over every type")["id"]
+    any_auto = ok(client.post("/automations", json={"display_name": "every ticket", "project_id": "alpha"}),
+                  "an automation over every type")["id"]
     ok(client.post(f"/automations/{any_auto}/conditions",
                    json={"condition_type": "run_on_all", "config": {"filters": {"status": "open"}}}),
        "a condition with no type")

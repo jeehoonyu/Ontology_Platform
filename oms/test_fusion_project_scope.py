@@ -80,7 +80,7 @@ ALPHA = production_auth.Principal("alpha-analyst", "Alpha analyst", None, ["oper
                                   organization_id="fus-org", project_ids=["alpha"])
 app.dependency_overrides[production_auth.current_principal] = lambda: ALPHA
 try:
-    wb = ok(client.post("/fusion/workbooks", json={"display_name": "Alpha book"}), "alpha workbook")
+    wb = ok(client.post("/fusion/workbooks", json={"display_name": "Alpha book", "project_id": "alpha"}), "alpha workbook")
     sheet = ok(client.post("/fusion/sheets", json={"workbook_id": wb["id"], "name": "S1"}), "alpha sheet")["id"]
     ok(client.put(f"/fusion/sheets/{sheet}/cells", json={"cells": [
         {"ref": "A1", "raw": "=LOOKUP('alpha_rates','rate','tenor','10y')"},

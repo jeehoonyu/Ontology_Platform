@@ -113,8 +113,8 @@ FULL_BLOCKS = BLOCKS + [
     {"type": "metric", "object_type_id": "alpha_case", "agg": "count", "filters": {"salary": 100}},
     {"type": "chart", "object_type_id": "beta_case", "group_by": "region"},
 ]
-ok(client.post("/notepad/documents", json={"id": "doc", "title": "Weekly", "blocks": BLOCKS}), "admin makes a document", 201)
-ok(client.post("/notepad/documents", json={"id": "full", "title": "Full", "blocks": FULL_BLOCKS}), "admin makes a full document", 201)
+ok(client.post("/notepad/documents", json={"id": "doc", "title": "Weekly", "blocks": BLOCKS, "project_id": "alpha"}), "admin makes a document", 201)
+ok(client.post("/notepad/documents", json={"id": "full", "title": "Full", "blocks": FULL_BLOCKS, "project_id": "alpha"}), "admin makes a full document", 201)
 
 # The local administrator reaches every project and is cleared for sensitive values.
 admin = ok(client.get("/notepad/documents/doc/render"), "admin renders")["blocks"]
@@ -153,7 +153,7 @@ try:
     check(fb[11]["series"] == [], "a chart over beta's type reads as empty", fb[11])
 
     # Notepad audit names the caller.
-    ok(client.post("/notepad/documents", json={"id": "mine", "title": "Mine"}), "analyst makes a document", 201)
+    ok(client.post("/notepad/documents", json={"id": "mine", "title": "Mine", "project_id": "alpha"}), "analyst makes a document", 201)
     ok(client.post("/notepad/documents/mine/export", json={"format": "pdf"}), "analyst exports")
     with SessionLocal() as db:
         actors = {row.event_type: row.actor for row in db.query(models_action.AuditLog)

@@ -77,6 +77,12 @@ A Fusion formula that the engine cannot compute comes back as an error in its ce
 
 Tests: `python oms/test_fusion_formula_limits.py`.
 
+## Fusion Workbook Projects
+
+A Fusion workbook belongs to a project, and its sheets, cells and object-set references belong to it through the workbook. Listing workbooks returns only those in the caller's projects. Reading a sheet, its cells or references, or evaluating it, needs view on the workbook's project; creating a sheet, writing cells, materializing a reference or writing back needs edit. A workbook is created in the project the request names, or in `default`. Workbooks made before migration 0050 have no project and are reachable only by a principal who holds every project, until `POST /fusion/workbooks/{id}/project` assigns one, as with media sets. One request sets or evaluates at most 10,000 cells (`MAX_CELLS_PER_REQUEST`), and a cell holds at most 32,767 characters (`MAX_CELL_CHARS`); more is refused with 422.
+
+Tests: `python oms/test_fusion_workbook_scope.py`, `python oms/test_fusion_workbook_project_migration.py`.
+
 ## Governed Model Gateway
 
 `/models/gateway/*` and `/api/v1/models/gateway/*` manage project-owned provider configurations and inference evidence. `deterministic-local` is the default. `openai-compatible` providers require both an environment-backed `secret_ref` and `external_calls_enabled`; secrets are never stored in provider rows or returned by the API.

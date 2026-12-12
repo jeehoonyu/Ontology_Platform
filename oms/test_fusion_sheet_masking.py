@@ -50,7 +50,7 @@ with SessionLocal() as db:
                                      properties={"name": name, "team": team, "salary": salary}, created_at=1, updated_at=1))
     db.commit()
 
-workbook = ok(client.post("/fusion/workbooks", json={"display_name": "Payroll"}), "create a workbook")
+workbook = ok(client.post("/fusion/workbooks", json={"display_name": "Payroll", "project_id": "alpha"}), "create a workbook")
 sheet = ok(client.post("/fusion/sheets", json={"workbook_id": workbook["id"], "name": "Payroll"}), "create a sheet")["id"]
 REFERENCE = {"anchor_ref": "A1", "object_type_id": "employee", "property_columns": ["name", "salary"]}
 

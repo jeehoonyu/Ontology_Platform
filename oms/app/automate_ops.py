@@ -22,7 +22,7 @@ CRITIC CORRECTIONS honored:
 from .database import Base, get_db
 import uuid
 
-from . import models, models_action, production_auth, property_masking, semantic_scope
+from . import models, models_action, production_auth, property_masking, semantic_scope, tenancy
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import String, Integer, JSON, Boolean, Float, ForeignKey
 from sqlalchemy.orm import Mapped, mapped_column, Session
@@ -62,6 +62,10 @@ class AtmAutomation(Base):
     created_at: Mapped[int] = mapped_column(Integer)
     updated_at: Mapped[int] = mapped_column(Integer)
     last_evaluated_at: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    # The project that decides who reaches this automation and everything under it
+    # (conditions, effects, settings, runs, activity, dependencies). NULL on rows that
+    # predate projects; only a principal holding every project reaches those.
+    project_id: Mapped[Optional[str]] = mapped_column(String, nullable=True, index=True)
 
 
 class AtmCondition(Base):
@@ -151,6 +155,11 @@ class AutomationCreate(BaseModel):
     scope_mode: str = "user_scoped"
     enabled: bool = True
     owner: str = "system"
+    project_id: str = Field(default="default", pattern=r"^[A-Za-z][A-Za-z0-9_.-]*$")
+
+
+class AutomationProjectAssign(BaseModel):
+    project_id: str = Field(pattern=r"^[A-Za-z][A-Za-z0-9_.-]*$")
 
 
 class AutomationRead(BaseModel):
@@ -165,6 +174,7 @@ class AutomationRead(BaseModel):
     created_at: int
     updated_at: int
     last_evaluated_at: Optional[int] = None
+    project_id: Optional[str] = None
 
 
 class ConditionCreate(BaseModel):
@@ -247,9 +257,9 @@ def _now() -> int:
     return int(time.time())
 
 
-def _audit(db: Session, event_type: str, subject_id: str, payload: dict) -> None:
+def _audit(db: Session, event_type: str, subject_id: str, payload: dict, actor: str = "system") -> None:
     db.add(models_action.AuditLog(
-        id=uuid.uuid4().hex, actor="system", event_type=event_type,
+        id=uuid.uuid4().hex, actor=actor, event_type=event_type,
         subject_type="atm_automation", subject_id=subject_id, payload=payload,
     ))
 
@@ -259,6 +269,39 @@ def _get_automation(db: Session, automation_id: str) -> AtmAutomation:
     if not row:
         raise HTTPException(status_code=404, detail=f"Automation '{automation_id}' not found")
     return row
+
+
+def _caller_may(db: Session, principal: production_auth.Principal, automation: AtmAutomation,
+                permission: str) -> bool:
+    caller = semantic_scope.effective_principal(principal)
+    if automation.project_id is None:
+        return tenancy.accessible_project_ids(db, caller, permission) is None
+    projects = tenancy.accessible_project_ids(db, caller, permission)
+    return projects is None or automation.project_id in projects
+
+
+def _authorize_automation(db: Session, principal: production_auth.Principal, automation: AtmAutomation,
+                          permission: str) -> None:
+    """The automation's project decides who reaches it and everything under it.
+
+    Automations had no project, so any caller with `execute` listed, read, rewired and ran
+    every tenant's automations, and read their run history and triggered object ids. A row
+    with no project predates that; only a principal who holds every project reaches it,
+    until one is assigned.
+    """
+    caller = semantic_scope.effective_principal(principal)
+    if automation.project_id is None:
+        if tenancy.accessible_project_ids(db, caller, permission) is not None:
+            raise HTTPException(status_code=403, detail="This automation is not assigned to a project")
+        return
+    tenancy.assert_project_permission(db, caller, automation.project_id, permission)
+
+
+def automation_for(db: Session, principal: production_auth.Principal, automation_id: str,
+                   permission: str) -> AtmAutomation:
+    automation = _get_automation(db, automation_id)
+    _authorize_automation(db, principal, automation, permission)
+    return automation
 
 
 def _activity(db: Session, automation_id: str, event_type: str, payload: dict) -> None:
@@ -721,7 +764,9 @@ router = APIRouter(tags=["automate"])
 # --- Automation CRUD --------------------------------------------------------
 
 @router.post("/automations", response_model=AutomationRead)
-def create_automation(body: AutomationCreate, db: Session = Depends(get_db)):
+def create_automation(body: AutomationCreate, db: Session = Depends(get_db),
+                      principal: production_auth.Principal = Depends(production_auth.current_principal)):
+    tenancy.assert_project_permission(db, semantic_scope.effective_principal(principal), body.project_id, "edit")
     if body.scope_mode not in SCOPE_MODES:
         raise HTTPException(status_code=422, detail=f"scope_mode must be one of {sorted(SCOPE_MODES)}")
     aid = body.id or uuid.uuid4().hex
@@ -732,22 +777,50 @@ def create_automation(body: AutomationCreate, db: Session = Depends(get_db)):
         id=aid, display_name=body.display_name, description=body.description,
         scope_mode=body.scope_mode, enabled=body.enabled, muted=False,
         owner=body.owner, created_at=now, updated_at=now, last_evaluated_at=None,
+        project_id=body.project_id,
     )
     db.add(row)
-    _audit(db, "automate.automation.created", aid, {"display_name": body.display_name})
+    _audit(db, "automate.automation.created", aid,
+           {"display_name": body.display_name, "project_id": body.project_id},
+           actor=semantic_scope.principal_id(principal))
     db.commit()
     db.refresh(row)
     return row
 
 
 @router.get("/automations", response_model=List[AutomationRead])
-def list_automations(db: Session = Depends(get_db)):
-    return db.query(AtmAutomation).order_by(AtmAutomation.created_at).all()
+def list_automations(db: Session = Depends(get_db),
+                     principal: production_auth.Principal = Depends(production_auth.current_principal)):
+    query = db.query(AtmAutomation)
+    projects = tenancy.accessible_project_ids(db, semantic_scope.effective_principal(principal), "view")
+    if projects is not None:
+        # A row with no project is in no project, so it falls out here.
+        query = (query.filter(AtmAutomation.project_id.in_(projects)) if projects
+                 else query.filter(AtmAutomation.id == "__none__"))
+    return query.order_by(AtmAutomation.created_at).all()
 
 
 @router.get("/automations/{automation_id}", response_model=AutomationRead)
-def get_automation(automation_id: str, db: Session = Depends(get_db)):
-    return _get_automation(db, automation_id)
+def get_automation(automation_id: str, db: Session = Depends(get_db),
+                   principal: production_auth.Principal = Depends(production_auth.current_principal)):
+    return automation_for(db, principal, automation_id, "view")
+
+
+@router.post("/automations/{automation_id}/project", response_model=AutomationRead)
+def assign_automation_project(automation_id: str, body: AutomationProjectAssign, db: Session = Depends(get_db),
+                              principal: production_auth.Principal = Depends(production_auth.current_principal)):
+    """Move an automation, with everything under it, into a project the caller can edit."""
+    automation = automation_for(db, principal, automation_id, "edit")
+    tenancy.assert_project_permission(db, semantic_scope.effective_principal(principal), body.project_id, "edit")
+    previous = automation.project_id
+    automation.project_id = body.project_id
+    automation.updated_at = _now()
+    _audit(db, "automate.automation.project_assigned", automation.id,
+           {"from": previous, "to": body.project_id, "project_id": body.project_id},
+           actor=semantic_scope.principal_id(principal))
+    db.commit()
+    db.refresh(automation)
+    return automation
 
 
 # --- Conditions -------------------------------------------------------------
@@ -793,7 +866,7 @@ def _refuse_masked_run(db: Session, principal: production_auth.Principal, automa
 @router.post("/automations/{automation_id}/conditions", response_model=ConditionRead)
 def add_condition(automation_id: str, body: ConditionCreate, db: Session = Depends(get_db),
                   principal: production_auth.Principal = Depends(production_auth.current_principal)):
-    _get_automation(db, automation_id)
+    automation_for(db, principal, automation_id, "edit")
     if body.condition_type not in CONDITION_TYPES:
         raise HTTPException(status_code=422, detail=f"condition_type must be one of {sorted(CONDITION_TYPES)}")
     ot_id = (body.config or {}).get("object_type_id")
@@ -816,8 +889,9 @@ def add_condition(automation_id: str, body: ConditionCreate, db: Session = Depen
 
 
 @router.get("/automations/{automation_id}/conditions", response_model=List[ConditionRead])
-def list_conditions(automation_id: str, db: Session = Depends(get_db)):
-    _get_automation(db, automation_id)
+def list_conditions(automation_id: str, db: Session = Depends(get_db),
+                    principal: production_auth.Principal = Depends(production_auth.current_principal)):
+    automation_for(db, principal, automation_id, "view")
     return db.query(AtmCondition).filter(AtmCondition.automation_id == automation_id).all()
 
 
@@ -844,15 +918,17 @@ def validate_condition(body: ConditionValidateRequest):
 # --- Effects ----------------------------------------------------------------
 
 @router.post("/automations/{automation_id}/effects", response_model=EffectRead)
-def add_effect(automation_id: str, body: EffectCreate, db: Session = Depends(get_db)):
-    _get_automation(db, automation_id)
+def add_effect(automation_id: str, body: EffectCreate, db: Session = Depends(get_db),
+               principal: production_auth.Principal = Depends(production_auth.current_principal)):
+    automation_for(db, principal, automation_id, "edit")
     if body.effect_type not in EFFECT_TYPES:
         raise HTTPException(status_code=422, detail=f"effect_type must be one of {sorted(EFFECT_TYPES)}")
     if body.effect_type == "fallback" and not body.parent_effect_id:
         raise HTTPException(status_code=422, detail="fallback effect requires parent_effect_id")
     if body.parent_effect_id:
         parent = db.query(AtmEffect).filter(AtmEffect.id == body.parent_effect_id).first()
-        if not parent:
+        # A fallback hangs off an effect of this automation, never another one's.
+        if not parent or parent.automation_id != automation_id:
             raise HTTPException(status_code=404, detail="parent_effect_id not found")
     eid = body.id or uuid.uuid4().hex
     if db.query(AtmEffect).filter(AtmEffect.id == eid).first():
@@ -867,8 +943,9 @@ def add_effect(automation_id: str, body: EffectCreate, db: Session = Depends(get
 
 
 @router.get("/automations/{automation_id}/effects", response_model=List[EffectRead])
-def list_effects(automation_id: str, db: Session = Depends(get_db)):
-    _get_automation(db, automation_id)
+def list_effects(automation_id: str, db: Session = Depends(get_db),
+                 principal: production_auth.Principal = Depends(production_auth.current_principal)):
+    automation_for(db, principal, automation_id, "view")
     return db.query(AtmEffect).filter(AtmEffect.automation_id == automation_id)\
         .order_by(AtmEffect.execution_order).all()
 
@@ -888,8 +965,9 @@ def validate_effect(body: EffectValidateRequest):
 # --- Execution settings & retry config -------------------------------------
 
 @router.put("/automations/{automation_id}/execution-settings")
-def set_execution_settings(automation_id: str, body: ExecSettingsCreate, db: Session = Depends(get_db)):
-    _get_automation(db, automation_id)
+def set_execution_settings(automation_id: str, body: ExecSettingsCreate, db: Session = Depends(get_db),
+                           principal: production_auth.Principal = Depends(production_auth.current_principal)):
+    automation_for(db, principal, automation_id, "edit")
     if body.execution_mode not in EXECUTION_MODES:
         raise HTTPException(status_code=422, detail=f"execution_mode must be one of {sorted(EXECUTION_MODES)}")
     if body.batch_size < 1:
@@ -907,8 +985,9 @@ def set_execution_settings(automation_id: str, body: ExecSettingsCreate, db: Ses
 
 
 @router.put("/automations/{automation_id}/retry-config")
-def set_retry_config(automation_id: str, body: RetryConfigCreate, db: Session = Depends(get_db)):
-    _get_automation(db, automation_id)
+def set_retry_config(automation_id: str, body: RetryConfigCreate, db: Session = Depends(get_db),
+                     principal: production_auth.Principal = Depends(production_auth.current_principal)):
+    automation_for(db, principal, automation_id, "edit")
     if not (1 <= body.max_attempts <= 5):
         raise HTTPException(status_code=422, detail="max_attempts must be in 1..5")
     if body.backoff not in BACKOFF_TYPES:
@@ -941,8 +1020,9 @@ def cron_preview(body: CronPreviewRequest):
 
 # --- Lifecycle --------------------------------------------------------------
 
-def _lifecycle(db: Session, automation_id: str, action: str) -> AtmAutomation:
-    auto = _get_automation(db, automation_id)
+def _lifecycle(db: Session, principal: production_auth.Principal, automation_id: str,
+               action: str) -> AtmAutomation:
+    auto = automation_for(db, principal, automation_id, "edit")
     if action == "pause":
         auto.enabled = False
         _activity(db, automation_id, "paused", {})
@@ -962,23 +1042,27 @@ def _lifecycle(db: Session, automation_id: str, action: str) -> AtmAutomation:
 
 
 @router.post("/automations/{automation_id}/pause", response_model=AutomationRead)
-def pause_automation(automation_id: str, db: Session = Depends(get_db)):
-    return _lifecycle(db, automation_id, "pause")
+def pause_automation(automation_id: str, db: Session = Depends(get_db),
+                     principal: production_auth.Principal = Depends(production_auth.current_principal)):
+    return _lifecycle(db, principal, automation_id, "pause")
 
 
 @router.post("/automations/{automation_id}/resume", response_model=AutomationRead)
-def resume_automation(automation_id: str, db: Session = Depends(get_db)):
-    return _lifecycle(db, automation_id, "resume")
+def resume_automation(automation_id: str, db: Session = Depends(get_db),
+                      principal: production_auth.Principal = Depends(production_auth.current_principal)):
+    return _lifecycle(db, principal, automation_id, "resume")
 
 
 @router.post("/automations/{automation_id}/mute", response_model=AutomationRead)
-def mute_automation(automation_id: str, db: Session = Depends(get_db)):
-    return _lifecycle(db, automation_id, "mute")
+def mute_automation(automation_id: str, db: Session = Depends(get_db),
+                    principal: production_auth.Principal = Depends(production_auth.current_principal)):
+    return _lifecycle(db, principal, automation_id, "mute")
 
 
 @router.post("/automations/{automation_id}/unmute", response_model=AutomationRead)
-def unmute_automation(automation_id: str, db: Session = Depends(get_db)):
-    return _lifecycle(db, automation_id, "unmute")
+def unmute_automation(automation_id: str, db: Session = Depends(get_db),
+                      principal: production_auth.Principal = Depends(production_auth.current_principal)):
+    return _lifecycle(db, principal, automation_id, "unmute")
 
 
 # --- Dependencies -----------------------------------------------------------
@@ -986,8 +1070,10 @@ def unmute_automation(automation_id: str, db: Session = Depends(get_db)):
 @router.post("/automations/{automation_id}/dependencies")
 def add_dependency(automation_id: str, body: DependencyCreate, db: Session = Depends(get_db),
                    principal: production_auth.Principal = Depends(production_auth.current_principal)):
-    _get_automation(db, automation_id)
-    _get_automation(db, body.dependent_id)
+    automation_for(db, principal, automation_id, "edit")
+    # A dependency makes the dependent run whenever this one fires, which is a change
+    # to the dependent too.
+    automation_for(db, principal, body.dependent_id, "edit")
     extra = body.additional_condition or {}
     if extra:
         _refuse_masked_condition(db, principal, extra.get("condition_type", "run_on_all"), extra.get("config", {}))
@@ -1001,8 +1087,9 @@ def add_dependency(automation_id: str, body: DependencyCreate, db: Session = Dep
 
 
 @router.get("/automations/{automation_id}/dependencies")
-def list_dependencies(automation_id: str, db: Session = Depends(get_db)):
-    _get_automation(db, automation_id)
+def list_dependencies(automation_id: str, db: Session = Depends(get_db),
+                      principal: production_auth.Principal = Depends(production_auth.current_principal)):
+    automation_for(db, principal, automation_id, "view")
     rows = db.query(AtmDependency).filter(AtmDependency.automation_id == automation_id).all()
     return [{"id": r.id, "dependent_id": r.dependent_id,
              "additional_condition": r.additional_condition} for r in rows]
@@ -1116,17 +1203,23 @@ def _run_once(db: Session, automation: AtmAutomation, now: Optional[int], manual
 @router.post("/automations/{automation_id}/run")
 def run_automation(automation_id: str, body: RunRequest, db: Session = Depends(get_db),
                    principal: production_auth.Principal = Depends(production_auth.require_permission("execute"))):
-    automation = _get_automation(db, automation_id)
+    automation = automation_for(db, principal, automation_id, "execute")
     _refuse_masked_run(db, principal, automation_id)
     run = _run_once(db, automation, body.now, body.manual, principal)
 
     dependent_runs: List[str] = []
+    skipped_dependents: List[str] = []
     # Fire dependents only when this run TRIGGERED (effects ran).
     if run.condition_result:
         deps = db.query(AtmDependency).filter(AtmDependency.automation_id == automation_id).all()
         for dep in deps:
             dependent = db.query(AtmAutomation).filter(AtmAutomation.id == dep.dependent_id).first()
             if not dependent:
+                continue
+            # The runner runs the dependents too, so they answer to the runner's projects.
+            # Whoever wired the dependency could edit both; the runner may hold only this one.
+            if not _caller_may(db, principal, dependent, "execute"):
+                skipped_dependents.append(dependent.id)
                 continue
             extra = dep.additional_condition or None
             drun = _run_once(db, dependent, body.now, False, principal, extra_condition=extra)
@@ -1139,6 +1232,7 @@ def run_automation(automation_id: str, body: RunRequest, db: Session = Depends(g
         "batch_count": len(_chunk(run.triggered_object_ids, _batch_size_for(db, automation_id)))
         if run.triggered_object_ids else 0,
         "dependent_run_ids": dependent_runs,
+        "skipped_dependent_ids": skipped_dependents,
     }
 
 
@@ -1151,7 +1245,7 @@ def _batch_size_for(db: Session, automation_id: str) -> int:
 def retry_failed_batches(automation_id: str, db: Session = Depends(get_db),
                          principal: production_auth.Principal = Depends(production_auth.require_permission("execute"))):
     """Re-run effects for the batches that contained a failure in the latest run."""
-    automation = _get_automation(db, automation_id)
+    automation = automation_for(db, principal, automation_id, "execute")
     last_run = db.query(AtmRun).filter(AtmRun.automation_id == automation_id)\
         .order_by(AtmRun.created_at.desc()).first()
     if not last_run:
@@ -1181,8 +1275,9 @@ def retry_failed_batches(automation_id: str, db: Session = Depends(get_db),
 # --- History & activities ---------------------------------------------------
 
 @router.get("/automations/{automation_id}/runs")
-def list_runs(automation_id: str, db: Session = Depends(get_db)):
-    _get_automation(db, automation_id)
+def list_runs(automation_id: str, db: Session = Depends(get_db),
+              principal: production_auth.Principal = Depends(production_auth.current_principal)):
+    automation_for(db, principal, automation_id, "view")
     rows = db.query(AtmRun).filter(AtmRun.automation_id == automation_id)\
         .order_by(AtmRun.created_at.desc()).all()
     return [{"id": r.id, "status": r.status, "manual": r.manual,
@@ -1193,8 +1288,9 @@ def list_runs(automation_id: str, db: Session = Depends(get_db)):
 
 
 @router.get("/automations/{automation_id}/activities")
-def list_activities(automation_id: str, db: Session = Depends(get_db)):
-    _get_automation(db, automation_id)
+def list_activities(automation_id: str, db: Session = Depends(get_db),
+                    principal: production_auth.Principal = Depends(production_auth.current_principal)):
+    automation_for(db, principal, automation_id, "view")
     rows = db.query(AtmActivity).filter(AtmActivity.automation_id == automation_id)\
         .order_by(AtmActivity.created_at.desc()).all()
     return [{"id": r.id, "event_type": r.event_type, "payload": r.payload,
@@ -1202,8 +1298,9 @@ def list_activities(automation_id: str, db: Session = Depends(get_db)):
 
 
 @router.get("/automations/{automation_id}/history")
-def automation_history(automation_id: str, db: Session = Depends(get_db)):
-    _get_automation(db, automation_id)
+def automation_history(automation_id: str, db: Session = Depends(get_db),
+                       principal: production_auth.Principal = Depends(production_auth.current_principal)):
+    automation_for(db, principal, automation_id, "view")
     runs = db.query(AtmRun).filter(AtmRun.automation_id == automation_id)\
         .order_by(AtmRun.created_at.desc()).all()
     acts = db.query(AtmActivity).filter(AtmActivity.automation_id == automation_id)\
