@@ -18,7 +18,7 @@ collisions on the shared SQLAlchemy Base.
 """
 
 from .database import Base, get_db
-from . import models, models_action, production_auth, semantic_scope
+from . import models, models_action, production_auth, property_masking, semantic_scope
 from .production_auth import Principal
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import String, Integer, JSON, Boolean, Float, ForeignKey
@@ -333,6 +333,39 @@ def _get_graph(db: Session, graph_id: str, principal: Optional[Principal] = None
     return g
 
 
+def _graph_mask(db: Session, principal: Optional[Principal], nodes: Any) -> property_masking.PropertyMask:
+    """The caller's mask over the object types a graph's nodes belong to."""
+    types = sorted({str(n.get("object_type_id")) for n in nodes or [] if isinstance(n, dict) and n.get("object_type_id")})
+    return property_masking.for_principal(db, principal, object_type_ids=types)
+
+
+def _graph_out(db: Session, principal: Optional[Principal], g: "VtxGraph") -> "GraphRead":
+    """A graph as the caller may read it: sensitive node properties read as `***`.
+
+    A graph has no project of its own and is shared, so its stored nodes keep the real
+    values and every response masks them for the reader.
+    """
+    out = GraphRead.model_validate(g)
+    mask = _graph_mask(db, principal, out.nodes)
+    if mask.empty:
+        return out
+    return out.model_copy(update={"nodes": mask.objects(out.nodes)})
+
+
+def _mask_scenario(mask: property_masking.PropertyMask, types: Dict[str, Any], overrides: Dict[str, Any],
+                   baseline: Dict[str, Any], output: Dict[str, Any]):
+    """Mask a stored scenario: the baseline in full, the output except values the scenario set."""
+    shown_baseline = {nid: mask.properties(types.get(nid), props) for nid, props in (baseline or {}).items()}
+    shown_output: Dict[str, Any] = {}
+    for nid, props in (output or {}).items():
+        shown = mask.properties(types.get(nid), props)
+        own = (overrides or {}).get(nid) or {}
+        if isinstance(shown, dict) and isinstance(props, dict):
+            shown = {**shown, **{key: props[key] for key in own if key in props}}
+        shown_output[nid] = shown
+    return shown_baseline, shown_output
+
+
 def _template_visible(db: Session, t: "VtxTemplate", projects: Optional[set]) -> bool:
     if projects is None:
         return True
@@ -605,21 +638,21 @@ def create_graph(body: GraphCreate, db: Session = Depends(get_db),
            actor=semantic_scope.principal_id(principal))
     db.commit()
     db.refresh(g)
-    return g
+    return _graph_out(db, principal, g)
 
 
 @router.get("/vertex/graphs", response_model=List[GraphRead])
 def list_graphs(db: Session = Depends(get_db),
                 principal: Principal = Depends(production_auth.current_principal)):
     projects = _projects(db, principal)
-    return [g for g in db.query(VtxGraph).order_by(VtxGraph.created_at).all()
+    return [_graph_out(db, principal, g) for g in db.query(VtxGraph).order_by(VtxGraph.created_at).all()
             if _graph_visible(db, g, projects)]
 
 
 @router.get("/vertex/graphs/{graph_id}", response_model=GraphRead)
 def get_graph(graph_id: str, db: Session = Depends(get_db),
               principal: Principal = Depends(production_auth.current_principal)):
-    return _get_graph(db, graph_id, principal)
+    return _graph_out(db, principal, _get_graph(db, graph_id, principal))
 
 
 # ---------------------------------------------------------------------------
@@ -664,7 +697,7 @@ def explore_graph(graph_id: str, body: ExploreRequest, db: Session = Depends(get
            actor=semantic_scope.principal_id(principal))
     db.commit()
     db.refresh(g)
-    return ExploreResponse(graph=GraphRead.model_validate(g), added_nodes=added_nodes, added_edges=added_edges)
+    return ExploreResponse(graph=_graph_out(db, principal, g), added_nodes=added_nodes, added_edges=added_edges)
 
 
 # ---------------------------------------------------------------------------
@@ -832,7 +865,7 @@ def merge_links(graph_id: str, body: LinkMergeRequest, db: Session = Depends(get
     db.commit()
     db.refresh(g)
     return LinkMergeResponse(
-        graph=GraphRead.model_validate(g),
+        graph=_graph_out(db, principal, g),
         before_edge_count=before_edge_count,
         after_edge_count=len(final_edges),
         merged_edge_count=len(merged_edges),
@@ -859,7 +892,7 @@ def relayout_graph(graph_id: str, body: LayoutRequest, db: Session = Depends(get
     g.updated_at = _now()
     db.commit()
     db.refresh(g)
-    return g
+    return _graph_out(db, principal, g)
 
 
 # ---------------------------------------------------------------------------
@@ -872,6 +905,9 @@ def filter_graph(graph_id: str, body: FilterRequest, db: Session = Depends(get_d
         principal: Principal = Depends(production_auth.current_principal)):
     g = _get_graph(db, graph_id, principal)
     nodes = _load_nodes(g)
+    mask = _graph_mask(db, principal, nodes)
+    for type_id in sorted({str(n.get("object_type_id")) for n in nodes if n.get("object_type_id")}):
+        mask.refuse(type_id, {"filter": [body.property]})
     matched = 0
     faded = 0
     for node in nodes:
@@ -886,7 +922,7 @@ def filter_graph(graph_id: str, body: FilterRequest, db: Session = Depends(get_d
     g.updated_at = _now()
     db.commit()
     db.refresh(g)
-    return FilterResponse(graph=GraphRead.model_validate(g), matched=matched, faded=faded)
+    return FilterResponse(graph=_graph_out(db, principal, g), matched=matched, faded=faded)
 
 
 # ---------------------------------------------------------------------------
@@ -907,7 +943,7 @@ def style_graph(graph_id: str, body: StyleRequest, db: Session = Depends(get_db)
     g.updated_at = _now()
     db.commit()
     db.refresh(g)
-    return g
+    return _graph_out(db, principal, g)
 
 
 # ---------------------------------------------------------------------------
@@ -1024,7 +1060,7 @@ def execute_template(template_id: str, body: TemplateExecuteRequest, db: Session
            actor=semantic_scope.principal_id(principal))
     db.commit()
     db.refresh(g)
-    return g
+    return _graph_out(db, principal, g)
 
 
 # ---------------------------------------------------------------------------
@@ -1080,7 +1116,8 @@ def get_timeline(graph_id: str, db: Session = Depends(get_db),
     g = _get_graph(db, graph_id, principal)
     configs = _graph_event_configs(db, graph_id)
     events = []
-    for node in (g.nodes or []):
+    # A masked time field reads as `***`, so the node has no time for this caller.
+    for node in _graph_mask(db, principal, g.nodes).objects(g.nodes or []):
         start = _node_start_ms(node, configs)
         if start is None:
             continue
@@ -1103,10 +1140,11 @@ def timeline_filter(graph_id: str, body: TimelineFilterRequest, db: Session = De
     g = _get_graph(db, graph_id, principal)
     configs = _graph_event_configs(db, graph_id)
     nodes = _load_nodes(g)
+    shown = {n.get("id"): n for n in _graph_mask(db, principal, nodes).objects(nodes)}
     matched = 0
     faded = 0
     for node in nodes:
-        start = _node_start_ms(node, configs)
+        start = _node_start_ms(shown.get(node.get("id"), node), configs)
         # Nodes without an event start are kept visible (no temporal info to filter on).
         if start is None:
             node["faded"] = False
@@ -1122,7 +1160,7 @@ def timeline_filter(graph_id: str, body: TimelineFilterRequest, db: Session = De
     g.updated_at = _now()
     db.commit()
     db.refresh(g)
-    return FilterResponse(graph=GraphRead.model_validate(g), matched=matched, faded=faded)
+    return FilterResponse(graph=_graph_out(db, principal, g), matched=matched, faded=faded)
 
 
 # ---------------------------------------------------------------------------
@@ -1142,7 +1180,8 @@ def create_scenario(graph_id: str, body: ScenarioRequest, db: Session = Depends(
     scenario_output: Dict[str, Dict[str, Any]] = {}
     diff: Dict[str, Dict[str, Any]] = {}
 
-    for node in (g.nodes or []):
+    # The baseline is what the caller may read: a masked property's baseline is `***`.
+    for node in _graph_mask(db, principal, g.nodes).objects(g.nodes or []):
         nid = node["id"]
         props = dict(node.get("properties") or {})
         baseline[nid] = props
@@ -1189,20 +1228,23 @@ def create_scenario(graph_id: str, body: ScenarioRequest, db: Session = Depends(
 @router.get("/vertex/graphs/{graph_id}/scenarios/{scenario_id}")
 def get_scenario(graph_id: str, scenario_id: str, db: Session = Depends(get_db),
                  principal: Principal = Depends(production_auth.current_principal)):
-    _get_graph(db, graph_id, principal)
+    g = _get_graph(db, graph_id, principal)
     sc = db.query(VtxScenario).filter(
         VtxScenario.id == scenario_id, VtxScenario.graph_id == graph_id
     ).first()
     if not sc:
         raise HTTPException(status_code=404, detail=f"VtxScenario '{scenario_id}' not found")
+    types = {n.get("id"): n.get("object_type_id") for n in g.nodes or [] if isinstance(n, dict)}
+    baseline, scenario_output = _mask_scenario(_graph_mask(db, principal, g.nodes), types,
+                                               sc.parameter_overrides or {}, sc.baseline or {}, sc.scenario_output or {})
     return {
         "id": sc.id,
         "graph_id": sc.graph_id,
         "display_name": sc.display_name,
         "kind": "deterministic_what_if_simulation",
         "parameter_overrides": sc.parameter_overrides,
-        "baseline": sc.baseline,
-        "scenario_output": sc.scenario_output,
+        "baseline": baseline,
+        "scenario_output": scenario_output,
         "created_at": sc.created_at,
     }
 
