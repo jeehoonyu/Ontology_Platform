@@ -38,6 +38,7 @@
      colour an intent uses; 1 and 2 are darker, 4 and 5 lighter. */
   --palette-black: #111418;
   --palette-white: #ffffff;
+  --border-subtle-cool: #d7dedf;
   --palette-dark-gray-1: #1c2127;
   --palette-dark-gray-2: #252a31;
   --palette-dark-gray-3: #2f343c;

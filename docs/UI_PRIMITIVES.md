@@ -19,13 +19,13 @@ Seven workspaces hand-rolled their empty states while `EmptyState` sat in
 | `Page` | `components/workbench/Workbench.tsx` | **15** — App, Analytics, Automate, ControlPanel, and 11 more |
 | `DataTable` | `components/data/DataDisplay.tsx` | **14** — App, AgentRuntimePanel, Analytics, Automate, and 10 more |
 | `Metric` | `components/data/DataDisplay.tsx` | **12** — App, Analytics, Automate, ControlPanel, and 8 more |
+| `DataGrid` | `components/data/DataGrid.tsx` | **6** — ControlPanel, DataMedia, OntologyRegistryPanel, OpsWorkspace, and 2 more |
 | `Tabs` | `components/layout/Tabs.tsx` | **6** — ControlPanel, DecisionWorkspace, Delivery, ModelOps, and 2 more |
 | `UnknownResource` | `components/data/DataDisplay.tsx` | **6** — DataMedia, ObjectExplorer, OntologyManager, OpsWorkspace, and 2 more |
-| `DataGrid` | `components/data/DataGrid.tsx` | **5** — ControlPanel, DataMedia, OntologyRegistryPanel, OpsWorkspace, and 1 more |
 | `DeveloperEvidence` | `components/data/DataDisplay.tsx` | **5** — App, DataMedia, Delivery, Security, and 1 more |
+| `Dialog` | `components/layout/Dialog.tsx` | **5** — App, DashboardEditor, ObjectExplorer, WorkshopPreview, and 1 more |
 | `PaneHost` | `components/layout/Pane.tsx` | **3** — OntologyManager, PipelineBuilder, VisualBuilder |
 | `SegmentedControl` | `components/layout/Tabs.tsx` | **3** — Home, OntologyHealthPanel, VisualBuilder |
-| `Dialog` | `components/layout/Dialog.tsx` | **2** — App, ObjectExplorer |
 | `DragHandle` | `components/dnd/DragKit.tsx` | **2** — OntologyManager, VisualBuilder |
 | `ArtifactReviewPanel` | `components/workbench/ArtifactReviewPanel.tsx` | **1** — VisualBuilder |
 | `BottomDrawer` | `components/canvas/PipelineCanvas.tsx` | **1** — PipelineBuilder |

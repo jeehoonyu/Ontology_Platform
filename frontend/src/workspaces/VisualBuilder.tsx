@@ -847,7 +847,7 @@ function ArtifactEditor({ artifactType, title, subtitle }: VisualBuilderProps) {
             {(artifacts.data || []).map((item) => <option value={item.id} key={item.id}>{item.display_name}</option>)}
           </select>
           <div className="collaboration-presence" aria-label={`${collaborators.data?.participants.length || 0} active editors`}>
-            {(collaborators.data?.participants || []).slice(0, 4).map((participant) => (
+            {(collaborators.data?.participants || []).map((participant) => (
               <span
                 className="collaboration-avatar"
                 style={{ backgroundColor: participant.color }}
@@ -1008,7 +1008,8 @@ function ArtifactEditor({ artifactType, title, subtitle }: VisualBuilderProps) {
                     <span><strong>{preview.metrics.duration_ms} ms</strong> duration</span>
                     <StatusBadge value={preview.status} intent={intentOf(JOB_STATUS, preview.status)} />
                   </div>
-                  <div className="preview-row-list">{preview.sample_output.slice(0, 6).map((row) => <span key={row.node_id}><strong>{row.label}</strong><small>{row.node_type}</small><StatusBadge value={row.status} intent={intentOf(NODE_STATUS, row.status)} /></span>)}</div>
+                  {preview.metrics.node_count > preview.sample_output.length && <small>Showing {preview.sample_output.length} of {preview.metrics.node_count} nodes</small>}
+                  <div className="preview-row-list">{preview.sample_output.map((row) => <span key={row.node_id}><strong>{row.label}</strong><small>{row.node_type}</small><StatusBadge value={row.status} intent={intentOf(NODE_STATUS, row.status)} /></span>)}</div>
                 </>
               ) : (
                 <p>Select {workshop ? "Validate graph" : "Preview"} to check the saved revision.</p>

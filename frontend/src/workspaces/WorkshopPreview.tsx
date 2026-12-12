@@ -88,9 +88,9 @@ export function DashboardView({ artifact, close, editing }: { artifact: Dashboar
         <select aria-label={data.label + " value"} disabled={!column} value={filter?.value || ""}
           onChange={event => { setPages({ ...pages, [source]: 0 }); setFilters({ ...filters, [id]: { source, column, value: event.target.value } }); }}>
           <option value="">All values</option>
-          {values.slice(0,500).map(value => <option key={value} value={value}>{String(JSON.parse(value)) || "(empty)"}</option>)}
+          {values.map(value => <option key={value} value={value}>{String(JSON.parse(value)) || "(empty)"}</option>)}
         </select>
-        {values.length > 500 && <small>First 500 distinct values</small>}
+        {values.length > 500 && <small>Showing the first {values.length} distinct values</small>}
       </div>;
     }
     if (!matched) return <p>No matching records.</p>;

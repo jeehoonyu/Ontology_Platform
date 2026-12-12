@@ -3,6 +3,10 @@ import type { ChartResult } from "../api/dataMediaApi";
 
 const colors = ["#08788b", "#be6426", "#6256ab", "#328457", "#bc4163", "#4179c4", "#956819"];
 const format = new Intl.NumberFormat(undefined, { maximumFractionDigits: 3 });
+function axisLabel(label: string) {
+  return label.length > 20 ? <><title>{label}</title>{label.substring(0, 19)}…</> : label;
+}
+
 export function WorkshopChart({ result, data }: { result: ChartResult; data: ArtifactNodeData }) {
   const { points, column, size } = result;
   const type = data.chartType || "bar";
@@ -33,8 +37,8 @@ export function WorkshopChart({ result, data }: { result: ChartResult; data: Art
       <line x1="14" x2="486" y1={y(0)} y2={y(0)} stroke="#8199a8" />
       <polyline points={path} fill="none" stroke="#037889" strokeWidth="3" />
       {points.map(([label, v],i) => <circle key={label} cx={x(i)} cy={y(v)} r="4" fill="#006579"><title>{label} · {format.format(v)}</title></circle>)}
-      <text x="14" y="184">{points[0][0].slice(0,20)}</text>
-      {points.length > 1 && <text x="486" y="184" textAnchor="end">{points[points.length-1][0].slice(0,20)}</text>}
+      <text x="14" y="184">{axisLabel(points[0][0])}</text>
+      {points.length > 1 && <text x="486" y="184" textAnchor="end">{axisLabel(points[points.length-1][0])}</text>}
     </svg>}
     {type === "donut" && (invalidDonut ? <p>Use positive values for a donut chart.</p> :
       <aside className="ws-donut" role="img" aria-label={caption} style={{ background: "conic-gradient(" + stops.join(",") + ")" }}>
