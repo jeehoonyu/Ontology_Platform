@@ -21,6 +21,8 @@ from sqlalchemy.orm import Mapped, mapped_column, Session
 from .database import Base, get_db
 from . import models, models_action
 from . import contour_ops
+from . import production_auth, semantic_scope
+from .production_auth import Principal
 
 router = APIRouter(tags=["analytics"])
 
@@ -329,6 +331,58 @@ def _execute_boards(records: List[Dict], boards: List[Any]) -> List[Dict]:
     return rows
 
 
+# --- Project scope ---
+#
+# The three analysis tables carry no project of their own. Each analysis reads one
+# dataset (CONTOUR) or one object type (QUIVER, FUSION), so it belongs to that
+# source's project, and the caller needs the same access to it as to the source.
+# A source the caller cannot see answers 404, exactly as a missing one does, so an
+# id outside the caller's projects reveals nothing about what exists there.
+
+def _projects(db: Session, principal: Principal) -> Optional[set]:
+    return semantic_scope.visible_projects(db, principal)
+
+
+def _visible(project_id: str, projects: Optional[set]) -> bool:
+    return projects is None or project_id in projects
+
+
+def _object_type_visible(db: Session, object_type_id: str, projects: Optional[set]) -> Optional[models.ObjectType]:
+    object_type = db.get(models.ObjectType, object_type_id)
+    if object_type is None or not _visible(semantic_scope.object_type_project(object_type), projects):
+        return None
+    return object_type
+
+
+def _object_type_or_404(db: Session, principal: Principal, object_type_id: str) -> models.ObjectType:
+    object_type = _object_type_visible(db, object_type_id, _projects(db, principal))
+    if object_type is None:
+        raise HTTPException(status_code=404, detail=f"ObjectType '{object_type_id}' not found")
+    return object_type
+
+
+def _asset_visible(db: Session, asset_id: str, projects: Optional[set]) -> Optional[models.DataAsset]:
+    asset = db.get(models.DataAsset, asset_id)
+    if asset is None or not _visible(asset.project_id, projects):
+        return None
+    return asset
+
+
+def _asset_or_404(db: Session, principal: Principal, asset_id: str) -> models.DataAsset:
+    asset = _asset_visible(db, asset_id, _projects(db, principal))
+    if asset is None:
+        raise HTTPException(status_code=404, detail=f"DataAsset '{asset_id}' not found")
+    return asset
+
+
+def _instances(db: Session, object_type: models.ObjectType) -> List[models.ObjectInstance]:
+    """Objects of a type that live in the type's own project."""
+    return db.query(models.ObjectInstance).filter(
+        models.ObjectInstance.object_type_id == object_type.id,
+        models.ObjectInstance.project_id == semantic_scope.object_type_project(object_type),
+    ).all()
+
+
 # --- FUSION formula evaluation ---
 
 _COUNT_RE = re.compile(r"^=COUNT\((\w+)\)$", re.IGNORECASE)
@@ -338,24 +392,24 @@ _MIN_RE = re.compile(r"^=MIN\((\w+)\.(\w+)\)$", re.IGNORECASE)
 _MAX_RE = re.compile(r"^=MAX\((\w+)\.(\w+)\)$", re.IGNORECASE)
 
 
-def _eval_formula(formula: str, db: Session) -> Any:
-    """Evaluate a single cell formula deterministically."""
+def _eval_formula(formula: str, db: Session, projects: Optional[set] = None) -> Any:
+    """Evaluate a single cell formula deterministically.
+
+    A formula naming an object type outside ``projects`` evaluates as if the type had
+    no objects, which is also what a type that does not exist evaluates to."""
     formula = formula.strip()
 
     m = _COUNT_RE.match(formula)
     if m:
-        ot_id = m.group(1)
-        return db.query(models.ObjectInstance).filter(
-            models.ObjectInstance.object_type_id == ot_id
-        ).count()
+        object_type = _object_type_visible(db, m.group(1), projects)
+        return len(_instances(db, object_type)) if object_type else 0
 
     for pattern, agg_op in [(_SUM_RE, "sum"), (_AVG_RE, "avg"), (_MIN_RE, "min"), (_MAX_RE, "max")]:
         m = pattern.match(formula)
         if m:
             ot_id, field = m.group(1), m.group(2)
-            instances = db.query(models.ObjectInstance).filter(
-                models.ObjectInstance.object_type_id == ot_id
-            ).all()
+            object_type = _object_type_visible(db, ot_id, projects)
+            instances = _instances(db, object_type) if object_type else []
             nums = [_to_num((inst.properties or {}).get(field)) for inst in instances]
             nums = [n for n in nums if n is not None]
             if not nums:
@@ -378,15 +432,14 @@ def _eval_formula(formula: str, db: Session) -> Any:
 # ---------------------------------------------------------------------------
 
 @router.post("/analytics/contour", response_model=ContourRead)
-def create_contour(body: ContourCreate, db: Session = Depends(get_db)) -> ContourRead:
+def create_contour(body: ContourCreate, db: Session = Depends(get_db),
+                   principal: Principal = Depends(production_auth.current_principal)) -> ContourRead:
     analysis_id = body.id or uuid.uuid4().hex
     existing = db.query(ContourAnalysis).filter(ContourAnalysis.id == analysis_id).first()
     if existing:
         raise HTTPException(status_code=400, detail="ContourAnalysis already exists")
 
-    asset = db.query(models.DataAsset).filter(models.DataAsset.id == body.input_asset_id).first()
-    if not asset:
-        raise HTTPException(status_code=404, detail=f"DataAsset '{body.input_asset_id}' not found")
+    _asset_or_404(db, principal, body.input_asset_id)
 
     now = _now()
     row = ContourAnalysis(
@@ -398,7 +451,7 @@ def create_contour(body: ContourCreate, db: Session = Depends(get_db)) -> Contou
         updated_at=now,
     )
     db.add(row)
-    _audit(db, "system", "analytics.contour.created", "contour_analysis", analysis_id,
+    _audit(db, semantic_scope.principal_id(principal), "analytics.contour.created", "contour_analysis", analysis_id,
            {"input_asset_id": body.input_asset_id})
     db.commit()
     db.refresh(row)
@@ -406,22 +459,27 @@ def create_contour(body: ContourCreate, db: Session = Depends(get_db)) -> Contou
 
 
 @router.get("/analytics/contour", response_model=List[ContourRead])
-def list_contour(db: Session = Depends(get_db)) -> List[ContourRead]:
-    return db.query(ContourAnalysis).order_by(ContourAnalysis.updated_at.desc()).all()
+def list_contour(db: Session = Depends(get_db),
+                 principal: Principal = Depends(production_auth.current_principal)) -> List[ContourRead]:
+    projects = _projects(db, principal)
+    rows = db.query(ContourAnalysis).order_by(ContourAnalysis.updated_at.desc()).all()
+    return [row for row in rows if _asset_visible(db, row.input_asset_id, projects)]
 
 
 @router.post("/analytics/contour/{analysis_id}/run", response_model=ContourRunResponse)
-def run_contour(analysis_id: str, db: Session = Depends(get_db)) -> ContourRunResponse:
+def run_contour(analysis_id: str, db: Session = Depends(get_db),
+                principal: Principal = Depends(production_auth.current_principal)) -> ContourRunResponse:
     analysis = db.query(ContourAnalysis).filter(ContourAnalysis.id == analysis_id).first()
     if not analysis:
         raise HTTPException(status_code=404, detail=f"ContourAnalysis '{analysis_id}' not found")
 
-    asset = db.query(models.DataAsset).filter(models.DataAsset.id == analysis.input_asset_id).first()
-    if not asset:
-        raise HTTPException(status_code=404, detail=f"DataAsset '{analysis.input_asset_id}' not found")
+    asset = _asset_visible(db, analysis.input_asset_id, _projects(db, principal))
+    if asset is None:
+        # The analysis is as visible as its dataset: one over another project's data is not found.
+        raise HTTPException(status_code=404, detail=f"ContourAnalysis '{analysis_id}' not found")
 
     rows = _execute_boards(asset.records or [], analysis.boards or [])
-    _audit(db, "system", "analytics.contour.run", "contour_analysis", analysis_id,
+    _audit(db, semantic_scope.principal_id(principal), "analytics.contour.run", "contour_analysis", analysis_id,
            {"row_count": len(rows)})
     db.commit()
     return ContourRunResponse(analysis_id=analysis_id, rows=rows, row_count=len(rows))
@@ -432,11 +490,13 @@ def run_contour(analysis_id: str, db: Session = Depends(get_db)) -> ContourRunRe
 # ---------------------------------------------------------------------------
 
 @router.post("/analytics/quiver", response_model=QuiverRead)
-def create_quiver(body: QuiverCreate, db: Session = Depends(get_db)) -> QuiverRead:
+def create_quiver(body: QuiverCreate, db: Session = Depends(get_db),
+                  principal: Principal = Depends(production_auth.current_principal)) -> QuiverRead:
     analysis_id = body.id or uuid.uuid4().hex
     existing = db.query(QuiverAnalysis).filter(QuiverAnalysis.id == analysis_id).first()
     if existing:
         raise HTTPException(status_code=400, detail="QuiverAnalysis already exists")
+    _object_type_or_404(db, principal, body.object_type_id)
 
     now = _now()
     row = QuiverAnalysis(
@@ -448,7 +508,7 @@ def create_quiver(body: QuiverCreate, db: Session = Depends(get_db)) -> QuiverRe
         created_at=now,
     )
     db.add(row)
-    _audit(db, "system", "analytics.quiver.created", "quiver_analysis", analysis_id,
+    _audit(db, semantic_scope.principal_id(principal), "analytics.quiver.created", "quiver_analysis", analysis_id,
            {"object_type_id": body.object_type_id})
     db.commit()
     db.refresh(row)
@@ -456,19 +516,24 @@ def create_quiver(body: QuiverCreate, db: Session = Depends(get_db)) -> QuiverRe
 
 
 @router.get("/analytics/quiver", response_model=List[QuiverRead])
-def list_quiver(db: Session = Depends(get_db)) -> List[QuiverRead]:
-    return db.query(QuiverAnalysis).order_by(QuiverAnalysis.created_at.desc()).all()
+def list_quiver(db: Session = Depends(get_db),
+                principal: Principal = Depends(production_auth.current_principal)) -> List[QuiverRead]:
+    projects = _projects(db, principal)
+    rows = db.query(QuiverAnalysis).order_by(QuiverAnalysis.created_at.desc()).all()
+    return [row for row in rows if _object_type_visible(db, row.object_type_id, projects)]
 
 
 @router.post("/analytics/quiver/{analysis_id}/compute", response_model=QuiverComputeResponse)
-def compute_quiver(analysis_id: str, db: Session = Depends(get_db)) -> QuiverComputeResponse:
+def compute_quiver(analysis_id: str, db: Session = Depends(get_db),
+                   principal: Principal = Depends(production_auth.current_principal)) -> QuiverComputeResponse:
     analysis = db.query(QuiverAnalysis).filter(QuiverAnalysis.id == analysis_id).first()
     if not analysis:
         raise HTTPException(status_code=404, detail=f"QuiverAnalysis '{analysis_id}' not found")
 
-    instances = db.query(models.ObjectInstance).filter(
-        models.ObjectInstance.object_type_id == analysis.object_type_id
-    ).all()
+    object_type = _object_type_visible(db, analysis.object_type_id, _projects(db, principal))
+    if object_type is None:
+        raise HTTPException(status_code=404, detail=f"QuiverAnalysis '{analysis_id}' not found")
+    instances = _instances(db, object_type)
 
     series = []
     for inst in instances:
@@ -502,7 +567,7 @@ def compute_quiver(analysis_id: str, db: Session = Depends(get_db)) -> QuiverCom
         "avg": (sum(values) / len(values)) if values else None,
     }
 
-    _audit(db, "system", "analytics.quiver.computed", "quiver_analysis", analysis_id,
+    _audit(db, semantic_scope.principal_id(principal), "analytics.quiver.computed", "quiver_analysis", analysis_id,
            {"count": len(series)})
     db.commit()
     return QuiverComputeResponse(analysis_id=analysis_id, series=series, stats=stats)
@@ -513,11 +578,13 @@ def compute_quiver(analysis_id: str, db: Session = Depends(get_db)) -> QuiverCom
 # ---------------------------------------------------------------------------
 
 @router.post("/analytics/fusion", response_model=FusionRead)
-def create_fusion(body: FusionCreate, db: Session = Depends(get_db)) -> FusionRead:
+def create_fusion(body: FusionCreate, db: Session = Depends(get_db),
+                  principal: Principal = Depends(production_auth.current_principal)) -> FusionRead:
     workbook_id = body.id or uuid.uuid4().hex
     existing = db.query(FusionWorkbook).filter(FusionWorkbook.id == workbook_id).first()
     if existing:
         raise HTTPException(status_code=400, detail="FusionWorkbook already exists")
+    _object_type_or_404(db, principal, body.object_type_id)
 
     now = _now()
     row = FusionWorkbook(
@@ -529,7 +596,7 @@ def create_fusion(body: FusionCreate, db: Session = Depends(get_db)) -> FusionRe
         updated_at=now,
     )
     db.add(row)
-    _audit(db, "system", "analytics.fusion.created", "fusion_workbook", workbook_id,
+    _audit(db, semantic_scope.principal_id(principal), "analytics.fusion.created", "fusion_workbook", workbook_id,
            {"object_type_id": body.object_type_id, "cell_count": len(body.cells)})
     db.commit()
     db.refresh(row)
@@ -537,21 +604,28 @@ def create_fusion(body: FusionCreate, db: Session = Depends(get_db)) -> FusionRe
 
 
 @router.get("/analytics/fusion", response_model=List[FusionRead])
-def list_fusion(db: Session = Depends(get_db)) -> List[FusionRead]:
-    return db.query(FusionWorkbook).order_by(FusionWorkbook.updated_at.desc()).all()
+def list_fusion(db: Session = Depends(get_db),
+                principal: Principal = Depends(production_auth.current_principal)) -> List[FusionRead]:
+    projects = _projects(db, principal)
+    rows = db.query(FusionWorkbook).order_by(FusionWorkbook.updated_at.desc()).all()
+    return [row for row in rows if _object_type_visible(db, row.object_type_id, projects)]
 
 
 @router.post("/analytics/fusion/{workbook_id}/evaluate", response_model=FusionEvaluateResponse)
-def evaluate_fusion(workbook_id: str, db: Session = Depends(get_db)) -> FusionEvaluateResponse:
+def evaluate_fusion(workbook_id: str, db: Session = Depends(get_db),
+                    principal: Principal = Depends(production_auth.current_principal)) -> FusionEvaluateResponse:
     workbook = db.query(FusionWorkbook).filter(FusionWorkbook.id == workbook_id).first()
     if not workbook:
         raise HTTPException(status_code=404, detail=f"FusionWorkbook '{workbook_id}' not found")
 
+    projects = _projects(db, principal)
+    if _object_type_visible(db, workbook.object_type_id, projects) is None:
+        raise HTTPException(status_code=404, detail=f"FusionWorkbook '{workbook_id}' not found")
     results: Dict[str, Any] = {}
     for ref, formula in (workbook.cells or {}).items():
-        results[ref] = _eval_formula(str(formula), db)
+        results[ref] = _eval_formula(str(formula), db, projects)
 
-    _audit(db, "system", "analytics.fusion.evaluated", "fusion_workbook", workbook_id,
+    _audit(db, semantic_scope.principal_id(principal), "analytics.fusion.evaluated", "fusion_workbook", workbook_id,
            {"cell_count": len(results)})
     db.commit()
     return FusionEvaluateResponse(workbook_id=workbook_id, results=results)
