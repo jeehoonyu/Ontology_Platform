@@ -17,7 +17,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import Integer, JSON, String
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
-from . import models, models_action, production_auth, semantic_scope
+from . import models, models_action, production_auth, property_masking, semantic_scope
 from .database import Base, get_db
 
 router = APIRouter(tags=["investigations"])
@@ -280,14 +280,31 @@ def _object_ref_key(ref: Dict[str, Any]) -> str:
     return f"{ref.get('object_type_id')}:{ref.get('object_id')}"
 
 
-def _object_payload(db: Session, ref: Dict[str, Any], project_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
+def _refs_mask(db: Session, principal: Optional[production_auth.Principal],
+               refs: List[Dict[str, Any]]) -> property_masking.PropertyMask:
+    """The caller's mask over the object types an investigation references."""
+    return property_masking.for_principal(db, principal,
+                                          object_type_ids=[ref.get("object_type_id") for ref in refs])
+
+
+def _object_label(props: Dict[str, Any], fallback: str) -> Any:
+    """`name` or `title`, unless the caller's mask hides it."""
+    for key in ("name", "title"):
+        value = props.get(key)
+        if value and value != property_masking.MASK_VALUE:
+            return value
+    return fallback
+
+
+def _object_payload(db: Session, ref: Dict[str, Any], project_id: Optional[str] = None,
+                    mask: Optional[property_masking.PropertyMask] = None) -> Optional[Dict[str, Any]]:
     object_id = ref.get("object_id")
     if not object_id:
         return None
     obj = db.get(models.ObjectInstance, object_id)
     if not obj or (project_id and obj.project_id != project_id):
         return None
-    return {
+    payload = {
         "id": obj.id,
         "object_type_id": obj.object_type_id,
         "properties": obj.properties or {},
@@ -296,6 +313,7 @@ def _object_payload(db: Session, ref: Dict[str, Any], project_id: Optional[str] 
         "created_at": obj.created_at,
         "updated_at": obj.updated_at,
     }
+    return mask.object(payload) if mask is not None else payload
 
 
 def _risk_for_ref(db: Session, ref: Dict[str, Any], project_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
@@ -374,13 +392,15 @@ def get_investigation(investigation_id: str, db: Session = Depends(get_db), prin
     findings = db.query(InvestigationFinding).filter(InvestigationFinding.project_id == workspace.project_id, InvestigationFinding.investigation_id == investigation_id).order_by(InvestigationFinding.created_at.desc()).all()
     reports = db.query(InvestigationReport).filter(InvestigationReport.project_id == workspace.project_id, InvestigationReport.investigation_id == investigation_id).order_by(InvestigationReport.created_at.desc()).all()
     object_refs = _all_object_refs(workspace, evidence)
+    mask = _refs_mask(db, principal, object_refs)
+    objects = [_object_payload(db, ref, workspace.project_id, mask) for ref in object_refs]
     return {
         **_workspace_dict(workspace),
         "evidence": [_evidence_dict(row) for row in evidence],
         "hypotheses": [_hypothesis_dict(row) for row in hypotheses],
         "findings": [_finding_dict(row) for row in findings],
         "reports": [_report_dict(row) for row in reports],
-        "objects": [_object_payload(db, ref, workspace.project_id) for ref in object_refs if _object_payload(db, ref, workspace.project_id)],
+        "objects": [obj for obj in objects if obj],
         "risk": {_object_ref_key(ref): _risk_for_ref(db, ref, workspace.project_id) for ref in object_refs},
     }
 
@@ -474,13 +494,14 @@ def investigation_graph(investigation_id: str, db: Session = Depends(get_db), pr
     evidence = db.query(EvidenceItem).filter(EvidenceItem.project_id == workspace.project_id, EvidenceItem.investigation_id == investigation_id).all()
     hypotheses = db.query(InvestigationHypothesis).filter(InvestigationHypothesis.project_id == workspace.project_id, InvestigationHypothesis.investigation_id == investigation_id).all()
     refs = _all_object_refs(workspace, evidence)
+    mask = _refs_mask(db, principal, refs)
     nodes: Dict[str, Dict[str, Any]] = {
         f"investigation:{workspace.id}": {"id": f"investigation:{workspace.id}", "kind": "investigation", "label": workspace.display_name, "status": workspace.status}
     }
     edges: List[Dict[str, Any]] = []
 
     for ref in refs:
-        obj = _object_payload(db, ref, workspace.project_id)
+        obj = _object_payload(db, ref, workspace.project_id, mask)
         if not obj:
             continue
         node_id = f"object:{obj['id']}"
@@ -489,7 +510,7 @@ def investigation_graph(investigation_id: str, db: Session = Depends(get_db), pr
         nodes[node_id] = {
             "id": node_id,
             "kind": "object",
-            "label": props.get("name") or props.get("title") or obj["id"],
+            "label": _object_label(props, obj["id"]),
             "object_type_id": obj["object_type_id"],
             "risk": risk,
             "properties": props,
