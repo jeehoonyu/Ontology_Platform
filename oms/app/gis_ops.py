@@ -18,7 +18,8 @@ from sqlalchemy.orm import Mapped, mapped_column, Session
 from pydantic import BaseModel, ConfigDict, Field
 
 from .database import Base, get_db
-from . import models, runtime
+from . import models, production_auth, property_masking, runtime, semantic_scope
+from .production_auth import Principal
 
 router = APIRouter(tags=["gis_ops"])
 
@@ -185,13 +186,32 @@ def buffer(body: BufferRequest):
 
 
 # ---------------------------------------------------------------------------
+# Project boundaries and property masking
+# ---------------------------------------------------------------------------
+def _scoped_type(db: Session, principal: Principal, object_type_id: str) -> models.ObjectType:
+    """The object type, if the caller may view its project: the same rule as `/gis/spatial-query`."""
+    return semantic_scope.object_type_for(db, principal, object_type_id, "view")
+
+
+def _mask(db: Session, principal: Principal, object_type: models.ObjectType) -> property_masking.PropertyMask:
+    return property_masking.for_principal(db, principal, project_ids=[object_type.project_id],
+                                          object_type_ids=[object_type.id])
+
+
+# ---------------------------------------------------------------------------
 # Network routing (shortest path over object+link graph)
 # ---------------------------------------------------------------------------
 @router.post("/gis/route")
-def route(body: RouteRequest, db: Session = Depends(get_db)):
+def route(body: RouteRequest, db: Session = Depends(get_db),
+          principal: Principal = Depends(production_auth.current_principal)):
+    object_type = _scoped_type(db, principal, body.object_type_id)
+    # Edge weights are distances between geometries, so a masked geometry refuses the route.
+    mask = _mask(db, principal, object_type)
+    mask.refuse(object_type.id, {"spatial": mask.geometry_masked(object_type.id, body.geometry_field)})
     objs = {
         o.id: o for o in db.query(models.ObjectInstance)
-        .filter(models.ObjectInstance.object_type_id == body.object_type_id).all()
+        .filter(models.ObjectInstance.object_type_id == body.object_type_id,
+                models.ObjectInstance.project_id == object_type.project_id).all()
     }
     if body.start_object_id not in objs or body.end_object_id not in objs:
         raise HTTPException(status_code=404, detail="start/end object not found in object type")
@@ -202,7 +222,7 @@ def route(body: RouteRequest, db: Session = Depends(get_db)):
             return tuple(g.get("coordinates", [None, None]))
         return None
 
-    link_q = db.query(models.LinkInstance)
+    link_q = db.query(models.LinkInstance).filter(models.LinkInstance.project_id == object_type.project_id)
     if body.link_type_id:
         link_q = link_q.filter(models.LinkInstance.link_type_id == body.link_type_id)
     adjacency: Dict[str, List[Tuple[str, float]]] = {oid: [] for oid in objs}
@@ -321,7 +341,8 @@ def _resolve_style(value: Any, stops: List[StyleStop],
 
 
 @router.post("/gis/style/evaluate")
-def evaluate_gis_style(body: StyleEvaluateRequest, db: Session = Depends(get_db)):
+def evaluate_gis_style(body: StyleEvaluateRequest, db: Session = Depends(get_db),
+                       principal: Principal = Depends(production_auth.current_principal)):
     if not body.features and not body.object_type_id:
         raise HTTPException(status_code=422, detail="provide either features or object_type_id")
 
@@ -329,7 +350,11 @@ def evaluate_gis_style(body: StyleEvaluateRequest, db: Session = Depends(get_db)
     if body.features is not None:
         features = body.features
     else:
-        rows, _ = runtime._logic_object_rows(db, body.object_type_id, {}, limit=10000)
+        object_type = _scoped_type(db, principal, body.object_type_id)
+        # Each result returns the styled value itself, so a masked field refuses the read.
+        _mask(db, principal, object_type).refuse(object_type.id, {"style": [body.field]})
+        rows, _ = runtime._logic_object_rows(db, body.object_type_id, {}, limit=10000,
+                                             project_id=object_type.project_id)
         features = [
             {"id": row.id, "properties": dict(row.properties or {})}
             for row in rows
@@ -360,13 +385,22 @@ def evaluate_gis_style(body: StyleEvaluateRequest, db: Session = Depends(get_db)
 # TEMPORAL spatial query (spatial filter + time-window filter)
 # ---------------------------------------------------------------------------
 @router.post("/gis/spatial-query-temporal")
-def spatial_query_temporal(body: TemporalSpatialQueryRequest, db: Session = Depends(get_db)):
+def spatial_query_temporal(body: TemporalSpatialQueryRequest, db: Session = Depends(get_db),
+                           principal: Principal = Depends(production_auth.current_principal)):
     if body.start_ms > body.end_ms:
         raise HTTPException(status_code=422, detail="start_ms must be <= end_ms")
+    object_type = _scoped_type(db, principal, body.object_type_id)
+    mask = _mask(db, principal, object_type)
+    # The time window filters on `time_field`, and the spatial filter on the geometry.
+    mask.refuse(object_type.id, {
+        "filter": [*property_masking.filter_fields(body.filters), body.time_field],
+        "spatial": mask.geometry_masked(object_type.id, body.geometry_field),
+    })
     try:
         spatial = runtime.spatial_query_objects(
             db,
             object_type_id=body.object_type_id,
+            project_id=object_type.project_id,
             filters=body.filters,
             geometry_field=body.geometry_field,
             near=body.near,
@@ -394,5 +428,5 @@ def spatial_query_temporal(body: TemporalSpatialQueryRequest, db: Session = Depe
         "window": {"start_ms": body.start_ms, "end_ms": body.end_ms},
         "spatial_total": spatial["total"],
         "count": len(matched),
-        "objects": matched,
+        "objects": mask.objects(matched),
     }

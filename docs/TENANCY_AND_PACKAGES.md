@@ -36,6 +36,8 @@ Vertex graphs keep to the caller's projects. A graph has no project column of it
 
 Object Views keep to the caller's projects. A configured view belongs to its object type's project, and so do its tabs, widgets, versions and sidebar. A view in another project is left out of the list and answers 404 on every route, exactly as a missing one; changing a view the caller can see needs edit on its project (403 otherwise). Rendering reads only an object stored in a visible project, and the links widget, link-based tab conditions and the standard view's linked types use only links and link types inside the caller's projects. Audit entries name the caller. Tests: `python oms/test_object_views_project_scope.py`.
 
+Notepad live blocks and the GIS routes keep to the caller's projects. A Notepad document holds no project of its own, so its text is shared, but every live block resolves as the reader: an object or object type outside the reader's projects reads as missing (an empty table, a count of 0), rows are taken only from the type's own project, sensitive values are masked, and a metric or chart that aggregates, groups or filters on a masked property returns `masked_fields` instead of a value. GIS routing, value styling and the time-window spatial query follow `/gis/spatial-query`: the object type's project must be visible (403 otherwise), only rows and links in that project are used, and a masked geometry, styled field, time field or filter refuses the read with 403. Notepad audit entries name the caller. Tests: `python oms/test_notepad_gis_project_scope.py`.
+
 ## Governed Ontology Packages
 
 An ontology package has an owning organization and project. Each version is immutable and contains:

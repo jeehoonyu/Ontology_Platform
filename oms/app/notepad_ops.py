@@ -11,7 +11,8 @@ from sqlalchemy.orm import Session
 from pydantic import BaseModel, Field
 
 from .database import get_db
-from . import models, runtime, notepad as _notepad
+from . import production_auth, runtime, notepad as _notepad
+from .production_auth import Principal
 
 router = APIRouter(tags=["notepad_ops"])
 
@@ -37,10 +38,24 @@ class RenderFullRequest(BaseModel):
 
 
 @router.post("/notepad/documents/{document_id}/render-full")
-def render_full(document_id: str, body: RenderFullRequest, db: Session = Depends(get_db)):
+def render_full(document_id: str, body: RenderFullRequest, db: Session = Depends(get_db),
+                principal: Principal = Depends(production_auth.current_principal)):
     doc = db.get(_notepad.NotepadDocument, document_id)
     if not doc:
         raise HTTPException(status_code=404, detail=f"NotepadDocument '{document_id}' not found")
+    scope = _notepad.LiveScope(db, principal)
+
+    def rows_for(block):
+        """Rows of a visible type, in that type's project; none for a hidden or missing type."""
+        project = scope.type_project(block.get("object_type_id"))
+        if project is None:
+            return []
+        rows, _ = runtime._logic_object_rows(db, block.get("object_type_id"), block.get("filters", {}), 10 ** 9,
+                                             project_id=project)
+        return rows
+
+    def masked_for(block, *fields):
+        return scope.masked(block.get("object_type_id"), [*(block.get("filters") or {}).keys(), *fields])
     ctx = dict(body.context)
     resolved: List[Dict[str, Any]] = []
     md_lines: List[str] = [f"# {doc.title}", ""]
@@ -60,12 +75,19 @@ def render_full(document_id: str, body: RenderFullRequest, db: Session = Depends
             resolved.append({"type": bt, "content": text})
             md_lines += [text, ""]
         elif bt == "object_reference":
-            obj = db.get(models.ObjectInstance, block.get("object_id"))
-            props = obj.properties if obj else None
+            obj = scope.object(block.get("object_id"))
+            props = scope.properties(obj)
             resolved.append({"type": bt, "object_id": block.get("object_id"), "resolved": props, "exists": obj is not None})
             md_lines += [f"- **{block.get('object_id')}**: {props}", ""]
         elif bt in ("object_table", "metric"):
-            rows, _ = runtime._logic_object_rows(db, block.get("object_type_id"), block.get("filters", {}), 10 ** 9)
+            agg = block.get("agg", "count")
+            masked = masked_for(block, *([block.get("field")] if bt == "metric" and agg != "count" and block.get("field") else []))
+            if masked:
+                resolved.append({"type": bt, "object_type_id": block.get("object_type_id"), "masked_fields": masked,
+                                 **({"value": None} if bt == "metric" else {"row_count": None, "sample_ids": []})})
+                md_lines += [f"_{block.get('object_type_id')}: masked_", ""]
+                continue
+            rows = rows_for(block)
             if bt == "metric":
                 val = _agg(rows, block.get("agg", "count"), block.get("field"))
                 resolved.append({"type": "metric", "object_type_id": block.get("object_type_id"), "value": val})
@@ -75,9 +97,15 @@ def render_full(document_id: str, body: RenderFullRequest, db: Session = Depends
                                  "row_count": len(rows), "sample_ids": [r.id for r in rows[:5]]})
                 md_lines += [f"_{block.get('object_type_id')} table — {len(rows)} rows_", ""]
         elif bt == "chart":
-            rows, _ = runtime._logic_object_rows(db, block.get("object_type_id"), block.get("filters", {}), 10 ** 9)
             group_by = block.get("group_by")
             agg, field = block.get("agg", "count"), block.get("field")
+            masked = masked_for(block, *([group_by] if group_by else []), *([field] if field and agg != "count" else []))
+            if masked:
+                resolved.append({"type": "chart", "object_type_id": block.get("object_type_id"),
+                                 "group_by": group_by, "series": [], "masked_fields": masked})
+                md_lines += [f"_{block.get('object_type_id')}: masked_", ""]
+                continue
+            rows = rows_for(block)
             series = []
             if group_by:
                 buckets: Dict[Any, List[Any]] = {}
