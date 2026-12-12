@@ -44,7 +44,7 @@ exist"). Markdown templating uses the documented `{{propertyName}}` syntax.
 """
 
 from .database import Base, get_db
-from . import models, models_action, production_auth, semantic_scope
+from . import models, models_action, production_auth, property_masking, semantic_scope
 from .production_auth import Principal
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import String, Integer, JSON, Boolean, Float, ForeignKey
@@ -476,12 +476,25 @@ def _eval_link_condition(db: Session, object_id: str, cond: Dict[str, Any],
     return has_link if want_exists else (not has_link)
 
 
+def _type_mask(db: Session, principal: Principal, ot: "models.ObjectType") -> property_masking.PropertyMask:
+    """The caller's mask over one type: sensitive properties read as `***` without view_sensitive."""
+    return property_masking.for_principal(db, principal, project_ids=[semantic_scope.object_type_project(ot)],
+                                          object_type_ids=[ot.id])
+
+
 def _tab_is_visible(db: Session, tab: OvTab, obj: "models.ObjectInstance",
-                    projects: Optional[set] = None) -> bool:
-    """A tab renders only if ALL its conditions (property + link) pass."""
+                    projects: Optional[set] = None,
+                    mask: Optional[property_masking.PropertyMask] = None) -> bool:
+    """A tab renders only if ALL its conditions (property + link) pass.
+
+    A condition on a property the caller's mask hides counts as failed, so the
+    tab's presence never reveals the hidden value.
+    """
     cv = tab.conditional_visibility or {}
     obj_props = (obj.properties or {}) if obj is not None else {}
     for cond in cv.get("property_conditions", []) or []:
+        if mask is not None and obj is not None and mask.is_masked(obj.object_type_id, cond.get("property")):
+            return False
         if not _eval_property_condition(obj_props, cond):
             return False
     for cond in cv.get("link_conditions", []) or []:
@@ -501,9 +514,12 @@ def _render_markdown(template: str, obj_props: Dict[str, Any]) -> str:
 
 
 def _resolve_widget(db: Session, w: OvWidget, ot: "models.ObjectType",
-                    obj: "models.ObjectInstance", projects: Optional[set] = None) -> Dict[str, Any]:
-    """Resolve a widget against a concrete object instance."""
+                    obj: "models.ObjectInstance", projects: Optional[set] = None,
+                    mask: Optional[property_masking.PropertyMask] = None) -> Dict[str, Any]:
+    """Resolve a widget against a concrete object instance, masked for the caller."""
     obj_props = (obj.properties or {}) if obj is not None else {}
+    if mask is not None:
+        obj_props = mask.properties(ot.id, obj_props)
     cfg = w.config or {}
     base = {"widget_id": w.id, "widget_type": w.widget_type, "widget_order": w.widget_order}
 
@@ -902,17 +918,19 @@ def render_view(object_type_id: str, object_id: str, db: Session = Depends(get_d
     if not obj:
         raise HTTPException(status_code=404, detail=f"ObjectInstance '{object_id}' not found for type")
 
+    mask = _type_mask(db, principal, ot)
     view = _get_view_by_ot(db, object_type_id)
     if not view:
         # fall back to standard view, resolved against the instance
         std = _standard_view(db, object_type_id, projects)
+        shown = mask.properties(ot.id, obj.properties or {})
         resolved_widgets = []
         for w in std["widgets"]:
             if w["widget_type"] == "property_list":
                 names = w["config"]["all_properties"]
                 resolved_widgets.append({
                     "widget_type": "property_list",
-                    "resolved": {"properties": {n: (obj.properties or {}).get(n) for n in names}},
+                    "resolved": {"properties": {n: shown.get(n) for n in names}},
                 })
             else:
                 resolved_widgets.append(w)
@@ -924,7 +942,7 @@ def render_view(object_type_id: str, object_id: str, db: Session = Depends(get_d
             .order_by(OvTab.tab_order).all())
     rendered_tabs = []
     for t in tabs:
-        if not _tab_is_visible(db, t, obj, projects):
+        if not _tab_is_visible(db, t, obj, projects, mask):
             continue
         widgets = (db.query(OvWidget).filter(OvWidget.tab_id == t.id)
                    .order_by(OvWidget.widget_order).all())
@@ -932,7 +950,7 @@ def render_view(object_type_id: str, object_id: str, db: Session = Depends(get_d
             "tab_id": t.id,
             "display_name": t.display_name,
             "visible": True,
-            "widgets": [_resolve_widget(db, w, ot, obj, projects) for w in widgets],
+            "widgets": [_resolve_widget(db, w, ot, obj, projects, mask) for w in widgets],
         })
     return {
         "object_type_id": object_type_id,
@@ -975,9 +993,10 @@ def get_form_factor(object_type_id: str, factor: str,
         prominent = _prominent_property_names(ot)
         values = None
         if object_id:
-            obj = _visible_object(db, object_id, projects)
+            obj = _visible_object(db, object_id, projects, object_type_id=object_type_id)
             if obj:
-                values = {n: (obj.properties or {}).get(n) for n in prominent}
+                shown = _type_mask(db, principal, ot).properties(ot.id, obj.properties or {})
+                values = {n: shown.get(n) for n in prominent}
         return {
             "object_type_id": object_type_id,
             "form_factor": "panel",
