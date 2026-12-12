@@ -191,6 +191,11 @@ with SessionLocal() as db:
     truth(actors.get("reliability.backfill.ran") == "alpha-user", "the plan audit names the caller, not the body", actors)
     truth(actors.get("reliability.backfill.pipeline.completed") == "alpha-user", "the pipeline audit names the caller", actors)
     truth(db.get(models.DataAsset, "beta_out").records == [{"keep": "me"}], "beta's output is untouched")
+    from app import ops_control
+    events = {(row.source, row.subject_id): row.project_id for row in db.query(ops_control.OpsEvent).all()}
+    truth(events.get(("data_contract", "alpha_contract")) == "alpha", "the contract's ops event is filed in alpha", events)
+    truth(events.get(("data_contract", "beta_contract")) == "beta", "beta's contract event is filed in beta", events)
+    truth(events.get(("backfill", "alpha_plan")) == "alpha", "the plan's ops event is filed in alpha", events)
 
 # --- Summary ------------------------------------------------------------------------------------
 summary = check(client.get("/reliability/summary"), "alpha reads the summary")

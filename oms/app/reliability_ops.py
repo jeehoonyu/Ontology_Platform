@@ -430,6 +430,7 @@ def run_data_contract_inline(db: Session, *, contract_id: str, asset_id: Optiona
             subject_type="data_quality_contract",
             subject_id=contract.id,
             payload={"run_id": run.id, "asset_id": asset.id, "status": status, "summary": summary},
+            project_id=contract.project_id or asset.project_id,
         )
     except Exception:
         pass
@@ -737,6 +738,7 @@ def run_backfill(backfill_id: str, body: BackfillRunRequest = BackfillRunRequest
             subject_type="backfill_plan",
             subject_id=plan.id,
             payload={"results": results},
+            project_id=plan.project_id,
         )
     except Exception:
         pass
