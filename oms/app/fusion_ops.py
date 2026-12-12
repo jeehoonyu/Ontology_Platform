@@ -28,7 +28,7 @@ Documented mechanics honored here:
     (lookup-datasets, find-and-use-data, perform-actions get_property).
 
 Deterministic by design: no real network, no randomness. Errors propagate as
-spreadsheet error tokens (#REF!, #DIV/0!, #CYCLE!, #NAME?, #VALUE!, #ERR!).
+spreadsheet error tokens (#REF!, #DIV/0!, #CYCLE!, #NAME?, #VALUE!, #ERR!, #NUM!).
 """
 
 from .database import Base, get_db
@@ -40,12 +40,18 @@ from sqlalchemy import String, Integer, JSON, ForeignKey
 from sqlalchemy.orm import Mapped, mapped_column, Session
 from pydantic import BaseModel, ConfigDict, Field
 from typing import Optional, List, Any, Dict
-import time, uuid, re
+import math, time, uuid, re
 
 router = APIRouter(tags=["fusion"])
 
 # Spreadsheet error tokens (mirrors Fusion/standard spreadsheet error semantics).
-ERROR_TOKENS = {"#REF!", "#DIV/0!", "#CYCLE!", "#NAME?", "#VALUE!", "#ERR!", "#N/A"}
+ERROR_TOKENS = {"#REF!", "#DIV/0!", "#CYCLE!", "#NAME?", "#VALUE!", "#ERR!", "#N/A", "#NUM!"}
+
+# Limits that keep one formula from taking down the server. A formula may nest
+# parentheses, unary signs and function calls this deep; a range may cover this
+# many cells. Both are far above what a hand-written sheet uses.
+MAX_FORMULA_NESTING = 100
+MAX_RANGE_CELLS = 100_000
 
 
 # ---------------------------------------------------------------------------
@@ -199,11 +205,26 @@ def expand_range(ref: str) -> Optional[List[str]]:
     c2, r2 = col_to_index(m.group(3)), int(m.group(4))
     cmin, cmax = sorted((c1, c2))
     rmin, rmax = sorted((r1, r2))
+    if (cmax - cmin + 1) * (rmax - rmin + 1) > MAX_RANGE_CELLS:
+        # Building the list itself would exhaust memory for A1:ZZZ9999999.
+        raise FormulaError("#REF!")
     cells = []
     for r in range(rmin, rmax + 1):
         for c in range(cmin, cmax + 1):
             cells.append(f"{index_to_col(c)}{r}")
     return cells
+
+
+def range_bounds(ref: str):
+    """(cmin, cmax, rmin, rmax) for 'A1:B3', or None if not a range."""
+    m = _RANGE_RE.match(ref.strip())
+    if not m:
+        return None
+    c1, r1 = col_to_index(m.group(1)), int(m.group(2))
+    c2, r2 = col_to_index(m.group(3)), int(m.group(4))
+    cmin, cmax = sorted((c1, c2))
+    rmin, rmax = sorted((r1, r2))
+    return cmin, cmax, rmin, rmax
 
 
 def normalize_ref(ref: str) -> str:
@@ -267,6 +288,7 @@ class Parser:
     def __init__(self, tokens):
         self.toks = tokens
         self.i = 0
+        self.nesting = 0
 
     def peek(self):
         return self.toks[self.i]
@@ -313,13 +335,21 @@ class Parser:
         return node
 
     def parse_unary(self):
-        if self.peek()[0] == "op" and self.peek()[1] == "-":
-            self.next()
-            return ("neg", self.parse_unary())
-        if self.peek()[0] == "op" and self.peek()[1] == "+":
-            self.next()
-            return self.parse_unary()
-        return self.parse_primary()
+        # Every level of parentheses, function call or unary sign passes through
+        # here, so one counter bounds how deep both parsing and evaluation recurse.
+        self.nesting += 1
+        if self.nesting > MAX_FORMULA_NESTING:
+            raise FormulaError("#ERR!")
+        try:
+            if self.peek()[0] == "op" and self.peek()[1] == "-":
+                self.next()
+                return ("neg", self.parse_unary())
+            if self.peek()[0] == "op" and self.peek()[1] == "+":
+                self.next()
+                return self.parse_unary()
+            return self.parse_primary()
+        finally:
+            self.nesting -= 1
 
     def parse_primary(self):
         kind, val = self.peek()
@@ -492,6 +522,21 @@ class Evaluator:
         return nums
 
     def eval(self, node):
+        try:
+            value = self._eval_node(node)
+        except OverflowError:
+            raise FormulaError("#NUM!")
+        except ZeroDivisionError:
+            raise FormulaError("#DIV/0!")
+        except ValueError:
+            raise FormulaError("#VALUE!")
+        if isinstance(value, complex) or (isinstance(value, float) and not math.isfinite(value)):
+            # POW(-8, 0.5) is complex and 1e308*10 is inf; neither is a cell value,
+            # and neither can be written as JSON.
+            raise FormulaError("#NUM!")
+        return value
+
+    def _eval_node(self, node):
         tag = node[0]
         if tag == "num":
             return node[1]
@@ -505,14 +550,24 @@ class Evaluator:
         if tag == "neg":
             return -_to_number(self.eval(node[1]))
         if tag == "bin":
-            return self._eval_bin(node[1], node[2], node[3])
+            # `A1+A2+...+A500` parses as a left-leaning chain. Walk its spine in a
+            # loop so a long sum does not recurse once per term.
+            spine = []
+            current = node
+            while current[0] == "bin":
+                spine.append(current)
+                current = current[2]
+            value = self.eval(current)
+            for op_node in reversed(spine):
+                value = self._apply_bin(op_node[1], value, self.eval(op_node[3]))
+                if isinstance(value, float) and not math.isfinite(value):
+                    raise FormulaError("#NUM!")
+            return value
         if tag == "func":
             return self._eval_func(node[1], node[2])
         raise FormulaError("#ERR!")
 
-    def _eval_bin(self, op, left, right):
-        lv = self.eval(left)
-        rv = self.eval(right)
+    def _apply_bin(self, op, lv, rv):
         if op in ("+", "-", "*", "/"):
             a, b = _to_number(lv), _to_number(rv)
             if op == "+":
@@ -735,9 +790,14 @@ def _parse_literal(raw: str):
         return s
     try:
         if re.fullmatch(r"-?\d+", s):
-            return float(int(s))
-        return float(s)
-    except ValueError:
+            number = float(int(s))
+        else:
+            number = float(s)
+        # "nan", "inf" and "1e999" stay text: they are not numbers a sheet can
+        # compute with or send back as JSON.
+        if math.isfinite(number):
+            return number
+    except (ValueError, OverflowError):
         pass
     # quoted literal?
     if len(s) >= 2 and s[0] == "'" and s[-1] == "'":
@@ -774,6 +834,7 @@ def evaluate_cells(raw_by_ref: Dict[str, str], lookup_source=None) -> Dict[str, 
     """
     asts = build_cell_asts(raw_by_ref)
     ev = Evaluator(asts, lookup_source=lookup_source)
+    _settle_in_dependency_order(ev, asts)
     result: Dict[str, Any] = {}
     for ref in asts.keys():
         try:
@@ -787,6 +848,79 @@ def evaluate_cells(raw_by_ref: Dict[str, str], lookup_source=None) -> Dict[str, 
             val = int(val)
         result[ref] = val
     return result
+
+
+def _cell_dependencies(ast, defined) -> List[str]:
+    """Defined cells a formula AST reads, directly or through a range."""
+    deps: List[str] = []
+    stack = [ast]
+    while stack:
+        node = stack.pop()
+        if not isinstance(node, tuple) or not node:
+            continue
+        tag = node[0]
+        if tag == "cell":
+            deps.append(normalize_ref(node[1]))
+        elif tag == "range":
+            bounds = range_bounds(node[1])
+            if bounds is None:
+                continue
+            cmin, cmax, rmin, rmax = bounds
+            deps.extend(ref for ref, (c, r) in defined.items()
+                        if cmin <= c <= cmax and rmin <= r <= rmax)
+        elif tag == "neg":
+            stack.append(node[1])
+        elif tag == "bin":
+            stack.extend((node[2], node[3]))
+        elif tag == "func":
+            stack.extend(node[2])
+    return deps
+
+
+def _settle_in_dependency_order(ev: "Evaluator", asts: Dict[str, Any]) -> None:
+    """Evaluate every formula after the cells it reads.
+
+    `resolve_cell` recurses into each cell a formula reads, so a running total
+    down 400 rows used to exceed Python's recursion limit and fail the whole
+    request. Settling cells in dependency order (an explicit-stack depth-first
+    walk) means each `resolve_cell` finds its inputs already cached. A long
+    reference cycle can still recurse; it is reported as #CYCLE!.
+    """
+    defined = {}
+    for ref in asts:
+        parsed = parse_ref(ref)
+        if parsed:
+            defined[ref] = parsed
+    deps_of = {ref: _cell_dependencies(payload, defined)
+               for ref, (kind, payload) in asts.items() if kind == "formula"}
+    done = set()
+    for start in deps_of:
+        if start in done:
+            continue
+        stack = [(start, iter(deps_of[start]))]
+        on_stack = {start}
+        while stack:
+            ref, pending = stack[-1]
+            descended = False
+            for dep in pending:
+                if dep in done or dep in on_stack or dep not in deps_of:
+                    continue
+                stack.append((dep, iter(deps_of[dep])))
+                on_stack.add(dep)
+                descended = True
+                break
+            if descended:
+                continue
+            stack.pop()
+            on_stack.discard(ref)
+            done.add(ref)
+            try:
+                ev.resolve_cell(ref)
+            except FormulaError:
+                pass
+            except RecursionError:
+                ev.cache[ref] = "#CYCLE!"
+                ev.in_progress.clear()
 
 
 # ---------------------------------------------------------------------------
