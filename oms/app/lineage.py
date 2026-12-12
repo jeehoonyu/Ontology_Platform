@@ -18,7 +18,8 @@ from pydantic import BaseModel, ConfigDict
 from sqlalchemy.orm import Session
 
 from .database import get_db
-from . import models
+from . import models, production_auth, semantic_scope
+from .production_auth import Principal
 
 router = APIRouter(tags=["lineage"])
 
@@ -67,7 +68,14 @@ class LineageResourceResponse(BaseModel):
 # Internal graph assembly helper
 # ---------------------------------------------------------------------------
 
-def _assemble_graph(db: Session) -> LineageGraphResponse:
+def _in_projects(query, model, projects: Optional[set]):
+    """Rows of `model` in the given projects; None means every project."""
+    if projects is None:
+        return query
+    return query.filter(model.project_id.in_(projects)) if projects else query.filter(model.id == "__none__")
+
+
+def _assemble_graph(db: Session, projects: Optional[set] = None) -> LineageGraphResponse:
     """
     Build the full lineage graph deterministically from existing tables.
 
@@ -82,6 +90,9 @@ def _assemble_graph(db: Session) -> LineageGraphResponse:
       "produces" — PipelineDefinition → DataAsset(output_asset_id)
       "hydrates" — DataAsset → ObjectType
                    (derived from ObjectInstance.source_asset_id grouped by object_type_id)
+
+    `projects` limits every node and edge to the caller's projects (None means all):
+    a resource in another project is left out, as are edges that would reach one.
     """
     nodes: List[LineageNode] = []
     edges: List[LineageEdge] = []
@@ -90,7 +101,7 @@ def _assemble_graph(db: Session) -> LineageGraphResponse:
     seen_node_ids: set = set()
 
     # --- Dataset nodes ---
-    assets = db.query(models.DataAsset).all()
+    assets = _in_projects(db.query(models.DataAsset), models.DataAsset, projects).all()
     asset_ids = {a.id for a in assets}
     for asset in assets:
         if asset.id not in seen_node_ids:
@@ -104,7 +115,7 @@ def _assemble_graph(db: Session) -> LineageGraphResponse:
     # --- Latest run status per pipeline (for status field on pipeline node) ---
     pipeline_run_status: Dict[str, str] = {}
     runs = (
-        db.query(models.PipelineRun)
+        _in_projects(db.query(models.PipelineRun), models.PipelineRun, projects)
         .order_by(models.PipelineRun.created_at.desc())
         .all()
     )
@@ -114,8 +125,7 @@ def _assemble_graph(db: Session) -> LineageGraphResponse:
             pipeline_run_status[run.pipeline_id] = run.status
 
     # --- Pipeline nodes + feed/produce edges ---
-    pipelines = db.query(models.PipelineDefinition).all()
-    pipeline_ids = {p.id for p in pipelines}
+    pipelines = _in_projects(db.query(models.PipelineDefinition), models.PipelineDefinition, projects).all()
     for pipeline in pipelines:
         if pipeline.id not in seen_node_ids:
             nodes.append(LineageNode(
@@ -145,10 +155,10 @@ def _assemble_graph(db: Session) -> LineageGraphResponse:
     # --- ObjectType nodes + hydrates edges via ObjectInstance.source_asset_id ---
     # Collect (source_asset_id, object_type_id) pairs that exist
     instances_with_source = (
-        db.query(
+        _in_projects(db.query(
             models.ObjectInstance.source_asset_id,
             models.ObjectInstance.object_type_id,
-        )
+        ), models.ObjectInstance, projects)
         .filter(models.ObjectInstance.source_asset_id.isnot(None))
         .distinct()
         .all()
@@ -159,11 +169,10 @@ def _assemble_graph(db: Session) -> LineageGraphResponse:
 
     # Fetch only the needed ObjectType rows
     if referenced_ot_ids:
-        object_types = (
-            db.query(models.ObjectType)
-            .filter(models.ObjectType.id.in_(referenced_ot_ids))
-            .all()
-        )
+        object_types = [
+            ot for ot in db.query(models.ObjectType).filter(models.ObjectType.id.in_(referenced_ot_ids)).all()
+            if projects is None or semantic_scope.object_type_project(ot) in projects
+        ]
     else:
         object_types = []
 
@@ -207,13 +216,14 @@ def _assemble_graph(db: Session) -> LineageGraphResponse:
 # ---------------------------------------------------------------------------
 
 @router.get("/lineage/graph", response_model=LineageGraphResponse)
-def get_lineage_graph(db: Session = Depends(get_db)) -> LineageGraphResponse:
+def get_lineage_graph(db: Session = Depends(get_db),
+                      principal: Principal = Depends(production_auth.current_principal)) -> LineageGraphResponse:
     """
-    Return the full cross-resource data lineage graph assembled from existing
+    Return the cross-resource data lineage graph assembled from existing
     DataAsset, PipelineDefinition, PipelineRun, ObjectInstance, and ObjectType
-    rows.  No writes are performed.
+    rows in the caller's projects.  No writes are performed.
     """
-    return _assemble_graph(db)
+    return _assemble_graph(db, semantic_scope.visible_projects(db, principal))
 
 
 @router.get("/lineage/resource/{kind}/{resource_id}", response_model=LineageResourceResponse)
@@ -221,6 +231,7 @@ def get_resource_lineage(
     kind: str,
     resource_id: str,
     db: Session = Depends(get_db),
+    principal: Principal = Depends(production_auth.current_principal),
 ) -> LineageResourceResponse:
     """
     Return immediate upstream and downstream neighbours for a specific resource.
@@ -237,7 +248,7 @@ def get_resource_lineage(
             detail=f"kind must be one of: {sorted(valid_kinds)}",
         )
 
-    graph = _assemble_graph(db)
+    graph = _assemble_graph(db, semantic_scope.visible_projects(db, principal))
 
     # Verify the requested node exists in the graph
     node_map: Dict[str, LineageNode] = {n.id: n for n in graph.nodes}

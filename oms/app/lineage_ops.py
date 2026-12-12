@@ -27,7 +27,9 @@ All new ORM classes/tables are prefixed `Lin`/`lin_` to avoid Base collisions.
 """
 
 from .database import Base, get_db
-from . import models, models_action
+from . import models, models_action, production_auth, semantic_scope
+from .lineage import _in_projects
+from .production_auth import Principal
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import String, Integer, JSON, Boolean, Float, ForeignKey
 from sqlalchemy.orm import Mapped, mapped_column, Session
@@ -155,7 +157,36 @@ class RollbackCreate(BaseModel):
 VALID_KINDS = {"dataset", "pipeline", "object_type"}
 
 
-def _build_adjacency(db: Session):
+def _projects(db: Session, principal: Principal) -> Optional[set]:
+    return semantic_scope.visible_projects(db, principal)
+
+
+def _actor(principal: Principal) -> str:
+    return semantic_scope.principal_id(principal)
+
+
+def _visible_asset(db: Session, dataset_id: str, projects: Optional[set]) -> Optional[models.DataAsset]:
+    """The dataset if it exists in the caller's projects; None for a missing or hidden one."""
+    asset = db.query(models.DataAsset).filter(models.DataAsset.id == dataset_id).first()
+    return asset if asset is not None and (projects is None or asset.project_id in projects) else None
+
+
+def _hidden(db: Session, dataset_id: str, projects: Optional[set]) -> bool:
+    """A dataset that exists outside the caller's projects. Its records read as absent."""
+    return projects is not None and db.query(models.DataAsset).filter(
+        models.DataAsset.id == dataset_id, models.DataAsset.project_id.notin_(projects)).first() is not None
+
+
+def _editable_asset(db: Session, principal: Principal, dataset_id: str) -> models.DataAsset:
+    """A dataset the caller may change: 404 when missing or hidden, 403 without edit on its project."""
+    asset = _visible_asset(db, dataset_id, _projects(db, principal))
+    if asset is None:
+        raise HTTPException(status_code=404, detail=f"DataAsset '{dataset_id}' not found")
+    semantic_scope.assert_project(db, principal, asset.project_id, "edit")
+    return asset
+
+
+def _build_adjacency(db: Session, projects: Optional[set] = None):
     """
     Build directed adjacency over dataset and pipeline nodes from core models.
 
@@ -167,19 +198,21 @@ def _build_adjacency(db: Session):
       down[node]  = list of immediate downstream node ids
       up[node]    = list of immediate upstream node ids
       node_kind   = {node_id: "dataset"|"pipeline"}
+
+    `projects` keeps only datasets and pipelines in the caller's projects (None means all).
     """
     down: Dict[str, List[str]] = {}
     up: Dict[str, List[str]] = {}
     node_kind: Dict[str, str] = {}
 
-    assets = db.query(models.DataAsset).all()
+    assets = _in_projects(db.query(models.DataAsset), models.DataAsset, projects).all()
     asset_ids = {a.id for a in assets}
     for a in assets:
         node_kind[a.id] = "dataset"
         down.setdefault(a.id, [])
         up.setdefault(a.id, [])
 
-    pipelines = db.query(models.PipelineDefinition).all()
+    pipelines = _in_projects(db.query(models.PipelineDefinition), models.PipelineDefinition, projects).all()
     for p in pipelines:
         node_kind[p.id] = "pipeline"
         down.setdefault(p.id, [])
@@ -316,8 +349,9 @@ def get_upstream(
     resource_id: str,
     depth: int = Query(5, ge=1, le=100),
     db: Session = Depends(get_db),
+    principal: Principal = Depends(production_auth.current_principal),
 ) -> Dict[str, Any]:
-    down, up, node_kind = _build_adjacency(db)
+    down, up, node_kind = _build_adjacency(db, _projects(db, principal))
     _require_node(db, kind, resource_id, node_kind)
     levels = _bfs_levels(resource_id, up, depth, node_kind)
     return {
@@ -337,8 +371,9 @@ def get_downstream(
     resource_id: str,
     depth: int = Query(5, ge=1, le=100),
     db: Session = Depends(get_db),
+    principal: Principal = Depends(production_auth.current_principal),
 ) -> Dict[str, Any]:
-    down, up, node_kind = _build_adjacency(db)
+    down, up, node_kind = _build_adjacency(db, _projects(db, principal))
     _require_node(db, kind, resource_id, node_kind)
     levels = _bfs_levels(resource_id, down, depth, node_kind)
     return {
@@ -361,10 +396,9 @@ def put_dataset_schema(
     dataset_id: str,
     body: DatasetSchemaPut,
     db: Session = Depends(get_db),
+    principal: Principal = Depends(production_auth.current_principal),
 ):
-    asset = db.query(models.DataAsset).filter(models.DataAsset.id == dataset_id).first()
-    if not asset:
-        raise HTTPException(status_code=404, detail=f"DataAsset '{dataset_id}' not found")
+    _editable_asset(db, principal, dataset_id)
 
     cols = [c.model_dump() for c in body.columns]
     names = [c["name"] for c in cols]
@@ -385,7 +419,7 @@ def put_dataset_schema(
         )
         db.add(row)
     db.add(models_action.AuditLog(
-        id=uuid.uuid4().hex, actor="system",
+        id=uuid.uuid4().hex, actor=_actor(principal),
         event_type="lineage.dataset_schema.registered",
         subject_type="dataset", subject_id=dataset_id,
         payload={"column_count": len(cols)},
@@ -396,9 +430,10 @@ def put_dataset_schema(
 
 
 @router.get("/lineage/dataset/{dataset_id}/schema", response_model=DatasetSchemaRead)
-def get_dataset_schema(dataset_id: str, db: Session = Depends(get_db)):
+def get_dataset_schema(dataset_id: str, db: Session = Depends(get_db),
+                       principal: Principal = Depends(production_auth.current_principal)):
     row = db.query(LinDatasetSchema).filter(LinDatasetSchema.dataset_id == dataset_id).first()
-    if not row:
+    if not row or _hidden(db, dataset_id, _projects(db, principal)):
         raise HTTPException(status_code=404, detail=f"No registered schema for dataset '{dataset_id}'")
     return row
 
@@ -408,12 +443,18 @@ def search_columns(
     column: str = Query(...),
     prefix: bool = Query(False),
     db: Session = Depends(get_db),
+    principal: Principal = Depends(production_auth.current_principal),
 ) -> Dict[str, Any]:
     """
     Column DISCOVERY: find datasets whose registered schema contains the column.
     exact match by default; ?prefix=true does a case-insensitive prefix match.
     """
+    projects = _projects(db, principal)
     schemas = db.query(LinDatasetSchema).all()
+    if projects is not None:
+        # Only schemas of datasets the caller can see; a schema whose dataset is gone has no project.
+        visible = {a.id for a in _in_projects(db.query(models.DataAsset.id), models.DataAsset, projects).all()}
+        schemas = [s for s in schemas if s.dataset_id in visible]
     matches: List[Dict[str, Any]] = []
     needle = column.lower()
     for s in schemas:
@@ -449,12 +490,13 @@ def get_marking_impact(
     dataset_id: str,
     depth: int = Query(100, ge=1, le=1000),
     db: Session = Depends(get_db),
+    principal: Principal = Depends(production_auth.current_principal),
 ) -> Dict[str, Any]:
     """
     Downstream resources needing permission re-evaluation because a marking was
     applied to this dataset. Requires at least one LinMarking on the dataset.
     """
-    down, up, node_kind = _build_adjacency(db)
+    down, up, node_kind = _build_adjacency(db, _projects(db, principal))
     if dataset_id not in node_kind:
         raise HTTPException(status_code=404, detail=f"dataset '{dataset_id}' not found in lineage graph")
 
@@ -486,9 +528,10 @@ def get_impact(
     resource_id: str,
     depth: int = Query(100, ge=1, le=1000),
     db: Session = Depends(get_db),
+    principal: Principal = Depends(production_auth.current_principal),
 ) -> Dict[str, Any]:
     """All downstream resources affected by a change, tagged with an impact_type."""
-    down, up, node_kind = _build_adjacency(db)
+    down, up, node_kind = _build_adjacency(db, _projects(db, principal))
     _require_node(db, kind, resource_id, node_kind)
     levels = _bfs_levels(resource_id, down, depth, node_kind)
     impacted: List[Dict[str, Any]] = []
@@ -507,17 +550,16 @@ def get_impact(
 
 
 @router.post("/lineage/dataset/{dataset_id}/markings")
-def set_marking(dataset_id: str, body: MarkingCreate, db: Session = Depends(get_db)) -> Dict[str, Any]:
-    asset = db.query(models.DataAsset).filter(models.DataAsset.id == dataset_id).first()
-    if not asset:
-        raise HTTPException(status_code=404, detail=f"DataAsset '{dataset_id}' not found")
+def set_marking(dataset_id: str, body: MarkingCreate, db: Session = Depends(get_db),
+                principal: Principal = Depends(production_auth.current_principal)) -> Dict[str, Any]:
+    _editable_asset(db, principal, dataset_id)
     mid = body.id or uuid.uuid4().hex
     if db.query(LinMarking).filter(LinMarking.id == mid).first():
         raise HTTPException(status_code=400, detail="LinMarking already exists")
     row = LinMarking(id=mid, dataset_id=dataset_id, marking=body.marking, created_at=int(time.time()))
     db.add(row)
     db.add(models_action.AuditLog(
-        id=uuid.uuid4().hex, actor="system",
+        id=uuid.uuid4().hex, actor=_actor(principal),
         event_type="lineage.marking.set",
         subject_type="dataset", subject_id=dataset_id,
         payload={"marking": body.marking},
@@ -528,8 +570,10 @@ def set_marking(dataset_id: str, body: MarkingCreate, db: Session = Depends(get_
 
 
 @router.get("/lineage/dataset/{dataset_id}/markings")
-def list_markings(dataset_id: str, db: Session = Depends(get_db)) -> Dict[str, Any]:
-    rows = db.query(LinMarking).filter(LinMarking.dataset_id == dataset_id).order_by(LinMarking.created_at).all()
+def list_markings(dataset_id: str, db: Session = Depends(get_db),
+                  principal: Principal = Depends(production_auth.current_principal)) -> Dict[str, Any]:
+    rows = [] if _hidden(db, dataset_id, _projects(db, principal)) else (
+        db.query(LinMarking).filter(LinMarking.dataset_id == dataset_id).order_by(LinMarking.created_at).all())
     return {
         "dataset_id": dataset_id,
         "markings": [{"id": r.id, "marking": r.marking, "created_at": r.created_at} for r in rows],
@@ -542,8 +586,9 @@ def list_markings(dataset_id: str, db: Session = Depends(get_db)) -> Dict[str, A
 # ---------------------------------------------------------------------------
 
 @router.get("/lineage/dataset/{dataset_id}/staleness")
-def get_staleness(dataset_id: str, db: Session = Depends(get_db)) -> Dict[str, Any]:
-    down, up, node_kind = _build_adjacency(db)
+def get_staleness(dataset_id: str, db: Session = Depends(get_db),
+                  principal: Principal = Depends(production_auth.current_principal)) -> Dict[str, Any]:
+    down, up, node_kind = _build_adjacency(db, _projects(db, principal))
     if dataset_id not in node_kind or node_kind[dataset_id] != "dataset":
         raise HTTPException(status_code=404, detail=f"dataset '{dataset_id}' not found in lineage graph")
 
@@ -583,10 +628,14 @@ def get_staleness(dataset_id: str, db: Session = Depends(get_db)) -> Dict[str, A
 # ---------------------------------------------------------------------------
 
 @router.post("/lineage/dataset/{dataset_id}/builds", response_model=BuildRead)
-def record_build(dataset_id: str, body: BuildCreate, db: Session = Depends(get_db)):
-    asset = db.query(models.DataAsset).filter(models.DataAsset.id == dataset_id).first()
-    if not asset:
-        raise HTTPException(status_code=404, detail=f"DataAsset '{dataset_id}' not found")
+def record_build(dataset_id: str, body: BuildCreate, db: Session = Depends(get_db),
+                 principal: Principal = Depends(production_auth.current_principal)):
+    _editable_asset(db, principal, dataset_id)
+    if body.pipeline_id:
+        pipeline = db.get(models.PipelineDefinition, body.pipeline_id)
+        projects = _projects(db, principal)
+        if pipeline is not None and projects is not None and pipeline.project_id not in projects:
+            raise HTTPException(status_code=404, detail=f"PipelineDefinition '{body.pipeline_id}' not found")
 
     bid = body.id or uuid.uuid4().hex
     if db.query(LinBuildRecord).filter(LinBuildRecord.id == bid).first():
@@ -609,7 +658,7 @@ def record_build(dataset_id: str, body: BuildCreate, db: Session = Depends(get_d
     )
     db.add(row)
     db.add(models_action.AuditLog(
-        id=uuid.uuid4().hex, actor="system",
+        id=uuid.uuid4().hex, actor=_actor(principal),
         event_type="lineage.build.recorded",
         subject_type="dataset", subject_id=dataset_id,
         payload={"build_id": bid, "status": body.status},
@@ -620,8 +669,10 @@ def record_build(dataset_id: str, body: BuildCreate, db: Session = Depends(get_d
 
 
 @router.get("/lineage/dataset/{dataset_id}/builds")
-def list_builds(dataset_id: str, db: Session = Depends(get_db)) -> Dict[str, Any]:
-    builds = db.query(LinBuildRecord).filter(LinBuildRecord.dataset_id == dataset_id).all()
+def list_builds(dataset_id: str, db: Session = Depends(get_db),
+                principal: Principal = Depends(production_auth.current_principal)) -> Dict[str, Any]:
+    builds = [] if _hidden(db, dataset_id, _projects(db, principal)) else (
+        db.query(LinBuildRecord).filter(LinBuildRecord.dataset_id == dataset_id).all())
 
     def _key(b: LinBuildRecord):
         return (b.started_at or 0, b.completed_at or 0)
@@ -666,10 +717,9 @@ def list_builds(dataset_id: str, db: Session = Depends(get_db)) -> Dict[str, Any
 # ---------------------------------------------------------------------------
 
 @router.post("/lineage/dataset/{dataset_id}/rollback")
-def rollback_dataset(dataset_id: str, body: RollbackCreate, db: Session = Depends(get_db)) -> Dict[str, Any]:
-    asset = db.query(models.DataAsset).filter(models.DataAsset.id == dataset_id).first()
-    if not asset:
-        raise HTTPException(status_code=404, detail=f"DataAsset '{dataset_id}' not found")
+def rollback_dataset(dataset_id: str, body: RollbackCreate, db: Session = Depends(get_db),
+                     principal: Principal = Depends(production_auth.current_principal)) -> Dict[str, Any]:
+    _editable_asset(db, principal, dataset_id)
 
     target = (
         db.query(LinBuildRecord)
@@ -695,7 +745,7 @@ def rollback_dataset(dataset_id: str, body: RollbackCreate, db: Session = Depend
     )
     db.add(row)
     db.add(models_action.AuditLog(
-        id=uuid.uuid4().hex, actor="system",
+        id=uuid.uuid4().hex, actor=_actor(principal),
         event_type="lineage.dataset.rolled_back",
         subject_type="dataset", subject_id=dataset_id,
         payload={"to_build_id": target.id, "from_build_id": from_build_id, "reason": body.reason},
@@ -719,8 +769,10 @@ def rollback_dataset(dataset_id: str, body: RollbackCreate, db: Session = Depend
 
 
 @router.get("/lineage/dataset/{dataset_id}/rollbacks")
-def list_rollbacks(dataset_id: str, db: Session = Depends(get_db)) -> Dict[str, Any]:
-    rows = db.query(LinRollback).filter(LinRollback.dataset_id == dataset_id).order_by(LinRollback.created_at).all()
+def list_rollbacks(dataset_id: str, db: Session = Depends(get_db),
+                   principal: Principal = Depends(production_auth.current_principal)) -> Dict[str, Any]:
+    rows = [] if _hidden(db, dataset_id, _projects(db, principal)) else (
+        db.query(LinRollback).filter(LinRollback.dataset_id == dataset_id).order_by(LinRollback.created_at).all())
     return {
         "dataset_id": dataset_id,
         "rollbacks": [
