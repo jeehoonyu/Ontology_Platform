@@ -2764,10 +2764,12 @@ def list_eval_runs(suite_id: Optional[str] = None, project_id: Optional[str] = N
 
 
 @app.get("/audit-logs", response_model=List[schemas.AuditLog])
-def list_audit_logs(limit: int = 100, db: Session = Depends(get_db)):
-    return db.query(models_action.AuditLog).order_by(
-        models_action.AuditLog.created_at.desc()
-    ).limit(limit).all()
+def list_audit_logs(limit: int = Query(100, ge=1, le=1000), db: Session = Depends(get_db),
+                    principal: production_auth.Principal = Depends(production_auth.require_permission("view"))):
+    query = db.query(models_action.AuditLog).order_by(
+        models_action.AuditLog.created_at.desc(), models_action.AuditLog.id.desc()
+    )
+    return audit_ops.readable_rows(db, principal, query, limit)
 
 
 # Install compatibility aliases only after every router and locally declared

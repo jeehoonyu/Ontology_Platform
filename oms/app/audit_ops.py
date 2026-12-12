@@ -34,7 +34,8 @@ from pydantic import BaseModel, ConfigDict
 from sqlalchemy.orm import Session
 
 from .database import get_db
-from . import models_action
+from . import models_action, production_auth, semantic_scope
+from .production_auth import Principal
 
 router = APIRouter(tags=["audit-ops"])
 
@@ -132,6 +133,45 @@ def _to_read(row: "models_action.AuditLog") -> AuditLogRead:
 
 
 # ---------------------------------------------------------------------------
+# Who may read which row
+# ---------------------------------------------------------------------------
+
+def row_project(row: models_action.AuditLog) -> Optional[str]:
+    """The project an audit row names in its payload, or None for a platform event."""
+    payload = row.payload if isinstance(row.payload, dict) else {}
+    project = payload.get("project_id") or payload.get("project")
+    return str(project) if project else None
+
+
+def readable_rows(db: Session, principal: Principal, query, limit: int, keep=None) -> List[models_action.AuditLog]:
+    """The first `limit` rows of `query` the caller may read.
+
+    The audit log has no project column, so each row is placed by the project
+    its payload names. A row in a project is read by whoever may view that
+    project; a row naming no project (sign-ins, role grants, user changes) is
+    read only by an administrator. An action's parameters and an approval's
+    inputs travel in these payloads, so a caller outside the project must not
+    see them.
+    """
+    projects = semantic_scope.visible_projects(db, principal)
+    administrator = principal.allows("administer")
+    out: List[models_action.AuditLog] = []
+    for row in query.yield_per(500):
+        project = row_project(row)
+        if project is None:
+            if not administrator:
+                continue
+        elif projects is not None and project not in projects:
+            continue
+        if keep is not None and not keep(row):
+            continue
+        out.append(row)
+        if len(out) >= limit:
+            break
+    return out
+
+
+# ---------------------------------------------------------------------------
 # Endpoints
 # ---------------------------------------------------------------------------
 
@@ -146,6 +186,7 @@ def search_audit_logs(
     result: Optional[str] = Query(None, description="Derived result filter (success|failure)"),
     limit: int = Query(100, ge=1, le=1000, description="Maximum rows returned"),
     db: Session = Depends(get_db),
+    principal: Principal = Depends(production_auth.require_permission("view")),
 ) -> AuditSearchResponse:
     """
     Search the append-only audit log. All filters are AND-combined. Column
@@ -179,17 +220,15 @@ def search_audit_logs(
     cat_filter = category.lower() if isinstance(category, str) else None
     res_filter = result.lower() if isinstance(result, str) else None
 
-    out: List[AuditLogRead] = []
-    for row in q.all():
+    def keep(row) -> bool:
         read = _to_read(row)
         if cat_filter is not None and read.category != cat_filter:
-            continue
+            return False
         if res_filter is not None and read.result != res_filter:
-            continue
-        out.append(read)
-        if len(out) >= limit:
-            break
+            return False
+        return True
 
+    out = [_to_read(row) for row in readable_rows(db, principal, q, limit, keep)]
     return AuditSearchResponse(count=len(out), results=out)
 
 
@@ -197,6 +236,7 @@ def search_audit_logs(
 def action_log(
     limit: int = Query(100, ge=1, le=1000, description="Maximum rows returned"),
     db: Session = Depends(get_db),
+    principal: Principal = Depends(production_auth.require_permission("view")),
 ) -> AuditSearchResponse:
     """
     Convenience view over action-oriented audit events: only rows whose
@@ -212,10 +252,5 @@ def action_log(
         )
     )
 
-    out: List[AuditLogRead] = []
-    for row in q.all():
-        out.append(_to_read(row))
-        if len(out) >= limit:
-            break
-
+    out = [_to_read(row) for row in readable_rows(db, principal, q, limit)]
     return AuditSearchResponse(count=len(out), results=out)

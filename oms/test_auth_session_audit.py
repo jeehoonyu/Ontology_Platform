@@ -1,8 +1,9 @@
 """A sign-in's audit row names its session by digest, never by the cookie that is the session.
 
 `oidc_callback` wrote `AuditLog(subject_id=session.id)`, and `session.id` is the whole value of
-the `ontology_session` cookie. `/audit-logs` lists those rows to any signed-in viewer, so a
-viewer could read an administrator's cookie off the audit log and replay it to become them.
+the `ontology_session` cookie. `/audit-logs` then listed those rows to any signed-in viewer, so
+a viewer could read an administrator's cookie off the audit log and replay it to become them.
+(Rows naming no project are now read by administrators only; see test_audit_log_scope.py.)
 Logout wrote the presented cookie the same way. Both now record `sha256:<hex>` of the id, which
 still pairs a session's start with its end and cannot be presented as a cookie.
 
@@ -67,15 +68,21 @@ admin, admin_sid = sign_in({"sub": "alice-admin", "name": "Alice", "roles": ["ad
 viewer, viewer_sid = sign_in({"sub": "bob", "name": "Bob"})
 check(viewer.get("/auth/session").json().get("permissions") == ["view"], "bob signs in as a viewer")
 
-# What a viewer can read of the audit log names no session by its cookie.
-searched = viewer.get("/audit-logs/search", params={"event_type": "auth.session.created"})
-check(searched.status_code == 200, "a viewer searches the audit log", searched.text[:300])
+# Sign-in rows name no project, so only an administrator reads them, and they name no
+# session by its cookie. A viewer reads none of them.
+searched = admin.get("/audit-logs/search", params={"event_type": "auth.session.created"})
+check(searched.status_code == 200, "an administrator searches the audit log", searched.text[:300])
 created = {row["actor"]: row for row in searched.json()["results"]}
 check(created["alice-admin"]["subject_id"] == reference(admin_sid), "alice's sign-in is named by digest", created)
 check(created["bob"]["subject_id"] == reference(viewer_sid), "bob's sign-in is named by digest", created)
+viewer_search = viewer.get("/audit-logs/search", params={"event_type": "auth.session.created"})
+check(viewer_search.status_code == 200 and viewer_search.json()["results"] == [],
+      "a viewer reads no sign-in rows", viewer_search.text[:300])
 listed = viewer.get("/audit-logs")
 check(listed.status_code == 200, "a viewer lists the audit log", listed.text[:300])
-for label, body in (("search", searched.text), ("list", listed.text)):
+check(not any(row["subject_type"] == "auth_session" for row in listed.json()), "a viewer's list holds no sign-in rows")
+admin_listed = admin.get("/audit-logs")
+for label, body in (("search", searched.text), ("list", listed.text), ("administrator list", admin_listed.text)):
     check(admin_sid not in body and viewer_sid not in body, f"the audit {label} carries a live session cookie")
 
 # The digest is not a cookie: presented as one, it signs nobody in.
