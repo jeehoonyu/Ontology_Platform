@@ -18,7 +18,8 @@ collisions on the shared SQLAlchemy Base.
 """
 
 from .database import Base, get_db
-from . import models, models_action
+from . import models, models_action, production_auth, semantic_scope
+from .production_auth import Principal
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import String, Integer, JSON, Boolean, Float, ForeignKey
 from sqlalchemy.orm import Mapped, mapped_column, Session
@@ -263,10 +264,11 @@ def _now() -> int:
     return int(time.time())
 
 
-def _audit(db: Session, event_type: str, subject_type: str, subject_id: str, payload: dict) -> None:
+def _audit(db: Session, event_type: str, subject_type: str, subject_id: str, payload: dict,
+           actor: str = "system") -> None:
     db.add(models_action.AuditLog(
         id=uuid.uuid4().hex,
-        actor="system",
+        actor=actor,
         event_type=event_type,
         subject_type=subject_type,
         subject_id=subject_id,
@@ -274,11 +276,75 @@ def _audit(db: Session, event_type: str, subject_type: str, subject_id: str, pay
     ))
 
 
-def _get_graph(db: Session, graph_id: str) -> VtxGraph:
+# ---------------------------------------------------------------------------
+# Project scope. A graph has no project column: it is made of objects and links,
+# so it is visible to a caller only when every object and link it holds lives in
+# one of the caller's projects. `projects` is a set of project ids, or None for
+# a caller who reaches every project.
+# ---------------------------------------------------------------------------
+
+
+def _projects(db: Session, principal: Principal) -> Optional[set]:
+    return semantic_scope.visible_projects(db, principal)
+
+
+def _in(project_id: Optional[str], projects: Optional[set]) -> bool:
+    return projects is None or project_id in projects
+
+
+def _visible_object(db: Session, object_id: str, projects: Optional[set]) -> Optional[models.ObjectInstance]:
+    obj = db.query(models.ObjectInstance).filter(models.ObjectInstance.id == object_id).first()
+    return obj if obj is not None and _in(obj.project_id, projects) else None
+
+
+def _check_link_type(db: Session, link_type_id: Optional[str], projects: Optional[set]) -> None:
+    if not link_type_id:
+        return
+    lt = db.query(models.LinkType).filter(models.LinkType.id == link_type_id).first()
+    if lt is None or not _in(lt.project_id, projects):
+        raise HTTPException(status_code=404, detail=f"LinkType '{link_type_id}' not found")
+
+
+def _graph_visible(db: Session, g: VtxGraph, projects: Optional[set]) -> bool:
+    if projects is None:
+        return True
+    object_ids = {str(n.get("id")) for n in (g.nodes or []) if n.get("id") is not None}
+    object_ids |= {str(x) for x in (g.seed_object_ids or [])}
+    link_ids = set()
+    for e in g.edges or []:
+        link_ids |= {str(x) for x in (e.get("merged_edge_ids") or [e.get("id")]) if x is not None}
+    if object_ids:
+        for (pid,) in db.query(models.ObjectInstance.project_id).filter(
+                models.ObjectInstance.id.in_(object_ids)).all():
+            if pid not in projects:
+                return False
+    if link_ids:
+        for (pid,) in db.query(models.LinkInstance.project_id).filter(
+                models.LinkInstance.id.in_(link_ids)).all():
+            if pid not in projects:
+                return False
+    return True
+
+
+def _get_graph(db: Session, graph_id: str, principal: Optional[Principal] = None) -> VtxGraph:
     g = db.query(VtxGraph).filter(VtxGraph.id == graph_id).first()
-    if not g:
+    if not g or (principal is not None and not _graph_visible(db, g, _projects(db, principal))):
         raise HTTPException(status_code=404, detail=f"VtxGraph '{graph_id}' not found")
     return g
+
+
+def _template_visible(db: Session, t: "VtxTemplate", projects: Optional[set]) -> bool:
+    if projects is None:
+        return True
+    for param in t.object_params or []:
+        ot = db.get(models.ObjectType, param.get("object_type_id"))
+        if ot is not None and semantic_scope.object_type_project(ot) not in projects:
+            return False
+    for sa in t.search_arounds or []:
+        lt = db.get(models.LinkType, sa.get("link_type_id")) if sa.get("link_type_id") else None
+        if lt is not None and lt.project_id not in projects:
+            return False
+    return True
 
 
 def _load_nodes(g: VtxGraph) -> List[Dict[str, Any]]:
@@ -390,6 +456,7 @@ def _expand(
     link_type_id: Optional[str],
     direction: str,
     depth: int,
+    projects: Optional[set] = None,
 ) -> Dict[str, Any]:
     """BFS over LinkInstance from current node ids. Mirrors search_around_objects.
 
@@ -398,8 +465,7 @@ def _expand(
     """
     if direction not in DIRECTIONS:
         raise HTTPException(status_code=422, detail="direction must be one of out/in/both")
-    if link_type_id and not db.query(models.LinkType).filter(models.LinkType.id == link_type_id).first():
-        raise HTTPException(status_code=404, detail=f"LinkType '{link_type_id}' not found")
+    _check_link_type(db, link_type_id, projects)
 
     bounded_depth = max(1, min(int(depth), 6))
     frontier = set(str(x) for x in current_node_ids)
@@ -410,6 +476,9 @@ def _expand(
     q = db.query(models.LinkInstance)
     if link_type_id:
         q = q.filter(models.LinkInstance.link_type_id == link_type_id)
+    if projects is not None:
+        # Only links, and below only neighbours, in the caller's projects are walked.
+        q = q.filter(models.LinkInstance.project_id.in_(projects))
     all_links = q.all()
 
     for _ in range(bounded_depth):
@@ -425,9 +494,7 @@ def _expand(
             if not neighbors:
                 continue
             for neighbor_id in neighbors:
-                neighbor = db.query(models.ObjectInstance).filter(
-                    models.ObjectInstance.id == neighbor_id
-                ).first()
+                neighbor = _visible_object(db, neighbor_id, projects)
                 if not neighbor:
                     continue
                 edge_map[link.id] = {
@@ -446,12 +513,14 @@ def _expand(
     return {"node_ids": node_ids, "edges": list(edge_map.values())}
 
 
-def _materialize_nodes(db: Session, node_ids, existing: List[Dict[str, Any]], seed_ids: set) -> List[Dict[str, Any]]:
-    """Build node dicts for the given ids, preserving existing faded flags."""
+def _materialize_nodes(db: Session, node_ids, existing: List[Dict[str, Any]], seed_ids: set,
+                       projects: Optional[set] = None) -> List[Dict[str, Any]]:
+    """Build node dicts for the given ids, preserving existing faded flags.
+    Objects outside `projects` are left out."""
     faded_by_id = {n["id"]: n.get("faded", False) for n in existing}
     result: List[Dict[str, Any]] = []
     for nid in sorted(node_ids):
-        obj = db.query(models.ObjectInstance).filter(models.ObjectInstance.id == nid).first()
+        obj = _visible_object(db, nid, projects)
         if not obj:
             continue
         node = _node_from_object(obj)
@@ -490,14 +559,16 @@ def _compare(left: Any, op: str, right: Any) -> bool:
 
 
 @router.post("/vertex/graphs", response_model=GraphRead)
-def create_graph(body: GraphCreate, db: Session = Depends(get_db)):
+def create_graph(body: GraphCreate, db: Session = Depends(get_db),
+                 principal: Principal = Depends(production_auth.current_principal)):
     if body.layout_type not in LAYOUT_TYPES:
         raise HTTPException(status_code=422, detail=f"layout_type must be one of {sorted(LAYOUT_TYPES)}")
 
     seed_ids = list(dict.fromkeys(body.seed_object_ids))  # dedupe, keep order
+    projects = _projects(db, principal)
     seed_objs = []
     for sid in seed_ids:
-        obj = db.query(models.ObjectInstance).filter(models.ObjectInstance.id == sid).first()
+        obj = _visible_object(db, sid, projects)
         if not obj:
             raise HTTPException(status_code=404, detail=f"Seed object '{sid}' not found")
         seed_objs.append(obj)
@@ -530,20 +601,25 @@ def create_graph(body: GraphCreate, db: Session = Depends(get_db)):
     )
     db.add(g)
     _audit(db, "vertex.graph.created", "vtx_graph", gid,
-           {"seed_count": len(seed_ids), "layout": body.layout_type})
+           {"seed_count": len(seed_ids), "layout": body.layout_type},
+           actor=semantic_scope.principal_id(principal))
     db.commit()
     db.refresh(g)
     return g
 
 
 @router.get("/vertex/graphs", response_model=List[GraphRead])
-def list_graphs(db: Session = Depends(get_db)):
-    return db.query(VtxGraph).order_by(VtxGraph.created_at).all()
+def list_graphs(db: Session = Depends(get_db),
+                principal: Principal = Depends(production_auth.current_principal)):
+    projects = _projects(db, principal)
+    return [g for g in db.query(VtxGraph).order_by(VtxGraph.created_at).all()
+            if _graph_visible(db, g, projects)]
 
 
 @router.get("/vertex/graphs/{graph_id}", response_model=GraphRead)
-def get_graph(graph_id: str, db: Session = Depends(get_db)):
-    return _get_graph(db, graph_id)
+def get_graph(graph_id: str, db: Session = Depends(get_db),
+              principal: Principal = Depends(production_auth.current_principal)):
+    return _get_graph(db, graph_id, principal)
 
 
 # ---------------------------------------------------------------------------
@@ -552,21 +628,23 @@ def get_graph(graph_id: str, db: Session = Depends(get_db)):
 
 
 @router.post("/vertex/graphs/{graph_id}/explore", response_model=ExploreResponse)
-def explore_graph(graph_id: str, body: ExploreRequest, db: Session = Depends(get_db)):
-    g = _get_graph(db, graph_id)
+def explore_graph(graph_id: str, body: ExploreRequest, db: Session = Depends(get_db),
+                  principal: Principal = Depends(production_auth.current_principal)):
+    g = _get_graph(db, graph_id, principal)
+    projects = _projects(db, principal)
     existing_nodes = _load_nodes(g)
     existing_edges = _load_edges(g)
     prev_node_ids = {n["id"] for n in existing_nodes}
     prev_edge_ids = {e["id"] for e in existing_edges}
     current_ids = [n["id"] for n in existing_nodes]
 
-    result = _expand(db, current_ids, body.link_type_id, body.direction, body.depth)
+    result = _expand(db, current_ids, body.link_type_id, body.direction, body.depth, projects)
     new_node_ids = result["node_ids"]
     new_edges = result["edges"]
 
     seed_set = set(g.seed_object_ids or [])
     merged_node_ids = prev_node_ids | new_node_ids
-    merged_nodes = _materialize_nodes(db, merged_node_ids, existing_nodes, seed_set)
+    merged_nodes = _materialize_nodes(db, merged_node_ids, existing_nodes, seed_set, projects)
 
     edge_by_id = {e["id"]: e for e in existing_edges}
     for e in new_edges:
@@ -582,7 +660,8 @@ def explore_graph(graph_id: str, body: ExploreRequest, db: Session = Depends(get
     g.edges = merged_edges
     g.updated_at = _now()
     _audit(db, "vertex.graph.explored", "vtx_graph", graph_id,
-           {"added_nodes": added_nodes, "added_edges": added_edges})
+           {"added_nodes": added_nodes, "added_edges": added_edges},
+           actor=semantic_scope.principal_id(principal))
     db.commit()
     db.refresh(g)
     return ExploreResponse(graph=GraphRead.model_validate(g), added_nodes=added_nodes, added_edges=added_edges)
@@ -635,7 +714,8 @@ def _endpoint_pair_key(edge: Dict[str, Any]):
 
 
 @router.post("/vertex/graphs/{graph_id}/links/merge", response_model=LinkMergeResponse)
-def merge_links(graph_id: str, body: LinkMergeRequest, db: Session = Depends(get_db)):
+def merge_links(graph_id: str, body: LinkMergeRequest, db: Session = Depends(get_db),
+                principal: Principal = Depends(production_auth.current_principal)):
     """Collapse multiple parallel/intermediate edges between the SAME endpoint pair
     into one aggregated edge carrying a ``merged_count`` (and ``merged_weight`` when a
     numeric weight property is present), then persist the rewritten edge list.
@@ -652,12 +732,10 @@ def merge_links(graph_id: str, body: LinkMergeRequest, db: Session = Depends(get
             status_code=422,
             detail=f"aggregation must be one of {sorted(MERGE_AGGREGATIONS)}",
         )
-    if body.link_type_id and not db.query(models.LinkType).filter(
-        models.LinkType.id == body.link_type_id
-    ).first():
-        raise HTTPException(status_code=404, detail=f"LinkType '{body.link_type_id}' not found")
+    projects = _projects(db, principal)
+    _check_link_type(db, body.link_type_id, projects)
 
-    g = _get_graph(db, graph_id)
+    g = _get_graph(db, graph_id, principal)
     edges = _load_edges(g)
     before_edge_count = len(edges)
 
@@ -669,9 +747,10 @@ def merge_links(graph_id: str, body: LinkMergeRequest, db: Session = Depends(get
     # don't materialize link properties, so grouping must fall back to the real link.
     group_val_by_edge_id: Dict[str, Any] = {}
     if edge_ids:
-        for li in db.query(models.LinkInstance).filter(
-            models.LinkInstance.id.in_(edge_ids)
-        ).all():
+        link_query = db.query(models.LinkInstance).filter(models.LinkInstance.id.in_(edge_ids))
+        if projects is not None:
+            link_query = link_query.filter(models.LinkInstance.project_id.in_(projects))
+        for li in link_query.all():
             li_props = li.properties or {}
             w = _numeric_weight(li_props)
             if w is not None:
@@ -748,7 +827,8 @@ def merge_links(graph_id: str, body: LinkMergeRequest, db: Session = Depends(get
     g.updated_at = _now()
     _audit(db, "vertex.links.merged", "vtx_graph", graph_id,
            {"before_edge_count": before_edge_count, "after_edge_count": len(final_edges),
-            "merged_edge_count": len(merged_edges), "aggregation": body.aggregation})
+            "merged_edge_count": len(merged_edges), "aggregation": body.aggregation},
+           actor=semantic_scope.principal_id(principal))
     db.commit()
     db.refresh(g)
     return LinkMergeResponse(
@@ -766,10 +846,11 @@ def merge_links(graph_id: str, body: LinkMergeRequest, db: Session = Depends(get
 
 
 @router.post("/vertex/graphs/{graph_id}/layout", response_model=GraphRead)
-def relayout_graph(graph_id: str, body: LayoutRequest, db: Session = Depends(get_db)):
+def relayout_graph(graph_id: str, body: LayoutRequest, db: Session = Depends(get_db),
+        principal: Principal = Depends(production_auth.current_principal)):
     if body.layout_type not in LAYOUT_TYPES:
         raise HTTPException(status_code=422, detail=f"layout_type must be one of {sorted(LAYOUT_TYPES)}")
-    g = _get_graph(db, graph_id)
+    g = _get_graph(db, graph_id, principal)
     nodes = _load_nodes(g)
     edges = _load_edges(g)
     _apply_layout(nodes, edges, body.layout_type)
@@ -787,8 +868,9 @@ def relayout_graph(graph_id: str, body: LayoutRequest, db: Session = Depends(get
 
 
 @router.post("/vertex/graphs/{graph_id}/filter", response_model=FilterResponse)
-def filter_graph(graph_id: str, body: FilterRequest, db: Session = Depends(get_db)):
-    g = _get_graph(db, graph_id)
+def filter_graph(graph_id: str, body: FilterRequest, db: Session = Depends(get_db),
+        principal: Principal = Depends(production_auth.current_principal)):
+    g = _get_graph(db, graph_id, principal)
     nodes = _load_nodes(g)
     matched = 0
     faded = 0
@@ -813,8 +895,9 @@ def filter_graph(graph_id: str, body: FilterRequest, db: Session = Depends(get_d
 
 
 @router.post("/vertex/graphs/{graph_id}/style", response_model=GraphRead)
-def style_graph(graph_id: str, body: StyleRequest, db: Session = Depends(get_db)):
-    g = _get_graph(db, graph_id)
+def style_graph(graph_id: str, body: StyleRequest, db: Session = Depends(get_db),
+        principal: Principal = Depends(production_auth.current_principal)):
+    g = _get_graph(db, graph_id, principal)
     styles = dict(g.styles or {})
     if body.node_styling:
         styles["node_styling"] = body.node_styling
@@ -833,7 +916,15 @@ def style_graph(graph_id: str, body: StyleRequest, db: Session = Depends(get_db)
 
 
 @router.post("/vertex/templates", response_model=TemplateRead)
-def create_template(body: TemplateCreate, db: Session = Depends(get_db)):
+def create_template(body: TemplateCreate, db: Session = Depends(get_db),
+                    principal: Principal = Depends(production_auth.current_principal)):
+    projects = _projects(db, principal)
+    for param in body.object_params:
+        ot = db.get(models.ObjectType, param.object_type_id)
+        if ot is None or not _in(semantic_scope.object_type_project(ot), projects):
+            raise HTTPException(status_code=404, detail=f"ObjectType '{param.object_type_id}' not found")
+    for sa in body.search_arounds:
+        _check_link_type(db, sa.link_type_id, projects)
     tid = body.id or uuid.uuid4().hex
     if db.query(VtxTemplate).filter(VtxTemplate.id == tid).first():
         raise HTTPException(status_code=400, detail="VtxTemplate already exists")
@@ -846,21 +937,27 @@ def create_template(body: TemplateCreate, db: Session = Depends(get_db)):
         created_at=_now(),
     )
     db.add(t)
-    _audit(db, "vertex.template.created", "vtx_template", tid, {"display_name": body.display_name})
+    _audit(db, "vertex.template.created", "vtx_template", tid, {"display_name": body.display_name},
+           actor=semantic_scope.principal_id(principal))
     db.commit()
     db.refresh(t)
     return t
 
 
 @router.get("/vertex/templates", response_model=List[TemplateRead])
-def list_templates(db: Session = Depends(get_db)):
-    return db.query(VtxTemplate).order_by(VtxTemplate.created_at).all()
+def list_templates(db: Session = Depends(get_db),
+                   principal: Principal = Depends(production_auth.current_principal)):
+    projects = _projects(db, principal)
+    return [t for t in db.query(VtxTemplate).order_by(VtxTemplate.created_at).all()
+            if _template_visible(db, t, projects)]
 
 
 @router.post("/vertex/templates/{template_id}/execute", response_model=GraphRead)
-def execute_template(template_id: str, body: TemplateExecuteRequest, db: Session = Depends(get_db)):
+def execute_template(template_id: str, body: TemplateExecuteRequest, db: Session = Depends(get_db),
+                     principal: Principal = Depends(production_auth.current_principal)):
+    projects = _projects(db, principal)
     t = db.query(VtxTemplate).filter(VtxTemplate.id == template_id).first()
-    if not t:
+    if not t or not _template_visible(db, t, projects):
         raise HTTPException(status_code=404, detail=f"VtxTemplate '{template_id}' not found")
 
     # Resolve seeds from object_param_values, validating against the template's declared params.
@@ -870,7 +967,7 @@ def execute_template(template_id: str, body: TemplateExecuteRequest, db: Session
         if name not in body.object_param_values:
             raise HTTPException(status_code=422, detail=f"Missing object param value for '{name}'")
         oid = body.object_param_values[name]
-        obj = db.query(models.ObjectInstance).filter(models.ObjectInstance.id == oid).first()
+        obj = _visible_object(db, oid, projects)
         if not obj:
             raise HTTPException(status_code=404, detail=f"Object '{oid}' for param '{name}' not found")
         if obj.object_type_id != object_type_id:
@@ -894,9 +991,10 @@ def execute_template(template_id: str, body: TemplateExecuteRequest, db: Session
     # Run each defined search-around in order, accumulating nodes/edges.
     for sa in (t.search_arounds or []):
         current_ids = [n["id"] for n in nodes]
-        result = _expand(db, current_ids, sa.get("link_type_id"), sa.get("direction", "both"), sa.get("depth", 1))
+        result = _expand(db, current_ids, sa.get("link_type_id"), sa.get("direction", "both"), sa.get("depth", 1),
+                         projects)
         merged_node_ids = {n["id"] for n in nodes} | result["node_ids"]
-        nodes = _materialize_nodes(db, merged_node_ids, nodes, seed_set)
+        nodes = _materialize_nodes(db, merged_node_ids, nodes, seed_set, projects)
         edge_by_id = {e["id"]: e for e in edges}
         for e in result["edges"]:
             edge_by_id[e["id"]] = e
@@ -922,7 +1020,8 @@ def execute_template(template_id: str, body: TemplateExecuteRequest, db: Session
     )
     db.add(g)
     _audit(db, "vertex.template.executed", "vtx_template", template_id,
-           {"graph_id": gid, "node_count": len(nodes), "edge_count": len(edges)})
+           {"graph_id": gid, "node_count": len(nodes), "edge_count": len(edges)},
+           actor=semantic_scope.principal_id(principal))
     db.commit()
     db.refresh(g)
     return g
@@ -934,8 +1033,9 @@ def execute_template(template_id: str, body: TemplateExecuteRequest, db: Session
 
 
 @router.post("/vertex/graphs/{graph_id}/events")
-def configure_events(graph_id: str, body: EventConfigRequest, db: Session = Depends(get_db)):
-    g = _get_graph(db, graph_id)
+def configure_events(graph_id: str, body: EventConfigRequest, db: Session = Depends(get_db),
+        principal: Principal = Depends(production_auth.current_principal)):
+    g = _get_graph(db, graph_id, principal)
     cfg = VtxEventConfig(
         id=uuid.uuid4().hex,
         graph_id=g.id,
@@ -975,8 +1075,9 @@ def _node_start_ms(node: Dict[str, Any], configs: List[VtxEventConfig]) -> Optio
 
 
 @router.get("/vertex/graphs/{graph_id}/timeline")
-def get_timeline(graph_id: str, db: Session = Depends(get_db)):
-    g = _get_graph(db, graph_id)
+def get_timeline(graph_id: str, db: Session = Depends(get_db),
+        principal: Principal = Depends(production_auth.current_principal)):
+    g = _get_graph(db, graph_id, principal)
     configs = _graph_event_configs(db, graph_id)
     events = []
     for node in (g.nodes or []):
@@ -997,8 +1098,9 @@ def get_timeline(graph_id: str, db: Session = Depends(get_db)):
 
 
 @router.post("/vertex/graphs/{graph_id}/timeline/filter", response_model=FilterResponse)
-def timeline_filter(graph_id: str, body: TimelineFilterRequest, db: Session = Depends(get_db)):
-    g = _get_graph(db, graph_id)
+def timeline_filter(graph_id: str, body: TimelineFilterRequest, db: Session = Depends(get_db),
+        principal: Principal = Depends(production_auth.current_principal)):
+    g = _get_graph(db, graph_id, principal)
     configs = _graph_event_configs(db, graph_id)
     nodes = _load_nodes(g)
     matched = 0
@@ -1029,12 +1131,13 @@ def timeline_filter(graph_id: str, body: TimelineFilterRequest, db: Session = De
 
 
 @router.post("/vertex/graphs/{graph_id}/scenarios")
-def create_scenario(graph_id: str, body: ScenarioRequest, db: Session = Depends(get_db)):
+def create_scenario(graph_id: str, body: ScenarioRequest, db: Session = Depends(get_db),
+        principal: Principal = Depends(production_auth.current_principal)):
     """Clone current node props as baseline, apply overrides to a copy, return the diff.
 
     This is a fully deterministic what-if simulation: there is NO model / ML invocation.
     """
-    g = _get_graph(db, graph_id)
+    g = _get_graph(db, graph_id, principal)
     baseline: Dict[str, Dict[str, Any]] = {}
     scenario_output: Dict[str, Dict[str, Any]] = {}
     diff: Dict[str, Dict[str, Any]] = {}
@@ -1067,7 +1170,8 @@ def create_scenario(graph_id: str, body: ScenarioRequest, db: Session = Depends(
     )
     db.add(sc)
     _audit(db, "vertex.scenario.created", "vtx_scenario", sid,
-           {"graph_id": g.id, "changed_nodes": len(diff)})
+           {"graph_id": g.id, "changed_nodes": len(diff)},
+           actor=semantic_scope.principal_id(principal))
     db.commit()
     db.refresh(sc)
     return {
@@ -1083,7 +1187,9 @@ def create_scenario(graph_id: str, body: ScenarioRequest, db: Session = Depends(
 
 
 @router.get("/vertex/graphs/{graph_id}/scenarios/{scenario_id}")
-def get_scenario(graph_id: str, scenario_id: str, db: Session = Depends(get_db)):
+def get_scenario(graph_id: str, scenario_id: str, db: Session = Depends(get_db),
+                 principal: Principal = Depends(production_auth.current_principal)):
+    _get_graph(db, graph_id, principal)
     sc = db.query(VtxScenario).filter(
         VtxScenario.id == scenario_id, VtxScenario.graph_id == graph_id
     ).first()
