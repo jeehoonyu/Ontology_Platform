@@ -69,6 +69,12 @@ Restore both artifacts with:
 
 The scripts verify separate SHA-256 checksums. Database-only backup and restore remain backward compatible. For S3, use bucket versioning and provider-native backup; the sidecar switch covers the local mounted backend.
 
+## Fusion Formula Limits
+
+A Fusion formula that the engine cannot compute comes back as an error in its cell, never as a failed request. A result that overflows, is not a real number or divides by zero inside `POW` shows `#NUM!` or `#DIV/0!`, and `IFERROR` catches both. A formula may nest parentheses, function calls and signs 100 deep (`MAX_FORMULA_NESTING`); deeper is `#ERR!`. A range may cover 100,000 cells (`MAX_RANGE_CELLS`); a larger one, such as `A1:ZZZ9999999`, is `#REF!` instead of filling memory. Cells are settled in dependency order, so a running total down thousands of rows and a sum of thousands of terms compute, and a long reference cycle shows `#CYCLE!` in every cell on it. Text such as `nan`, `inf` or `1e999` typed into a cell stays text.
+
+Tests: `python oms/test_fusion_formula_limits.py`.
+
 ## Governed Model Gateway
 
 `/models/gateway/*` and `/api/v1/models/gateway/*` manage project-owned provider configurations and inference evidence. `deterministic-local` is the default. `openai-compatible` providers require both an environment-backed `secret_ref` and `external_calls_enabled`; secrets are never stored in provider rows or returned by the API.

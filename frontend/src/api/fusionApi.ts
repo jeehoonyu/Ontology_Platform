@@ -19,7 +19,8 @@ export const FUSION_ERROR_TOKENS: ReadonlySet<string> = new Set([
   "#NAME?",
   "#VALUE!",
   "#ERR!",
-  "#N/A"
+  "#N/A",
+  "#NUM!"
 ]);
 
 export function isFusionError(value: FusionValue): boolean {
