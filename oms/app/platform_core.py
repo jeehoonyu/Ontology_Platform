@@ -46,6 +46,7 @@ class EventSubscription(Base):
     __tablename__ = "platform_event_subscriptions"
 
     id: Mapped[str] = mapped_column(String, primary_key=True)
+    project_id: Mapped[Optional[str]] = mapped_column(String, nullable=True, index=True)
     display_name: Mapped[str] = mapped_column(String)
     description: Mapped[Optional[str]] = mapped_column(String, nullable=True)
     filters: Mapped[dict] = mapped_column(JSON, default=dict)
@@ -128,6 +129,7 @@ class EventPublishRequest(BaseModel):
 
 class EventSubscriptionCreate(BaseModel):
     id: Optional[str] = None
+    project_id: str = Field(default="default", pattern=r"^[A-Za-z][A-Za-z0-9_.-]*$")
     display_name: str
     description: Optional[str] = None
     filters: Dict[str, Any] = Field(default_factory=dict)
@@ -230,6 +232,7 @@ def _event_dict(event: ops_control.OpsEvent) -> Dict[str, Any]:
 def _subscription_dict(row: EventSubscription) -> Dict[str, Any]:
     return {
         "id": row.id,
+        "project_id": row.project_id,
         "display_name": row.display_name,
         "description": row.description,
         "filters": row.filters or {},
@@ -1012,16 +1015,35 @@ def events_summary(db: Session = Depends(get_db)):
     }
 
 
+def _subscription_for(db: Session, principal: production_auth.Principal, subscription_id: str,
+                      permission: str) -> EventSubscription:
+    """A subscription belongs to its project. One made before migration 0062 has none and is
+    reachable only by a principal who holds every project."""
+    principal = semantic_scope.effective_principal(principal)
+    sub = db.get(EventSubscription, subscription_id)
+    if not sub:
+        raise HTTPException(status_code=404, detail=f"EventSubscription '{subscription_id}' not found")
+    if sub.project_id is None:
+        if tenancy.accessible_project_ids(db, principal, permission) is not None:
+            raise HTTPException(status_code=403, detail="This event subscription is not assigned to a project")
+        return sub
+    semantic_scope.assert_project(db, principal, sub.project_id, permission)
+    return sub
+
+
 @router.post("/events/subscriptions", status_code=201)
 def create_event_subscription(body: EventSubscriptionCreate, db: Session = Depends(get_db),
                               principal: production_auth.Principal = Depends(production_auth.require_permission("edit"))):
+    """A subscription watches one project's events, and making one needs `edit` there."""
     _ensure_tables(db)
+    semantic_scope.assert_project(db, principal, body.project_id, "edit")
     sub_id = body.id or _new_id("event_sub")
     if db.get(EventSubscription, sub_id):
         raise HTTPException(status_code=400, detail="EventSubscription already exists")
     now = _now()
     row = EventSubscription(
         id=sub_id,
+        project_id=body.project_id,
         display_name=body.display_name,
         description=body.description,
         filters=body.filters,
@@ -1031,27 +1053,59 @@ def create_event_subscription(body: EventSubscriptionCreate, db: Session = Depen
         updated_at=now,
     )
     db.add(row)
-    _audit(db, "platform.event_subscription.created", "event_subscription", sub_id, _subscription_dict(row))
+    _audit(db, "platform.event_subscription.created", "event_subscription", sub_id, _subscription_dict(row),
+           actor=semantic_scope.principal_id(principal))
     db.commit()
     return _subscription_dict(row)
 
 
 @router.get("/events/subscriptions")
-def list_event_subscriptions(db: Session = Depends(get_db)):
+def list_event_subscriptions(db: Session = Depends(get_db),
+                             principal: production_auth.Principal = Depends(production_auth.require_permission("view"))):
     _ensure_tables(db)
-    rows = db.query(EventSubscription).order_by(EventSubscription.updated_at.desc()).all()
+    projects = semantic_scope.visible_projects(db, principal)
+    query = db.query(EventSubscription)
+    if projects is not None:
+        query = (query.filter(EventSubscription.project_id.in_(projects)) if projects
+                 else query.filter(EventSubscription.id == "__none__"))
+    rows = query.order_by(EventSubscription.updated_at.desc()).all()
     return {"count": len(rows), "subscriptions": [_subscription_dict(row) for row in rows]}
+
+
+class SubscriptionProjectAssign(BaseModel):
+    project_id: str = Field(pattern=r"^[A-Za-z][A-Za-z0-9_.-]*$")
+
+
+@router.post("/events/subscriptions/{subscription_id}/project")
+def assign_event_subscription_project(subscription_id: str, body: SubscriptionProjectAssign,
+                                      db: Session = Depends(get_db),
+                                      principal: production_auth.Principal = Depends(production_auth.require_permission("edit"))):
+    """Move a subscription, or give an unassigned one a project: `edit` on it and on the target."""
+    _ensure_tables(db)
+    sub = _subscription_for(db, principal, subscription_id, "edit")
+    semantic_scope.assert_project(db, principal, body.project_id, "edit")
+    previous = sub.project_id
+    sub.project_id = body.project_id
+    sub.updated_at = _now()
+    _audit(db, "platform.event_subscription.project_assigned", "event_subscription", sub.id,
+           {"from": previous, "to": body.project_id, "project_id": body.project_id},
+           actor=semantic_scope.principal_id(principal))
+    db.commit()
+    return _subscription_dict(sub)
 
 
 @router.post("/events/subscriptions/{subscription_id}/evaluate")
 def evaluate_event_subscription(subscription_id: str, limit: int = Query(100, ge=1, le=1000),
                                 db: Session = Depends(get_db),
                                 principal: production_auth.Principal = Depends(production_auth.require_permission("view"))):
+    """Match the subscription against the latest events of its own project only: the read took
+    every tenant's latest events before, so a subscription with no filters returned them all."""
     _ensure_tables(db)
-    sub = db.get(EventSubscription, subscription_id)
-    if not sub:
-        raise HTTPException(status_code=404, detail=f"EventSubscription '{subscription_id}' not found")
-    events = [_event_dict(row) for row in db.query(ops_control.OpsEvent).order_by(ops_control.OpsEvent.created_at.desc()).limit(limit).all()]
+    sub = _subscription_for(db, principal, subscription_id, "view")
+    query = db.query(ops_control.OpsEvent)
+    if sub.project_id is not None:
+        query = query.filter(ops_control.OpsEvent.project_id == sub.project_id)
+    events = [_event_dict(row) for row in query.order_by(ops_control.OpsEvent.created_at.desc()).limit(limit).all()]
     matches = [event for event in events if _matches_event_filters(event, sub.filters or {})]
     return {"subscription": _subscription_dict(sub), "match_count": len(matches), "events": matches}
 
