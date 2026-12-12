@@ -117,6 +117,12 @@ def _object_type(db: Session, otid: Any, scope: Scope) -> models.ObjectType:
     return row
 
 
+def _row_projects(object_type: models.ObjectType):
+    """Rows of a type are read from that type's own project, never from wherever else one was recorded."""
+    project = semantic_scope.object_type_project(object_type)
+    return semantic_scope.instance_projects(object_type, project)
+
+
 def _t_search(db: Session, args: Dict[str, Any], mask: property_masking.PropertyMask, scope: Scope = None) -> Dict[str, Any]:
     kw = str(args.get("keyword", "")).lower()
     ots = [ot for ot in _scoped(db, models.ObjectType, scope).all()
@@ -129,17 +135,18 @@ def _t_search(db: Session, args: Dict[str, Any], mask: property_masking.Property
 
 def _t_query(db: Session, args: Dict[str, Any], mask: property_masking.PropertyMask, scope: Scope = None) -> Dict[str, Any]:
     otid = args.get("object_type_id")
-    _object_type(db, otid, scope)
+    object_type = _object_type(db, otid, scope)
     # Which objects a filter keeps answers the value it names.
     mask.refuse(otid, {"filter": property_masking.filter_fields(args.get("filters") or {})})
-    rows, _ = runtime._logic_object_rows(db, otid, args.get("filters") or {}, limit=10 ** 9)
+    rows, _ = runtime._logic_object_rows(db, otid, args.get("filters") or {}, limit=10 ** 9,
+                                         project_id=_row_projects(object_type))
     return {"object_type_id": otid, "count": len(rows),
             "objects": [{"id": r.id, "properties": mask.properties(otid, r.properties or {})} for r in rows]}
 
 
 def _t_aggregate(db: Session, args: Dict[str, Any], mask: property_masking.PropertyMask, scope: Scope = None) -> Dict[str, Any]:
     otid = args.get("object_type_id")
-    _object_type(db, otid, scope)
+    object_type = _object_type(db, otid, scope)
     group_by = args.get("group_by")
     metric = args.get("metric")
     agg = (args.get("agg") or "count").lower()
@@ -149,7 +156,8 @@ def _t_aggregate(db: Session, args: Dict[str, Any], mask: property_masking.Prope
         "group_by": [group_by] if group_by else [],
         "aggregate": [metric] if metric and agg in _VALUE_AGGS else [],
     })
-    rows, _ = runtime._logic_object_rows(db, otid, args.get("filters") or {}, limit=10 ** 9)
+    rows, _ = runtime._logic_object_rows(db, otid, args.get("filters") or {}, limit=10 ** 9,
+                                         project_id=_row_projects(object_type))
     groups: Dict[str, Dict[str, Any]] = {}
     for r in rows:
         props = r.properties or {}
