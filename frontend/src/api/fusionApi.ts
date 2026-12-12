@@ -33,6 +33,8 @@ export interface Workbook {
   id: string;
   display_name: string;
   owner?: string | null;
+  /** The owning project; null for a workbook made before workbooks had projects. */
+  project_id?: string | null;
   created_at: number;
   updated_at: number;
 }
@@ -41,6 +43,8 @@ export interface WorkbookCreate {
   id?: string;
   display_name: string;
   owner?: string;
+  /** Defaults to "default" on the server. */
+  project_id?: string;
 }
 
 export function listWorkbooks(): Promise<Workbook[]> {

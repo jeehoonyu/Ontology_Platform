@@ -33,7 +33,7 @@ spreadsheet error tokens (#REF!, #DIV/0!, #CYCLE!, #NAME?, #VALUE!, #ERR!, #NUM!
 
 from .database import Base, get_db
 from . import models, models_action
-from . import production_auth, property_masking, semantic_scope
+from . import production_auth, property_masking, semantic_scope, tenancy
 from .production_auth import Principal
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import String, Integer, JSON, ForeignKey
@@ -53,6 +53,12 @@ ERROR_TOKENS = {"#REF!", "#DIV/0!", "#CYCLE!", "#NAME?", "#VALUE!", "#ERR!", "#N
 MAX_FORMULA_NESTING = 100
 MAX_RANGE_CELLS = 100_000
 
+# Limits on what one request may write or evaluate. A cell holds at most as many
+# characters as a spreadsheet cell does (32,767), and one request sets or
+# evaluates at most this many cells; both used to be unbounded.
+MAX_CELL_CHARS = 32_767
+MAX_CELLS_PER_REQUEST = 10_000
+
 
 # ---------------------------------------------------------------------------
 # SQLAlchemy models (all prefixed Fus / fus_)
@@ -64,6 +70,10 @@ class FusWorkbook(Base):
     id: Mapped[str] = mapped_column(String, primary_key=True)
     display_name: Mapped[str] = mapped_column(String)
     owner: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    # The project that owns the workbook, its sheets, cells and references. Workbooks
+    # made before workbooks had projects have none: only a principal holding every
+    # project reaches them until one is assigned (migration 0050).
+    project_id: Mapped[Optional[str]] = mapped_column(String, nullable=True, index=True)
     created_at: Mapped[int] = mapped_column(Integer)
     updated_at: Mapped[int] = mapped_column(Integer)
 
@@ -108,6 +118,7 @@ class WorkbookCreate(BaseModel):
     id: Optional[str] = None
     display_name: str
     owner: Optional[str] = None
+    project_id: str = Field(default="default", pattern=r"^[A-Za-z][A-Za-z0-9_.-]*$")
 
 
 class WorkbookRead(BaseModel):
@@ -115,8 +126,13 @@ class WorkbookRead(BaseModel):
     id: str
     display_name: str
     owner: Optional[str] = None
+    project_id: Optional[str] = None
     created_at: int
     updated_at: int
+
+
+class WorkbookProjectAssign(BaseModel):
+    project_id: str = Field(pattern=r"^[A-Za-z][A-Za-z0-9_.-]*$")
 
 
 class SheetCreate(BaseModel):
@@ -134,12 +150,12 @@ class SheetRead(BaseModel):
 
 
 class CellSpec(BaseModel):
-    ref: str
-    raw: str
+    ref: str = Field(max_length=64)
+    raw: str = Field(max_length=MAX_CELL_CHARS)
 
 
 class CellsBulkSet(BaseModel):
-    cells: List[CellSpec]
+    cells: List[CellSpec] = Field(max_length=MAX_CELLS_PER_REQUEST)
 
 
 class CellRead(BaseModel):
@@ -151,7 +167,7 @@ class CellRead(BaseModel):
 
 
 class StatelessEvalRequest(BaseModel):
-    cells: Dict[str, str]   # ref -> raw
+    cells: Dict[str, str]   # ref -> raw, at most MAX_CELLS_PER_REQUEST of them
 
 
 class ReferenceCreate(BaseModel):
@@ -927,26 +943,75 @@ def _settle_in_dependency_order(ev: "Evaluator", asts: Dict[str, Any]) -> None:
 # Endpoints — Workbooks
 # ---------------------------------------------------------------------------
 
+def _authorize_workbook(db: Session, principal: Principal, workbook: FusWorkbook, permission: str) -> None:
+    """A workbook's project decides who reaches it, its sheets, cells and references.
+
+    Workbooks had no project before, so any caller read and wrote every tenant's
+    sheets. A workbook with no project predates that; only a principal who holds
+    every project reaches it, until one is assigned.
+    """
+    caller = semantic_scope.effective_principal(principal)
+    if workbook.project_id is None:
+        if tenancy.accessible_project_ids(db, caller, permission) is not None:
+            raise HTTPException(status_code=403, detail="This workbook is not assigned to a project")
+        return
+    tenancy.assert_project_permission(db, caller, workbook.project_id, permission)
+
+
+def _workbook_for(db: Session, principal: Principal, workbook_id: str, permission: str) -> FusWorkbook:
+    workbook = db.get(FusWorkbook, workbook_id)
+    if not workbook:
+        raise HTTPException(status_code=404, detail="FusWorkbook not found")
+    _authorize_workbook(db, principal, workbook, permission)
+    return workbook
+
+
 @router.post("/fusion/workbooks", response_model=WorkbookRead)
-def create_workbook(body: WorkbookCreate, db: Session = Depends(get_db)):
+def create_workbook(body: WorkbookCreate, db: Session = Depends(get_db),
+                    principal: Principal = Depends(production_auth.current_principal)):
+    tenancy.assert_project_permission(db, semantic_scope.effective_principal(principal), body.project_id, "edit")
     wid = body.id or uuid.uuid4().hex
     if db.query(FusWorkbook).filter(FusWorkbook.id == wid).first():
         raise HTTPException(status_code=400, detail="FusWorkbook already exists")
     now = int(time.time())
     row = FusWorkbook(id=wid, display_name=body.display_name, owner=body.owner,
-                      created_at=now, updated_at=now)
+                      project_id=body.project_id, created_at=now, updated_at=now)
     db.add(row)
-    db.add(models_action.AuditLog(id=uuid.uuid4().hex, actor="system",
+    db.add(models_action.AuditLog(id=uuid.uuid4().hex, actor=semantic_scope.principal_id(principal),
         event_type="fusion.workbook.created", subject_type="fus_workbook",
-        subject_id=wid, payload={"display_name": body.display_name}))
+        subject_id=wid, payload={"display_name": body.display_name, "project_id": body.project_id}))
     db.commit()
     db.refresh(row)
     return row
 
 
 @router.get("/fusion/workbooks", response_model=List[WorkbookRead])
-def list_workbooks(db: Session = Depends(get_db)):
-    return db.query(FusWorkbook).order_by(FusWorkbook.created_at).all()
+def list_workbooks(db: Session = Depends(get_db),
+                   principal: Principal = Depends(production_auth.current_principal)):
+    query = db.query(FusWorkbook)
+    projects = tenancy.accessible_project_ids(db, semantic_scope.effective_principal(principal), "view")
+    if projects is not None:
+        # An unassigned workbook (project_id NULL) is in no project, so it falls out here.
+        query = query.filter(FusWorkbook.project_id.in_(projects)) if projects else query.filter(FusWorkbook.id == "__none__")
+    return query.order_by(FusWorkbook.created_at).all()
+
+
+# POST /fusion/workbooks/{id}/project -- assign a workbook to a project. Reaching an
+# unassigned workbook takes every project, so this is how an administrator gives one an owner.
+@router.post("/fusion/workbooks/{workbook_id}/project", response_model=WorkbookRead)
+def assign_workbook_project(workbook_id: str, body: WorkbookProjectAssign, db: Session = Depends(get_db),
+                            principal: Principal = Depends(production_auth.current_principal)):
+    workbook = _workbook_for(db, principal, workbook_id, "edit")
+    tenancy.assert_project_permission(db, semantic_scope.effective_principal(principal), body.project_id, "edit")
+    previous = workbook.project_id
+    workbook.project_id = body.project_id
+    workbook.updated_at = int(time.time())
+    db.add(models_action.AuditLog(id=uuid.uuid4().hex, actor=semantic_scope.principal_id(principal),
+        event_type="fusion.workbook.project_assigned", subject_type="fus_workbook",
+        subject_id=workbook_id, payload={"from": previous, "to": body.project_id, "project_id": body.project_id}))
+    db.commit()
+    db.refresh(workbook)
+    return workbook
 
 
 # ---------------------------------------------------------------------------
@@ -954,9 +1019,9 @@ def list_workbooks(db: Session = Depends(get_db)):
 # ---------------------------------------------------------------------------
 
 @router.post("/fusion/sheets", response_model=SheetRead)
-def create_sheet(body: SheetCreate, db: Session = Depends(get_db)):
-    if not db.query(FusWorkbook).filter(FusWorkbook.id == body.workbook_id).first():
-        raise HTTPException(status_code=404, detail="FusWorkbook not found")
+def create_sheet(body: SheetCreate, db: Session = Depends(get_db),
+                 principal: Principal = Depends(production_auth.current_principal)):
+    _workbook_for(db, principal, body.workbook_id, "edit")
     sid = body.id or uuid.uuid4().hex
     if db.query(FusSheet).filter(FusSheet.id == sid).first():
         raise HTTPException(status_code=400, detail="FusSheet already exists")
@@ -969,9 +1034,9 @@ def create_sheet(body: SheetCreate, db: Session = Depends(get_db)):
 
 
 @router.get("/fusion/workbooks/{workbook_id}/sheets", response_model=List[SheetRead])
-def list_sheets(workbook_id: str, db: Session = Depends(get_db)):
-    if not db.query(FusWorkbook).filter(FusWorkbook.id == workbook_id).first():
-        raise HTTPException(status_code=404, detail="FusWorkbook not found")
+def list_sheets(workbook_id: str, db: Session = Depends(get_db),
+                principal: Principal = Depends(production_auth.current_principal)):
+    _workbook_for(db, principal, workbook_id, "view")
     return db.query(FusSheet).filter(FusSheet.workbook_id == workbook_id).all()
 
 
@@ -1026,16 +1091,22 @@ def _type_mask(db: Session, principal: Principal, ot: models.ObjectType) -> prop
                                           object_type_ids=[ot.id])
 
 
-def _get_sheet(db: Session, sheet_id: str) -> FusSheet:
+def _get_sheet(db: Session, sheet_id: str, principal: Principal, permission: str) -> FusSheet:
+    """The sheet, once its workbook's project lets the caller `permission` it."""
     sheet = db.query(FusSheet).filter(FusSheet.id == sheet_id).first()
     if not sheet:
         raise HTTPException(status_code=404, detail="FusSheet not found")
+    workbook = db.get(FusWorkbook, sheet.workbook_id)
+    if not workbook:
+        raise HTTPException(status_code=404, detail="FusWorkbook not found")
+    _authorize_workbook(db, principal, workbook, permission)
     return sheet
 
 
 @router.put("/fusion/sheets/{sheet_id}/cells", response_model=List[CellRead])
-def set_cells(sheet_id: str, body: CellsBulkSet, db: Session = Depends(get_db)):
-    _get_sheet(db, sheet_id)
+def set_cells(sheet_id: str, body: CellsBulkSet, db: Session = Depends(get_db),
+              principal: Principal = Depends(production_auth.current_principal)):
+    _get_sheet(db, sheet_id, principal, "edit")
     now = int(time.time())
     out = []
     for spec in body.cells:
@@ -1060,8 +1131,9 @@ def set_cells(sheet_id: str, body: CellsBulkSet, db: Session = Depends(get_db)):
 
 
 @router.get("/fusion/sheets/{sheet_id}")
-def get_sheet_cells(sheet_id: str, db: Session = Depends(get_db)) -> Dict[str, Any]:
-    sheet = _get_sheet(db, sheet_id)
+def get_sheet_cells(sheet_id: str, db: Session = Depends(get_db),
+                    principal: Principal = Depends(production_auth.current_principal)) -> Dict[str, Any]:
+    sheet = _get_sheet(db, sheet_id, principal, "view")
     cells = db.query(FusCell).filter(FusCell.sheet_id == sheet_id).all()
     return {
         "id": sheet.id,
@@ -1074,7 +1146,7 @@ def get_sheet_cells(sheet_id: str, db: Session = Depends(get_db)) -> Dict[str, A
 @router.post("/fusion/sheets/{sheet_id}/evaluate")
 def evaluate_sheet(sheet_id: str, db: Session = Depends(get_db),
                    principal: Principal = Depends(production_auth.current_principal)) -> Dict[str, Any]:
-    _get_sheet(db, sheet_id)
+    _get_sheet(db, sheet_id, principal, "view")
     cells = db.query(FusCell).filter(FusCell.sheet_id == sheet_id).all()
     raw_by_ref = {c.ref: c.raw for c in cells}
     values = evaluate_cells(raw_by_ref, lookup_source=_make_lookup_source(db, _projects(db, principal)))
@@ -1088,6 +1160,12 @@ def evaluate_sheet(sheet_id: str, db: Session = Depends(get_db),
 @router.post("/fusion/formula/evaluate")
 def evaluate_formula_stateless(body: StatelessEvalRequest) -> Dict[str, Any]:
     """Quick stateless eval over an ad-hoc map of ref->raw."""
+    if len(body.cells) > MAX_CELLS_PER_REQUEST:
+        raise HTTPException(status_code=422,
+                            detail=f"At most {MAX_CELLS_PER_REQUEST} cells can be evaluated at once")
+    if any(len(k) > 64 or (v is not None and len(v) > MAX_CELL_CHARS) for k, v in body.cells.items()):
+        raise HTTPException(status_code=422,
+                            detail=f"A cell holds at most {MAX_CELL_CHARS} characters")
     raw_by_ref = {normalize_ref(k): v for k, v in body.cells.items()}
     values = evaluate_cells(raw_by_ref)
     return {"values": values}
@@ -1114,7 +1192,7 @@ def materialize_reference(sheet_id: str, body: ReferenceCreate, db: Session = De
     grid starting at anchor_ref. Each materialized cell becomes a literal usable
     by formulas (lookup-datasets / find-and-use-data).
     """
-    _get_sheet(db, sheet_id)
+    _get_sheet(db, sheet_id, principal, "edit")
     anchor = parse_ref(body.anchor_ref)
     if anchor is None:
         raise HTTPException(status_code=422, detail=f"Invalid anchor_ref '{body.anchor_ref}'")
@@ -1189,8 +1267,9 @@ def materialize_reference(sheet_id: str, body: ReferenceCreate, db: Session = De
 
 
 @router.get("/fusion/sheets/{sheet_id}/references")
-def list_references(sheet_id: str, db: Session = Depends(get_db)) -> List[Dict[str, Any]]:
-    _get_sheet(db, sheet_id)
+def list_references(sheet_id: str, db: Session = Depends(get_db),
+                    principal: Principal = Depends(production_auth.current_principal)) -> List[Dict[str, Any]]:
+    _get_sheet(db, sheet_id, principal, "view")
     refs = db.query(FusReference).filter(FusReference.sheet_id == sheet_id).all()
     return [
         {
@@ -1508,8 +1587,9 @@ def fusion_write_back(sheet_id: str, body: WriteBackRequest, db: Session = Depen
 
     The target type must be in a project the caller can view (else 404, as if it
     did not exist) and edit (else 403), even for a staged preview, and only
-    objects in that type's own project can be matched."""
-    _get_sheet(db, sheet_id)
+    objects in that type's own project can be matched. The sheet's workbook must be
+    in a project the caller can edit too."""
+    _get_sheet(db, sheet_id, principal, "edit")
 
     viewable = _projects(db, principal)
     ot = _object_type_or_404(db, body.target_object_type_id, viewable)
