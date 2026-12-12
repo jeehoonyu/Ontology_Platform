@@ -10,6 +10,12 @@ ontology / object-set / dataset machinery:
   * aggregate_foundry_objects       — group-by count / sum over a property
   * run_sql_query_on_foundry_dataset— SELECT / WHERE / GROUP BY over a dataset's rows
   * create_or_update_foundry_object_type — UPSERT, gated behind a PROPOSAL unless committed
+  * check_ontology_answerable       — how much of a question the ontology's names cover
+
+Every tool reads and writes only the projects the caller may reach, as
+``/mcp/context`` does: the router asks ``administer``, which is a role, not a
+project grant, so a principal scoped to one project must not read another's
+types, objects or datasets through here.
 
 Mutating tools stage a PROPOSAL (returned, not applied) unless the call sets
 ``commit: true`` — mirroring MCP's global-branch / staging gate. Deterministic; local.
@@ -25,7 +31,7 @@ from sqlalchemy.orm import Mapped, mapped_column, Session
 from pydantic import BaseModel, Field
 
 from .database import Base, get_db
-from . import models, property_masking, runtime
+from . import models, ontology_profiling, property_masking, runtime, semantic_scope
 from .production_auth import Principal, current_principal
 
 router = APIRouter(tags=["mcp_tools"])
@@ -61,6 +67,11 @@ _TOOLS: List[Dict[str, Any]] = [
     {"name": "create_or_update_foundry_object_type", "description": "Upsert an object type (staged as a proposal unless commit=true).",
      "input_schema": {"id": "string", "display_name": "string", "properties": "object"},
      "mutating": True},
+    {"name": "check_ontology_answerable",
+     "description": "Pre-flight before querying: how much of a natural-language question the ontology's "
+                    "object types, properties, link types and actions cover, and which terms are missing. "
+                    "Ask the user to clarify when it is not answerable instead of guessing.",
+     "input_schema": {"question": "string", "project_id": "string?", "threshold": "number?"}},
 ]
 _MUTATING = {t["name"] for t in _TOOLS if t.get("mutating")}
 _TOOL_NAMES = {t["name"] for t in _TOOLS}
@@ -84,20 +95,41 @@ def _is_num(v):
 _VALUE_AGGS = frozenset({"sum", "avg", "min", "max"})
 
 
-def _t_search(db: Session, args: Dict[str, Any], mask: property_masking.PropertyMask) -> Dict[str, Any]:
+Scope = Optional[set]
+
+
+def _in_scope(scope: Scope, project_id: Optional[str]) -> bool:
+    return scope is None or (project_id or "default") in scope
+
+
+def _scoped(db: Session, model, scope: Scope):
+    query = db.query(model)
+    if scope is not None:
+        query = query.filter(model.project_id.in_(scope)) if scope else query.filter(model.id == "__none__")
+    return query
+
+
+def _object_type(db: Session, otid: Any, scope: Scope) -> models.ObjectType:
+    row = db.query(models.ObjectType).filter(models.ObjectType.id == otid).first()
+    # Not found and not yours read the same, so the reply does not confirm another project's type.
+    if not row or not _in_scope(scope, row.project_id):
+        raise HTTPException(status_code=404, detail=f"ObjectType '{otid}' not found")
+    return row
+
+
+def _t_search(db: Session, args: Dict[str, Any], mask: property_masking.PropertyMask, scope: Scope = None) -> Dict[str, Any]:
     kw = str(args.get("keyword", "")).lower()
-    ots = [ot for ot in db.query(models.ObjectType).all()
+    ots = [ot for ot in _scoped(db, models.ObjectType, scope).all()
            if kw in ot.id.lower() or kw in (ot.display_name or "").lower()]
-    lts = [lt for lt in db.query(models.LinkType).all()
+    lts = [lt for lt in _scoped(db, models.LinkType, scope).all()
            if kw in lt.id.lower() or kw in (getattr(lt, "display_name", "") or "").lower()]
     return {"object_types": [{"id": o.id, "display_name": o.display_name} for o in ots],
             "link_types": [{"id": l.id} for l in lts]}
 
 
-def _t_query(db: Session, args: Dict[str, Any], mask: property_masking.PropertyMask) -> Dict[str, Any]:
+def _t_query(db: Session, args: Dict[str, Any], mask: property_masking.PropertyMask, scope: Scope = None) -> Dict[str, Any]:
     otid = args.get("object_type_id")
-    if not db.query(models.ObjectType).filter(models.ObjectType.id == otid).first():
-        raise HTTPException(status_code=404, detail=f"ObjectType '{otid}' not found")
+    _object_type(db, otid, scope)
     # Which objects a filter keeps answers the value it names.
     mask.refuse(otid, {"filter": property_masking.filter_fields(args.get("filters") or {})})
     rows, _ = runtime._logic_object_rows(db, otid, args.get("filters") or {}, limit=10 ** 9)
@@ -105,10 +137,9 @@ def _t_query(db: Session, args: Dict[str, Any], mask: property_masking.PropertyM
             "objects": [{"id": r.id, "properties": mask.properties(otid, r.properties or {})} for r in rows]}
 
 
-def _t_aggregate(db: Session, args: Dict[str, Any], mask: property_masking.PropertyMask) -> Dict[str, Any]:
+def _t_aggregate(db: Session, args: Dict[str, Any], mask: property_masking.PropertyMask, scope: Scope = None) -> Dict[str, Any]:
     otid = args.get("object_type_id")
-    if not db.query(models.ObjectType).filter(models.ObjectType.id == otid).first():
-        raise HTTPException(status_code=404, detail=f"ObjectType '{otid}' not found")
+    _object_type(db, otid, scope)
     group_by = args.get("group_by")
     metric = args.get("metric")
     agg = (args.get("agg") or "count").lower()
@@ -142,9 +173,9 @@ def _t_aggregate(db: Session, args: Dict[str, Any], mask: property_masking.Prope
     return {"object_type_id": otid, "group_by": group_by, "groups": out}
 
 
-def _t_sql(db: Session, args: Dict[str, Any], mask: property_masking.PropertyMask) -> Dict[str, Any]:
+def _t_sql(db: Session, args: Dict[str, Any], mask: property_masking.PropertyMask, scope: Scope = None) -> Dict[str, Any]:
     asset = db.query(models.DataAsset).filter(models.DataAsset.id == args.get("dataset_id")).first()
-    if not asset:
+    if not asset or not _in_scope(scope, asset.project_id):
         raise HTTPException(status_code=404, detail=f"DataAsset '{args.get('dataset_id')}' not found")
     rows = list(asset.records or [])
     where = args.get("where") or {}
@@ -176,24 +207,61 @@ def _t_sql(db: Session, args: Dict[str, Any], mask: property_masking.PropertyMas
     return {"dataset_id": asset.id, "grouped": False, "row_count": len(rows), "rows": rows}
 
 
-def _t_upsert_object_type(db: Session, args: Dict[str, Any], mask: property_masking.PropertyMask) -> Dict[str, Any]:
+def _t_upsert_object_type(db: Session, args: Dict[str, Any], mask: property_masking.PropertyMask, scope: Scope = None) -> Dict[str, Any]:
     otid = args.get("id")
     if not otid:
         raise HTTPException(status_code=422, detail="id is required")
     now = _now()
     existing = db.query(models.ObjectType).filter(models.ObjectType.id == otid).first()
+    project_id = existing.project_id if existing else str(args.get("project_id") or "default")
+    if not _in_scope(scope, project_id):
+        raise HTTPException(status_code=403, detail={"message": "Project permission 'edit' is required", "project_id": project_id})
     if existing:
         existing.display_name = args.get("display_name", existing.display_name)
         existing.properties = args.get("properties", existing.properties)
         existing.updated_at = now
         action = "updated"
     else:
-        db.add(models.ObjectType(id=otid, display_name=args.get("display_name", otid),
+        db.add(models.ObjectType(id=otid, project_id=project_id, display_name=args.get("display_name", otid),
                                  description=args.get("description", ""),
                                  properties=args.get("properties", {}), created_at=now, updated_at=now))
         action = "created"
     db.commit()
     return {"object_type_id": otid, "action": action}
+
+
+def _vocabulary(db: Session, scope: Scope) -> List[Dict[str, Any]]:
+    """The names an agent's question can be matched against: types, their properties, links and actions."""
+    entries: List[Dict[str, Any]] = []
+    for ot in _scoped(db, models.ObjectType, scope).all():
+        entries.append({"kind": "object_type", "id": ot.id, "names": [ot.id, ot.display_name or ""]})
+        for prop in (ot.properties or {}).keys():
+            if str(prop).startswith("__"):
+                continue
+            entries.append({"kind": "property", "id": f"{ot.id}.{prop}", "object_type_id": ot.id, "property": prop,
+                            "names": [str(prop)]})
+    for lt in _scoped(db, models.LinkType, scope).all():
+        entries.append({"kind": "link_type", "id": lt.id,
+                        "names": [lt.id, getattr(lt, "display_name", "") or ""]})
+    for at in _scoped(db, models.ActionType, scope).all():
+        entries.append({"kind": "action_type", "id": at.id, "names": [at.id, at.display_name or ""]})
+    return entries
+
+
+def _t_answerable(db: Session, args: Dict[str, Any], mask: property_masking.PropertyMask, scope: Scope = None) -> Dict[str, Any]:
+    question = str(args.get("question") or "").strip()
+    if not question:
+        raise HTTPException(status_code=422, detail="question is required")
+    if len(question) > 2000:
+        raise HTTPException(status_code=422, detail="question must be at most 2000 characters")
+    try:
+        threshold = float(args.get("threshold", 0.5))
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=422, detail="threshold must be a number")
+    if not 0 < threshold <= 1:
+        raise HTTPException(status_code=422, detail="threshold must be in (0, 1]")
+    result = ontology_profiling.check_answerable(question, _vocabulary(db, scope), threshold=threshold)
+    return {"question": question, **result}
 
 
 _DISPATCH = {
@@ -202,6 +270,7 @@ _DISPATCH = {
     "aggregate_foundry_objects": _t_aggregate,
     "run_sql_query_on_foundry_dataset": _t_sql,
     "create_or_update_foundry_object_type": _t_upsert_object_type,
+    "check_ontology_answerable": _t_answerable,
 }
 
 
@@ -219,6 +288,13 @@ def _mask(db: Session, principal: Any, args: Dict[str, Any]) -> property_masking
     return property_masking.for_principal(db, principal, object_type_ids=[otid] if otid else None)
 
 
+def _scope(db: Session, principal: Any, name: str, args: Dict[str, Any]) -> Scope:
+    """Projects this call may cover: edit for a mutation, view otherwise; one project if named."""
+    permission = "edit" if name in _MUTATING else "view"
+    project_id = args.get("project_id") if name == "check_ontology_answerable" else None
+    return semantic_scope.visible_projects(db, principal, str(project_id) if project_id else None, permission)
+
+
 @router.post("/mcp/tools/{name}/call")
 def call_tool(name: str, body: McpCallRequest, db: Session = Depends(get_db),
               principal: Principal = Depends(current_principal)):
@@ -231,7 +307,8 @@ def call_tool(name: str, body: McpCallRequest, db: Session = Depends(get_db),
         db.commit()
         return {"staged": True, "proposal_id": pid, "tool": name,
                 "note": "mutation staged; POST /mcp/proposals/{id}/commit or recall with commit=true"}
-    result = _DISPATCH[name](db, body.arguments, _mask(db, principal, body.arguments))
+    result = _DISPATCH[name](db, body.arguments, _mask(db, principal, body.arguments),
+                             _scope(db, principal, name, body.arguments))
     return {"staged": False, "tool": name, "result": result}
 
 
@@ -249,7 +326,8 @@ def commit_proposal(proposal_id: str, db: Session = Depends(get_db),
         raise HTTPException(status_code=404, detail=f"proposal '{proposal_id}' not found")
     if p.status == "committed":
         raise HTTPException(status_code=400, detail="proposal already committed")
-    result = _DISPATCH[p.tool](db, p.arguments, _mask(db, principal, p.arguments))
+    result = _DISPATCH[p.tool](db, p.arguments, _mask(db, principal, p.arguments),
+                               _scope(db, principal, p.tool, p.arguments))
     p.status = "committed"
     db.commit()
     return {"committed": True, "proposal_id": proposal_id, "tool": p.tool, "result": result}

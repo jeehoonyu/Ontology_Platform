@@ -16,7 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import JSON, Integer, String
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
-from . import models, models_action, ontology_core, ontology_versioning, pipeline_builder_ops, tenancy
+from . import models, models_action, ontology_core, ontology_profiling, ontology_versioning, pipeline_builder_ops, tenancy
 from .database import Base, get_db
 from .production_auth import Principal, require_permission
 
@@ -59,6 +59,14 @@ class DraftRead(BaseModel):
     status: str
     created_at: int
     updated_at: int
+
+
+class LinkSuggestionRequest(BaseModel):
+    project_id: str = "default"
+    asset_ids: List[str] = Field(min_length=1, max_length=25)
+    min_containment: float = Field(0.95, ge=0.5, le=1.0)
+    include_weak: bool = False
+    limit: int = Field(100, ge=1, le=500)
 
 
 class ApplyRequest(BaseModel):
@@ -136,6 +144,18 @@ def _infer_base_type(values: List[Any]) -> str:
     return "string"
 
 
+def _plural(display_name: str) -> str:
+    """English plural of the last word: Company -> Companies, Status -> Statuses."""
+    if not display_name:
+        return display_name
+    lower = display_name.lower()
+    if lower.endswith("y") and len(lower) > 1 and lower[-2] not in "aeiou":
+        return display_name[:-1] + "ies"
+    if lower.endswith(("s", "x", "z", "ch", "sh")):
+        return display_name + "es"
+    return display_name + "s"
+
+
 def _asset_fields(asset: models.DataAsset) -> List[str]:
     fields = asset.asset_schema.get("fields") if isinstance(asset.asset_schema, dict) else None
     names = [str(field.get("name")) for field in fields or [] if isinstance(field, dict) and field.get("name")]
@@ -192,6 +212,7 @@ def _generate_draft(asset: models.DataAsset, body: DraftCreate) -> Dict[str, Any
         base_type = _infer_base_type(values)
         missing = sum(1 for value in values if value is None)
         property_name = _camel(field)
+        profile = ontology_profiling.profile_column(values)
         properties.append({
             "source_field": field,
             "property_name": property_name,
@@ -203,6 +224,7 @@ def _generate_draft(asset: models.DataAsset, body: DraftCreate) -> Dict[str, Any
             "missing_count": missing,
             "unique_count": len(set(map(str, [value for value in values if value is not None]))),
             "sample_values": [value for value in values[:5] if value is not None],
+            "profile": profile,
         })
     needs_generated_id = not source_pk or not _unique_non_null(asset, source_pk)
     primary_key = _camel(source_pk) if source_pk else "generatedObjectId"
@@ -231,15 +253,62 @@ def _generate_draft(asset: models.DataAsset, body: DraftCreate) -> Dict[str, Any
         "source_primary_key": source_pk,
         "icon": "database",
         "color": "#1d5f8f",
-        "plural_name": f"{display_name}s",
+        "plural_name": _plural(display_name),
         "groups": ["generated", "local"],
         "properties": properties,
         "include_actions": body.include_actions,
         "create_pipeline_graph": body.create_pipeline_graph,
         "requires_unique_id_node": needs_generated_id,
+        "profile_summary": _profile_summary(properties, len(asset.records or [])),
     }
     draft["pipeline_graph"] = _pipeline_graph_draft(draft)
     return draft
+
+
+def _profile_summary(properties: List[Dict[str, Any]], rows: int) -> Dict[str, Any]:
+    real = [prop for prop in properties if not prop.get("generated")]
+    profiled = [(prop["source_field"], prop.get("profile") or {}) for prop in real]
+    base_types = {prop["source_field"]: prop.get("base_type") for prop in real}
+    return {
+        "rows": rows,
+        "candidate_keys": [field for field, profile in profiled if profile.get("candidate_key")],
+        "empty_columns": [field for field, profile in profiled if profile.get("empty")],
+        "enum_columns": {field: profile["enum_values"] for field, profile in profiled if profile.get("enum_values")},
+        "typed_text_columns": {
+            field: {"suggested_base_type": profile["suggested_base_type"], "date_format": profile.get("date_format")}
+            for field, profile in profiled
+            if profile.get("suggested_base_type") and profile["suggested_base_type"] != base_types.get(field)
+        },
+    }
+
+
+def _profile_hints(included: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Advice from the column profiles. Hints never change the validation status:
+    a draft that applied before still applies."""
+    hints: List[Dict[str, Any]] = []
+    for prop in included:
+        profile = prop.get("profile") or {}
+        api_name = prop.get("api_name") or prop.get("property_name")
+        if profile.get("empty"):
+            hints.append({"code": "EMPTY_COLUMN", "property": api_name, "message": f"Source field '{prop.get('source_field')}' has no values in any row"})
+        suggested = profile.get("suggested_base_type")
+        if suggested and suggested != prop.get("base_type"):
+            detail = f" in format {profile['date_format']}" if profile.get("date_format") else ""
+            hints.append({
+                "code": "TEXT_HOLDS_TYPED_VALUES",
+                "property": api_name,
+                "suggested_base_type": suggested,
+                "date_format": profile.get("date_format"),
+                "message": f"Every value of '{prop.get('source_field')}' is text holding a {suggested}{detail}; cast it before ontology output to filter, sort and aggregate it as a {suggested}",
+            })
+        if profile.get("enum_values") and prop.get("base_type") == "string":
+            hints.append({
+                "code": "ENUM_CANDIDATE",
+                "property": api_name,
+                "values": profile["enum_values"],
+                "message": f"'{prop.get('source_field')}' takes only {len(profile['enum_values'])} distinct values; consider an allowed-values constraint",
+            })
+    return hints
 
 
 def _included_properties(draft: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -312,7 +381,7 @@ def _validate_draft(db: Session, draft: Dict[str, Any]) -> Dict[str, Any]:
     asset = db.get(models.DataAsset, draft.get("asset_id"))
     if not asset:
         errors.append({"code": "ASSET_NOT_FOUND", "message": f"DataAsset '{draft.get('asset_id')}' not found"})
-        return {"status": "FAIL", "errors": errors, "warnings": warnings, "summary": {"errors": 1, "warnings": 0}}
+        return {"status": "FAIL", "errors": errors, "warnings": warnings, "hints": [], "summary": {"errors": 1, "warnings": 0}}
     included = _included_properties(draft)
     if not included:
         errors.append({"code": "NO_PROPERTIES", "message": "At least one property must be included"})
@@ -352,6 +421,7 @@ def _validate_draft(db: Session, draft: Dict[str, Any]) -> Dict[str, Any]:
         "status": status,
         "errors": errors,
         "warnings": warnings,
+        "hints": _profile_hints(included),
         "summary": {"errors": len(errors), "warnings": len(warnings), "properties": len(included), "records": len(asset.records or [])},
     }
 
@@ -670,3 +740,35 @@ def validate_draft(draft_id: str, principal: Principal = Depends(require_permiss
 def apply_draft(draft_id: str, body: ApplyRequest = ApplyRequest(), principal: Principal = Depends(require_permission("deploy")), db: Session = Depends(get_db)):
     row = _draft_for(db, draft_id, principal, "deploy")
     return _apply_draft(db, row, body.model_copy(update={"actor": principal.id}))
+
+
+@router.post("/ontology-generator/link-suggestions")
+def suggest_link_types(body: LinkSuggestionRequest, principal: Principal = Depends(require_permission("view")), db: Session = Depends(get_db)):
+    """Links between datasets whose values actually join, ranked by confidence.
+
+    Read-only: nothing is created. Each suggestion carries its evidence (how many
+    distinct values matched, how many rows join, a sample of values that did not)
+    so a reviewer can accept it as a link type with the numbers in front of them.
+    """
+    tenancy.assert_project_permission(db, principal, body.project_id, "view")
+    asset_ids = list(dict.fromkeys(body.asset_ids))
+    assets = []
+    for asset_id in asset_ids:
+        asset = db.get(models.DataAsset, asset_id)
+        if not asset:
+            raise HTTPException(status_code=404, detail=f"DataAsset '{asset_id}' not found")
+        if asset.project_id != body.project_id:
+            raise HTTPException(status_code=409, detail=f"DataAsset '{asset_id}' is owned by another project")
+        assets.append((asset.id, asset.display_name, asset.records or []))
+    result = ontology_profiling.suggest_links(
+        assets,
+        min_containment=body.min_containment,
+        include_weak=body.include_weak,
+        limit=body.limit,
+    )
+    return {
+        "project_id": body.project_id,
+        "asset_ids": asset_ids,
+        "min_containment": body.min_containment,
+        **result,
+    }

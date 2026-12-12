@@ -78,6 +78,8 @@ For normalized semantic definitions, temporal object events, snapshot storage, t
 
 For signed connector, transform, widget, ontology-package, and model-provider extensions, typed SDK contracts, OCI isolation, and the real container rehearsal, see [Signed Plugin Runtime](docs/SIGNED_PLUGIN_RUNTIME.md).
 
+For column profiles, data-confirmed link suggestions, and the agent answerability check, see [Data-confirmed ontology drafting](docs/ONTOLOGY_PROFILING.md).
+
 1. **Install Dependencies**
    ```bash
    cd oms

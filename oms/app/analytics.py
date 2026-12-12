@@ -476,7 +476,6 @@ def compute_quiver(analysis_id: str, db: Session = Depends(get_db)) -> QuiverCom
         t_raw = props.get(analysis.time_field)
         v_raw = props.get(analysis.value_field)
         t_num = _to_num(t_raw)
-        v_num = _to_num(v_raw)
         if t_raw is not None:
             series.append({
                 "object_id": inst.id,
@@ -485,11 +484,10 @@ def compute_quiver(analysis_id: str, db: Session = Depends(get_db)) -> QuiverCom
                 "_t": t_num if t_num is not None else str(t_raw),
             })
 
-    # Sort by time dimension (numeric first, then lexicographic fallback)
-    try:
-        series.sort(key=lambda x: float(x["_t"]) if isinstance(x["_t"], (int, float)) else 0)
-    except Exception:
-        series.sort(key=lambda x: str(x["_t"]))
+    # Numeric times in numeric order, then text times (ISO dates and timestamps)
+    # in text order, which for ISO 8601 is time order. Text used to sort as 0,
+    # which left a date-keyed series in whatever order the rows were read.
+    series.sort(key=lambda x: (0, x["_t"], "") if isinstance(x["_t"], (int, float)) else (1, 0.0, str(x["_t"])))
 
     # Drop helper key
     for s in series:
