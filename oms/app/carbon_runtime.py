@@ -93,7 +93,7 @@ def _module_outputs(db: Session, module_id: str, state: Dict[str, Any], principa
         return "workshop", outputs
     sa = db.get(apps.SlateApp, module_id)
     if sa:
-        rq, rf = slate_runtime._resolve_all(db, sa, state)
+        rq, rf = slate_runtime._resolve_all(db, sa, state, principal)
         return "slate", {**rq, **rf}
     return _resolve_module(db, module_id, principal)["kind"], None
 
@@ -151,7 +151,7 @@ def open_module(workspace_id: str, module_id: str, body: StateRequest, principal
         return {**info, "rendered": {"variables": resolved, "widgets": widgets}}
     if info["kind"] == "slate":
         app_ = db.get(apps.SlateApp, module_id)
-        rq, rf = slate_runtime._resolve_all(db, app_, body.state)
+        rq, rf = slate_runtime._resolve_all(db, app_, body.state, principal)
         widgets = slate_runtime.render_widgets(app_.widgets or {}, rq, rf)
         return {**info, "rendered": {"queries": rq, "functions": rf, "widgets": widgets}}
     if not info["exists"]:

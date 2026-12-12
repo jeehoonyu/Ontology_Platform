@@ -19,7 +19,7 @@ from sqlalchemy.orm import Session
 from pydantic import BaseModel, Field
 
 from .database import get_db
-from . import models, models_action, production_auth, runtime, apps, semantic_scope
+from . import models, models_action, production_auth, property_masking, runtime, apps, semantic_scope
 
 router = APIRouter(tags=["slate_runtime"])
 
@@ -57,26 +57,74 @@ def _rows(result: Any) -> List[Dict[str, Any]]:
 # ---------------------------------------------------------------------------
 # Query resolution
 # ---------------------------------------------------------------------------
-def _resolve_query(db: Session, spec: Dict[str, Any], state: Dict[str, Any]) -> Any:
+def _readable_type(db: Session, principal: Any, type_id: Any) -> Optional[models.ObjectType]:
+    """The object type a query names, if the caller may view its project; otherwise None.
+
+    A Slate app belongs to no project, so its live queries are scoped by who runs them: a
+    query over a type in a project the caller cannot view reads as a missing type, and rows
+    are read only from that type's own project.
+    """
+    if not isinstance(type_id, str) or not type_id:
+        return None
+    object_type = db.get(models.ObjectType, type_id)
+    if object_type is None:
+        return None
+    readable = semantic_scope.visible_projects(db, principal)
+    if readable is not None and semantic_scope.object_type_project(object_type) not in readable:
+        return None
+    return object_type
+
+
+def _query_mask(db: Session, principal: Any, object_type: models.ObjectType) -> property_masking.PropertyMask:
+    return property_masking.for_principal(db, principal, project_ids=[semantic_scope.object_type_project(object_type)],
+                                          object_type_ids=[object_type.id])
+
+
+def _masked_fields(mask: property_masking.PropertyMask, type_id: str, op: str, field: Any, filters: Any) -> List[str]:
+    """Masked properties a query would compute over: its filters, and its field unless it only counts."""
+    uses: Dict[str, Any] = {"filter": property_masking.filter_fields(filters or {})}
+    if op != "count" and field:
+        uses["aggregate"] = [field]
+    found = mask.masked_uses(type_id, uses)
+    return sorted({name for names in found.values() for name in names})
+
+
+def _resolve_query(db: Session, spec: Dict[str, Any], state: Dict[str, Any], principal: Any = None) -> Any:
     qtype = spec.get("type", "static")
     if qtype == "static":
         return spec.get("value")
     if qtype == "state":
         return state.get(spec.get("key"), spec.get("default"))
-    if qtype == "object_set":
-        rows, count = runtime._logic_object_rows(db, spec.get("object_type_id"), spec.get("filters", {}), int(spec.get("limit", 1000)))
-        return {"object_type_id": spec.get("object_type_id"), "count": count,
-                "objects": [{"id": r.id, "properties": r.properties} for r in rows]}
-    if qtype == "object_aggregation":
-        rows, _ = runtime._logic_object_rows(db, spec.get("object_type_id"), spec.get("filters", {}), limit=10 ** 9)
-        return _aggregate([r.properties for r in rows], spec.get("op", "count"), spec.get("field"))
+    if qtype in ("object_set", "object_aggregation"):
+        type_id = spec.get("object_type_id")
+        filters = spec.get("filters", {})
+        object_type = _readable_type(db, principal, type_id)
+        if object_type is None:
+            if qtype == "object_aggregation":
+                return None
+            return {"object_type_id": type_id, "count": 0, "objects": []}
+        project = semantic_scope.object_type_project(object_type)
+        rows_in = semantic_scope.instance_projects(object_type, project)
+        mask = _query_mask(db, principal, object_type)
+        if qtype == "object_set":
+            hidden = _masked_fields(mask, type_id, "count", None, filters)
+            if hidden:
+                return {"object_type_id": type_id, "count": None, "objects": [], "masked_fields": hidden}
+            rows, count = runtime._logic_object_rows(db, type_id, filters, int(spec.get("limit", 1000)), project_id=rows_in)
+            return {"object_type_id": type_id, "count": count,
+                    "objects": [{"id": r.id, "properties": mask.properties(type_id, r.properties)} for r in rows]}
+        op = spec.get("op", "count")
+        if _masked_fields(mask, type_id, op, spec.get("field"), filters):
+            return None
+        rows, _ = runtime._logic_object_rows(db, type_id, filters, limit=10 ** 9, project_id=rows_in)
+        return _aggregate([r.properties for r in rows], op, spec.get("field"))
     if qtype == "http":  # no real network locally — return the declared mock deterministically
         return {"url": spec.get("url"), "status": "mocked", "response": spec.get("mock_response")}
     return spec.get("value")
 
 
-def resolve_queries(db: Session, queries: Dict[str, Any], state: Dict[str, Any]) -> Dict[str, Any]:
-    return {name: _resolve_query(db, spec, state) for name, spec in (queries or {}).items() if isinstance(spec, dict)}
+def resolve_queries(db: Session, queries: Dict[str, Any], state: Dict[str, Any], principal: Any = None) -> Dict[str, Any]:
+    return {name: _resolve_query(db, spec, state, principal) for name, spec in (queries or {}).items() if isinstance(spec, dict)}
 
 
 # ---------------------------------------------------------------------------
@@ -189,8 +237,8 @@ class EventRequest(BaseModel):
     events: List[Dict[str, Any]] = Field(default_factory=list)
 
 
-def _resolve_all(db: Session, app_, state: Dict[str, Any]):
-    rq = resolve_queries(db, app_.queries or {}, state)
+def _resolve_all(db: Session, app_, state: Dict[str, Any], principal: Any = None):
+    rq = resolve_queries(db, app_.queries or {}, state, principal)
     rf = resolve_functions(app_.functions or {}, rq, state)
     return rq, rf
 
@@ -273,25 +321,28 @@ def slate_dependencies(app_id: str, db: Session = Depends(get_db)):
 
 
 @router.post("/apps/slate/{app_id}/resolve")
-def resolve_app(app_id: str, body: StateRequest, db: Session = Depends(get_db)):
+def resolve_app(app_id: str, body: StateRequest, db: Session = Depends(get_db),
+                principal: production_auth.Principal = Depends(production_auth.current_principal)):
     app_ = _get_app(db, app_id)
-    rq, rf = _resolve_all(db, app_, body.state)
+    rq, rf = _resolve_all(db, app_, body.state, principal)
     return {"app_id": app_id, "queries": rq, "functions": rf}
 
 
 @router.post("/apps/slate/{app_id}/run-query/{query_name}")
-def run_query(app_id: str, query_name: str, body: StateRequest, db: Session = Depends(get_db)):
+def run_query(app_id: str, query_name: str, body: StateRequest, db: Session = Depends(get_db),
+              principal: production_auth.Principal = Depends(production_auth.current_principal)):
     app_ = _get_app(db, app_id)
     spec = (app_.queries or {}).get(query_name)
     if not spec:
         raise HTTPException(status_code=404, detail=f"Query '{query_name}' not found")
-    return {"app_id": app_id, "query": query_name, "result": _resolve_query(db, spec, body.state)}
+    return {"app_id": app_id, "query": query_name, "result": _resolve_query(db, spec, body.state, principal)}
 
 
 @router.post("/apps/slate/{app_id}/render")
-def render_app(app_id: str, body: StateRequest, db: Session = Depends(get_db)):
+def render_app(app_id: str, body: StateRequest, db: Session = Depends(get_db),
+               principal: production_auth.Principal = Depends(production_auth.current_principal)):
     app_ = _get_app(db, app_id)
-    rq, rf = _resolve_all(db, app_, body.state)
+    rq, rf = _resolve_all(db, app_, body.state, principal)
     return {"app_id": app_id, "widgets": render_widgets(app_.widgets or {}, rq, rf)}
 
 
@@ -309,10 +360,10 @@ def fire_events(app_id: str, body: EventRequest, db: Session = Depends(get_db),
             effects.append({"type": etype, "status": "applied"})
         elif etype == "run_query":
             spec = (app_.queries or {}).get(event.get("query"))
-            state[event.get("target", event.get("query"))] = _resolve_query(db, spec, state) if spec else None
+            state[event.get("target", event.get("query"))] = _resolve_query(db, spec, state, principal) if spec else None
             effects.append({"type": etype, "status": "applied" if spec else "error"})
         elif etype == "call_function":
-            rq, rf = _resolve_all(db, app_, state)
+            rq, rf = _resolve_all(db, app_, state, principal)
             ctx = {**state, **rq, **rf}
             spec = (app_.functions or {}).get(event.get("function"))
             state[event.get("target", event.get("function"))] = _eval_function(spec, ctx) if spec else None
@@ -367,5 +418,5 @@ def fire_events(app_id: str, body: EventRequest, db: Session = Depends(get_db),
         else:
             effects.append({"type": etype, "status": "ignored"})
     db.commit()
-    rq, rf = _resolve_all(db, app_, state)
+    rq, rf = _resolve_all(db, app_, state, principal)
     return {"app_id": app_id, "state": state, "effects": effects, "queries": rq, "functions": rf}
