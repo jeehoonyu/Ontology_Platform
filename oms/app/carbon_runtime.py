@@ -20,28 +20,21 @@ from .production_auth import Principal, require_permission
 router = APIRouter(tags=["carbon_runtime"])
 
 
-def _get_workspace(db: Session, workspace_id: str):
-    ws = db.get(apps.CarbonWorkspace, workspace_id)
-    if not ws:
-        raise HTTPException(status_code=404, detail=f"Carbon workspace '{workspace_id}' not found")
-    return ws
+def _get_workspace(db: Session, workspace_id: str, principal: Principal):
+    return apps.carbon_workspace_for(db, principal, workspace_id, "view")
 
 
 def _resolve_module(db: Session, module_id: str, principal: Principal) -> Dict[str, Any]:
-    wm = db.get(apps.WorkshopModule, module_id)
-    if wm:
-        apps._get_workshop_module_or_404(db, module_id, principal, "view")
-        return {"module_id": module_id, "kind": "workshop", "display_name": wm.display_name, "exists": True}
-    sa = db.get(apps.SlateApp, module_id)
-    if sa:
-        return {"module_id": module_id, "kind": "slate", "display_name": sa.display_name, "exists": True}
     # The workspace's `module_ids` decide what is looked up here, not the caller, so the
-    # ids are as trustworthy as whoever last edited the workspace. The workshop branch
-    # above authorizes; these two did not, and returned another project's saved set or map
-    # layer by display name to anyone who could open the workspace. `CarbonWorkspace`
-    # records no project of its own (T10), so there is no workspace scope to compare
-    # against -- but there is a principal, and the projects it can see are the right bound.
+    # ids are as trustworthy as whoever last edited the workspace. Every branch authorizes
+    # the member against the caller: before, the Slate branch and the two below returned
+    # another project's app, saved set or map layer by display name to anyone who could
+    # open the workspace. The workspace has its own project now, but a member may sit in
+    # another the caller can also see, so the caller's projects stay the bound.
     # T2 of GOAL_TENANCY_2026-08-27.
+    kind, row = apps.carbon_member_for(db, principal, module_id, "view")
+    if kind:
+        return {"module_id": module_id, "kind": kind, "display_name": row.display_name, "exists": True}
     ss = (semantic_scope.accessible_query(db, principal, models.SavedObjectSet, "view")
           .filter(models.SavedObjectSet.id == module_id).first())
     if ss:
@@ -86,14 +79,12 @@ def _module_outputs(db: Session, module_id: str, state: Dict[str, Any], principa
     Slate     -> resolved queries + functions merged into one output namespace.
     Returns (kind, outputs_dict) or (kind, None) if the module is not resolvable.
     """
-    wm = db.get(apps.WorkshopModule, module_id)
-    if wm:
-        apps._get_workshop_module_or_404(db, module_id, principal, "view")
-        outputs = workshop_runtime._resolve_variables(db, wm.variables or {}, state, wm.project_id, principal)
+    kind, row = apps.carbon_member_for(db, principal, module_id, "view")
+    if kind == "workshop":
+        outputs = workshop_runtime._resolve_variables(db, row.variables or {}, state, row.project_id, principal)
         return "workshop", outputs
-    sa = db.get(apps.SlateApp, module_id)
-    if sa:
-        rq, rf = slate_runtime._resolve_all(db, sa, state, principal)
+    if kind == "slate":
+        rq, rf = slate_runtime._resolve_all(db, row, state, principal)
         return "slate", {**rq, **rf}
     return _resolve_module(db, module_id, principal)["kind"], None
 
@@ -118,7 +109,7 @@ def _value_type(value: Any) -> str:
 
 @router.get("/apps/carbon/{workspace_id}/resolve")
 def resolve_workspace(workspace_id: str, principal: Principal = Depends(require_permission("view")), db: Session = Depends(get_db)):
-    ws = _get_workspace(db, workspace_id)
+    ws = _get_workspace(db, workspace_id, principal)
     modules = [_resolve_module(db, mid, principal) for mid in (ws.module_ids or [])]
     return {"workspace_id": workspace_id, "display_name": ws.display_name,
             "module_count": len(modules), "modules": modules,
@@ -127,7 +118,7 @@ def resolve_workspace(workspace_id: str, principal: Principal = Depends(require_
 
 @router.get("/apps/carbon/{workspace_id}/render")
 def render_workspace(workspace_id: str, principal: Principal = Depends(require_permission("view")), db: Session = Depends(get_db)):
-    ws = _get_workspace(db, workspace_id)
+    ws = _get_workspace(db, workspace_id, principal)
     nav = _navigation(ws)
     sections = []
     for section in nav.get("sections", []):
@@ -140,17 +131,17 @@ def render_workspace(workspace_id: str, principal: Principal = Depends(require_p
 
 @router.post("/apps/carbon/{workspace_id}/open/{module_id}")
 def open_module(workspace_id: str, module_id: str, body: StateRequest, principal: Principal = Depends(require_permission("view")), db: Session = Depends(get_db)):
-    ws = _get_workspace(db, workspace_id)
+    ws = _get_workspace(db, workspace_id, principal)
     if module_id not in (ws.module_ids or []):
         raise HTTPException(status_code=404, detail=f"Module '{module_id}' is not part of this workspace")
     info = _resolve_module(db, module_id, principal)
     if info["kind"] == "workshop":
-        mod = db.get(apps.WorkshopModule, module_id)
+        _, mod = apps.carbon_member_for(db, principal, module_id, "view")
         resolved = workshop_runtime._resolve_variables(db, mod.variables or {}, body.state, mod.project_id, principal)
         widgets = [workshop_runtime._render_widget(db, w, resolved, mod.project_id, principal) for w in (mod.widgets or [])]
         return {**info, "rendered": {"variables": resolved, "widgets": widgets}}
     if info["kind"] == "slate":
-        app_ = db.get(apps.SlateApp, module_id)
+        app_ = apps.slate_app_for(db, principal, module_id, "view")
         rq, rf = slate_runtime._resolve_all(db, app_, body.state, principal)
         widgets = slate_runtime.render_widgets(app_.widgets or {}, rq, rf)
         return {**info, "rendered": {"queries": rq, "functions": rf, "widgets": widgets}}
@@ -169,7 +160,7 @@ def navigate(workspace_id: str, body: NavigateRequest, principal: Principal = De
     `target_input` of the destination module. Returns the typed inputs the caller
     should pass to the target module (e.g. as the next module's `state`).
     """
-    ws = _get_workspace(db, workspace_id)
+    ws = _get_workspace(db, workspace_id, principal)
     members = ws.module_ids or []
     if body.from_module_id not in members:
         raise HTTPException(

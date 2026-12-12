@@ -135,7 +135,8 @@ AUTHORIZING = re.compile(r"\b(semantic_scope\.(?:assert_project|accessible_query
                          r"|media_set_for|media_item_for"
                          r"|_authorize_workbook|_workbook_for|_authorize_notepad_row|document_for|template_for"
                          r"|automation_for|_authorize_automation|_caller_may"
-                         r"|repository_for|workspace_for|code_workbook_for|compute_module_for|_authorize_dev_row)\s*\(")
+                         r"|repository_for|workspace_for|code_workbook_for|compute_module_for|_authorize_dev_row"
+                         r"|slate_app_for|carbon_workspace_for|carbon_member_for|_authorize_app_row)\s*\(")
 
 
 def _reachable_from_routes() -> set:

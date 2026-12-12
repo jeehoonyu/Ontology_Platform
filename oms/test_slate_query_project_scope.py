@@ -69,7 +69,8 @@ QUERIES = {
     "vendors": {"type": "object_set", "object_type_id": "beta_vendor"},
     "spend_total": {"type": "object_aggregation", "object_type_id": "beta_vendor", "op": "sum", "field": "spend"},
 }
-ok(client.post("/apps/slate", json={"id": "probe", "display_name": "Probe", "queries": QUERIES}), "create the Slate app")
+ok(client.post("/apps/slate", json={"id": "probe", "project_id": "alpha", "display_name": "Probe", "queries": QUERIES}),
+   "create the Slate app")
 
 admin = ok(client.post("/apps/slate/probe/resolve", json={"state": {}}), "admin resolves the app")["queries"]
 check(admin["vendors"]["count"] == 1 and admin["vendors"]["objects"][0]["id"] == "b1",
