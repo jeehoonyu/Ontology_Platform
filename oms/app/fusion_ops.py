@@ -33,6 +33,8 @@ spreadsheet error tokens (#REF!, #DIV/0!, #CYCLE!, #NAME?, #VALUE!, #ERR!).
 
 from .database import Base, get_db
 from . import models, models_action
+from . import production_auth, semantic_scope
+from .production_auth import Principal
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import String, Integer, JSON, ForeignKey
 from sqlalchemy.orm import Mapped, mapped_column, Session
@@ -843,6 +845,47 @@ def list_sheets(workbook_id: str, db: Session = Depends(get_db)):
 # Endpoints — Cells
 # ---------------------------------------------------------------------------
 
+# ---------------------------------------------------------------------------
+# Project scope for the ontology data a sheet reads or writes
+# ---------------------------------------------------------------------------
+#
+# Workbooks and sheets are not owned by a project yet, but the objects and
+# datasets they pull in are. Every read of an ObjectType, ObjectInstance or
+# DataAsset here goes through these helpers, so a sheet only sees data from the
+# projects the caller can view, and write-back only changes objects in a
+# project the caller can edit. Something outside those projects answers exactly
+# like something that does not exist.
+
+def _projects(db: Session, principal: Principal, permission: str = "view") -> Optional[set]:
+    return semantic_scope.visible_projects(db, principal, permission=permission)
+
+
+def _visible(project_id: str, projects: Optional[set]) -> bool:
+    return projects is None or project_id in projects
+
+
+def _object_type_or_404(db: Session, object_type_id: str, projects: Optional[set]) -> models.ObjectType:
+    ot = db.get(models.ObjectType, object_type_id)
+    if ot is None or not _visible(semantic_scope.object_type_project(ot), projects):
+        raise HTTPException(status_code=404, detail=f"ObjectType '{object_type_id}' not found")
+    return ot
+
+
+def _visible_asset(db: Session, dataset_id: str, projects: Optional[set]) -> Optional[models.DataAsset]:
+    asset = db.get(models.DataAsset, dataset_id)
+    if asset is None or not _visible(asset.project_id, projects):
+        return None
+    return asset
+
+
+def _type_instances(db: Session, ot: models.ObjectType):
+    """Objects of a type that live in the type's own project."""
+    return db.query(models.ObjectInstance).filter(
+        models.ObjectInstance.object_type_id == ot.id,
+        models.ObjectInstance.project_id == semantic_scope.object_type_project(ot),
+    )
+
+
 def _get_sheet(db: Session, sheet_id: str) -> FusSheet:
     sheet = db.query(FusSheet).filter(FusSheet.id == sheet_id).first()
     if not sheet:
@@ -889,11 +932,12 @@ def get_sheet_cells(sheet_id: str, db: Session = Depends(get_db)) -> Dict[str, A
 
 
 @router.post("/fusion/sheets/{sheet_id}/evaluate")
-def evaluate_sheet(sheet_id: str, db: Session = Depends(get_db)) -> Dict[str, Any]:
+def evaluate_sheet(sheet_id: str, db: Session = Depends(get_db),
+                   principal: Principal = Depends(production_auth.current_principal)) -> Dict[str, Any]:
     _get_sheet(db, sheet_id)
     cells = db.query(FusCell).filter(FusCell.sheet_id == sheet_id).all()
     raw_by_ref = {c.ref: c.raw for c in cells}
-    values = evaluate_cells(raw_by_ref, lookup_source=_make_lookup_source(db))
+    values = evaluate_cells(raw_by_ref, lookup_source=_make_lookup_source(db, _projects(db, principal)))
     return {
         "sheet_id": sheet_id,
         "values": values,
@@ -921,7 +965,8 @@ def _matches_filters(props: Dict[str, Any], filters: Dict[str, Any]) -> bool:
 
 
 @router.post("/fusion/sheets/{sheet_id}/references")
-def materialize_reference(sheet_id: str, body: ReferenceCreate, db: Session = Depends(get_db)) -> Dict[str, Any]:
+def materialize_reference(sheet_id: str, body: ReferenceCreate, db: Session = Depends(get_db),
+                          principal: Principal = Depends(production_auth.current_principal)) -> Dict[str, Any]:
     """Materialize an object set (ObjectInstance query) into a cell range.
 
     Mirrors Fusion's lookup/object-import: query objects by object_type_id with
@@ -936,13 +981,8 @@ def materialize_reference(sheet_id: str, body: ReferenceCreate, db: Session = De
     if not body.property_columns:
         raise HTTPException(status_code=422, detail="property_columns must not be empty")
 
-    ot = db.query(models.ObjectType).filter(models.ObjectType.id == body.object_type_id).first()
-    if not ot:
-        raise HTTPException(status_code=404, detail=f"ObjectType '{body.object_type_id}' not found")
-
-    instances = db.query(models.ObjectInstance).filter(
-        models.ObjectInstance.object_type_id == body.object_type_id
-    ).order_by(models.ObjectInstance.id).all()
+    ot = _object_type_or_404(db, body.object_type_id, _projects(db, principal))
+    instances = _type_instances(db, ot).order_by(models.ObjectInstance.id).all()
 
     rows = [inst for inst in instances if _matches_filters(inst.properties or {}, body.filters)]
 
@@ -983,7 +1023,7 @@ def materialize_reference(sheet_id: str, body: ReferenceCreate, db: Session = De
         filters=body.filters or {}, created_at=now,
     )
     db.add(ref_row)
-    db.add(models_action.AuditLog(id=uuid.uuid4().hex, actor="system",
+    db.add(models_action.AuditLog(id=uuid.uuid4().hex, actor=semantic_scope.principal_id(principal),
         event_type="fusion.reference.materialized", subject_type="fus_reference",
         subject_id=ref_row.id,
         payload={"object_type_id": body.object_type_id, "rows": materialized_rows}))
@@ -1051,6 +1091,7 @@ def _resolve_lookup_records(
     db: Session,
     dataset_id: Optional[str],
     table: Optional[List[Dict[str, Any]]],
+    projects: Optional[set] = None,
 ) -> List[Dict[str, Any]]:
     """Return the record list for a LOOKUP: an inline `table`, else a DataAsset's
     records. Raises 404 if neither resolves to data."""
@@ -1058,7 +1099,7 @@ def _resolve_lookup_records(
         return [dict(r) for r in table]
     if dataset_id is None:
         raise HTTPException(status_code=422, detail="dataset_id or table is required")
-    asset = db.query(models.DataAsset).filter(models.DataAsset.id == dataset_id).first()
+    asset = _visible_asset(db, dataset_id, projects)
     if not asset:
         raise HTTPException(status_code=404, detail=f"DataAsset '{dataset_id}' not found")
     return [dict(r) for r in (asset.records or [])]
@@ -1096,11 +1137,11 @@ def _infer_column_type(values: List[Any]) -> str:
     return "string"
 
 
-def _make_lookup_source(db: Session):
+def _make_lookup_source(db: Session, projects: Optional[set] = None):
     """Build a callable usable by the formula evaluator's LOOKUP() function:
     lookup_source(dataset_id, value_field, key_field, key_value) -> first match | None."""
     def _source(dataset_id: str, value_field: str, key_field: str, key_value: Any):
-        asset = db.query(models.DataAsset).filter(models.DataAsset.id == dataset_id).first()
+        asset = _visible_asset(db, dataset_id, projects)
         if not asset:
             return None
         matches = _filtered_records(list(asset.records or []), key_field, key_value, None)
@@ -1170,10 +1211,11 @@ class LookupSchemaRequest(BaseModel):
 # ---------------------------------------------------------------------------
 
 @router.post("/fusion/lookup")
-def fusion_lookup(body: LookupRequest, db: Session = Depends(get_db)) -> Dict[str, Any]:
+def fusion_lookup(body: LookupRequest, db: Session = Depends(get_db),
+        principal: Principal = Depends(production_auth.current_principal)) -> Dict[str, Any]:
     """First value of `value_field` where `key_field == key_value` (LOOKUP).
     Returns found=False / value=#N/A when nothing matches."""
-    records = _resolve_lookup_records(db, body.dataset_id, body.table)
+    records = _resolve_lookup_records(db, body.dataset_id, body.table, _projects(db, principal))
     matches = _filtered_records(records, body.key_field, body.key_value, body.filters)
     for r in matches:
         if body.value_field in r:
@@ -1182,9 +1224,10 @@ def fusion_lookup(body: LookupRequest, db: Session = Depends(get_db)) -> Dict[st
 
 
 @router.post("/fusion/lookup-array")
-def fusion_lookup_array(body: LookupArrayRequest, db: Session = Depends(get_db)) -> Dict[str, Any]:
+def fusion_lookup_array(body: LookupArrayRequest, db: Session = Depends(get_db),
+        principal: Principal = Depends(production_auth.current_principal)) -> Dict[str, Any]:
     """All `value_field` values where `key_field == key_value` (LOOKUP_ARRAY)."""
-    records = _resolve_lookup_records(db, body.dataset_id, body.table)
+    records = _resolve_lookup_records(db, body.dataset_id, body.table, _projects(db, principal))
     matches = _filtered_records(records, body.key_field, body.key_value, body.filters)
     values = [r.get(body.value_field) for r in matches if body.value_field in r]
     truncated = len(values) > FUS_LOOKUP_LIMIT
@@ -1196,9 +1239,10 @@ def fusion_lookup_array(body: LookupArrayRequest, db: Session = Depends(get_db))
 
 
 @router.post("/fusion/lookup-distinct")
-def fusion_lookup_distinct(body: LookupDistinctRequest, db: Session = Depends(get_db)) -> Dict[str, Any]:
+def fusion_lookup_distinct(body: LookupDistinctRequest, db: Session = Depends(get_db),
+        principal: Principal = Depends(production_auth.current_principal)) -> Dict[str, Any]:
     """Deduplicated `value_field` values (LOOKUP_DISTINCT), order preserved."""
-    records = _resolve_lookup_records(db, body.dataset_id, body.table)
+    records = _resolve_lookup_records(db, body.dataset_id, body.table, _projects(db, principal))
     matches = _filtered_records(records, body.key_field, body.key_value, body.filters)
     seen = []
     seen_keys = set()
@@ -1217,9 +1261,10 @@ def fusion_lookup_distinct(body: LookupDistinctRequest, db: Session = Depends(ge
 
 
 @router.post("/fusion/lookup-dropdown")
-def fusion_lookup_dropdown(body: LookupDropdownRequest, db: Session = Depends(get_db)) -> Dict[str, Any]:
+def fusion_lookup_dropdown(body: LookupDropdownRequest, db: Session = Depends(get_db),
+        principal: Principal = Depends(production_auth.current_principal)) -> Dict[str, Any]:
     """Distinct, sorted choice list for `field` (LOOKUP_DROPDOWN)."""
-    records = _resolve_lookup_records(db, body.dataset_id, body.table)
+    records = _resolve_lookup_records(db, body.dataset_id, body.table, _projects(db, principal))
     matches = _filtered_records(records, None, None, body.filters)
     seen_keys = set()
     choices = []
@@ -1241,9 +1286,10 @@ def fusion_lookup_dropdown(body: LookupDropdownRequest, db: Session = Depends(ge
 
 
 @router.post("/fusion/lookup-sorted")
-def fusion_lookup_sorted(body: LookupSortedRequest, db: Session = Depends(get_db)) -> Dict[str, Any]:
+def fusion_lookup_sorted(body: LookupSortedRequest, db: Session = Depends(get_db),
+        principal: Principal = Depends(production_auth.current_principal)) -> Dict[str, Any]:
     """`value_field` values sorted by `sort_field` ascending (or desc) (LOOKUP_SORTED)."""
-    records = _resolve_lookup_records(db, body.dataset_id, body.table)
+    records = _resolve_lookup_records(db, body.dataset_id, body.table, _projects(db, principal))
     matches = _filtered_records(records, body.key_field, body.key_value, body.filters)
 
     def _sort_key(r):
@@ -1268,9 +1314,10 @@ def fusion_lookup_sorted(body: LookupSortedRequest, db: Session = Depends(get_db
 
 
 @router.post("/fusion/lookup-schema")
-def fusion_lookup_schema(body: LookupSchemaRequest, db: Session = Depends(get_db)) -> Dict[str, Any]:
+def fusion_lookup_schema(body: LookupSchemaRequest, db: Session = Depends(get_db),
+        principal: Principal = Depends(production_auth.current_principal)) -> Dict[str, Any]:
     """Column names + inferred base types from a dataset's records (LOOKUP_SCHEMA)."""
-    records = _resolve_lookup_records(db, body.dataset_id, body.table)
+    records = _resolve_lookup_records(db, body.dataset_id, body.table, _projects(db, principal))
     columns: List[str] = []
     seen = set()
     for r in records:
@@ -1308,28 +1355,30 @@ class WriteBackRequest(BaseModel):
 
 
 @router.post("/fusion/sheets/{sheet_id}/write-back")
-def fusion_write_back(sheet_id: str, body: WriteBackRequest, db: Session = Depends(get_db)) -> Dict[str, Any]:
+def fusion_write_back(sheet_id: str, body: WriteBackRequest, db: Session = Depends(get_db),
+                      principal: Principal = Depends(production_auth.current_principal)) -> Dict[str, Any]:
     """Stage (and optionally commit) ObjectInstance property updates from computed
     cells. Each row mapping targets one ObjectInstance and maps property names to
-    cell refs; the cell's evaluated value becomes the new property value."""
+    cell refs; the cell's evaluated value becomes the new property value.
+
+    The target type must be in a project the caller can view (else 404, as if it
+    did not exist) and edit (else 403), even for a staged preview, and only
+    objects in that type's own project can be matched."""
     _get_sheet(db, sheet_id)
 
-    ot = db.query(models.ObjectType).filter(
-        models.ObjectType.id == body.target_object_type_id).first()
-    if not ot:
-        raise HTTPException(status_code=404,
-                            detail=f"ObjectType '{body.target_object_type_id}' not found")
+    viewable = _projects(db, principal)
+    ot = _object_type_or_404(db, body.target_object_type_id, viewable)
+    semantic_scope.assert_project(db, principal, semantic_scope.object_type_project(ot), "edit")
 
     cells = db.query(FusCell).filter(FusCell.sheet_id == sheet_id).all()
     raw_by_ref = {c.ref: c.raw for c in cells}
-    values = evaluate_cells(raw_by_ref, lookup_source=_make_lookup_source(db))
+    values = evaluate_cells(raw_by_ref, lookup_source=_make_lookup_source(db, viewable))
 
     staged: List[Dict[str, Any]] = []
     applied = 0
     for mapping in body.row_mappings:
-        inst = db.query(models.ObjectInstance).filter(
+        inst = _type_instances(db, ot).filter(
             models.ObjectInstance.id == mapping.object_id,
-            models.ObjectInstance.object_type_id == body.target_object_type_id,
         ).first()
         if not inst:
             staged.append({
@@ -1372,7 +1421,7 @@ def fusion_write_back(sheet_id: str, body: WriteBackRequest, db: Session = Depen
 
     if body.commit and applied:
         db.add(models_action.AuditLog(
-            id=uuid.uuid4().hex, actor="system",
+            id=uuid.uuid4().hex, actor=semantic_scope.principal_id(principal),
             event_type="fusion.write_back.committed", subject_type="fus_sheet",
             subject_id=sheet_id,
             payload={"target_object_type_id": body.target_object_type_id,

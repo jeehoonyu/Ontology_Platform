@@ -22,6 +22,10 @@ Contour, Quiver and Fusion analyses have no project column of their own, so each
 
 Tests: `python oms/test_analytics_project_scope.py`.
 
+Fusion sheets (`/fusion/...`) are not owned by a project yet, but the ontology data they read and write is. An object-set reference, a `LOOKUP()` formula and the `/fusion/lookup*` endpoints read only object types and datasets in projects the caller can view; anything else answers like something that does not exist (404, or `#N/A` inside a formula). Write-back needs view access to the target type's project (else 404) and edit access (else 403), even to stage a preview, and only matches objects that live in that type's own project. Reference and write-back events in the audit log record the caller.
+
+Tests: `python oms/test_fusion_project_scope.py`.
+
 ## Governed Ontology Packages
 
 An ontology package has an owning organization and project. Each version is immutable and contains:
