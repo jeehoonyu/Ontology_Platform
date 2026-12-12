@@ -124,6 +124,7 @@ from .domain_sentinel import (
     shortest_path,
     suggest_next_steps,
     summarize_case,
+    visible_object as sentinel_visible_object,
 )
 from .runtime import (
     _object_to_dict,
@@ -2126,9 +2127,31 @@ def bootstrap_sentinel_domain(
     return bootstrap_sentinel_operations_graph(db, actor=request.actor)
 
 
+def _sentinel_scope(db: Session, principal: production_auth.Principal):
+    """The projects a Sentinel read may cover and the caller's mask over them.
+
+    Sentinel's graph reads walked every link in the database and returned each object's raw
+    properties, so a case graph, a neighborhood or a path showed objects of any project and
+    every sensitive value. Reads now stay inside the caller's projects and mask what they may
+    not see, as the rest of the platform does.
+    """
+    projects = semantic_scope.visible_projects(db, principal)
+    return projects, property_masking.for_principal(db, principal, project_ids=projects)
+
+
+def _sentinel_case_scope(db: Session, principal: production_auth.Principal, case_id: str):
+    projects, mask = _sentinel_scope(db, principal)
+    case = sentinel_visible_object(db, case_id, projects)
+    if case is None or case.object_type_id != "sentinel_case":
+        _not_found("SentinelCase", case_id)
+    return projects, mask
+
+
 @app.get("/domains/sentinel/summary", response_model=schemas.SentinelSummary)
-def get_sentinel_summary(db: Session = Depends(get_db)):
-    return sentinel_summary(db)
+def get_sentinel_summary(db: Session = Depends(get_db),
+                         principal: production_auth.Principal = Depends(production_auth.require_permission("view"))):
+    projects, mask = _sentinel_scope(db, principal)
+    return sentinel_summary(db, projects=projects, mask=mask)
 
 
 @app.post("/cases", dependencies=[Depends(production_auth.require_permission("edit"))])
@@ -2148,9 +2171,11 @@ def create_sentinel_case(request: schemas.SentinelCaseCreate, db: Session = Depe
 @app.get("/cases", response_model=List[schemas.ObjectInstance])
 def list_sentinel_cases(db: Session = Depends(get_db),
                         principal: production_auth.Principal = Depends(production_auth.require_permission("view"))):
-    rows = db.query(models.ObjectInstance).filter(
+    query = db.query(models.ObjectInstance).filter(
         models.ObjectInstance.object_type_id == "sentinel_case"
-    ).all()
+    )
+    projects = semantic_scope.visible_projects(db, principal)
+    rows = (query if projects is None else query.filter(models.ObjectInstance.project_id.in_(projects))).all()
     mask = property_masking.for_principal(db, principal, object_type_ids=["sentinel_case"])
     return rows if mask.empty else [mask.object(_object_to_dict(row)) for row in rows]
 
@@ -2158,11 +2183,8 @@ def list_sentinel_cases(db: Session = Depends(get_db),
 @app.get("/cases/{case_id}", response_model=schemas.ObjectInstance)
 def get_sentinel_case(case_id: str, db: Session = Depends(get_db),
                       principal: production_auth.Principal = Depends(production_auth.require_permission("view"))):
-    case = db.query(models.ObjectInstance).filter(
-        models.ObjectInstance.id == case_id,
-        models.ObjectInstance.object_type_id == "sentinel_case",
-    ).first()
-    if not case:
+    case = sentinel_visible_object(db, case_id, semantic_scope.visible_projects(db, principal))
+    if not case or case.object_type_id != "sentinel_case":
         _not_found("SentinelCase", case_id)
     mask = property_masking.for_principal(db, principal, object_type_ids=["sentinel_case"])
     return case if mask.empty else mask.object(_object_to_dict(case))
@@ -2229,18 +2251,24 @@ def create_sentinel_finding(
 
 
 @app.get("/cases/{case_id}/graph")
-def get_case_graph(case_id: str, depth: int = 2, db: Session = Depends(get_db)):
-    return case_subgraph(db, case_id=case_id, depth=depth)
+def get_case_graph(case_id: str, depth: int = 2, db: Session = Depends(get_db),
+                   principal: production_auth.Principal = Depends(production_auth.require_permission("view"))):
+    projects, mask = _sentinel_case_scope(db, principal, case_id)
+    return case_subgraph(db, case_id=case_id, depth=depth, projects=projects, mask=mask)
 
 
 @app.get("/cases/{case_id}/timeline")
-def get_case_timeline(case_id: str, db: Session = Depends(get_db)):
-    return case_timeline(db, case_id=case_id)
+def get_case_timeline(case_id: str, db: Session = Depends(get_db),
+                      principal: production_auth.Principal = Depends(production_auth.require_permission("view"))):
+    projects, mask = _sentinel_case_scope(db, principal, case_id)
+    return case_timeline(db, case_id=case_id, projects=projects, mask=mask)
 
 
 @app.get("/cases/{case_id}/provenance")
-def get_case_provenance(case_id: str, db: Session = Depends(get_db)):
-    return case_provenance(db, case_id=case_id)
+def get_case_provenance(case_id: str, db: Session = Depends(get_db),
+                        principal: production_auth.Principal = Depends(production_auth.require_permission("view"))):
+    projects, _mask = _sentinel_case_scope(db, principal, case_id)
+    return case_provenance(db, case_id=case_id, projects=projects)
 
 
 @app.post("/cases/{case_id}/agent/summarize", dependencies=[Depends(production_auth.require_permission("view"))])
@@ -2248,9 +2276,11 @@ def summarize_sentinel_case(
     case_id: str,
     request: schemas.SentinelCopilotRequest,
     db: Session = Depends(get_db),
+    principal: production_auth.Principal = Depends(production_auth.require_permission("view")),
 ):
+    projects, mask = _sentinel_case_scope(db, principal, case_id)
     try:
-        result = summarize_case(db, case_id=case_id)
+        result = summarize_case(db, case_id=case_id, projects=projects, mask=mask)
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
     create_audit_log(
@@ -2270,8 +2300,10 @@ def get_missing_sentinel_evidence(
     case_id: str,
     request: schemas.SentinelCopilotRequest,
     db: Session = Depends(get_db),
+    principal: production_auth.Principal = Depends(production_auth.require_permission("view")),
 ):
-    result = missing_evidence(db, case_id=case_id)
+    projects, mask = _sentinel_case_scope(db, principal, case_id)
+    result = missing_evidence(db, case_id=case_id, projects=projects)
     create_audit_log(
         db,
         actor=request.actor,
@@ -2289,8 +2321,10 @@ def suggest_sentinel_next_steps(
     case_id: str,
     request: schemas.SentinelCopilotRequest,
     db: Session = Depends(get_db),
+    principal: production_auth.Principal = Depends(production_auth.require_permission("view")),
 ):
-    result = suggest_next_steps(db, case_id=case_id)
+    projects, mask = _sentinel_case_scope(db, principal, case_id)
+    result = suggest_next_steps(db, case_id=case_id, projects=projects)
     create_audit_log(
         db,
         actor=request.actor,
@@ -2308,25 +2342,38 @@ def draft_sentinel_report(
     case_id: str,
     request: schemas.SentinelCopilotRequest,
     db: Session = Depends(get_db),
+    principal: production_auth.Principal = Depends(production_auth.require_permission("view")),
 ):
+    projects, mask = _sentinel_case_scope(db, principal, case_id)
     try:
-        return draft_case_report(db, case_id=case_id, actor=request.actor)
+        return draft_case_report(db, case_id=case_id, actor=request.actor, projects=projects, mask=mask)
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
 
 
 @app.post("/graph/neighbors", dependencies=[Depends(production_auth.require_permission("view"))])
-def get_graph_neighbors(request: schemas.SentinelGraphQuery, db: Session = Depends(get_db)):
-    return graph_neighbors(db, object_id=request.object_id, depth=request.depth)
+def get_graph_neighbors(request: schemas.SentinelGraphQuery, db: Session = Depends(get_db),
+                        principal: production_auth.Principal = Depends(production_auth.require_permission("view"))):
+    projects, mask = _sentinel_scope(db, principal)
+    if sentinel_visible_object(db, request.object_id, projects) is None:
+        _not_found("ObjectInstance", request.object_id)
+    return graph_neighbors(db, object_id=request.object_id, depth=request.depth, projects=projects, mask=mask)
 
 
 @app.post("/graph/shortest-path", dependencies=[Depends(production_auth.require_permission("view"))])
-def get_graph_shortest_path(request: schemas.SentinelPathQuery, db: Session = Depends(get_db)):
+def get_graph_shortest_path(request: schemas.SentinelPathQuery, db: Session = Depends(get_db),
+                            principal: production_auth.Principal = Depends(production_auth.require_permission("view"))):
+    projects, mask = _sentinel_scope(db, principal)
+    for object_id in (request.source_id, request.target_id):
+        if sentinel_visible_object(db, object_id, projects) is None:
+            _not_found("ObjectInstance", object_id)
     return shortest_path(
         db,
         source_id=request.source_id,
         target_id=request.target_id,
         max_depth=request.max_depth,
+        projects=projects,
+        mask=mask,
     )
 
 
