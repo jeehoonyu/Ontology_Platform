@@ -7,6 +7,8 @@ AIP EXTRAS module:
 
 from __future__ import annotations
 
+import keyword
+import re
 import time
 import uuid
 from typing import Any, Dict, List, Optional
@@ -18,6 +20,7 @@ from sqlalchemy.orm import Mapped, mapped_column, Session
 
 from .database import Base, get_db
 from . import models, models_action, tenancy
+from . import production_auth, semantic_scope
 from .production_auth import Principal, require_permission
 
 router = APIRouter(tags=["aip-extras"])
@@ -218,9 +221,22 @@ def _to_py_type(raw: str) -> str:
 
 
 def _safe_identifier(name: str) -> str:
-    """Convert a display_name/id to a safe PascalCase identifier."""
-    parts = [p.capitalize() for p in name.replace("-", "_").split("_") if p]
-    return "".join(parts) or "Unknown"
+    """Convert a display_name/id to a safe PascalCase identifier.
+
+    Any run of characters that cannot appear in a TypeScript or Python name (spaces,
+    dashes, dots, punctuation) separates words, so "Bond position" becomes
+    "BondPosition", not the invalid "Bond position". A leading digit gets a "T" prefix."""
+    parts = [p[:1].upper() + p[1:] for p in re.split(r"[^0-9A-Za-z]+", name) if p]
+    ident = "".join(parts) or "Unknown"
+    return f"T{ident}" if ident[0].isdigit() else ident
+
+
+def _safe_field(name: str) -> str:
+    """A property name as a valid TypeScript and Python field name."""
+    ident = re.sub(r"[^0-9A-Za-z_]", "_", str(name)) or "_"
+    if ident[0].isdigit():
+        ident = f"_{ident}"
+    return f"{ident}_" if keyword.iskeyword(ident) else ident
 
 
 def _build_sdk_descriptor(ot: models.ObjectType) -> OsdkTypeDescriptor:
@@ -242,7 +258,7 @@ def _build_sdk_descriptor(ot: models.ObjectType) -> OsdkTypeDescriptor:
         else:
             raw_type = str(prop_def)
         ts_type = _to_ts_type(raw_type)
-        safe_prop = prop_name.replace("-", "_")
+        safe_prop = _safe_field(prop_name)
         ts_lines.append(f"  {safe_prop}: {ts_type};")
     ts_lines.append("}")
     typescript_interface = "\n".join(ts_lines)
@@ -260,7 +276,7 @@ def _build_sdk_descriptor(ot: models.ObjectType) -> OsdkTypeDescriptor:
         else:
             raw_type = str(prop_def)
         py_type = _to_py_type(raw_type)
-        safe_prop = prop_name.replace("-", "_")
+        safe_prop = _safe_field(prop_name)
         py_lines.append(f"    {safe_prop}: {py_type} = None")
         field_count += 1
     if field_count == 0:  # no id, no props
@@ -374,14 +390,24 @@ def invoke_compute_module(
 # ---------------------------------------------------------------------------
 
 @router.post("/osdk/generate", response_model=OsdkGenerateResponse)
-def generate_osdk(body: OsdkGenerateRequest, db: Session = Depends(get_db)) -> OsdkGenerateResponse:
-    """Generate typed SDK descriptors (TypeScript interface + Python dataclass) for ObjectTypes."""
+def generate_osdk(body: OsdkGenerateRequest, db: Session = Depends(get_db),
+                 principal: Principal = Depends(production_auth.current_principal)) -> OsdkGenerateResponse:
+    """Generate typed SDK descriptors (TypeScript interface + Python dataclass) for ObjectTypes.
+
+    Only object types in projects the caller can view are described; a requested type
+    outside them is reported as not found, exactly like one that does not exist."""
+    projects = semantic_scope.visible_projects(db, principal)
+
+    def _visible(ot: models.ObjectType) -> bool:
+        return projects is None or semantic_scope.object_type_project(ot) in projects
+
     if body.object_type_ids:
-        object_types = (
-            db.query(models.ObjectType)
+        object_types = [
+            ot for ot in db.query(models.ObjectType)
             .filter(models.ObjectType.id.in_(body.object_type_ids))
             .all()
-        )
+            if _visible(ot)
+        ]
         missing = set(body.object_type_ids) - {ot.id for ot in object_types}
         if missing:
             raise HTTPException(
@@ -389,11 +415,11 @@ def generate_osdk(body: OsdkGenerateRequest, db: Session = Depends(get_db)) -> O
                 detail=f"ObjectType(s) not found: {sorted(missing)}",
             )
     else:
-        object_types = db.query(models.ObjectType).all()
+        object_types = [ot for ot in db.query(models.ObjectType).all() if _visible(ot)]
 
     sdk = [_build_sdk_descriptor(ot) for ot in object_types]
 
-    _audit(db, "system", "osdk.generated", "osdk", "batch",
+    _audit(db, semantic_scope.principal_id(principal), "osdk.generated", "osdk", "batch",
            {"count": len(sdk), "ids": [ot.id for ot in object_types]})
     db.commit()
     return OsdkGenerateResponse(sdk=sdk)
