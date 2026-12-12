@@ -1,3 +1,4 @@
+import { WorkshopGrid, type Editing } from "./WorkshopGrid";
 import { widgetSource as sourceOf } from "./workshopFields";
 import { lazy, Suspense, useState } from "react";
 import { useQueries, useQuery } from "@tanstack/react-query";
@@ -29,7 +30,7 @@ export function WorkshopPreview({ artifact, close }: { artifact: Dashboard; clos
   </Dialog>;
 }
 
-function DashboardView({ artifact, close }: { artifact: Dashboard; close?: () => void }) {
+export function DashboardView({ artifact, close, editing }: { artifact: Dashboard; close?: () => void; editing?: Editing }) {
   const { nodes = [], dashboard } = artifact.state;
   const sections = sectionsFor(nodes, dashboard);
   const byId = new Map(nodes.map(n => [n.id, n.data]));
@@ -103,8 +104,8 @@ function DashboardView({ artifact, close }: { artifact: Dashboard; close?: () =>
   }
 
   return <>
-    <header><div><span className="eyebrow">{close ? "Workshop" : "Published"} / Revision {artifact.current_revision}</span>
-      <h2>{artifact.display_name}</h2></div>{close && <button onClick={close}>Back to editor</button>}</header>
+    {!editing && <header><div><span className="eyebrow">{close ? "Workshop" : "Published"} / Revision {artifact.current_revision}</span>
+      <h2>{artifact.display_name}</h2></div>{close && <button onClick={close}>Back to editor</button>}</header>}
     {!nodes.length && <p>Add a widget to start.</p>}
     {datasets.map(({ source, query }) => query.isError ?
       <p key={source} role="alert">Unable to read dataset. {query.error.message}</p> :
@@ -113,7 +114,10 @@ function DashboardView({ artifact, close }: { artifact: Dashboard; close?: () =>
     <div className="ws-grid">
       {sections.map(s => <section key={s.id} className="ws-section" style={{ gridColumn: "span " + s.width, minHeight: s.height }}>
         <h3>{s.name}</h3>
-        <div className="workshop-widgets">
+        {editing || s.boxes ? <WorkshopGrid section={s} nodes={nodes} editing={editing} card={id => {
+          const data = byId.get(id)!;
+          return <>{!editing && <h4>{data.label}</h4>}{render(id, data)}</>;
+        }} /> : <div className="workshop-widgets">
           {s.items.map(id => {
             const data = byId.get(id)!;
             const source = datasets.find(d => d.source === sourceOf(data));
@@ -123,7 +127,7 @@ function DashboardView({ artifact, close }: { artifact: Dashboard; close?: () =>
               {render(id, data)}
             </section>;
           })}
-        </div>
+        </div>}
       </section>)}
     </div>
   </>;

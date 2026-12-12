@@ -5,7 +5,7 @@ import { listProjectDatasets } from "../api/dataMediaApi";
 import "@xyflow/react/dist/style.css";
 import { SegmentedControl } from "../components/layout/Tabs";
 import { Tooltip } from "../components/layout/Tooltip";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Background,
@@ -96,6 +96,8 @@ const VISUAL_PANES: PaneSpec[] = [
 // The builders whose artifacts have a URL (GOAL_FOUNDATIONS A6): the compiler holds each one this
 // screen serves to a row of routes.json.
 type BuilderArtifactType = Extract<ArtifactType, ResourceKind>;
+
+const WorkshopStudio = lazy(() => import("./WorkshopStudio"));
 
 interface VisualBuilderProps {
   artifactType: BuilderArtifactType;
@@ -251,6 +253,7 @@ function ArtifactEditor({ artifactType, title, subtitle }: VisualBuilderProps) {
   // reframe the next drop and move the card away from the pointer.
   const fitOnOpen = useMemo(() => Boolean(artifact?.state.nodes.length), [artifact?.id]);
   const [dashboard, setDashboard] = useState<ArtifactState["dashboard"]>();
+  const [studio, setStudio] = useState(false);
   const [arranging, setArranging] = useState(false);
   const [publishing, setPublishing] = useState(false);
   const [live, setLive] = useState<PlatformArtifact | null>(null);
@@ -337,6 +340,7 @@ function ArtifactEditor({ artifactType, title, subtitle }: VisualBuilderProps) {
       redoStack.current = [];
       editing.current = "";
       nodeDrag.current = null;
+      setStudio(false);
       setArranging(false);
       setLive(null);
       setMessage("");
@@ -814,6 +818,15 @@ function ArtifactEditor({ artifactType, title, subtitle }: VisualBuilderProps) {
 
   return (
     <section className="visual-builder-shell">
+      {workshop && studio && <Suspense fallback={<p>Opening studio…</p>}>
+        <WorkshopStudio key={artifact.id} artifact={{ ...artifact, state: { ...artifact.state, nodes, dashboard } }}
+          assets={datasets.data || []} close={() => setStudio(false)} apply={sections => {
+            snapshot();
+            setDashboard(sections);
+            markEdited();
+            setStudio(false);
+          }} />
+      </Suspense>}
       {workshop && arranging && <DashboardEditor nodes={nodes} sections={dashboard} assets={datasets.data || []}
         close={() => setArranging(false)} apply={(sections, settings) => {
           snapshot();
@@ -851,6 +864,7 @@ function ArtifactEditor({ artifactType, title, subtitle }: VisualBuilderProps) {
           {artifactType === "workshop" ? <SegmentedControl className="builder-breakpoint-control" label="Workshop breakpoint" value={breakpoint} onChange={setBreakpoint} options={BREAKPOINTS} /> : null}
           {workshop && <>
             <button onClick={() => setArranging(true)}>Dashboard</button>
+            <button onClick={() => setStudio(true)}>Live Studio</button>
             {artifact.published_revision && <a className="ws-open" href={hrefFor(view, { published: artifact.id })} target="_blank" rel="noreferrer">Open published</a>}
             <select aria-label="Bind data" value={binding} disabled={!nodes.length || datasets.isError}
               onChange={event => {

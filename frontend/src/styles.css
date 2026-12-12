@@ -8876,3 +8876,29 @@ pre {
 .ws-chart[data-chart=donut] .ws-values { max-width: 420px; margin: auto; }
 .ws-chart[data-chart=donut] .ws-values > div { grid-template-columns: 16px minmax(0, 1fr) auto; }
 .ws-chart[data-chart=donut] .ws-values > div > div { grid-area: 1 / 1; }
+.dialog.studio-dialog { width: min(96vw, 1760px); height: 92vh; max-height: 96vh; display: grid; grid-template-rows: auto minmax(0,1fr); background: #f0f5f7; }
+.studio-dialog > header { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; padding: 12px 18px; background: white; border-bottom: 1px solid #d5e1e8; }
+.studio-dialog h2 { font-size: 18px; margin: 3px 0; }
+.studio-dialog small { color: #436278; font-size: 12px; letter-spacing: .04em; }
+.studio-dock, .studio-small { min-width: 0; min-height: 0; overflow: auto; }
+.studio-dock .dv-tab .dv-default-tab-action { display: none !important; }
+.studio-canvas, .studio-inspector { padding: 14px; height: 100%; overflow: auto; box-sizing: border-box; background: #f4f8fa; }
+.studio-inspector { background: white; overflow-wrap: anywhere; }
+.studio-inspector label { display: grid; gap: 6px; margin: 12px 0; color: #28495c; font-weight: 600; }
+.studio-inspector strong { display: block; }
+.studio-inspector input, .studio-inspector select { width: 100%; min-width: 0; accent-color: #076e88; }
+.studio-inspector p { font-size: 13px; color: #537185; line-height: 1.5; }
+.studio-small summary { padding: 12px; font-weight: 600; }
+.studio-small .studio-canvas { height: auto; }
+.ws-live-grid { min-width: 0; }
+.ws-live-card { background: white; border: 1px solid #c3d4de; border-radius: 6px; display: flex; flex-direction: column; min-width: 0; }
+.ws-live-card.chosen { outline: 2px solid #087c9d; }
+.ws-live-card.stacked { margin-bottom: 10px; padding: 12px; overflow: auto; }
+.ws-live-card .ws-live-handle { cursor: grab; text-align: left; justify-content: flex-start; touch-action: none; background: #eef7fa; border: 0; border-bottom: 1px solid #d5e4eb; color: #185870; flex-shrink: 0; font-weight: 600; }
+.ws-card-content { flex: 1; padding: 12px; overflow: auto; min-height: 0; }
+.ws-live-card output { font-size: 28px; color: #106680; display: block; font-weight: 600; }
+.ws-live-card .react-resizable-handle { z-index: 3; }
+.ws-live-card.chosen > .react-resizable-handle { opacity: 1; }
+.studio-small .ws-live-grid { min-width: 540px; }
+.studio-small .ws-section { overflow: auto; }
+.ws-live-grid .react-grid-placeholder { background: #108baa; }

@@ -18,7 +18,10 @@ export interface ArtifactNodeData {
   configurationSchemaVersion?: number;
 }
 
+export type WidgetBox = { i: string; x: number; y: number; w: number; h: number };
+
 export interface DashboardSection {
+  boxes?: WidgetBox[];
   id: string;
   name: string;
   width: number;

@@ -21,3 +21,11 @@ An author should see actual values while placing widgets and know which changes 
 ## Follow-up ideas
 
 Explore saved workspace presets, chart selections that filter sibling widgets and query timing reports. Defer changes to other builders until the Workshop interactions are verified.
+
+## Implementation and verification
+
+Open Workshop → Live Studio. Use the dotted title to drag, the corner to resize, or Widget settings to choose a section and adjust dimensions. Apply changes returns to the editor and uses its existing save, preview and publish workflow. Configure new widgets and bindings in the graph and Dashboard editors.
+
+The production build passed. The [Studio scenario](../frontend/tests/studio.spec.ts) passed at 375, 768, 1024, 1280, 1366 and 1600 pixels in local Chrome. The 1280 test exercises pointer resize and drag, pane persistence and reset, and filtering. All sizes cover cancel, changing sections, undo and redo, reload and publication. Four desktop regression scenarios passed for routing, section editing, live preview and the 50,000-row dataset.
+
+Dockview pane layout is local to the browser and artifact. Under 800 pixels, settings collapse above a horizontally scrollable editing grid. Reader grids under 460 pixels stack cards. Cross-section transfers use the selector in Studio or drag and drop in Dashboard. Tests used isolated local data. Production permissions and concurrent editing remain unverified.
