@@ -33,7 +33,7 @@ spreadsheet error tokens (#REF!, #DIV/0!, #CYCLE!, #NAME?, #VALUE!, #ERR!).
 
 from .database import Base, get_db
 from . import models, models_action
-from . import production_auth, semantic_scope
+from . import production_auth, property_masking, semantic_scope
 from .production_auth import Principal
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import String, Integer, JSON, ForeignKey
@@ -886,6 +886,12 @@ def _type_instances(db: Session, ot: models.ObjectType):
     )
 
 
+def _type_mask(db: Session, principal: Principal, ot: models.ObjectType) -> property_masking.PropertyMask:
+    """The caller's mask over one type: sensitive properties read as `***` without view_sensitive."""
+    return property_masking.for_principal(db, principal, project_ids=[semantic_scope.object_type_project(ot)],
+                                          object_type_ids=[ot.id])
+
+
 def _get_sheet(db: Session, sheet_id: str) -> FusSheet:
     sheet = db.query(FusSheet).filter(FusSheet.id == sheet_id).first()
     if not sheet:
@@ -982,6 +988,11 @@ def materialize_reference(sheet_id: str, body: ReferenceCreate, db: Session = De
         raise HTTPException(status_code=422, detail="property_columns must not be empty")
 
     ot = _object_type_or_404(db, body.object_type_id, _projects(db, principal))
+    # A sheet belongs to no project and its cells are stored, so what lands in them is only
+    # what this caller may see: a masked column is written as the mask value, and filtering
+    # on a masked property, which would reveal its values, is refused.
+    mask = _type_mask(db, principal, ot)
+    mask.refuse(ot.id, {"filter": property_masking.filter_fields(body.filters or {})})
     instances = _type_instances(db, ot).order_by(models.ObjectInstance.id).all()
 
     rows = [inst for inst in instances if _matches_filters(inst.properties or {}, body.filters)]
@@ -1011,7 +1022,7 @@ def materialize_reference(sheet_id: str, body: ReferenceCreate, db: Session = De
 
     materialized_rows = 0
     for inst in rows:
-        props = inst.properties or {}
+        props = mask.properties(ot.id, inst.properties or {})
         for ci, colname in enumerate(body.property_columns):
             _write(anchor_col + ci, cur_row, props.get(colname))
         cur_row += 1
@@ -1369,6 +1380,8 @@ def fusion_write_back(sheet_id: str, body: WriteBackRequest, db: Session = Depen
     viewable = _projects(db, principal)
     ot = _object_type_or_404(db, body.target_object_type_id, viewable)
     semantic_scope.assert_project(db, principal, semantic_scope.object_type_project(ot), "edit")
+    # The preview reports each property's current value, so a masked one reads as the mask value.
+    mask = _type_mask(db, principal, ot)
 
     cells = db.query(FusCell).filter(FusCell.sheet_id == sheet_id).all()
     raw_by_ref = {c.ref: c.raw for c in cells}
@@ -1400,7 +1413,7 @@ def fusion_write_back(sheet_id: str, body: WriteBackRequest, db: Session = Depen
                 errors.append(f"{nref} computed to error {new_val}")
                 continue
             changes[prop_name] = {
-                "ref": nref, "old": props.get(prop_name), "new": new_val,
+                "ref": nref, "old": mask.properties(ot.id, {prop_name: props.get(prop_name)})[prop_name], "new": new_val,
             }
 
         entry = {
