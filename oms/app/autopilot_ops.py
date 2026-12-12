@@ -22,7 +22,7 @@ from sqlalchemy.orm import Mapped, mapped_column, Session
 from pydantic import BaseModel, ConfigDict, Field
 
 from .database import Base, get_db
-from . import models, production_auth, semantic_scope
+from . import models, production_auth, property_masking, semantic_scope
 from .production_auth import Principal
 
 router = APIRouter(tags=["autopilot"])
@@ -231,9 +231,18 @@ def list_state_rules(board_id: str, db: Session = Depends(get_db),
 def board_kanban(board_id: str, db: Session = Depends(get_db),
                  principal: Principal = Depends(production_auth.current_principal)):
     """Group the board's objects into state columns (inferred via rules or a state property).
-    Only objects that live in the tracked type's own project are placed."""
+    Only objects that live in the tracked type's own project are placed.
+
+    A caller without `view_sensitive` reads each card's sensitive properties as `***`, and a
+    board whose state rules or state property read a masked property is refused (403), since
+    the column an object lands in would reveal the hidden value."""
     board = _board(db, board_id, principal)
     rules = db.query(ApStateRule).filter(ApStateRule.board_id == board_id).all()
+    project = _type_project(db, board.object_type_id)
+    mask = property_masking.for_principal(db, principal, project_ids=[project] if project else None,
+                                          object_type_ids=[board.object_type_id])
+    state_fields = [r.prop for r in rules] if rules else ([board.state_property] if board.state_property else [])
+    mask.refuse(board.object_type_id, {"state": state_fields})
     objs = db.query(models.ObjectInstance).filter(
         models.ObjectInstance.object_type_id == board.object_type_id,
         models.ObjectInstance.project_id == _type_project(db, board.object_type_id)).all()
@@ -251,7 +260,7 @@ def board_kanban(board_id: str, db: Session = Depends(get_db),
     unassigned: List[Dict[str, Any]] = []
     for o in objs:
         state = _infer_state(board, rules, o.properties or {})
-        card = {"id": o.id, "state": state, "properties": o.properties or {}}
+        card = {"id": o.id, "state": state, "properties": mask.properties(board.object_type_id, o.properties or {})}
         if state in buckets:
             buckets[state].append(card)
         else:
