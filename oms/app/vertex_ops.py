@@ -88,12 +88,17 @@ class VtxEventConfig(Base):
 
 
 class VtxControlPanel(Base):
-    """Singleton-ish control-panel settings store (vertex-settings-control-panel)."""
+    """Vertex control-panel settings, one row per project (vertex-settings-control-panel).
+
+    This was one row for the whole instance, so an editor in any project rewrote every
+    tenant's Vertex settings. Migration 0066 gives each row a project and files the old
+    instance row under `default`."""
     __tablename__ = "vtx_control_panel"
 
     id: Mapped[str] = mapped_column(String, primary_key=True)
     settings: Mapped[dict] = mapped_column(JSON, default=dict)
     updated_at: Mapped[int] = mapped_column(Integer)
+    project_id: Mapped[Optional[str]] = mapped_column(String, nullable=True, index=True)
 
 
 # ---------------------------------------------------------------------------
@@ -225,6 +230,7 @@ class ScenarioRequest(BaseModel):
 
 class ControlPanelRequest(BaseModel):
     settings: Dict[str, Any] = Field(default_factory=dict)
+    project_id: str = Field(default="default", pattern=r"^[A-Za-z][A-Za-z0-9_.-]*$")
 
 
 MERGE_AGGREGATIONS = {"count", "sum_weight"}
@@ -1253,12 +1259,20 @@ def get_scenario(graph_id: str, scenario_id: str, db: Session = Depends(get_db),
 # 9. Control panel settings
 # ---------------------------------------------------------------------------
 
-_CONTROL_PANEL_ID = "vtx_control_panel_singleton"
+def _control_panel_id(project_id: str) -> str:
+    return f"vtx_control_panel:{project_id}"
+
+
+def _control_panel(db: Session, project_id: str) -> Optional[VtxControlPanel]:
+    return db.query(VtxControlPanel).filter(VtxControlPanel.project_id == project_id).first()
 
 
 @router.post("/vertex/control-panel/settings")
-def set_control_panel(body: ControlPanelRequest, db: Session = Depends(get_db)):
-    row = db.query(VtxControlPanel).filter(VtxControlPanel.id == _CONTROL_PANEL_ID).first()
+def set_control_panel(body: ControlPanelRequest, db: Session = Depends(get_db),
+                      principal: Principal = Depends(production_auth.current_principal)):
+    """Merge settings into one project's control panel; needs `edit` there."""
+    semantic_scope.assert_project(db, principal, body.project_id, "edit")
+    row = _control_panel(db, body.project_id)
     now = _now()
     if row:
         merged = dict(row.settings or {})
@@ -1266,16 +1280,24 @@ def set_control_panel(body: ControlPanelRequest, db: Session = Depends(get_db)):
         row.settings = merged
         row.updated_at = now
     else:
-        row = VtxControlPanel(id=_CONTROL_PANEL_ID, settings=dict(body.settings), updated_at=now)
+        row = VtxControlPanel(id=_control_panel_id(body.project_id), settings=dict(body.settings), updated_at=now,
+                              project_id=body.project_id)
         db.add(row)
+    _audit(db, "vertex.control_panel.updated", "vtx_control_panel", row.id,
+           {"keys": sorted(body.settings), "project_id": body.project_id},
+           actor=semantic_scope.principal_id(principal))
     db.commit()
     db.refresh(row)
-    return {"id": row.id, "settings": row.settings, "updated_at": row.updated_at}
+    return {"id": row.id, "project_id": row.project_id, "settings": row.settings, "updated_at": row.updated_at}
 
 
 @router.get("/vertex/control-panel/settings")
-def get_control_panel(db: Session = Depends(get_db)):
-    row = db.query(VtxControlPanel).filter(VtxControlPanel.id == _CONTROL_PANEL_ID).first()
+def get_control_panel(project_id: str = Query("default", pattern=r"^[A-Za-z][A-Za-z0-9_.-]*$"),
+                      db: Session = Depends(get_db),
+                      principal: Principal = Depends(production_auth.current_principal)):
+    """One project's control panel; needs `view` there."""
+    semantic_scope.assert_project(db, principal, project_id, "view")
+    row = _control_panel(db, project_id)
     if not row:
-        return {"id": _CONTROL_PANEL_ID, "settings": {}, "updated_at": None}
-    return {"id": row.id, "settings": row.settings, "updated_at": row.updated_at}
+        return {"id": _control_panel_id(project_id), "project_id": project_id, "settings": {}, "updated_at": None}
+    return {"id": row.id, "project_id": row.project_id, "settings": row.settings, "updated_at": row.updated_at}

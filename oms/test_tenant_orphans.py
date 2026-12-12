@@ -64,7 +64,7 @@ for named in ("NotepadDocument", "NptTemplate", "FusWorkbook", "AtmAutomation", 
               "AcsSource", "AcsVisibility", "AcsChunk", "AcsIngestLog",
               "DevopsProduct", "ProductRelease", "ProductRequirement", "AIPThread", "McpProposal",
               "DataQualityContract", "DataQualityRun", "LineageImpactRun", "BackfillPlan",
-              "ApWorkflow", "ApWorkflowStep", "EventSubscription", "ComputeModule", "ContourAnalysis", "GisDisplay"):
+              "ApWorkflow", "ApWorkflowStep", "EventSubscription", "ComputeModule", "ContourAnalysis", "GisDisplay", "VtxControlPanel"):
     check(named not in orphans, f"{named} has a project and is no longer counted", named)
 
 substrate = json.loads(audit_tenant_orphans.SUBSTRATE.read_text(encoding="utf-8"))["substrate"]
