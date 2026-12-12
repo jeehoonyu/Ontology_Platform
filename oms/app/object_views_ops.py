@@ -44,7 +44,8 @@ exist"). Markdown templating uses the documented `{{propertyName}}` syntax.
 """
 
 from .database import Base, get_db
-from . import models, models_action
+from . import models, models_action, production_auth, semantic_scope
+from .production_auth import Principal
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import String, Integer, JSON, Boolean, Float, ForeignKey
 from sqlalchemy.orm import Mapped, mapped_column, Session
@@ -250,29 +251,109 @@ router = APIRouter(tags=["object-views"])
 # Helpers
 # ---------------------------------------------------------------------------
 
-def _get_object_type(db: Session, object_type_id: str) -> "models.ObjectType":
+# Project scope. A view belongs to its object type's project, and so do its
+# tabs, widgets, versions and sidebar. `projects` is the caller's visible project
+# set, or None for a caller who reaches every project. Anything outside it
+# answers 404 exactly as a missing row does; changing a visible view also needs
+# edit on its project (403).
+
+def _projects(db: Session, principal: Principal) -> Optional[set]:
+    return semantic_scope.visible_projects(db, principal)
+
+
+def _in(project_id: Optional[str], projects: Optional[set]) -> bool:
+    return projects is None or project_id in projects
+
+
+def _get_object_type(db: Session, object_type_id: str, projects: Optional[set] = None) -> "models.ObjectType":
     ot = db.query(models.ObjectType).filter(models.ObjectType.id == object_type_id).first()
-    if not ot:
+    if not ot or not _in(semantic_scope.object_type_project(ot), projects):
         raise HTTPException(status_code=404, detail=f"ObjectType '{object_type_id}' not found")
     return ot
 
 
-def _get_view(db: Session, view_id: str) -> OvView:
+def _view_project(db: Session, view: "OvView") -> Optional[str]:
+    ot = db.get(models.ObjectType, view.object_type_id)
+    return semantic_scope.object_type_project(ot) if ot is not None else None
+
+
+def _view_visible(db: Session, view: "OvView", projects: Optional[set]) -> bool:
+    return projects is None or _view_project(db, view) in projects
+
+
+def _get_view(db: Session, view_id: str, projects: Optional[set] = None) -> OvView:
     view = db.query(OvView).filter(OvView.id == view_id).first()
-    if not view:
+    if not view or not _view_visible(db, view, projects):
         raise HTTPException(status_code=404, detail=f"OvView '{view_id}' not found")
     return view
+
+
+def _require_edit(db: Session, principal: Principal, view: "OvView") -> None:
+    project_id = _view_project(db, view)
+    if project_id is not None:
+        semantic_scope.assert_project(db, principal, project_id, "edit")
+
+
+def _editable_view(db: Session, principal: Principal, view_id: str) -> OvView:
+    view = _get_view(db, view_id, _projects(db, principal))
+    _require_edit(db, principal, view)
+    return view
+
+
+def _visible_object(db: Session, object_id: str, projects: Optional[set], **filters) -> Optional["models.ObjectInstance"]:
+    q = db.query(models.ObjectInstance).filter(models.ObjectInstance.id == object_id)
+    for name, value in filters.items():
+        q = q.filter(getattr(models.ObjectInstance, name) == value)
+    obj = q.first()
+    return obj if obj is not None and _in(obj.project_id, projects) else None
+
+
+def _visible_links(db: Session, projects: Optional[set], link_type_id: Optional[str] = None):
+    """Links in the caller's projects whose two ends are also in them."""
+    q = db.query(models.LinkInstance)
+    if link_type_id is not None:
+        q = q.filter(models.LinkInstance.link_type_id == link_type_id)
+    if projects is None:
+        return q.all()
+    links = q.filter(models.LinkInstance.project_id.in_(projects)).all()
+    ends = {x for li in links for x in (li.source_object_id, li.target_object_id)}
+    seen = {oid for (oid, pid) in db.query(models.ObjectInstance.id, models.ObjectInstance.project_id)
+            .filter(models.ObjectInstance.id.in_(ends)).all() if pid in projects} if ends else set()
+    return [li for li in links if li.source_object_id in seen and li.target_object_id in seen]
 
 
 def _get_view_by_ot(db: Session, object_type_id: str) -> Optional[OvView]:
     return db.query(OvView).filter(OvView.object_type_id == object_type_id).first()
 
 
-def _get_tab(db: Session, tab_id: str) -> OvTab:
+def _get_tab(db: Session, tab_id: str, projects: Optional[set] = None) -> OvTab:
     tab = db.query(OvTab).filter(OvTab.id == tab_id).first()
-    if not tab:
+    view = db.query(OvView).filter(OvView.id == tab.view_id).first() if tab else None
+    if not tab or (projects is not None and (view is None or not _view_visible(db, view, projects))):
         raise HTTPException(status_code=404, detail=f"OvTab '{tab_id}' not found")
     return tab
+
+
+def _editable_tab(db: Session, principal: Principal, tab_id: str) -> OvTab:
+    tab = _get_tab(db, tab_id, _projects(db, principal))
+    view = db.query(OvView).filter(OvView.id == tab.view_id).first()
+    if view is not None:
+        _require_edit(db, principal, view)
+    return tab
+
+
+def _editable_widget(db: Session, principal: Principal, widget_id: str) -> "OvWidget":
+    w = db.query(OvWidget).filter(OvWidget.id == widget_id).first()
+    if w is not None:
+        try:
+            _editable_tab(db, principal, w.tab_id)
+        except HTTPException as exc:
+            if exc.status_code != 404:
+                raise
+            w = None
+    if not w:
+        raise HTTPException(status_code=404, detail=f"OvWidget '{widget_id}' not found")
+    return w
 
 
 def _prominent_property_names(ot: "models.ObjectType") -> List[str]:
@@ -308,11 +389,14 @@ def _non_hidden_property_names(ot: "models.ObjectType") -> List[str]:
     return out
 
 
-def _linked_object_types(db: Session, object_type_id: str) -> List[Dict[str, Any]]:
-    """Derive linked object types from LinkType rows where source/target == ot."""
+def _linked_object_types(db: Session, object_type_id: str, projects: Optional[set] = None) -> List[Dict[str, Any]]:
+    """Derive linked object types from LinkType rows where source/target == ot.
+    Link types outside `projects` are left out."""
     out: List[Dict[str, Any]] = []
     link_types = db.query(models.LinkType).all()
     for lt in link_types:
+        if not _in(lt.project_id, projects):
+            continue
         if lt.source_object_type_id == object_type_id:
             out.append({
                 "link_type_id": lt.id,
@@ -375,7 +459,8 @@ def _eval_property_condition(obj_props: Dict[str, Any], cond: Dict[str, Any]) ->
     raise HTTPException(status_code=422, detail=f"Unknown property condition op '{op}'")
 
 
-def _eval_link_condition(db: Session, object_id: str, cond: Dict[str, Any]) -> bool:
+def _eval_link_condition(db: Session, object_id: str, cond: Dict[str, Any],
+                         projects: Optional[set] = None) -> bool:
     """Linked-Objects condition: content shown based on whether linked objects exist.
 
     cond = {link_type_id, exists?(default True)}.
@@ -383,16 +468,16 @@ def _eval_link_condition(db: Session, object_id: str, cond: Dict[str, Any]) -> b
     """
     link_type_id = cond.get("link_type_id")
     want_exists = cond.get("exists", True)
-    q = db.query(models.LinkInstance).filter(models.LinkInstance.link_type_id == link_type_id)
     has_link = False
-    for li in q.all():
+    for li in _visible_links(db, projects, link_type_id):
         if li.source_object_id == object_id or li.target_object_id == object_id:
             has_link = True
             break
     return has_link if want_exists else (not has_link)
 
 
-def _tab_is_visible(db: Session, tab: OvTab, obj: "models.ObjectInstance") -> bool:
+def _tab_is_visible(db: Session, tab: OvTab, obj: "models.ObjectInstance",
+                    projects: Optional[set] = None) -> bool:
     """A tab renders only if ALL its conditions (property + link) pass."""
     cv = tab.conditional_visibility or {}
     obj_props = (obj.properties or {}) if obj is not None else {}
@@ -400,7 +485,7 @@ def _tab_is_visible(db: Session, tab: OvTab, obj: "models.ObjectInstance") -> bo
         if not _eval_property_condition(obj_props, cond):
             return False
     for cond in cv.get("link_conditions", []) or []:
-        if not _eval_link_condition(db, obj.id, cond):
+        if not _eval_link_condition(db, obj.id, cond, projects):
             return False
     return True
 
@@ -416,7 +501,7 @@ def _render_markdown(template: str, obj_props: Dict[str, Any]) -> str:
 
 
 def _resolve_widget(db: Session, w: OvWidget, ot: "models.ObjectType",
-                    obj: "models.ObjectInstance") -> Dict[str, Any]:
+                    obj: "models.ObjectInstance", projects: Optional[set] = None) -> Dict[str, Any]:
     """Resolve a widget against a concrete object instance."""
     obj_props = (obj.properties or {}) if obj is not None else {}
     cfg = w.config or {}
@@ -431,7 +516,7 @@ def _resolve_widget(db: Session, w: OvWidget, ot: "models.ObjectType",
     elif w.widget_type == "links":
         link_type_filter = cfg.get("link_types")
         groups: Dict[str, List[str]] = {}
-        for li in db.query(models.LinkInstance).all():
+        for li in _visible_links(db, projects):
             if link_type_filter and li.link_type_id not in link_type_filter:
                 continue
             if obj is not None and li.source_object_id == obj.id:
@@ -514,9 +599,9 @@ def _restore_snapshot(db: Session, view: OvView, snapshot: Dict[str, Any]) -> No
     view.updated_at = now
 
 
-def _audit(db: Session, event_type: str, subject_id: str, payload: dict) -> None:
+def _audit(db: Session, event_type: str, subject_id: str, payload: dict, actor: str = "system") -> None:
     db.add(models_action.AuditLog(
-        id=uuid.uuid4().hex, actor="system", event_type=event_type,
+        id=uuid.uuid4().hex, actor=actor, event_type=event_type,
         subject_type="object_view", subject_id=subject_id, payload=payload,
     ))
 
@@ -526,11 +611,16 @@ def _audit(db: Session, event_type: str, subject_id: str, payload: dict) -> None
 # ---------------------------------------------------------------------------
 
 @router.get("/object-views/{object_type_id}/standard")
-def get_standard_view(object_type_id: str, db: Session = Depends(get_db)) -> Dict[str, Any]:
+def get_standard_view(object_type_id: str, db: Session = Depends(get_db),
+                      principal: Principal = Depends(production_auth.current_principal)) -> Dict[str, Any]:
     """Synthesize the schema-driven Standard Object View (no persistence)."""
-    ot = _get_object_type(db, object_type_id)
+    return _standard_view(db, object_type_id, _projects(db, principal))
+
+
+def _standard_view(db: Session, object_type_id: str, projects: Optional[set]) -> Dict[str, Any]:
+    ot = _get_object_type(db, object_type_id, projects)
     prominent = _prominent_property_names(ot)
-    linked = _linked_object_types(db, object_type_id)
+    linked = _linked_object_types(db, object_type_id, projects)
     return {
         "object_type_id": object_type_id,
         "kind": "standard",
@@ -558,8 +648,10 @@ def get_standard_view(object_type_id: str, db: Session = Depends(get_db)) -> Dic
 # ---------------------------------------------------------------------------
 
 @router.post("/object-views", response_model=OvViewRead)
-def create_view(body: OvViewCreate, db: Session = Depends(get_db)):
-    _get_object_type(db, body.object_type_id)
+def create_view(body: OvViewCreate, db: Session = Depends(get_db),
+                principal: Principal = Depends(production_auth.current_principal)):
+    ot = _get_object_type(db, body.object_type_id, _projects(db, principal))
+    semantic_scope.assert_project(db, principal, semantic_scope.object_type_project(ot), "edit")
     if body.form_factor not in VALID_FORM_FACTORS:
         raise HTTPException(status_code=422, detail=f"form_factor must be one of {sorted(VALID_FORM_FACTORS)}")
     if body.panel_mode is not None and body.panel_mode not in VALID_PANEL_MODES:
@@ -586,33 +678,39 @@ def create_view(body: OvViewCreate, db: Session = Depends(get_db)):
     )
     db.add(row)
     _audit(db, "object_views.view.created", view_id,
-           {"object_type_id": body.object_type_id, "form_factor": body.form_factor})
+           {"object_type_id": body.object_type_id, "form_factor": body.form_factor},
+           actor=semantic_scope.principal_id(principal))
     db.commit()
     db.refresh(row)
     return row
 
 
 @router.get("/object-views", response_model=List[OvViewRead])
-def list_views(db: Session = Depends(get_db)):
-    return db.query(OvView).order_by(OvView.created_at).all()
+def list_views(db: Session = Depends(get_db),
+               principal: Principal = Depends(production_auth.current_principal)):
+    projects = _projects(db, principal)
+    return [v for v in db.query(OvView).order_by(OvView.created_at).all() if _view_visible(db, v, projects)]
 
 
 @router.get("/object-views/by-object-type/{object_type_id}", response_model=OvViewRead)
-def get_view_by_object_type(object_type_id: str, db: Session = Depends(get_db)):
+def get_view_by_object_type(object_type_id: str, db: Session = Depends(get_db),
+                            principal: Principal = Depends(production_auth.current_principal)):
     view = _get_view_by_ot(db, object_type_id)
-    if not view:
+    if not view or not _view_visible(db, view, _projects(db, principal)):
         raise HTTPException(status_code=404, detail=f"No OvView for object type '{object_type_id}'")
     return view
 
 
 @router.get("/object-views/view/{view_id}", response_model=OvViewRead)
-def get_view(view_id: str, db: Session = Depends(get_db)):
-    return _get_view(db, view_id)
+def get_view(view_id: str, db: Session = Depends(get_db),
+             principal: Principal = Depends(production_auth.current_principal)):
+    return _get_view(db, view_id, _projects(db, principal))
 
 
 @router.patch("/object-views/view/{view_id}", response_model=OvViewRead)
-def update_view(view_id: str, body: OvViewUpdate, db: Session = Depends(get_db)):
-    view = _get_view(db, view_id)
+def update_view(view_id: str, body: OvViewUpdate, db: Session = Depends(get_db),
+                principal: Principal = Depends(production_auth.current_principal)):
+    view = _editable_view(db, principal, view_id)
     if body.form_factor is not None:
         if body.form_factor not in VALID_FORM_FACTORS:
             raise HTTPException(status_code=422, detail="invalid form_factor")
@@ -637,8 +735,9 @@ def update_view(view_id: str, body: OvViewUpdate, db: Session = Depends(get_db))
 
 
 @router.delete("/object-views/view/{view_id}")
-def delete_view(view_id: str, db: Session = Depends(get_db)):
-    view = _get_view(db, view_id)
+def delete_view(view_id: str, db: Session = Depends(get_db),
+                principal: Principal = Depends(production_auth.current_principal)):
+    view = _editable_view(db, principal, view_id)
     tabs = db.query(OvTab).filter(OvTab.view_id == view_id).all()
     for t in tabs:
         db.query(OvWidget).filter(OvWidget.tab_id == t.id).delete()
@@ -655,8 +754,9 @@ def delete_view(view_id: str, db: Session = Depends(get_db)):
 # ---------------------------------------------------------------------------
 
 @router.post("/object-views/view/{view_id}/tabs", response_model=OvTabRead)
-def add_tab(view_id: str, body: OvTabCreate, db: Session = Depends(get_db)):
-    _get_view(db, view_id)
+def add_tab(view_id: str, body: OvTabCreate, db: Session = Depends(get_db),
+            principal: Principal = Depends(production_auth.current_principal)):
+    _editable_view(db, principal, view_id)
     if body.tab_type not in VALID_TAB_TYPES:
         raise HTTPException(status_code=422, detail=f"tab_type must be one of {sorted(VALID_TAB_TYPES)}")
     tab_id = body.id or uuid.uuid4().hex
@@ -683,15 +783,17 @@ def add_tab(view_id: str, body: OvTabCreate, db: Session = Depends(get_db)):
 
 
 @router.get("/object-views/view/{view_id}/tabs", response_model=List[OvTabRead])
-def list_tabs(view_id: str, db: Session = Depends(get_db)):
-    _get_view(db, view_id)
+def list_tabs(view_id: str, db: Session = Depends(get_db),
+              principal: Principal = Depends(production_auth.current_principal)):
+    _get_view(db, view_id, _projects(db, principal))
     return (db.query(OvTab).filter(OvTab.view_id == view_id)
             .order_by(OvTab.tab_order).all())
 
 
 @router.patch("/object-views/tabs/{tab_id}", response_model=OvTabRead)
-def update_tab(tab_id: str, body: OvTabUpdate, db: Session = Depends(get_db)):
-    tab = _get_tab(db, tab_id)
+def update_tab(tab_id: str, body: OvTabUpdate, db: Session = Depends(get_db),
+               principal: Principal = Depends(production_auth.current_principal)):
+    tab = _editable_tab(db, principal, tab_id)
     if body.tab_type is not None:
         if body.tab_type not in VALID_TAB_TYPES:
             raise HTTPException(status_code=422, detail="invalid tab_type")
@@ -708,8 +810,9 @@ def update_tab(tab_id: str, body: OvTabUpdate, db: Session = Depends(get_db)):
 
 
 @router.delete("/object-views/tabs/{tab_id}")
-def delete_tab(tab_id: str, db: Session = Depends(get_db)):
-    tab = _get_tab(db, tab_id)
+def delete_tab(tab_id: str, db: Session = Depends(get_db),
+               principal: Principal = Depends(production_auth.current_principal)):
+    tab = _editable_tab(db, principal, tab_id)
     db.query(OvWidget).filter(OvWidget.tab_id == tab_id).delete()
     # deleting a tab also deletes the Workshop module it contains (per docs)
     view = db.query(OvView).filter(OvView.id == tab.view_id).first()
@@ -725,8 +828,9 @@ def delete_tab(tab_id: str, db: Session = Depends(get_db)):
 # ---------------------------------------------------------------------------
 
 @router.post("/object-views/tabs/{tab_id}/widgets", response_model=OvWidgetRead)
-def add_widget(tab_id: str, body: OvWidgetCreate, db: Session = Depends(get_db)):
-    _get_tab(db, tab_id)
+def add_widget(tab_id: str, body: OvWidgetCreate, db: Session = Depends(get_db),
+               principal: Principal = Depends(production_auth.current_principal)):
+    _editable_tab(db, principal, tab_id)
     if body.widget_type not in VALID_WIDGET_TYPES:
         raise HTTPException(status_code=422, detail=f"widget_type must be one of {sorted(VALID_WIDGET_TYPES)}")
     widget_id = body.id or uuid.uuid4().hex
@@ -751,17 +855,17 @@ def add_widget(tab_id: str, body: OvWidgetCreate, db: Session = Depends(get_db))
 
 
 @router.get("/object-views/tabs/{tab_id}/widgets", response_model=List[OvWidgetRead])
-def list_widgets(tab_id: str, db: Session = Depends(get_db)):
-    _get_tab(db, tab_id)
+def list_widgets(tab_id: str, db: Session = Depends(get_db),
+                 principal: Principal = Depends(production_auth.current_principal)):
+    _get_tab(db, tab_id, _projects(db, principal))
     return (db.query(OvWidget).filter(OvWidget.tab_id == tab_id)
             .order_by(OvWidget.widget_order).all())
 
 
 @router.patch("/object-views/widgets/{widget_id}", response_model=OvWidgetRead)
-def update_widget(widget_id: str, body: OvWidgetUpdate, db: Session = Depends(get_db)):
-    w = db.query(OvWidget).filter(OvWidget.id == widget_id).first()
-    if not w:
-        raise HTTPException(status_code=404, detail=f"OvWidget '{widget_id}' not found")
+def update_widget(widget_id: str, body: OvWidgetUpdate, db: Session = Depends(get_db),
+                  principal: Principal = Depends(production_auth.current_principal)):
+    w = _editable_widget(db, principal, widget_id)
     if body.widget_type is not None:
         if body.widget_type not in VALID_WIDGET_TYPES:
             raise HTTPException(status_code=422, detail="invalid widget_type")
@@ -776,10 +880,9 @@ def update_widget(widget_id: str, body: OvWidgetUpdate, db: Session = Depends(ge
 
 
 @router.delete("/object-views/widgets/{widget_id}")
-def delete_widget(widget_id: str, db: Session = Depends(get_db)):
-    w = db.query(OvWidget).filter(OvWidget.id == widget_id).first()
-    if not w:
-        raise HTTPException(status_code=404, detail=f"OvWidget '{widget_id}' not found")
+def delete_widget(widget_id: str, db: Session = Depends(get_db),
+                  principal: Principal = Depends(production_auth.current_principal)):
+    w = _editable_widget(db, principal, widget_id)
     db.delete(w)
     db.commit()
     return {"deleted": widget_id}
@@ -790,20 +893,19 @@ def delete_widget(widget_id: str, db: Session = Depends(get_db)):
 # ---------------------------------------------------------------------------
 
 @router.get("/object-views/{object_type_id}/{object_id}/rendered")
-def render_view(object_type_id: str, object_id: str, db: Session = Depends(get_db)) -> Dict[str, Any]:
+def render_view(object_type_id: str, object_id: str, db: Session = Depends(get_db),
+                principal: Principal = Depends(production_auth.current_principal)) -> Dict[str, Any]:
     """Render the configured view (or standard if none) against an object instance."""
-    ot = _get_object_type(db, object_type_id)
-    obj = db.query(models.ObjectInstance).filter(
-        models.ObjectInstance.id == object_id,
-        models.ObjectInstance.object_type_id == object_type_id,
-    ).first()
+    projects = _projects(db, principal)
+    ot = _get_object_type(db, object_type_id, projects)
+    obj = _visible_object(db, object_id, projects, object_type_id=object_type_id)
     if not obj:
         raise HTTPException(status_code=404, detail=f"ObjectInstance '{object_id}' not found for type")
 
     view = _get_view_by_ot(db, object_type_id)
     if not view:
         # fall back to standard view, resolved against the instance
-        std = get_standard_view(object_type_id, db)
+        std = _standard_view(db, object_type_id, projects)
         resolved_widgets = []
         for w in std["widgets"]:
             if w["widget_type"] == "property_list":
@@ -822,7 +924,7 @@ def render_view(object_type_id: str, object_id: str, db: Session = Depends(get_d
             .order_by(OvTab.tab_order).all())
     rendered_tabs = []
     for t in tabs:
-        if not _tab_is_visible(db, t, obj):
+        if not _tab_is_visible(db, t, obj, projects):
             continue
         widgets = (db.query(OvWidget).filter(OvWidget.tab_id == t.id)
                    .order_by(OvWidget.widget_order).all())
@@ -830,7 +932,7 @@ def render_view(object_type_id: str, object_id: str, db: Session = Depends(get_d
             "tab_id": t.id,
             "display_name": t.display_name,
             "visible": True,
-            "widgets": [_resolve_widget(db, w, ot, obj) for w in widgets],
+            "widgets": [_resolve_widget(db, w, ot, obj, projects) for w in widgets],
         })
     return {
         "object_type_id": object_type_id,
@@ -849,8 +951,10 @@ def render_view(object_type_id: str, object_id: str, db: Session = Depends(get_d
 @router.get("/object-views/{object_type_id}/form-factor/{factor}")
 def get_form_factor(object_type_id: str, factor: str,
                     object_id: Optional[str] = Query(default=None),
-                    db: Session = Depends(get_db)) -> Dict[str, Any]:
-    ot = _get_object_type(db, object_type_id)
+                    db: Session = Depends(get_db),
+                    principal: Principal = Depends(production_auth.current_principal)) -> Dict[str, Any]:
+    projects = _projects(db, principal)
+    ot = _get_object_type(db, object_type_id, projects)
     if factor not in VALID_FORM_FACTORS:
         raise HTTPException(status_code=422, detail=f"factor must be one of {sorted(VALID_FORM_FACTORS)}")
     view = _get_view_by_ot(db, object_type_id)
@@ -871,8 +975,7 @@ def get_form_factor(object_type_id: str, factor: str,
         prominent = _prominent_property_names(ot)
         values = None
         if object_id:
-            obj = db.query(models.ObjectInstance).filter(
-                models.ObjectInstance.id == object_id).first()
+            obj = _visible_object(db, object_id, projects)
             if obj:
                 values = {n: (obj.properties or {}).get(n) for n in prominent}
         return {
@@ -903,13 +1006,14 @@ def get_form_factor(object_type_id: str, factor: str,
 # ---------------------------------------------------------------------------
 
 @router.post("/object-views/view/{view_id}/save")
-def save_version(view_id: str, body: OvPublishRequest, db: Session = Depends(get_db)) -> Dict[str, Any]:
+def save_version(view_id: str, body: OvPublishRequest, db: Session = Depends(get_db),
+                 principal: Principal = Depends(production_auth.current_principal)) -> Dict[str, Any]:
     """Save current tab/widget tree as a new version.
 
     Auto-publish (the documented default) publishes immediately; otherwise the
     new version stays unpublished until an explicit publish call.
     """
-    view = _get_view(db, view_id)
+    view = _editable_view(db, principal, view_id)
     last = (db.query(OvVersion).filter(OvVersion.view_id == view_id)
             .order_by(OvVersion.version_number.desc()).first())
     next_num = (last.version_number + 1) if last else 1
@@ -933,7 +1037,8 @@ def save_version(view_id: str, body: OvPublishRequest, db: Session = Depends(get
         published = True
     view.updated_at = int(time.time())
     _audit(db, "object_views.version.saved", view_id,
-           {"version_number": next_num, "published": published})
+           {"version_number": next_num, "published": published},
+           actor=semantic_scope.principal_id(principal))
     db.commit()
     db.refresh(ver)
     return {
@@ -945,8 +1050,9 @@ def save_version(view_id: str, body: OvPublishRequest, db: Session = Depends(get
 
 
 @router.get("/object-views/view/{view_id}/versions")
-def list_versions(view_id: str, db: Session = Depends(get_db)) -> List[Dict[str, Any]]:
-    _get_view(db, view_id)
+def list_versions(view_id: str, db: Session = Depends(get_db),
+                  principal: Principal = Depends(production_auth.current_principal)) -> List[Dict[str, Any]]:
+    _get_view(db, view_id, _projects(db, principal))
     rows = (db.query(OvVersion).filter(OvVersion.view_id == view_id)
             .order_by(OvVersion.version_number).all())
     return [{
@@ -960,13 +1066,14 @@ def list_versions(view_id: str, db: Session = Depends(get_db)) -> List[Dict[str,
 
 
 @router.put("/object-views/view/{view_id}/versions/{version_id}/publish")
-def publish_version(view_id: str, version_id: str, db: Session = Depends(get_db)) -> Dict[str, Any]:
+def publish_version(view_id: str, version_id: str, db: Session = Depends(get_db),
+                    principal: Principal = Depends(production_auth.current_principal)) -> Dict[str, Any]:
     """Publish a version (sets published_version_id) and restore its snapshot.
 
     Republishing an older version restores that version's content_snapshot, so the
     live view reflects exactly the chosen version (republish older supported).
     """
-    view = _get_view(db, view_id)
+    view = _editable_view(db, principal, view_id)
     ver = (db.query(OvVersion).filter(OvVersion.id == version_id,
                                       OvVersion.view_id == view_id).first())
     if not ver:
@@ -980,7 +1087,8 @@ def publish_version(view_id: str, version_id: str, db: Session = Depends(get_db)
     view.published_version_id = ver.id
     _restore_snapshot(db, view, ver.content_snapshot or {})
     _audit(db, "object_views.version.published", view_id,
-           {"version_id": version_id, "version_number": ver.version_number})
+           {"version_id": version_id, "version_number": ver.version_number},
+           actor=semantic_scope.principal_id(principal))
     db.commit()
     db.refresh(view)
     return {
@@ -996,8 +1104,9 @@ def publish_version(view_id: str, version_id: str, db: Session = Depends(get_db)
 # ---------------------------------------------------------------------------
 
 @router.post("/object-views/view/{view_id}/sidebar")
-def upsert_sidebar(view_id: str, body: OvSidebarUpsert, db: Session = Depends(get_db)) -> Dict[str, Any]:
-    _get_view(db, view_id)
+def upsert_sidebar(view_id: str, body: OvSidebarUpsert, db: Session = Depends(get_db),
+                   principal: Principal = Depends(production_auth.current_principal)) -> Dict[str, Any]:
+    _editable_view(db, principal, view_id)
     row = db.query(OvSidebar).filter(OvSidebar.view_id == view_id).first()
     now = int(time.time())
     if row:
@@ -1014,8 +1123,9 @@ def upsert_sidebar(view_id: str, body: OvSidebarUpsert, db: Session = Depends(ge
 
 
 @router.get("/object-views/view/{view_id}/sidebar")
-def get_sidebar(view_id: str, db: Session = Depends(get_db)) -> Dict[str, Any]:
-    _get_view(db, view_id)
+def get_sidebar(view_id: str, db: Session = Depends(get_db),
+                principal: Principal = Depends(production_auth.current_principal)) -> Dict[str, Any]:
+    _get_view(db, view_id, _projects(db, principal))
     row = db.query(OvSidebar).filter(OvSidebar.view_id == view_id).first()
     if not row:
         raise HTTPException(status_code=404, detail="No sidebar configured for this view")
