@@ -1,3 +1,4 @@
+import { openEmptyBuilder } from "./builderFixture";
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
 
@@ -373,10 +374,7 @@ test.describe("GOAL_LOOK", () => {
     await expect(ready).toHaveText("READY");
     expect.soft(await read(ready), "a success tag").toEqual({ ...tag, background: "rgba(35, 133, 81, 0.1)" });
 
-    await page.goto("/workspace/workshop");
-    const create = page.getByRole("button", { name: "Create draft" });
-    await expect(create.or(page.locator(".visual-builder-shell")).first()).toBeVisible();
-    if (await create.isVisible()) await create.click();
+    await openEmptyBuilder(page, "workshop");
     const count = page.locator(".artifact-review-panel").getByRole("tab", { name: /Comments/ }).locator(".badge");
     await expect(count).toHaveText(/^\d+$/);
     expect.soft(await read(count), "a review-tab count").toEqual({ ...tag, background: "rgba(143, 153, 168, 0.15)" });
@@ -540,10 +538,7 @@ test.describe("GOAL_LOOK", () => {
   // (decision N): Tabs draws it with aria-selected, one tab stop, and the arrow keys
   // moving the selection, which the hand-written tabs lacked.
   test("The artifact review tabs are a Tabs tablist", async ({ page }) => {
-    await page.goto("/workspace/workshop");
-    const create = page.getByRole("button", { name: "Create draft" });
-    await expect(create.or(page.locator(".visual-builder-shell")).first()).toBeVisible();
-    if (await create.isVisible()) await create.click();
+    await openEmptyBuilder(page, "workshop");
     const list = page.getByRole("tablist", { name: "Review views" });
     await expect(list).toBeVisible();
     const state = () => list.evaluate((node) => ({
@@ -563,10 +558,7 @@ test.describe("GOAL_LOOK", () => {
   // GOAL_FOUNDATIONS A8. The Workshop breakpoint switch is the SegmentedControl, with
   // each option saying whether it is pressed.
   test("The Workshop breakpoint switch is the SegmentedControl", async ({ page }) => {
-    await page.goto("/workspace/workshop");
-    const create = page.getByRole("button", { name: "Create draft" });
-    await expect(create.or(page.locator(".visual-builder-shell")).first()).toBeVisible();
-    if (await create.isVisible()) await create.click();
+    await openEmptyBuilder(page, "workshop");
     const control = page.getByRole("group", { name: "Workshop breakpoint" });
     await expect(control).toBeVisible();
     const pressed = () => control.evaluate((node) => ({

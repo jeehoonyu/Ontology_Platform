@@ -23,15 +23,13 @@ jobs:
   backend:
     name: Backend, conformance, and SQLite migrations
     runs-on: ubuntu-latest
-    # Sized from a run, not a guess. 20 was written before any run existed to
-    # measure -- the first run that reached this job was cancelled at 20m13s. Given
-    # 45 to let one finish, it completed in 22m58s: 243 suite scripts, the frontend
-    # build, the pipeline benchmark and the latency-injected MinIO benchmark. 35
-    # leaves half again on top of the observed time, which is headroom for a slow
-    # runner without hiding a suite that has started to crawl.
-    timeout-minutes: 35
+    # 302 test scripts took 32 minutes before the audits and storage benchmark.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+        with:
+          # test_ratchet_motion compares committed versions of each baseline.
+          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -339,7 +337,18 @@ jobs:
     name: Browser, responsive, and accessibility acceptance
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    needs: [backend, frontend]
+    # Each viewport owns its SQLite server and can run alongside backend tests.
+    needs: frontend
+    strategy:
+      fail-fast: false
+      matrix:
+        viewport: [mobile-375, tablet-768, tablet-1024, laptop-1366, wide-1600]
+        include:
+          # Stateful tests run on desktop only. Shard by file to keep each suite together.
+          - { viewport: desktop-1280, shard: 1 }
+          - { viewport: desktop-1280, shard: 2 }
+          - { viewport: desktop-1280, shard: 3 }
+          - { viewport: desktop-1280, shard: 4 }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -357,7 +366,11 @@ jobs:
         working-directory: frontend
         run: |
           npm ci
-          npx playwright install --with-deps chrome
+          if command -v google-chrome >/dev/null; then
+            google-chrome --version
+          else
+            npx playwright install --with-deps chrome
+          fi
       # Built through the harness, not with `npm run build` directly. The bundle
       # has to carry build-provenance.json or served-shell.spec.ts cannot say what
       # source the served bundle came from -- which is the whole point of that
@@ -370,12 +383,12 @@ jobs:
         env:
           CI: "true"
           PYTHON_BIN: python
-        run: npm run test:e2e
+        run: npm run test:e2e -- --project=${{ matrix.viewport }} ${{ matrix.shard && format('--shard={0}/4', matrix.shard) || '' }}
       - name: Upload browser evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: browser-acceptance-evidence
+          name: browser-acceptance-evidence-${{ matrix.viewport }}-${{ matrix.shard || 1 }}
           path: |
             frontend/test-results
             frontend/playwright-report

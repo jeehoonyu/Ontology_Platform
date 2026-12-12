@@ -1296,7 +1296,7 @@ WINDOWS: Dict[str, Dict[str, Any]] = {
     "artifact-preview": {
         "claims": ["request:api/artifactApi.ts::previewArtifact::POST /artifacts/{}/preview::sample_limit"],
         "screen": "workspaces/VisualBuilder.tsx",
-        "state": {"gap": "the server keeps a preview's first 20 nodes and the builder lists 6 of them beside the node count, with nothing said"}},
+        "state": {"gap": "the builder shows the sample count but nodes beyond the server preview limit are not reachable here"}},
     "explorer-objects": {
         "claims": ["request:workspaces/ObjectExplorer.tsx::ObjectExplorer::POST /object-explorer/query::limit"],
         "screen": "workspaces/ObjectExplorer.tsx",

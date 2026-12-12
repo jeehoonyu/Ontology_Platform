@@ -2502,7 +2502,6 @@ tr.selected {
   .aip-layout,
   .detail-panel,
   .platform-split,
-  .command-center-grid,
   .platform-graph-layout,
   .command-proof-grid,
   .import-grid,
@@ -2516,6 +2515,15 @@ tr.selected {
   .workshop-canvas,
   .explorer-charts {
     grid-template-columns: 1fr;
+  }
+
+  .command-center-grid {
+    grid-template-columns: minmax(0, 1fr);
+    overflow-wrap: anywhere;
+  }
+
+  .command-center-grid .table-wrap {
+    overflow-x: auto;
   }
 
   .pipeline-node {

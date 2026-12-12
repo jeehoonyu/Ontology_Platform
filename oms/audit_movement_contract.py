@@ -111,6 +111,13 @@ SURFACES: Dict[str, Dict[str, Any]] = {
                           "`Reset panes` all set it back"},
         "alternative": {"test": "movement-contract.spec.ts::a slot resizes with a single pointer and no drag"},
     },
+    "dashboard-layout": {
+        "file": "workspaces/DashboardEditor.tsx", "mechanism": "dnd-kit",
+        "moves": "widgets across sections and section resize handles",
+        "cancel": {"test": "movement-contract.spec.ts::dashboard drags cancel on Escape and Undo restores the applied layout"},
+        "recover": {"test": "movement-contract.spec.ts::dashboard drags cancel on Escape and Undo restores the applied layout"},
+        "alternative": {"test": "drag-affordances.spec.ts::dashboard widgets move and resize without dragging"},
+    },
     "pipeline-node": {
         "file": "components/canvas/PipelineCanvas.tsx", "mechanism": "dnd-kit",
         "moves": "a node around the pipeline canvas",

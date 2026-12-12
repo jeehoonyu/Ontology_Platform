@@ -52,9 +52,11 @@ test.describe("every visible control acts", () => {
     expect(zoomedOut, "Zoom out did not change the canvas").toBeLessThan(zoomedIn);
 
     await page.getByRole("button", { name: "Fit to view" }).click();
-    await expect.poll(() => scaleOf(page),
-                      { message: "Fit to view did not return the canvas to its start" })
-      .toBe(start);
+    // Fit uses graph bounds, so it may zoom past the initial scale.
+    await expect.poll(() => scaleOf(page)).not.toBe(zoomedOut);
+    const fitted = await scaleOf(page);
+    await page.getByRole("button", { name: "Fit to view" }).click();
+    expect(await scaleOf(page)).toBeCloseTo(fitted, 5);
   });
 
   test("zoom reaches its bounds and stops there", async ({ page }) => {

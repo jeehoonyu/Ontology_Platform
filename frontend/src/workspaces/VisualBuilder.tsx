@@ -5,7 +5,7 @@ import { listProjectDatasets } from "../api/dataMediaApi";
 import "@xyflow/react/dist/style.css";
 import { SegmentedControl } from "../components/layout/Tabs";
 import { Tooltip } from "../components/layout/Tooltip";
-import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Background,
@@ -847,7 +847,7 @@ function ArtifactEditor({ artifactType, title, subtitle }: VisualBuilderProps) {
             {(artifacts.data || []).map((item) => <option value={item.id} key={item.id}>{item.display_name}</option>)}
           </select>
           <div className="collaboration-presence" aria-label={`${collaborators.data?.participants.length || 0} active editors`}>
-            {(collaborators.data?.participants || []).slice(0, 4).map((participant) => (
+            {(collaborators.data?.participants || []).map((participant) => (
               <span
                 className="collaboration-avatar"
                 style={{ backgroundColor: participant.color }}
@@ -1008,7 +1008,8 @@ function ArtifactEditor({ artifactType, title, subtitle }: VisualBuilderProps) {
                     <span><strong>{preview.metrics.duration_ms} ms</strong> duration</span>
                     <StatusBadge value={preview.status} intent={intentOf(JOB_STATUS, preview.status)} />
                   </div>
-                  <div className="preview-row-list">{preview.sample_output.slice(0, 6).map((row) => <span key={row.node_id}><strong>{row.label}</strong><small>{row.node_type}</small><StatusBadge value={row.status} intent={intentOf(NODE_STATUS, row.status)} /></span>)}</div>
+                  {preview.metrics.node_count > preview.sample_output.length && <small>Showing {preview.sample_output.length} of {preview.metrics.node_count} nodes</small>}
+                  <div className="preview-row-list">{preview.sample_output.map((row) => <span key={row.node_id}><strong>{row.label}</strong><small>{row.node_type}</small><StatusBadge value={row.status} intent={intentOf(NODE_STATUS, row.status)} /></span>)}</div>
                 </>
               ) : (
                 <p>Select {workshop ? "Validate graph" : "Preview"} to check the saved revision.</p>
@@ -1181,6 +1182,24 @@ function LibraryEntry({ type, label, detail, onAdd }: {
 /** The artifact canvas, and the region a library node can be dropped onto. */
 function BuilderCanvas({ breakpoint, children }: { breakpoint: string; children: ReactNode }) {
   const droppable = useDroppable({ id: "visual-canvas" });
+  useLayoutEffect(() => {
+    const canvas = droppable.node.current;
+    const shell = canvas?.closest(".visual-builder-shell");
+    if (!canvas || !shell) return;
+    const measure = () => {
+      // Ignore page scroll when measuring the toolbar and pane controls above the canvas.
+      const top = canvas.getBoundingClientRect().top - shell.getBoundingClientRect().top;
+      canvas.style.setProperty("--builder-canvas-top", top + "px");
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    for (const element of shell.querySelectorAll(".visual-builder-header, .pane-host-bar")) observer.observe(element);
+    window.addEventListener("resize", measure);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", measure);
+    };
+  }, [droppable.node]);
   return (
     <div
       ref={droppable.setNodeRef}

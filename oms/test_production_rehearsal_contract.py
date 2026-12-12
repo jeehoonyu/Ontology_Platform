@@ -42,7 +42,7 @@ assert 'profiles: ["pipeline-workers"]' in compose
 assert 'profiles: ["pipeline-multidaemon"]' in compose
 assert "DATA_SNAPSHOT_S3_ENDPOINT: http://snapshot-proxy:9000" in compose
 assert "/var/cache/ontology/snapshots:rw,noexec,nosuid,nodev" in compose
-assert "toxiproxy@sha256:" in compose and "minio/minio@sha256:" in compose
+assert "toxiproxy@sha256:" in compose and "bitnamilegacy/minio@sha256:" in compose
 assert "update users/profile" in start
 assert "http://127.0.0.1:18001/health/ready" in start
 assert "attributes.organization_id=pilot" in start and "attributes.project_ids=default" in start

@@ -97,14 +97,10 @@ export function PipelineCanvas({
   const [ghost, setGhost] = useState<{ x: number; y: number; label: string } | null>(null);
   const [selectMode, setSelectMode] = useState(false);
   const [space, setSpace] = useState(false);
-  const pan = useRef<{ x: number; y: number; origin: typeof offset } | null>(null);
+  const pan = useRef<typeof offset | null>(null);
   const selecting = selectMode && !space;
   useEffect(() => {
     function key(event: KeyboardEvent) {
-      if (event.key === "Escape" && pan.current) {
-        onOffset(pan.current.origin);
-        pan.current = null;
-      }
       if (event.code !== "Space") return;
       if (event.type === "keyup") return setSpace(false);
       if ((event.target as Element)?.closest("input,textarea,select,button,[contenteditable=true],[role=dialog]")) return;
@@ -153,6 +149,10 @@ export function PipelineCanvas({
         return;
       }
       if (started !== LASSO_ID) return;
+      if (!selecting) {
+        pan.current = offset;
+        return;
+      }
       const pointer = event.activatorEvent as PointerEvent;
       const stage = stageRef.current?.getBoundingClientRect();
       if (!stage) return;
@@ -164,6 +164,10 @@ export function PipelineCanvas({
       setLasso({ x: lassoStart.current.x, y: lassoStart.current.y, width: 0, height: 0 });
     },
     onDragMove(event) {
+      if (pan.current) {
+        onOffset({ x: pan.current.x + event.delta.x, y: pan.current.y + event.delta.y });
+        return;
+      }
       const id = String(event.active.id);
       if (id.startsWith("palette:")) {
         const point = dropPointOf(event);
@@ -183,6 +187,7 @@ export function PipelineCanvas({
       }
     },
     onDragEnd(event) {
+      pan.current = null;
       setGhost(null);
       setCarry(null);
       setWire(null);
@@ -195,6 +200,8 @@ export function PipelineCanvas({
     },
     // Escape, or a pointer the system takes back: nothing is selected by it.
     onDragCancel() {
+      if (pan.current) onOffset(pan.current);
+      pan.current = null;
       setGhost(null);
       setCarry(null);
       setWire(null);
@@ -222,19 +229,17 @@ export function PipelineCanvas({
 
   return (
     <div
-      onPointerDown={(event) => {
-        if (event.button !== 0 || selecting || !event.isPrimary ||
-            !(event.target as Element).matches(".canvas-lasso-surface,.pipeline-canvas-drop,.canvas-stage")) return;
-        event.currentTarget.setPointerCapture(event.pointerId);
-        pan.current = { x: event.clientX, y: event.clientY, origin: offset };
+      tabIndex={0}
+      aria-label="Pan canvas with arrow keys"
+      onKeyDown={(event) => {
+        if (event.target !== event.currentTarget || !["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key)) return;
+        event.preventDefault();
+        event.stopPropagation();
+        onOffset({
+          x: offset.x + (event.key === "ArrowLeft" ? -32 : event.key === "ArrowRight" ? 32 : 0),
+          y: offset.y + (event.key === "ArrowUp" ? -32 : event.key === "ArrowDown" ? 32 : 0)
+        });
       }}
-      onPointerMove={(event) => {
-        const start = pan.current;
-        if (start && event.currentTarget.hasPointerCapture(event.pointerId)) {
-          onOffset({ x: start.origin.x + event.clientX - start.x, y: start.origin.y + event.clientY - start.y });
-        }
-      }}
-      onLostPointerCapture={() => { pan.current = null; }}
       ref={(element) => {
         containerRef.current = element;
       }}
@@ -399,7 +404,7 @@ function LassoSurface({ selecting }: { selecting: boolean }) {
   // Written out rather than `LASSO_ID`: the drag census reads the id literal, and
   // a constant here left the lasso missing from what this file registers.
   const draggable = useDraggable({ id: "lasso:canvas" });
-  return <div ref={draggable.setNodeRef} className="canvas-lasso-surface" style={{ cursor: selecting ? "crosshair" : "grab", touchAction: "none" }} {...(selecting ? draggable.listeners : {})} />;
+  return <div ref={draggable.setNodeRef} className="canvas-lasso-surface" style={{ cursor: selecting ? "crosshair" : "grab", touchAction: "none" }} {...draggable.listeners} />;
 }
 
 /**

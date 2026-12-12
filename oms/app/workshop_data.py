@@ -42,17 +42,17 @@ class DashboardQuery(BaseModel):
     page: int = Field(default=0, ge=0)
 
 
-def records(db, asset_id):
+def records(db, asset_id, project_id):
     # Stream individual rows instead of materializing the whole ORM JSON array.
     dialect = db.get_bind().dialect.name
     if dialect == "sqlite":
-        sql = "SELECT j.value FROM data_assets a, json_each(a.records) j WHERE a.id=:id"
+        sql = "SELECT j.value FROM data_assets a, json_each(a.records) j WHERE a.id=:id AND a.project_id=:project_id"
     elif dialect == "postgresql":
-        sql = "SELECT j.value FROM data_assets a, json_array_elements(a.records::json) j WHERE a.id=:id"
+        sql = "SELECT j.value FROM data_assets a, json_array_elements(a.records::json) j WHERE a.id=:id AND a.project_id=:project_id"
     else:
-        yield from db.get(models.DataAsset, asset_id).records
+        yield from db.query(models.DataAsset).filter_by(id=asset_id, project_id=project_id).one().records
         return
-    with db.execute(text(sql).execution_options(yield_per=512), {"id": asset_id}) as result:
+    with db.execute(text(sql).execution_options(yield_per=512), {"id": asset_id, "project_id": project_id}) as result:
         for value, in result:
             yield json.loads(value) if isinstance(value, str) else value
 
@@ -142,7 +142,7 @@ def query(body: DashboardQuery, db: Session = Depends(get_db), principal: Princi
     groups = {w.id: defaultdict(lambda: [0, 0.0]) for w in charts}
     maps = {w.id: MapPoints(w) for w in body.widgets if w.kind == "map"}
     total = matched = 0
-    for row in records(db, body.source):
+    for row in records(db, body.source, asset.project_id):
         total += 1
         columns.update(dict.fromkeys(row))
         for key, options in choices.items():

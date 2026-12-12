@@ -31,6 +31,22 @@ import { expect, test } from "@playwright/test";
 test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
 
 test.describe("a drag is never the only way", () => {
+  test("dashboard widgets move and resize without dragging", async ({ page }) => {
+    const draft = await page.request.post("/artifacts", { data: {
+      artifact_type: "workshop", display_name: "Accessible dashboard", layout: {},
+      state: { nodes: [{ id: "metric", position: { x: 0, y: 0 }, data: { label: "Metric", nodeType: "metric" } }], edges: [], widgets: [] }
+    } });
+    expect(draft.ok()).toBeTruthy();
+    await page.goto("/workspace/workshop?artifact=" + (await draft.json()).id);
+    await page.getByRole("button", { name: "Dashboard", exact: true }).tap();
+    await page.getByRole("button", { name: "Add section" }).tap();
+    await page.getByLabel("Metric section").selectOption({ label: "Section 2" });
+    const section = page.locator(".ws-section").nth(1);
+    await expect(section.getByLabel("Metric section")).toBeVisible();
+    await section.getByLabel("Section 2 width").press("ArrowRight");
+    await expect(section.getByLabel("Section 2 width")).toHaveValue("7");
+  });
+
   test.beforeEach(async ({}, testInfo) => {
     test.skip(testInfo.project.name !== "desktop-1280",
               "Runs once; this file sets its own viewport and touch emulation.");

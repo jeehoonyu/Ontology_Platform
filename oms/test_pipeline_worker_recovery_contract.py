@@ -16,7 +16,7 @@ for requirement in (
     'len(snapshots) == 1', 'execution_fence_job_id',
 ):
     assert requirement in rehearsal, requirement
-for requirement in ("postgres:16-alpine", "minio/minio:", "toxiproxy@sha256:", "alembic upgrade head"):
+for requirement in ("postgres:16-alpine", "bitnamilegacy/minio@sha256:", "toxiproxy@sha256:", "alembic upgrade head"):
     assert requirement in harness, requirement
 assert "Rehearse worker-process loss with independent S3 caches" in workflow
 assert "rehearse_pipeline_worker_recovery.py" in workflow

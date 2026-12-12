@@ -1,3 +1,4 @@
+import { openEmptyBuilder } from "./builderFixture";
 import { expect, test, type Page } from "@playwright/test";
 
 /**
@@ -275,10 +276,7 @@ test.describe("a graph node move is one entry, and Escape takes it back", () => 
 
   test.beforeEach(async ({ page }, testInfo) => {
     test.skip(testInfo.project.name !== "desktop-1280", "Runs once; the canvas drag is a desktop pointer gesture.");
-    await page.goto("/workspace/workshop");
-    const draft = page.getByRole("button", { name: "Create draft" });
-    await expect(draft.or(page.locator(".visual-builder-shell")).first()).toBeVisible();
-    if (await draft.isVisible()) await draft.click();
+    await openEmptyBuilder(page, "workshop");
     await expect(page.locator(".node-library-list button").first()).toBeVisible();
   });
 
@@ -1076,10 +1074,7 @@ test.describe("a pane that moves keeps what was typed into it", () => {
   });
 
   test("an unsent review comment and proposal title survive the Inspector moving", async ({ page }) => {
-    await page.goto("/workspace/workshop");
-    const create = page.getByRole("button", { name: "Create draft" });
-    await expect(create.or(page.locator(".visual-builder-shell")).first()).toBeVisible();
-    if (await create.isVisible()) await create.click();
+    await openEmptyBuilder(page, "workshop");
     const review = page.locator(".artifact-review-panel");
     await expect(review, "the Inspector's review panel did not render").toBeVisible();
     await page.getByRole("button", { name: "Reset panes" }).click();
@@ -1106,10 +1101,7 @@ test.describe("a pane that moves keeps what was typed into it", () => {
     const suffix = Date.now();
     const agentId = `moved_pane_agent_${suffix}`;
     await settled(await page.request.post("/agents", { data: { id: agentId, display_name: `Moved pane agent ${suffix}` } }), "agent");
-    await page.goto("/workspace/aip");
-    const create = page.getByRole("button", { name: "Create draft" });
-    await expect(create.or(page.locator(".visual-builder-shell")).first()).toBeVisible();
-    if (await create.isVisible()) await create.click();
+    await openEmptyBuilder(page, "aip");
     const runtime = page.locator(".agent-runtime-panel");
     await expect(runtime, "the agent runtime did not render in Run results").toBeVisible();
     await page.getByRole("button", { name: "Reset panes" }).click();
@@ -1172,10 +1164,7 @@ test.describe("a pane that moves keeps what was typed into it", () => {
   });
 
   test("an unsent review comment survives Reset panes, a hide and a collapse of the Inspector", async ({ page }) => {
-    await page.goto("/workspace/workshop");
-    const create = page.getByRole("button", { name: "Create draft" });
-    await expect(create.or(page.locator(".visual-builder-shell")).first()).toBeVisible();
-    if (await create.isVisible()) await create.click();
+    await openEmptyBuilder(page, "workshop");
     const review = page.locator(".artifact-review-panel");
     await expect(review, "the Inspector's review panel did not render").toBeVisible();
     await page.getByRole("button", { name: "Reset panes" }).click();
@@ -1191,10 +1180,7 @@ test.describe("a pane that moves keeps what was typed into it", () => {
     // The instruction renders only once an agent exists.
     const agentId = `kept_pane_agent_${Date.now()}`;
     await settled(await page.request.post("/agents", { data: { id: agentId, display_name: `Kept pane agent ${agentId}` } }), "agent");
-    await page.goto("/workspace/aip");
-    const create = page.getByRole("button", { name: "Create draft" });
-    await expect(create.or(page.locator(".visual-builder-shell")).first()).toBeVisible();
-    if (await create.isVisible()) await create.click();
+    await openEmptyBuilder(page, "aip");
     const runtime = page.locator(".agent-runtime-panel");
     await expect(runtime, "the agent runtime did not render in Run results").toBeVisible();
     await page.getByRole("button", { name: "Reset panes" }).click();
@@ -1221,10 +1207,7 @@ test.describe("a pane that moves keeps what was typed into it", () => {
       await held;
       await route.continue();
     });
-    await page.goto("/workspace/aip");
-    const create = page.getByRole("button", { name: "Create draft" });
-    await expect(create.or(page.locator(".visual-builder-shell")).first()).toBeVisible();
-    if (await create.isVisible()) await create.click();
+    await openEmptyBuilder(page, "aip");
     const runtime = page.locator(".agent-runtime-panel");
     await expect(runtime, "the agent runtime did not render in Run results").toBeVisible();
     await page.getByRole("button", { name: "Reset panes" }).click();
@@ -1313,10 +1296,7 @@ test.describe("a collapsed pane keeps what it holds", () => {
   });
 
   test("the review panel's tab survives the Inspector collapsing and expanding", async ({ page }) => {
-    await page.goto("/workspace/workshop");
-    const create = page.getByRole("button", { name: "Create draft" });
-    await expect(create.or(page.locator(".visual-builder-shell")).first()).toBeVisible();
-    if (await create.isVisible()) await create.click();
+    await openEmptyBuilder(page, "workshop");
     const review = page.locator(".artifact-review-panel");
     await expect(review, "the Inspector's review panel did not render").toBeVisible();
     await page.getByRole("button", { name: "Reset panes" }).click();
@@ -1441,4 +1421,44 @@ test.describe("a node picked up on a scrolled canvas stays where it was", () => 
     expect(await leftOf(page) - before, "one arrow key to the right did not move the node to the right")
       .toBeGreaterThan(10);
   });
+});
+
+test("dashboard drags cancel on Escape and Undo restores the applied layout", async ({ page }, info) => {
+  test.skip(info.project.name !== "desktop-1280");
+  const draft = await page.request.post("/artifacts", { data: {
+    artifact_type: "workshop", display_name: "Layout history", layout: {},
+    state: { nodes: [{ id: "metric", position: { x: 0, y: 0 }, data: { label: "Metric", nodeType: "metric" } }], edges: [], widgets: [] }
+  } });
+  expect(draft.ok()).toBeTruthy();
+  await page.goto("/workspace/workshop?artifact=" + (await draft.json()).id);
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  await button("Dashboard").click();
+  await button("Add section").click();
+  const width = page.getByLabel("Section 2 width");
+  const target = page.locator(".ws-section").nth(1);
+  for (const name of ["Move Metric", "Resize Section 2"]) {
+    const grip = button(name);
+    await grip.scrollIntoViewIfNeeded();
+    const box = (await grip.boundingBox())!;
+    const dest = (await target.boundingBox())!;
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(dest.x + dest.width / 2, dest.y + dest.height / 2, { steps: 10 });
+    await expect(grip).toHaveAttribute("aria-pressed", "true");
+    await page.keyboard.press("Escape");
+    await page.mouse.up();
+    await expect(width).toHaveValue("6");
+    await expect(page.locator(".ws-section").first().getByLabel("Metric section")).toBeVisible();
+  }
+  await page.getByLabel("Metric section").selectOption({ label: "Section 2" });
+  await width.press("ArrowRight");
+  await button("Apply layout").click();
+  await button("Dashboard").click();
+  await expect(width).toHaveValue("7");
+  await expect(target.getByLabel("Metric section")).toBeVisible();
+  await button("Cancel").click();
+  await button("Undo").click();
+  await button("Dashboard").click();
+  await expect(page.locator(".ws-section")).toHaveCount(1);
+  await expect(page.getByLabel("Metric section")).toBeVisible();
 });

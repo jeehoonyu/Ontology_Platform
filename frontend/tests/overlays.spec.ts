@@ -105,6 +105,7 @@ async function openFixture(page: Page) {
   await row.click();
   await expect(page.locator(".workspace-header")).toContainText(name);
   await expect(page.locator(".pipeline-canvas .pipeline-node")).toHaveCount(FOUR.length);
+  await page.getByRole("button", { name: "Select region" }).click();
   await page.waitForLoadState("networkidle", { timeout: 15_000 }).catch(() => {});
   await showCanvas(page);
 }
@@ -643,6 +644,7 @@ test.describe("GOAL_FOUNDATIONS A7, Tooltip", () => {
     await node(page, "d").click();
     const fit = canvas.getByRole("button", { name: "Fit to view", exact: true });
     await fit.click();
+    const fittedScale = await page.locator(".canvas-stage").evaluate(stage => new DOMMatrix(getComputedStyle(stage).transform).a);
     for (let press = 0; press < 7; press += 1) await canvas.getByRole("button", { name: "Zoom in", exact: true }).click();
     const scale = () => page.locator(".canvas-stage").evaluate((stage) => Number(/scale\(([\d.]+)\)/.exec((stage as HTMLElement).style.transform)?.[1]));
     expect(await scale()).toBeCloseTo(1.35, 5);
@@ -676,7 +678,7 @@ test.describe("GOAL_FOUNDATIONS A7, Tooltip", () => {
     await expect(insert).toBeFocused();
     await expect(tip).toHaveText("Insert selected node type");
     await page.keyboard.press("ArrowUp");
-    await expect.poll(scale, { message: "Up Arrow did not fit the canvas" }).toBeCloseTo(0.86, 5);
+    await expect.poll(scale, { message: "Up Arrow did not fit the canvas" }).toBeCloseTo(fittedScale, 5);
     await expect(async () => above(), "the tooltip stayed where the insert was before the zoom").toPass({ timeout: 2_000 });
   });
 
@@ -881,12 +883,12 @@ test.describe("GOAL_FOUNDATIONS A7, Tooltip", () => {
     await page.keyboard.press("Shift+Tab");
     await expect(tip).toHaveText("Zoom in");
 
-    // Scrolled up past the pane host's top edge, the button is clipped while still inside
-    // the window, so only a check of what is at its middle can tell; the tooltip goes.
+    // Scroll inside the canvas, whose controls are positioned relative to its
+    // scrollport. The pane host itself may end before the button reaches its top.
     const b = await box(zoomIn);
-    await host.evaluate((element, by) => { element.scrollTop += by; }, b.y + b.height - (await box(host)).y + 40);
+    await canvas.evaluate((element, by) => { element.scrollLeft += by; }, b.x + b.width - (await box(canvas)).x + 20);
     await expect(zoomIn, "the button is still in sight, so this proves nothing").not.toBeInViewport();
-    expect((await box(zoomIn)).y, "the button left the window, which the edge check alone catches").toBeGreaterThan(0);
+    expect((await box(zoomIn)).x, "the button left the window, which the edge check alone catches").toBeGreaterThan(0);
     await expect(tip, "the tooltip floated on after its button was scrolled out of sight").toHaveCount(0);
   });
 });

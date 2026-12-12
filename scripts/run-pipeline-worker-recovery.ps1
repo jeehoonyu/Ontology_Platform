@@ -37,7 +37,7 @@ try {
     docker run -d --name $minio --network $network `
         -e MINIO_ROOT_USER=ontology -e MINIO_ROOT_PASSWORD=ontology-development-secret `
         -p "${minioPort}:9000" `
-        minio/minio:RELEASE.2025-04-22T22-12-26Z server /data | Out-Null
+        --user 0:0 --entrypoint /opt/bitnami/minio/bin/minio bitnamilegacy/minio@sha256:451fe6858cb770cc9d0e77ba811ce287420f781c7c1b806a386f6896471a349c server /data | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "MinIO failed to start" }
     docker run -d --name $proxy --network $network `
         -p "${adminPort}:8474" -p "${proxyPort}:9000" $toxiproxyImage | Out-Null
