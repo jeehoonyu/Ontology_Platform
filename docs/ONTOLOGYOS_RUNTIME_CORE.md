@@ -91,6 +91,10 @@ and high-risk actions receive deterministic pending approval IDs during synthesi
 Graph cancellation cascades in dependency-safe order; graph retry resumes failed or
 cancelled stages. The original `/tasks` single-job contract remains compatible.
 
+## User-Written Templates
+
+Logic `template` values and the Use LLM block's template mode, action mutation templates, Slate `format` steps, Notepad documents and templates, and eval graders fill a user-written `{name}` template through `app/templating.py`. A template may name a value, follow a `[key]` into a dict or an `[index]` into a list, use a conversion such as `!r`, and use an ordinary format spec such as `{price:.2f}`. It may not follow an attribute (`{value.__class__}` or `{row.id}`), which is how a template walks out of the data into Python's objects, and a width or precision above 1000 is refused, so `{value:>99999999}` cannot build a huge string in the request. A refused template raises the same `KeyError` or `ValueError` a bad template already raised, so each caller handles it as before: most leave the template unfilled. Tests: `python oms/test_template_safety.py`.
+
 ## Current Scale Boundary
 
 `oms/benchmark_ontology_scale_postgres.py` provides smoke and strict reference profiles with physical-plan assertions. The measured development-host boundary is 10 million objects and 50 million links: exact lookup measured 10.076 ms p95, numeric range/order 12.937 ms p95, and a 77-node/100-edge two-hop expansion 15.953 ms p95. See `docs/ONTOLOGY_SCALE_BENCHMARK.md` and its machine-readable evidence for exact conditions and limitations.

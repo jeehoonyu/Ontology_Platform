@@ -14,7 +14,7 @@ from sqlalchemy.orm import Mapped, mapped_column, Session
 from pydantic import BaseModel, ConfigDict, Field
 
 from .database import Base, get_db
-from . import models, models_action, production_auth, property_masking, semantic_scope
+from . import models, models_action, production_auth, property_masking, semantic_scope, templating
 from .production_auth import Principal
 
 router = APIRouter(tags=["notepad"])
@@ -407,7 +407,7 @@ def _instantiate_block(block: Dict[str, Any], bound: Dict[str, Any], values: Dic
     for key, val in list(out.items()):
         if isinstance(val, str):
             try:
-                out[key] = val.format(**{k: ("" if v is None else v) for k, v in fmt_values.items()})
+                out[key] = templating.fill(val, {k: ("" if v is None else v) for k, v in fmt_values.items()})
             except Exception:
                 pass
     merged_inputs = dict(out.get("inputs") or {})
