@@ -14,7 +14,8 @@ from sqlalchemy.orm import Mapped, mapped_column, Session
 from pydantic import BaseModel, ConfigDict, Field
 
 from .database import Base, get_db
-from . import models, models_action
+from . import models, models_action, production_auth, property_masking, semantic_scope
+from .production_auth import Principal
 
 router = APIRouter(tags=["notepad"])
 
@@ -132,10 +133,55 @@ class FromTemplateRequest(BaseModel):
 
 
 # ---------------------------------------------------------------------------
+# Project boundaries for live blocks
+# ---------------------------------------------------------------------------
+class LiveScope:
+    """What a render may resolve: objects and object types in the caller's projects, masked.
+
+    A document holds no project of its own, so its text is shared, but every live block
+    resolves as the reader. An object or object type outside the reader's projects reads
+    exactly as one that does not exist, and a block that computes over a masked property
+    says so instead of returning the value.
+    """
+
+    def __init__(self, db: Session, principal: Principal):
+        self.db = db
+        self.projects = semantic_scope.visible_projects(db, principal)
+        # Every project: a type whose project comes from `__manager` still has its specs read.
+        self.mask = property_masking.for_principal(db, principal)
+
+    def _in(self, project_id: Optional[str]) -> bool:
+        return self.projects is None or project_id in self.projects
+
+    def object(self, object_id: Any) -> Optional["models.ObjectInstance"]:
+        obj = self.db.get(models.ObjectInstance, object_id) if isinstance(object_id, str) and object_id else None
+        return obj if obj is not None and self._in(obj.project_id) else None
+
+    def properties(self, obj: Optional["models.ObjectInstance"]) -> Any:
+        return self.mask.properties(obj.object_type_id, obj.properties) if obj is not None else None
+
+    def type_project(self, object_type_id: Any) -> Optional[str]:
+        """The type's project if the caller may read it, else None (as for a missing type)."""
+        ot = self.db.get(models.ObjectType, object_type_id) if isinstance(object_type_id, str) and object_type_id else None
+        if ot is None:
+            return None
+        project = semantic_scope.object_type_project(ot)
+        return project if self._in(project) else None
+
+    def masked(self, object_type_id: Any, fields: List[Any]) -> List[str]:
+        return sorted({name for names in self.mask.masked_uses(object_type_id, {"use": fields}).values() for name in names})
+
+
+def _actor(principal: Principal) -> str:
+    return semantic_scope.principal_id(principal)
+
+
+# ---------------------------------------------------------------------------
 # Endpoints
 # ---------------------------------------------------------------------------
 @router.post("/notepad/documents", response_model=DocumentRead, status_code=201)
-def create_document(body: DocumentCreate, db: Session = Depends(get_db)):
+def create_document(body: DocumentCreate, db: Session = Depends(get_db),
+                    principal: Principal = Depends(production_auth.current_principal)):
     did = body.id or uuid.uuid4().hex
     if db.get(NotepadDocument, did):
         raise HTTPException(status_code=400, detail="NotepadDocument already exists")
@@ -143,7 +189,7 @@ def create_document(body: DocumentCreate, db: Session = Depends(get_db)):
     doc = NotepadDocument(id=did, title=body.title, kind=body.kind, owner=body.owner,
                           blocks=body.blocks, created_at=now, updated_at=now)
     db.add(doc)
-    db.add(models_action.AuditLog(id=uuid.uuid4().hex, actor=body.owner, event_type="notepad.document.created",
+    db.add(models_action.AuditLog(id=uuid.uuid4().hex, actor=_actor(principal), event_type="notepad.document.created",
                                   subject_type="notepad_document", subject_id=did, payload={"kind": body.kind}))
     db.commit(); db.refresh(doc)
     return doc
@@ -177,11 +223,13 @@ def update_blocks(document_id: str, body: BlocksUpdate, db: Session = Depends(ge
 
 
 @router.get("/notepad/documents/{document_id}/render")
-def render_document(document_id: str, db: Session = Depends(get_db)):
-    """Resolve embedded live artifacts against the current ontology state."""
+def render_document(document_id: str, db: Session = Depends(get_db),
+                    principal: Principal = Depends(production_auth.current_principal)):
+    """Resolve embedded live artifacts against the current ontology state, as the caller."""
     doc = db.get(NotepadDocument, document_id)
     if not doc:
         raise HTTPException(status_code=404, detail="NotepadDocument not found")
+    scope = LiveScope(db, principal)
 
     resolved: List[Dict[str, Any]] = []
     for block in (doc.blocks or []):
@@ -190,18 +238,25 @@ def render_document(document_id: str, db: Session = Depends(get_db)):
             resolved.append({"type": btype, "content": block.get("content", "")})
         elif btype == "object_reference":
             oid = block.get("object_id")
-            obj = db.get(models.ObjectInstance, oid) if oid else None
+            obj = scope.object(oid)
             resolved.append({
                 "type": btype, "object_id": oid,
-                "resolved": obj.properties if obj else None,
+                "resolved": scope.properties(obj),
                 "exists": obj is not None,
             })
         elif btype in ("object_table", "metric"):
             otype = block.get("object_type_id")
+            project = scope.type_project(otype)
             instances = (db.query(models.ObjectInstance)
-                         .filter(models.ObjectInstance.object_type_id == otype).all()) if otype else []
+                         .filter(models.ObjectInstance.object_type_id == otype,
+                                 models.ObjectInstance.project_id == project).all()) if project else []
             if btype == "metric":
                 field = block.get("field")
+                masked = scope.masked(otype, [field]) if field and block.get("agg", "count") != "count" else []
+                if masked:
+                    resolved.append({"type": "metric", "object_type_id": otype, "agg": block.get("agg", "count"),
+                                     "field": field, "value": None, "masked_fields": masked})
+                    continue
                 vals = [i.properties.get(field) for i in instances if isinstance(i.properties.get(field), (int, float))] if field else []
                 agg = block.get("agg", "count")
                 value = len(instances) if agg == "count" else (sum(vals) if agg == "sum" else (sum(vals) / len(vals) if vals else 0))
@@ -218,11 +273,12 @@ def render_document(document_id: str, db: Session = Depends(get_db)):
 
 
 @router.post("/notepad/documents/{document_id}/export")
-def export_document(document_id: str, body: ExportRequest, db: Session = Depends(get_db)):
+def export_document(document_id: str, body: ExportRequest, db: Session = Depends(get_db),
+                    principal: Principal = Depends(production_auth.current_principal)):
     doc = db.get(NotepadDocument, document_id)
     if not doc:
         raise HTTPException(status_code=404, detail="NotepadDocument not found")
-    db.add(models_action.AuditLog(id=uuid.uuid4().hex, actor="system", event_type="notepad.document.exported",
+    db.add(models_action.AuditLog(id=uuid.uuid4().hex, actor=_actor(principal), event_type="notepad.document.exported",
                                   subject_type="notepad_document", subject_id=document_id, payload={"format": body.format}))
     db.commit()
     return {
@@ -283,7 +339,8 @@ def _resolved_inputs(tpl: NptTemplate, supplied: Dict[str, Any]) -> Dict[str, An
 
 
 @router.post("/notepad/templates", response_model=TemplateRead, status_code=201)
-def create_template(body: TemplateCreate, db: Session = Depends(get_db)):
+def create_template(body: TemplateCreate, db: Session = Depends(get_db),
+                    principal: Principal = Depends(production_auth.current_principal)):
     tid = body.id or uuid.uuid4().hex
     if db.get(NptTemplate, tid):
         raise HTTPException(status_code=400, detail="NptTemplate already exists")
@@ -304,7 +361,7 @@ def create_template(body: TemplateCreate, db: Session = Depends(get_db)):
         updated_at=now,
     )
     db.add(tpl)
-    db.add(models_action.AuditLog(id=uuid.uuid4().hex, actor="system", event_type="notepad.template.created",
+    db.add(models_action.AuditLog(id=uuid.uuid4().hex, actor=_actor(principal), event_type="notepad.template.created",
                                   subject_type="notepad_template", subject_id=tid,
                                   payload={"name": body.name, "input_count": len(body.inputs)}))
     db.commit(); db.refresh(tpl)
@@ -361,7 +418,8 @@ def _instantiate_block(block: Dict[str, Any], bound: Dict[str, Any], values: Dic
 
 
 @router.post("/notepad/documents/{document_id}/blocks/from-template", response_model=DocumentRead)
-def add_blocks_from_template(document_id: str, body: FromTemplateRequest, db: Session = Depends(get_db)):
+def add_blocks_from_template(document_id: str, body: FromTemplateRequest, db: Session = Depends(get_db),
+                             principal: Principal = Depends(production_auth.current_principal)):
     doc = db.get(NotepadDocument, document_id)
     if not doc:
         raise HTTPException(status_code=404, detail="NotepadDocument not found")
@@ -392,7 +450,7 @@ def add_blocks_from_template(document_id: str, body: FromTemplateRequest, db: Se
 
     doc.blocks = list(doc.blocks or []) + new_blocks
     doc.updated_at = _now()
-    db.add(models_action.AuditLog(id=uuid.uuid4().hex, actor="system", event_type="notepad.template.instantiated",
+    db.add(models_action.AuditLog(id=uuid.uuid4().hex, actor=_actor(principal), event_type="notepad.template.instantiated",
                                   subject_type="notepad_document", subject_id=document_id,
                                   payload={"template_id": body.template_id, "blocks_added": len(new_blocks)}))
     db.commit(); db.refresh(doc)
