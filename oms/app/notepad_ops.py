@@ -6,7 +6,7 @@ filtered metrics, and a rendered markdown export string. Additive; deterministic
 """
 from typing import Optional, List, Any, Dict
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
 from pydantic import BaseModel, Field
 
@@ -40,9 +40,7 @@ class RenderFullRequest(BaseModel):
 @router.post("/notepad/documents/{document_id}/render-full")
 def render_full(document_id: str, body: RenderFullRequest, db: Session = Depends(get_db),
                 principal: Principal = Depends(production_auth.current_principal)):
-    doc = db.get(_notepad.NotepadDocument, document_id)
-    if not doc:
-        raise HTTPException(status_code=404, detail=f"NotepadDocument '{document_id}' not found")
+    doc = _notepad.document_for(db, principal, document_id, "view")
     scope = _notepad.LiveScope(db, principal)
 
     def rows_for(block):

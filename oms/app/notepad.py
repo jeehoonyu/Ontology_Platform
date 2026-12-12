@@ -14,7 +14,7 @@ from sqlalchemy.orm import Mapped, mapped_column, Session
 from pydantic import BaseModel, ConfigDict, Field
 
 from .database import Base, get_db
-from . import models, models_action, production_auth, property_masking, semantic_scope, templating
+from . import models, models_action, production_auth, property_masking, semantic_scope, templating, tenancy
 from .production_auth import Principal
 
 router = APIRouter(tags=["notepad"])
@@ -35,6 +35,10 @@ class NotepadDocument(Base):
     owner: Mapped[str] = mapped_column(String, default="system")
     # blocks: [{type: text|heading|object_reference|object_table|metric|chart|embed, ...}]
     blocks: Mapped[list] = mapped_column(JSON, default=list)
+    # The project that owns the document. Documents made before documents had projects
+    # have none: only a principal holding every project reaches them until one is
+    # assigned (migration 0051).
+    project_id: Mapped[Optional[str]] = mapped_column(String, nullable=True, index=True)
     created_at: Mapped[int] = mapped_column(Integer)
     updated_at: Mapped[int] = mapped_column(Integer)
 
@@ -54,6 +58,8 @@ class NptTemplate(Base):
     widget_bindings: Mapped[list] = mapped_column(JSON, default=list)
     # body: [block template dict], each may carry a "ref" used by widget_bindings
     body: Mapped[list] = mapped_column(JSON, default=list)
+    # The project that owns the template; None for one made before templates had projects.
+    project_id: Mapped[Optional[str]] = mapped_column(String, nullable=True, index=True)
     created_at: Mapped[int] = mapped_column(Integer)
     updated_at: Mapped[int] = mapped_column(Integer)
 
@@ -67,6 +73,7 @@ class DocumentCreate(BaseModel):
     kind: str = "document"
     owner: str = "system"
     blocks: List[Dict[str, Any]] = Field(default_factory=list)
+    project_id: str = Field(default="default", pattern=r"^[A-Za-z][A-Za-z0-9_.-]*$")
 
 
 class DocumentRead(BaseModel):
@@ -76,6 +83,7 @@ class DocumentRead(BaseModel):
     kind: str
     owner: str
     blocks: List[Any]
+    project_id: Optional[str] = None
     created_at: int
     updated_at: int
 
@@ -110,6 +118,7 @@ class TemplateCreate(BaseModel):
     inputs: List[TemplateInputSpec] = Field(default_factory=list)
     widget_bindings: List[TemplateBindingSpec] = Field(default_factory=list)
     body: List[Dict[str, Any]] = Field(default_factory=list)
+    project_id: str = Field(default="default", pattern=r"^[A-Za-z][A-Za-z0-9_.-]*$")
 
 
 class TemplateRead(BaseModel):
@@ -119,8 +128,13 @@ class TemplateRead(BaseModel):
     inputs: List[Any]
     widget_bindings: List[Any]
     body: List[Any]
+    project_id: Optional[str] = None
     created_at: int
     updated_at: int
+
+
+class ProjectAssign(BaseModel):
+    project_id: str = Field(pattern=r"^[A-Za-z][A-Za-z0-9_.-]*$")
 
 
 class TemplateInputsBody(BaseModel):
@@ -138,7 +152,7 @@ class FromTemplateRequest(BaseModel):
 class LiveScope:
     """What a render may resolve: objects and object types in the caller's projects, masked.
 
-    A document holds no project of its own, so its text is shared, but every live block
+    A document's project decides who reads its text; every live block in it still
     resolves as the reader. An object or object type outside the reader's projects reads
     exactly as one that does not exist, and a block that computes over a masked property
     says so instead of returning the value.
@@ -176,46 +190,106 @@ def _actor(principal: Principal) -> str:
     return semantic_scope.principal_id(principal)
 
 
+def _authorize(db: Session, principal: Principal, project_id: Optional[str], permission: str, label: str) -> None:
+    """A document's or template's project decides who reaches it.
+
+    Notepad rows had no project, so any caller listed, read, rewrote and exported every
+    tenant's documents and templates. A row with no project predates that; only a
+    principal who holds every project reaches it, until one is assigned.
+    """
+    caller = semantic_scope.effective_principal(principal)
+    if project_id is None:
+        if tenancy.accessible_project_ids(db, caller, permission) is not None:
+            raise HTTPException(status_code=403, detail=f"This {label} is not assigned to a project")
+        return
+    tenancy.assert_project_permission(db, caller, project_id, permission)
+
+
+def document_for(db: Session, principal: Principal, document_id: str, permission: str) -> "NotepadDocument":
+    doc = db.get(NotepadDocument, document_id)
+    if not doc:
+        raise HTTPException(status_code=404, detail="NotepadDocument not found")
+    _authorize(db, principal, doc.project_id, permission, "document")
+    return doc
+
+
+def template_for(db: Session, principal: Principal, template_id: str, permission: str) -> "NptTemplate":
+    tpl = db.get(NptTemplate, template_id)
+    if not tpl:
+        raise HTTPException(status_code=404, detail="NptTemplate not found")
+    _authorize(db, principal, tpl.project_id, permission, "template")
+    return tpl
+
+
+def _in_visible_projects(db: Session, principal: Principal, query, model):
+    projects = tenancy.accessible_project_ids(db, semantic_scope.effective_principal(principal), "view")
+    if projects is None:
+        return query
+    # A row with no project is in no project, so it falls out here.
+    return query.filter(model.project_id.in_(projects)) if projects else query.filter(model.id == "__none__")
+
+
+def _assign_project(db: Session, principal: Principal, row, body: "ProjectAssign", event_type: str, subject_type: str):
+    tenancy.assert_project_permission(db, semantic_scope.effective_principal(principal), body.project_id, "edit")
+    previous = row.project_id
+    row.project_id = body.project_id
+    row.updated_at = _now()
+    db.add(models_action.AuditLog(id=uuid.uuid4().hex, actor=_actor(principal), event_type=event_type,
+                                  subject_type=subject_type, subject_id=row.id,
+                                  payload={"from": previous, "to": body.project_id, "project_id": body.project_id}))
+    db.commit(); db.refresh(row)
+    return row
+
+
 # ---------------------------------------------------------------------------
 # Endpoints
 # ---------------------------------------------------------------------------
 @router.post("/notepad/documents", response_model=DocumentRead, status_code=201)
 def create_document(body: DocumentCreate, db: Session = Depends(get_db),
                     principal: Principal = Depends(production_auth.current_principal)):
+    tenancy.assert_project_permission(db, semantic_scope.effective_principal(principal), body.project_id, "edit")
     did = body.id or uuid.uuid4().hex
     if db.get(NotepadDocument, did):
         raise HTTPException(status_code=400, detail="NotepadDocument already exists")
     now = _now()
     doc = NotepadDocument(id=did, title=body.title, kind=body.kind, owner=body.owner,
-                          blocks=body.blocks, created_at=now, updated_at=now)
+                          blocks=body.blocks, project_id=body.project_id, created_at=now, updated_at=now)
     db.add(doc)
     db.add(models_action.AuditLog(id=uuid.uuid4().hex, actor=_actor(principal), event_type="notepad.document.created",
-                                  subject_type="notepad_document", subject_id=did, payload={"kind": body.kind}))
+                                  subject_type="notepad_document", subject_id=did,
+                                  payload={"kind": body.kind, "project_id": body.project_id}))
     db.commit(); db.refresh(doc)
     return doc
 
 
 @router.get("/notepad/documents", response_model=List[DocumentRead])
-def list_documents(kind: Optional[str] = Query(default=None), db: Session = Depends(get_db)):
-    q = db.query(NotepadDocument)
+def list_documents(kind: Optional[str] = Query(default=None), db: Session = Depends(get_db),
+                   principal: Principal = Depends(production_auth.current_principal)):
+    q = _in_visible_projects(db, principal, db.query(NotepadDocument), NotepadDocument)
     if kind:
         q = q.filter(NotepadDocument.kind == kind)
     return q.all()
 
 
 @router.get("/notepad/documents/{document_id}", response_model=DocumentRead)
-def get_document(document_id: str, db: Session = Depends(get_db)):
-    doc = db.get(NotepadDocument, document_id)
-    if not doc:
-        raise HTTPException(status_code=404, detail="NotepadDocument not found")
-    return doc
+def get_document(document_id: str, db: Session = Depends(get_db),
+                 principal: Principal = Depends(production_auth.current_principal)):
+    return document_for(db, principal, document_id, "view")
+
+
+# POST /notepad/documents/{id}/project -- assign a document to a project. Reaching an
+# unassigned document takes every project, so this is how an administrator gives one an owner.
+@router.post("/notepad/documents/{document_id}/project", response_model=DocumentRead)
+def assign_document_project(document_id: str, body: ProjectAssign, db: Session = Depends(get_db),
+                            principal: Principal = Depends(production_auth.current_principal)):
+    doc = document_for(db, principal, document_id, "edit")
+    return _assign_project(db, principal, doc, body, "notepad.document.project_assigned", "notepad_document")
 
 
 @router.put("/notepad/documents/{document_id}/blocks", response_model=DocumentRead)
-def update_blocks(document_id: str, body: BlocksUpdate, db: Session = Depends(get_db)):
-    doc = db.get(NotepadDocument, document_id)
-    if not doc:
-        raise HTTPException(status_code=404, detail="NotepadDocument not found")
+def update_blocks(document_id: str, body: BlocksUpdate, db: Session = Depends(get_db),
+                  principal: Principal = Depends(production_auth.current_principal)):
+    doc = document_for(db, principal, document_id, "edit")
     doc.blocks = body.blocks
     doc.updated_at = _now()
     db.commit(); db.refresh(doc)
@@ -226,9 +300,7 @@ def update_blocks(document_id: str, body: BlocksUpdate, db: Session = Depends(ge
 def render_document(document_id: str, db: Session = Depends(get_db),
                     principal: Principal = Depends(production_auth.current_principal)):
     """Resolve embedded live artifacts against the current ontology state, as the caller."""
-    doc = db.get(NotepadDocument, document_id)
-    if not doc:
-        raise HTTPException(status_code=404, detail="NotepadDocument not found")
+    doc = document_for(db, principal, document_id, "view")
     scope = LiveScope(db, principal)
 
     resolved: List[Dict[str, Any]] = []
@@ -275,11 +347,10 @@ def render_document(document_id: str, db: Session = Depends(get_db),
 @router.post("/notepad/documents/{document_id}/export")
 def export_document(document_id: str, body: ExportRequest, db: Session = Depends(get_db),
                     principal: Principal = Depends(production_auth.current_principal)):
-    doc = db.get(NotepadDocument, document_id)
-    if not doc:
-        raise HTTPException(status_code=404, detail="NotepadDocument not found")
+    doc = document_for(db, principal, document_id, "view")
     db.add(models_action.AuditLog(id=uuid.uuid4().hex, actor=_actor(principal), event_type="notepad.document.exported",
-                                  subject_type="notepad_document", subject_id=document_id, payload={"format": body.format}))
+                                  subject_type="notepad_document", subject_id=document_id,
+                                  payload={"format": body.format, "project_id": doc.project_id}))
     db.commit()
     return {
         "document_id": document_id, "title": doc.title, "format": body.format,
@@ -341,6 +412,7 @@ def _resolved_inputs(tpl: NptTemplate, supplied: Dict[str, Any]) -> Dict[str, An
 @router.post("/notepad/templates", response_model=TemplateRead, status_code=201)
 def create_template(body: TemplateCreate, db: Session = Depends(get_db),
                     principal: Principal = Depends(production_auth.current_principal)):
+    tenancy.assert_project_permission(db, semantic_scope.effective_principal(principal), body.project_id, "edit")
     tid = body.id or uuid.uuid4().hex
     if db.get(NptTemplate, tid):
         raise HTTPException(status_code=400, detail="NptTemplate already exists")
@@ -357,35 +429,42 @@ def create_template(body: TemplateCreate, db: Session = Depends(get_db),
         inputs=[s.model_dump() for s in body.inputs],
         widget_bindings=[b.model_dump() for b in body.widget_bindings],
         body=body.body,
+        project_id=body.project_id,
         created_at=now,
         updated_at=now,
     )
     db.add(tpl)
     db.add(models_action.AuditLog(id=uuid.uuid4().hex, actor=_actor(principal), event_type="notepad.template.created",
                                   subject_type="notepad_template", subject_id=tid,
-                                  payload={"name": body.name, "input_count": len(body.inputs)}))
+                                  payload={"name": body.name, "input_count": len(body.inputs),
+                                           "project_id": body.project_id}))
     db.commit(); db.refresh(tpl)
     return tpl
 
 
 @router.get("/notepad/templates", response_model=List[TemplateRead])
-def list_templates(db: Session = Depends(get_db)):
-    return db.query(NptTemplate).all()
+def list_templates(db: Session = Depends(get_db),
+                   principal: Principal = Depends(production_auth.current_principal)):
+    return _in_visible_projects(db, principal, db.query(NptTemplate), NptTemplate).all()
 
 
 @router.get("/notepad/templates/{template_id}", response_model=TemplateRead)
-def get_template(template_id: str, db: Session = Depends(get_db)):
-    tpl = db.get(NptTemplate, template_id)
-    if not tpl:
-        raise HTTPException(status_code=404, detail="NptTemplate not found")
-    return tpl
+def get_template(template_id: str, db: Session = Depends(get_db),
+                 principal: Principal = Depends(production_auth.current_principal)):
+    return template_for(db, principal, template_id, "view")
+
+
+@router.post("/notepad/templates/{template_id}/project", response_model=TemplateRead)
+def assign_template_project(template_id: str, body: ProjectAssign, db: Session = Depends(get_db),
+                            principal: Principal = Depends(production_auth.current_principal)):
+    tpl = template_for(db, principal, template_id, "edit")
+    return _assign_project(db, principal, tpl, body, "notepad.template.project_assigned", "notepad_template")
 
 
 @router.post("/notepad/templates/{template_id}/validate")
-def validate_template_inputs(template_id: str, body: TemplateInputsBody, db: Session = Depends(get_db)):
-    tpl = db.get(NptTemplate, template_id)
-    if not tpl:
-        raise HTTPException(status_code=404, detail="NptTemplate not found")
+def validate_template_inputs(template_id: str, body: TemplateInputsBody, db: Session = Depends(get_db),
+                             principal: Principal = Depends(production_auth.current_principal)):
+    tpl = template_for(db, principal, template_id, "view")
     errors = _validate_template_inputs(tpl, body.inputs)
     if errors:
         raise HTTPException(status_code=422, detail={"template_id": template_id, "errors": errors})
@@ -420,12 +499,8 @@ def _instantiate_block(block: Dict[str, Any], bound: Dict[str, Any], values: Dic
 @router.post("/notepad/documents/{document_id}/blocks/from-template", response_model=DocumentRead)
 def add_blocks_from_template(document_id: str, body: FromTemplateRequest, db: Session = Depends(get_db),
                              principal: Principal = Depends(production_auth.current_principal)):
-    doc = db.get(NotepadDocument, document_id)
-    if not doc:
-        raise HTTPException(status_code=404, detail="NotepadDocument not found")
-    tpl = db.get(NptTemplate, body.template_id)
-    if not tpl:
-        raise HTTPException(status_code=404, detail="NptTemplate not found")
+    doc = document_for(db, principal, document_id, "edit")
+    tpl = template_for(db, principal, body.template_id, "view")
 
     errors = _validate_template_inputs(tpl, body.inputs)
     if errors:
