@@ -1017,19 +1017,26 @@ test("control panel exposes human signed-extension onboarding and evidence", asy
 
 test("visual builder supports typed configuration, preview, save, and publish", async ({ page }, testInfo) => {
   test.skip(testInfo.project.name !== "desktop-1280", "Run the stateful builder workflow once on desktop.");
-  await page.goto("/workspace/workshop");
-  const create = page.getByRole("button", { name: "Create draft" });
+  const source = "metric_" + crypto.randomUUID();
+  const dataset = await page.request.post("/data-assets", { data: {
+    id: source, display_name: source, records: [{ score: 42 }]
+  } });
+  expect(dataset.ok()).toBeTruthy();
+  const draft = await page.request.post("/artifacts", { data: {
+    artifact_type: "workshop", display_name: source, state: { nodes: [], edges: [], widgets: [] }, layout: {}
+  } });
+  expect(draft.ok()).toBeTruthy();
+  await page.goto("/workspace/workshop?artifact=" + (await draft.json()).id);
   const canvas = page.locator(".visual-flow-canvas");
-  await expect(create.or(canvas)).toBeVisible();
-  if (await create.isVisible()) await create.click();
   await expect(canvas).toBeVisible();
   await page.locator(".node-library-list > button").filter({ hasText: "Metric" }).first().click();
   await expect(page.getByRole("heading", { name: "Node settings" })).toBeVisible();
   await page.getByLabel("Data source").fill("asset.risk.score");
   await page.getByLabel("Display label").fill("Asset risk");
+  await page.getByLabel("Bind data").selectOption(source);
   await page.getByRole("button", { name: /Save/ }).click();
   await expect(page.locator(".operation-message")).toContainText(/Saved revision/);
-  await page.getByRole("button", { name: /Preview/ }).click();
+  await page.getByRole("button", { name: "Validate graph" }).click();
   await expect(page.locator(".builder-execution-drawer")).toContainText(/\d+ nodes/);
   await page.getByRole("button", { name: /Publish/ }).click();
   await expect(page.locator(".operation-message")).toContainText(/Published revision/);
