@@ -51,7 +51,21 @@ export function DashboardEditor({ nodes, sections, assets, close, apply }: {
     setLayout(old => old.map(s => {
       const items = s.items.filter(item => item !== id);
       if (s.id === section) items.splice(before ? items.indexOf(before) : items.length, 0, id);
-      return { ...s, items };
+      if (!s.boxes || (s.id !== section && !s.items.includes(id))) return { ...s, items };
+      if (s.id !== section) return { ...s, items, boxes: s.boxes.filter(b => b.i !== id) };
+      // The section editor orders widgets as a list. Repack the destination
+      // in that order while retaining the sizes chosen in Live Studio.
+      const sizes = new Map(old.flatMap(group => group.boxes || []).map(b => [b.i, b]));
+      let x = 0, y = 0, row = 0;
+      const boxes = items.map(i => {
+        const { w, h } = sizes.get(i) || { w: 12, h: 10 };
+        if (x + w > 12) { x = 0; y += row; row = 0; }
+        const box = { i, x, y, w, h };
+        x += w;
+        row = Math.max(row, h);
+        return box;
+      });
+      return { ...s, items, boxes };
     }));
   }
   return <Dialog label="Dashboard layout" escapeHandledByChild={!!active} className="workshop-preview" onClose={close}>
