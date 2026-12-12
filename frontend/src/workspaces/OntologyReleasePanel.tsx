@@ -140,7 +140,7 @@ export function OntologyReleasePanel({ objectTypeId, projectId = "default", onBa
         </div>
       </header>
 
-      {message ? <div className="operation-message" role="status">{message}</div> : null}
+      {message ? <div className="operation-message" role="status">{message}<button aria-label="Dismiss message" onClick={() => setMessage("")}>×</button></div> : null}
 
       <ContractHealthPanel health={contractHealth} />
 

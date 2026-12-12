@@ -43,11 +43,12 @@ def check(condition, label, detail=""):
 def truth():
     """Every open alert, pending approval and incident, from the routes that list them all."""
     alerts = ok(client.get("/ops/alerts", params={"status": "OPEN"}), "every open alert")
-    approvals = ok(client.get("/approvals", params={"status": "PENDING"}), "every pending approval")
+    # GOAL_HOME A10a: the list counts every match before it cuts; one row, so a len() would undercount.
+    approvals = ok(client.get("/approvals", params={"status": "PENDING", "limit": 1}), "every pending approval")
     incidents = ok(client.get("/ops/incidents"), "every incident")
     return {
         "open_alerts": len(alerts),
-        "open_approvals": len(approvals),
+        "open_approvals": approvals["total"],
         "open_incidents": sum(1 for row in incidents if ops_control.incident_is_open(row["status"])),
         "incident_count": len(incidents),
     }

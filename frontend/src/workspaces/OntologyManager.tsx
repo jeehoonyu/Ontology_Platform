@@ -36,6 +36,7 @@ import { DataTable, EmptyState, KeyValueGrid, Panel, RelationshipStrip, StatusBa
 import { CHECK_RESULT, LIFECYCLE, intentOf } from "../components/data/intents";
 import { useAsyncState } from "../hooks/useAsyncState";
 import { asString, classNames, formatValue } from "../utils/format";
+import { useRecordRecent } from "../lib/recents";
 import { navigate, openResource, useRouteParams } from "../utils/navigation";
 import { NEW_PACKAGE_FORM, OntologyPackagePanel, type PackageForm } from "./OntologyPackagePanel";
 import { OntologyReleasePanel } from "./OntologyReleasePanel";
@@ -105,6 +106,8 @@ export function OntologyManager() {
   // another's.
   const [loadedManager, setManager] = useState<OntologyManagerState | null>(null);
   const manager = loadedManager && loadedManager.object_type.id === selectedId && !typeMissing ? loadedManager : null;
+  // The object type the URL names, once its manager has loaded, is a recent (GOAL_HOME H5).
+  useRecordRecent("object_type", route.type && manager ? route.type : null, manager?.object_type.display_name || manager?.object_type.id);
   const [loadedWalkthrough, setWalkthrough] = useState<OntologyWalkthrough | null>(null);
   const walkthrough = loadedWalkthrough && loadedWalkthrough.object_type_id === selectedId && !typeMissing ? loadedWalkthrough : null;
   const [sectionState, setSectionState] = useState<OntologySectionState | null>(null);
@@ -277,7 +280,6 @@ export function OntologyManager() {
         <div className="button-row">
           <button onClick={markIndexed} disabled={!selectedId || typeMissing}>Index</button>
           <button onClick={() => navigate("pipeline")}>Open Pipeline</button>
-          <a className="legacy-button compact" href="/workspace/ontology?legacy=1">Legacy</a>
         </div>
       </header>
       <div className="ontology-panes">
@@ -564,7 +566,7 @@ function ActionTypeEditor({ objectTypeId, rows, onMutation }: { objectTypeId: st
         <input aria-label="New action description" value={description} onChange={(event) => setDescription(event.target.value)} placeholder="Description" />
         <button onClick={createAction} disabled={!name.trim()}>Add action</button>
       </div>
-      {message ? <div className="operation-message" role="status">{message}</div> : null}
+      {message ? <div className="operation-message" role="status">{message}<button aria-label="Dismiss message" onClick={() => setMessage("")}>×</button></div> : null}
       {rows.length ? rows.map((row) => <EditableOntologyResource key={asString(row.id)} kind="action" row={row} onMutation={onMutation} />) : <EmptyState inline>No action types use this object type.</EmptyState>}
     </Panel>
   );

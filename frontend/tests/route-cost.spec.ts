@@ -30,7 +30,7 @@ import { fileURLToPath } from "node:url";
  * next `verify.py --fast` to judge — which is how a green full run was followed
  * by eleven ceiling failures with no code between them.
  *
- * So the run inside the suite stays as coverage, sixteen routes opened and
+ * So the run inside the suite stays as coverage, eighteen routes opened and
  * loaded, and `measure_route_cost.py` sets `ROUTE_COST_MEASUREMENT` when it wants
  * the file. The artifact records that it was taken that way, and the audit
  * refuses one that does not.
@@ -43,8 +43,10 @@ import { fileURLToPath } from "node:url";
 const ROUTES = [
   "command-center", "ontology", "pipeline", "object-explorer", "imports",
   "map", "models", "decision", "ops", "graph", "validation", "control-panel",
-  "security", "analytics", "delivery", "automate"
+  "security", "analytics", "delivery", "automate", "home", "search"
 ];
+// Home is where /workspace arrives (GOAL_HOME H4); the search page is opened with a text to ask (H3).
+const PATHS: Record<string, string> = { search: "search?q=routecost" };
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const OUT = join(HERE, "..", "route-cost.json");
@@ -77,7 +79,7 @@ test("measure what each workspace route costs to open", async ({ browser }, test
     });
 
     const started = Date.now();
-    await page.goto(`/workspace/${route}`);
+    await page.goto(`/workspace/${PATHS[route] ?? route}`);
     await page.waitForLoadState("networkidle", { timeout: 30_000 }).catch(() => {});
     measured[route] = { requests, bytes, settled_ms: Date.now() - started };
 

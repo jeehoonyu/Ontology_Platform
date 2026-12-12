@@ -1703,6 +1703,18 @@ def publish_artifact(artifact_id: str, body: PublishRequest, principal: Principa
     return _artifact_dict(db, row, principal)
 
 
+@router.get("/artifacts/{artifact_id}/published")
+def published_workshop(artifact_id: str, principal: Principal = Depends(require_permission("view")), db: Session = Depends(get_db)):
+    row = _artifact_for(db, artifact_id, principal, "view")
+    if row.artifact_type != "workshop" or row.published_revision is None:
+        raise HTTPException(status_code=404, detail="No published dashboard")
+    revision = _revision(db, artifact_id, row.published_revision)
+    return {
+        "id": row.id, "display_name": row.display_name,
+        "current_revision": revision.revision, "state": revision.state,
+    }
+
+
 @router.get("/artifacts/{artifact_id}/versions")
 def artifact_versions(artifact_id: str, principal: Principal = Depends(require_permission("view")), db: Session = Depends(get_db)):
     _artifact_for(db, artifact_id, principal, "view")

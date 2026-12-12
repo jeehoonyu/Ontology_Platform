@@ -89,7 +89,7 @@ staged = ok(client.post("/actions/execute", json={
 }), "stage critical action")
 assert staged["status"] == "REQUIRES_APPROVAL"
 approval_id = staged["approval_request_id"]
-alpha_approvals = ok(client.get("/approvals"), "list alpha approvals")
+alpha_approvals = ok(client.get("/approvals"), "list alpha approvals")["approvals"]
 assert [row["id"] for row in alpha_approvals] == [approval_id]
 assert alpha_approvals[0]["project_id"] == "alpha-automation"
 
@@ -138,7 +138,7 @@ assert task_graph["agent_task_graph"]["tool_count"] == 1
 
 app.dependency_overrides[production_auth.current_principal] = lambda: beta
 assert ok(client.get("/action-types"), "filter beta actions") == []
-assert ok(client.get("/approvals"), "filter beta approvals") == []
+assert ok(client.get("/approvals"), "filter beta approvals")["total"] == 0
 assert ok(client.get("/logic-functions"), "filter beta logic") == []
 assert ok(client.get("/agents"), "filter beta agents") == []
 for method, path, body in (
@@ -165,7 +165,7 @@ app.dependency_overrides[production_auth.current_principal] = lambda: viewer
 assert {row["id"] for row in ok(client.get("/action-types"), "viewer reads actions")} == {
     "alpha-close-case", "legacy-cross-project",
 }
-assert {row["id"] for row in ok(client.get("/approvals"), "viewer reads approvals")} == {approval_id, agent_approval_id}
+assert {row["id"] for row in ok(client.get("/approvals"), "viewer reads approvals")["approvals"]} == {approval_id, agent_approval_id}
 ok(client.post("/actions/execute", json={
     "action_type_id": "alpha-close-case", "parameters": {"case_id": "alpha-case-1"}, "idempotency_key": "viewer", "actor": "viewer",
 }), "viewer cannot execute action", 403)

@@ -1,7 +1,8 @@
 """`/project/readiness` must not cost more as the project grows.
 
 Not `/health/ready`, whose cost `test_readiness_cost.py` holds down. This is the
-project readiness the top bar asks for on every page load. Readiness built the
+project readiness the status bar asked for on every page load (Status's popover asks
+for it on open since GOAL_HOME H9). Readiness built the
 whole scoped project snapshot to learn which collections it has, and tallied
 ops events by loading every one. On the database a full browser run had built
 by the time `laptop-1366` reached `shell-widths.spec.ts` (33 MB, 25k snapshot

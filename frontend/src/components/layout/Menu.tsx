@@ -1,15 +1,17 @@
 import { useId, useLayoutEffect, useRef, useState, type FocusEvent, type KeyboardEvent, type MouseEvent,
          type ReactNode } from "react";
 import { classNames } from "../../utils/format";
-import { placeOverlay } from "./placement";
+import { placeOverlay, type Side } from "./placement";
+import { Tooltip } from "./Tooltip";
 
-const ITEM = "button:not(:disabled)";
+const ITEM = "button:not(:disabled), a[href]";
 
 /**
- * Menu (GOAL_FOUNDATIONS A7): UI_CONFIG's menu, a panel of plain buttons opened from a
- * button. It is a disclosure (decision N, option (a)): the button says whether it is
- * expanded and names the panel while it is open; there is no menu or menuitem role and no
- * aria-haspopup, which a screen reader announces as a menu that is not there.
+ * Menu (GOAL_FOUNDATIONS A7): UI_CONFIG's menu, a panel of plain buttons and links opened
+ * from a button (links since GOAL_HOME H10, for places: the account's legacy shell). It is
+ * a disclosure (decision N, option (a)): the button says whether it is expanded and names
+ * the panel while it is open; there is no menu or menuitem role and no aria-haspopup, which
+ * a screen reader announces as a menu that is not there.
  *
  * The panel follows its button in the page, so Tab goes from the button into it and a
  * dialog's focus trap still holds it. It floats on position: fixed, 8px from the button,
@@ -23,16 +25,22 @@ const ITEM = "button:not(:disabled)";
  * before anything the item opens renders, so a dialog it opens returns focus there. A
  * press outside, or focus moving outside, closes it where focus is.
  *
+ * The panel takes focus itself (tabindex -1, never a Tab stop), so a press on its text
+ * rather than an item leaves focus in the menu: Escape and the arrows still reach it, and
+ * Tab out of it closes it, where focus dropped to the page would have done neither.
+ *
  * Escape is taken on window in the capture phase, and only with focus on the button or in
  * the panel: before a dialog's listener and every drag's, so one Escape closes the menu
  * and nothing else, and an Escape pressed elsewhere belongs to whatever has focus.
  *
  * `className` is the button's (always rendered, so the style-scope audit sees it);
- * `panelClassName` is the panel's.
+ * `panelClassName` is the panel's. `tip` gives the button a tooltip, shut while the menu is open
+ * (GOAL_HOME H14: the Account row in the sidebar's rail); a caller always or never passes it.
  */
-export function Menu({ trigger, triggerLabel, className, label, align = "start", panelClassName, children }: {
+export function Menu({ trigger, triggerLabel, tip, className, label, align = "start", panelClassName, children }: {
   trigger: ReactNode;
   triggerLabel?: string;
+  tip?: { content: string; placement?: Side; off?: boolean };
   className?: string;
   label?: string;
   align?: "start" | "end";
@@ -45,7 +53,7 @@ export function Menu({ trigger, triggerLabel, className, label, align = "start",
   const panel = useRef<HTMLDivElement>(null);
   const focusOnOpen = useRef<"first" | "last" | null>(null);
 
-  const items = () => Array.from(panel.current?.querySelectorAll<HTMLButtonElement>(ITEM) ?? []);
+  const items = () => Array.from(panel.current?.querySelectorAll<HTMLElement>(ITEM) ?? []);
   const focusItem = (which: "first" | "last") => {
     const list = items();
     (which === "first" ? list[0] : list[list.length - 1])?.focus();
@@ -154,7 +162,7 @@ export function Menu({ trigger, triggerLabel, className, label, align = "start",
     const list = items();
     if (!list.length) return;
     event.preventDefault();
-    const at = list.indexOf(document.activeElement as HTMLButtonElement);
+    const at = list.indexOf(document.activeElement as HTMLElement);
     const step = key === "ArrowDown" ? 1 : -1;
     const next = key === "Home" ? 0 : key === "End" ? list.length - 1
       : at < 0 ? (step > 0 ? 0 : list.length - 1) : (at + step + list.length) % list.length;
@@ -163,8 +171,8 @@ export function Menu({ trigger, triggerLabel, className, label, align = "start",
   const onChoose = (event: MouseEvent<HTMLDivElement>) => {
     // Runs after the item's own onClick, in the same batch, so the button has focus again
     // before a dialog the item opens reads its opener (Dialog.tsx).
-    const item = (event.target as Element).closest("button");
-    if (!item || item.disabled || !panel.current?.contains(item)) return;
+    const item = (event.target as Element).closest<HTMLElement>(ITEM);
+    if (!item || !panel.current?.contains(item)) return;
     setOpen(false);
     button.current?.focus({ preventScroll: true });
   };
@@ -176,15 +184,18 @@ export function Menu({ trigger, triggerLabel, className, label, align = "start",
     if (next && !inside(next)) setOpen(false);
   };
 
+  const triggerButton = (
+    <button ref={button} type="button" className={className} aria-label={triggerLabel}
+            aria-expanded={open} aria-controls={open ? id : undefined}
+            onClick={() => setOpen((value) => !value)} onKeyDown={onTriggerKey} onBlur={onLeave}>
+      {trigger}
+    </button>
+  );
   return (
     <>
-      <button ref={button} type="button" className={className} aria-label={triggerLabel}
-              aria-expanded={open} aria-controls={open ? id : undefined}
-              onClick={() => setOpen((value) => !value)} onKeyDown={onTriggerKey} onBlur={onLeave}>
-        {trigger}
-      </button>
+      {tip ? <Tooltip content={tip.content} placement={tip.placement} off={tip.off || open}>{triggerButton}</Tooltip> : triggerButton}
       {open ? (
-        <div ref={panel} id={id} className={classNames("menu-panel", panelClassName)}
+        <div ref={panel} id={id} className={classNames("menu-panel", panelClassName)} tabIndex={-1}
              role={label ? "group" : undefined} aria-label={label}
              onKeyDown={onPanelKey} onClick={onChoose} onBlur={onLeave}>
           {children}

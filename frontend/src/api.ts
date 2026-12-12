@@ -1,14 +1,24 @@
+import { noteNetworkFailure, noteResponse } from "./lib/backendReach";
+
 export type JsonMap = Record<string, unknown>;
 
 async function request(path: string, init: RequestInit = {}): Promise<Response> {
-  const response = await fetch(path, {
-    ...init,
-    credentials: "same-origin",
-    headers: {
-      ...(init.body && !(init.body instanceof FormData) ? { "content-type": "application/json" } : {}),
-      ...(init.headers || {})
-    }
-  });
+  let response: Response;
+  try {
+    response = await fetch(path, {
+      ...init,
+      credentials: "same-origin",
+      headers: {
+        ...(init.body && !(init.body instanceof FormData) ? { "content-type": "application/json" } : {}),
+        ...(init.headers || {})
+      }
+    });
+  } catch (error) {
+    // Every request says whether the backend answered (GOAL_HOME H9): the offline banner reads it.
+    noteNetworkFailure(error);
+    throw error;
+  }
+  noteResponse(response.status);
   if (!response.ok) {
     const text = await response.text();
     if (response.status === 401) window.dispatchEvent(new CustomEvent("ontology:authentication-required"));

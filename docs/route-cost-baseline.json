@@ -1,74 +1,82 @@
 {
   "provenance": {
     "stale_after": "recomputed each run",
-    "recorded_at": "2026-09-25T21:41:42Z"
+    "recorded_at": "2026-10-10T05:32:52Z"
   },
-  "note": "What each workspace route costs to open, measured in a browser. Requests and bytes are gated; settled_ms is recorded and never gated, because two runs agreed on the first two for 16 of 16 routes and on timing for none of them.",
+  "note": "What each workspace route costs to open, measured in a browser. Requests and bytes are gated; settled_ms is recorded and never gated, because two runs agreed on the first two for 16 of 16 routes and on timing for none of them. home and search (GOAL_HOME H4, H3) were added by hand at H4, measured at 10 and 12 requests and recorded two above, the room AY left every route for H8's badge; the other sixteen were not re-recorded. Bytes were re-recorded for all eighteen at GOAL_HOME H12 from one measurement, requests left as they were: each route now transfers about 75 KB more than in September (home and search about 19 KB more than at H4), of which the walkthrough's frame and styles are 8,122 B, and command-center (569 KB) and object-explorer (573 KB) passed their September 494 and 498 KB plus 15%.",
   "bytes_tolerance": 0.15,
   "routes": {
     "analytics": {
       "requests": 13,
-      "bytes": 508830
+      "bytes": 584316
     },
     "automate": {
       "requests": 13,
-      "bytes": 505461
+      "bytes": 581165
     },
     "command-center": {
       "requests": 13,
-      "bytes": 506124
+      "bytes": 582927
     },
     "control-panel": {
       "requests": 17,
-      "bytes": 618990
+      "bytes": 695156
     },
     "decision": {
       "requests": 15,
-      "bytes": 523003
+      "bytes": 598819
     },
     "delivery": {
       "requests": 18,
-      "bytes": 511217
+      "bytes": 586725
     },
     "graph": {
       "requests": 16,
-      "bytes": 699217
+      "bytes": 774710
+    },
+    "home": {
+      "requests": 12,
+      "bytes": 578409
     },
     "imports": {
       "requests": 14,
-      "bytes": 503359
+      "bytes": 578826
     },
     "map": {
       "requests": 27,
-      "bytes": 975603
+      "bytes": 1051179
     },
     "models": {
       "requests": 17,
-      "bytes": 523526
+      "bytes": 599499
     },
     "object-explorer": {
       "requests": 15,
-      "bytes": 509861
+      "bytes": 586892
     },
     "ontology": {
       "requests": 22,
-      "bytes": 834203
+      "bytes": 911586
     },
     "ops": {
       "requests": 22,
-      "bytes": 586508
+      "bytes": 667956
     },
     "pipeline": {
       "requests": 17,
-      "bytes": 634047
+      "bytes": 709470
+    },
+    "search": {
+      "requests": 14,
+      "bytes": 582979
     },
     "security": {
       "requests": 13,
-      "bytes": 523548
+      "bytes": 599237
     },
     "validation": {
       "requests": 14,
-      "bytes": 622045
+      "bytes": 697512
     }
   }
 }

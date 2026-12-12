@@ -78,9 +78,10 @@ R6 and R9 must ship their measurement before their fix or the fix is unrecordabl
 | **R10** | The unbounded-read scan sees the write paths | scan covers writes | ceiling records 0 while inspecting a 2-entry dict; 7 unbounded sites known and unseen | **Open** — widen the scan before fixing |
 | **R13** | The request-cost ratchet can see the route whose cost defect created it | POST measured | GET only; `POST /pipeline-builder/workers/run-next` is outside it | **Open** |
 | **R14** | A new alembic revision does not redden the suite | 0 tests pinning the head literal | 27 of 243 asserted `version == "0042_stream_outer_joins"` after `upgrade head`; 55 files repo-wide | **Met** — 0 pins. Proven by adding a throwaway revision and re-running everything: 6 of 243 at the moved head, the same 6 as at `0042`. `oms/test_migration_head_not_pinned.py`, 259 files scanned |
-| **R15** | No route grants a privilege the role model withholds, or authorizes from its own request body | 0 | 6 found while classifying R6 | **Open** — 1 left. All six named findings are closed, and two found beside them (2026-09-23; see "R15: what each finding became"). What is left: the marking grant routes check no `manage` on the marking, so an administrator can grant themselves REMOVE, now under their own name. Closing it needs someone to decide who manages a new marking |
+| **R15** | No route grants a privilege the role model withholds, or authorizes from its own request body | 0 | 6 found while classifying R6 | **Open** — 1 left. All six named findings are closed, and two found beside them (2026-09-23; see "R15: what each finding became"). What is left: the marking grant routes check no `manage` on the marking, so an administrator can grant themselves REMOVE, now under their own name. Closing it needs someone to decide who manages a new marking. Three more found beside it on 2026-11-27 are closed; see "What reviewing two merges found" |
 | **R12** | The suite passes on a host that is not the one it was written on | 243 of 243 | 237 of 243; six encoded Windows or x86 assumptions, one of them a product defect | **Met** — **243 of 243**, `verify.py` 21 of 21 in 12.0 min. Tier A went from 5 met / 1 unmet to **7 met / 0 unmet** |
 | **R11** | Approvals are consumed, and idempotency keys are tenant-scoped and expiring | both | an approval is reusable with a fresh key; keys have no project and no TTL | **Met** — 2026-09-23, migration `0047_approval_consumption` (decision E). An approval is consumed by the run it authorizes, and a key is `(project, key)` for a day. `oms/test_approval_consumption.py` and its migration test; see "R11: one approval, one run" |
+| **R16** | Every read applies the property mask to a caller without `view_sensitive` | every read path; `unmasked_object_readers_ceiling` (property-masking) at 0 | 1 helper, on 2 routes' returned page only: their aggregates, filters, sort and cursor ran on the raw value, a property not ACTIVE was never masked, and history, events, search, object sets, Object Explorer, GIS, agents, logic, MCP and the model gateway returned raw values | **Open** — all five steps in (2026-11-13): `app/property_masking.py`, on the v1 query, graph and history; every past state; the object routes, object sets, GIS and Object Explorer; global search; an agent's context pack, session and eval run; the AIP agents' tools, retrieval, workers and stored runs; the function runner, the interface query and the Sentinel case reads; AIP Logic's blocks, its run route and its graded evals; the MCP object tools; the model gateway's context. The long tail is ratcheted: `unmasked_object_readers_ceiling` **38** of 79 handlers that read objects. `oms/test_property_masking_v1.py` 94 assertions, `_history` 111, `_reads` 139, `_audit` 27, `_search` 139, `_agents` 270; see "R16: two ways a read gives a value away" |
 
 ## R6: 258 to 75, and what choosing the permission turned up
 
@@ -800,6 +801,359 @@ project, and give every key a day, old keys included.
   test had failed since that commit. It now requires only that some debt remains: the debt
   may only fall, and any floor fails the day it is paid. A baseline with no debt still fails
   it, which a negative run confirmed.
+
+## R16: two ways a read gives a value away
+
+Found on 2026-11-12 while comparing against NVIDIA's auto-ontology. A property whose spec says
+`sensitive` (or `masked`) was masked for a caller without `view_sensitive` by one helper,
+`_masked_fields_for_types`, called by `POST /api/v1/objects/query` and `POST /api/v1/graph/query`
+on the page they returned. A probe as a viewer holding only `view` read a masked salary as
+`max(salary)`, decoded it from the `next_cursor` of a query sorted by it, tested an SSN digit by
+digit with `starts_with`, and read a deprecated sensitive property in the clear, because the
+helper read only ACTIVE definitions. The object's history returned it in `before_state` and
+`after_state`.
+
+- **One module.** `app/property_masking.py` decides which properties a caller may not read and
+  applies it. Clearance is the caller's own `view_sensitive` (an administrator's `*` includes
+  it); anything that is not a `Principal` is uncleared, so it fails closed where
+  `semantic_scope` falls back to the local administrator.
+- **Where a spec lives.** Both places: the materialized definitions of any status (a deprecated
+  or archived property's values are still on the objects), and the live specs on the profile
+  and the type, flat or nested, which a writer that skips materialization leaves behind.
+- **Returned.** A masked value is replaced with `***` in the page, the graph's nodes and both
+  states of every history event.
+- **Computed.** A filter, sort, aggregate or radius that names a masked property is 403 before
+  any SQL runs, naming the fields and the uses and no value. `properties.salary` and
+  `salary.amount` both name `salary`; the bare `properties` names every masked field, since a
+  distinct count over the whole blob tells rows apart by them. Refusing the sort also keeps the
+  masked key out of the cursor. A filter or sort is still held first to the ACTIVE indexed
+  fields, so a deprecated property there is 422 as unknown; an aggregate is not, and is where
+  the refusal is proven for the deprecated and archived cases.
+- **Unchanged.** `query_plan.masked_fields` keeps its shape: bare names on the query, `type.field`
+  on the graph. A cleared caller costs no extra query.
+- **Proof.** `oms/test_property_masking_v1.py`, 94 assertions, as a viewer, a caller holding
+  `view_sensitive` and the local administrator. Seven negative runs each fail it: no refusal;
+  definitions read as ACTIVE only (the archived property leaks); no live specs (the spec-only
+  type leaks); no history mask; the graph unmasked; `properties.` not stripped; the bare blob
+  not expanded. The neighbouring tests stay green: the runtime core, the SQL compiler, the
+  industrial materialization lifecycle, AUTOMATE, docs conformance, ops investigations and the
+  read path bounds.
+- **Step 2: every past state.** The current state was masked on two routes, and no record of a
+  past one was. A viewer read the salary from the timeline, the diff, Explain's object and its
+  duplicate warnings, a candidate's `reasons` (which quote both objects' values for each field
+  matched), a scenario's baseline, overrides and impact, the outbox, the event log and the SSE
+  stream. An operator read it from evaluate's findings, an accepted or split candidate, and the
+  outbox worker's and replay's answers.
+  - **Lineage.** Accepting a merge writes each conflicting value into the canonical object's
+    `lineage.merge_conflicts`, and every read returns lineage as metadata. The mask now covers
+    that key wherever it masks an object, and in a diff of lineage.
+  - **Diffs.** Computed on the raw values, then masked: a masked key still says it changed, which
+    `masked_fields` already tells anyone.
+  - **The outbox.** An `ontologyos.object_change` payload has both states masked on every read.
+    The stream re-reads the mask for each batch, so a property flagged mid-stream is masked from
+    then on. Delivery to a subscriber, a webhook or Kafka stays raw: each is configured at its own
+    tier and is not a read.
+  - **Stream bindings.** Copying events into a stream is a read for whoever may read the stream,
+    so the copy is masked for nobody in particular. A stream processor over a masked field now
+    sees `***`; the owner may prefer masking on the stream's read instead.
+  - **Proof.** `oms/test_property_masking_history.py`, 108 assertions; 20 negative runs, one per
+    site, each fail it. 24 neighbouring tests stay green, among them decision intelligence and its
+    tenancy, entity-resolution coverage, the three outbox tests, event-to-stream routing, Kafka
+    delivery and the industrial workflow.
+  - **Not covered.** A rule, scorecard or entity-resolution job an uncleared editor writes over a
+    masked field still answers through `matched` and the score. Whether such authoring needs
+    clearance is the owner's call. Stored decision runs keep raw findings for the industrial
+    workflow, which step 3's ratchet counts.
+- **Step 3: what Object Explorer reads.** O2 of `FOUNDRY_UI_PLAN_2026-09-24.md` found it and
+  `GOAL_FOUNDATIONS_2026-09-25.md` filed it. A viewer read the salary from the object list, the
+  object, its profile and its neighbours, an object-set search, search-around and a saved set. A
+  group-by returned every SSN as a group key, from the stored rollup when one existed, and property
+  statistics returned min, max and sum. Searching an SSN's text found its object, and a masked
+  latitude came back as a map's coordinates.
+  - **Where it is applied.** At the route, where the filters, group-by, metrics and geometry
+    field are all known, so the runtime readers and their internal callers are unchanged.
+  - **Returned.** Masked: the list, get and profile; search, search-around and a saved set's
+    objects; the GIS objects and features; the explorer's objects and selected profiles.
+  - **Refused.** 403 for a filter, group-by, metric or rollup refresh over a masked property, and
+    for a filter in either shape `_normalize_filters` reads. The refusal comes before the rollup
+    read, whose stored keys are raw. The same holds for a saved set whose stored filter names one,
+    since its membership answers the filter, and for every Object Explorer chart over one.
+  - **Geometry.** A spatial read whose geometry could come from a masked property is refused
+    whole: the field asked for, or any fallback `extract_geometry` reads (`geometry`, `location`,
+    `geojson`, `latitude`, `lat`, `longitude`, `lon`, `lng`). Its pre-filter has already used the
+    value. A profile drops its spatial summary instead.
+  - **The explorer.** Objects are masked before the text search and the facets read them.
+    Default chart fields skip masked properties, and an explicit one is refused.
+  - **Lineage.** `lineage` and `lineage.merge_conflicts...` as a filter name every masked
+    property, since step 2's conflicts live there.
+  - **The ratchet.** `oms/audit_property_masking.py`, the twenty-sixth fast check, counts route
+    handlers that name an object store or reader and never name `property_masking`. It reads 73
+    such handlers, 31 masked: `unmasked_object_readers_ceiling` **42**, in
+    `docs/property-masking-baseline.json`. The tail it holds: industrial workflow 5; asset
+    reliability, `gis_ops`, pilot recovery and three `main.py` routes (create, and the two
+    Sentinel case reads) 3 each; the outbox's summary and binding enqueue, Fusion, object views,
+    `ontology_core`, Quiver, system hardening and Vertex 2 each; and eleven modules with 1. Found by it: the entity-resolution job's own
+    response returned its candidates raw to the editor who ran it. It is masked now.
+  - **Proof.** `oms/test_property_masking_reads.py` (139 assertions) and
+    `oms/test_property_masking_audit.py` (17), the audit's home. 27 negative runs each fail one of
+    them: 25 over the routes and the mask, and two over the audit. A handler that drops its mask
+    breaks the ratchet at 43.
+  - **Visible to users.** A saved set, map layer or exploration defined over a masked property
+    is 403 for an uncleared viewer. Analytics' chart pickers still offer masked properties, so a
+    viewer who picks one sees the refusal. Hiding them belongs to the UI.
+- **Step 4: what search finds.** H2a of `GOAL_HOME_2026-10-01.md` named it as BV and left it
+  to O2. A viewer who searched an SSN's text was handed the person whose SSN it is, and with
+  `include_payload` the SSN itself. The hit answers the value with no payload at all, because it
+  says which object holds it. Quicksearch and Assist both ask `GET /search`.
+  - **Matched.** For a caller without `view_sensitive`, the object table is rebuilt per request
+    with `dataclasses.replace`; the cached one is never changed. Each masked type's properties
+    are matched with its masked keys removed: `json_remove` on SQLite, jsonb `-` with a `text[]`
+    on Postgres. A type whose masked key no JSON path names safely (outside `runtime._SAFE_FIELD`,
+    since no property-name pattern is enforced) is not matched by its properties at all, and is
+    found by its id, its type and its title.
+  - **Titled.** The title is the name, else the title, else the id, with whichever of the first
+    two is masked skipped. The title is matched and sorted on too, so it is scrubbed in all three.
+  - **Returned.** The object payload is masked like every other read.
+  - **Counted.** `total` and `counts` come from the same scrubbed match, so a count cannot answer
+    either.
+  - **Cost.** A cleared caller, the administrator among them, takes the old path with no extra
+    statement, so the request-cost baseline for `/search` holds. A search that asks for no object
+    reads no mask.
+  - **Proof.** `oms/test_property_masking_search.py` has 139 assertions, as a viewer, a cleared
+    caller and the administrator, through both routes. It covers an SSN, a salary, a PIN, a masked
+    name with and without a title to fall to, and an unsafe key. Every kind is searched with its
+    payload, so an event or incident carrying a value would show. 8 negative runs each fail it:
+    raw properties matched, a title from a masked name, an unmasked payload, no mask, the mask
+    read when no object is asked, an unsafe key matched raw, Postgres taking the SQLite branch,
+    and the cached table mutated.
+  - **Not run.** Postgres, which is compiled only.
+- **Step 5: what agents, logic, MCP and the model gateway read.** An agent reads objects for
+  whoever invokes it, and so do a logic function, an MCP tool and the model gateway. None of them
+  asked whether that person may read a masked property. In five parts.
+  - **5a, the context pack.** A viewer read the salary from `GET /agents/{id}/context`, and an
+    operator from the context stored in the session they ran. `runtime.build_context_pack` and
+    `plan_agent_session` take the caller's mask. The pack's objects and their lineage come back
+    masked, and an equality filter on a masked property is refused with 403, since which objects
+    it keeps answers the value. The session's decision context quotes both objects' values for
+    each duplicate it names, so a masked reason is `***` there too: the explain route was masked
+    in step 2, but this copy of it was not. The context route, the session route and an eval
+    suite's run each build the mask from their caller. A cleared caller's session holds the raw
+    values, which is safe because no route reads a session back except backup and export.
+    `build_context_pack` and `plan_agent_session` join the audit's object readers. Its three
+    callers among the routes all mask, so the ceiling holds at 42 of 76.
+  - **Proof.** `oms/test_property_masking_agents.py` (42 assertions then), as a viewer, an
+    operator, a cleared caller and the administrator. 7 negative runs each fail it: pack objects
+    raw, a pack filter not refused, duplicate reasons raw, and each of the three routes, or the
+    plan, without the mask. One more fails the audit's own test: the two readers taken out of its
+    list.
+  - **5b, the AIP agents.** An operator read the salary from an agent's tool rows and its
+    retrieval, a function tool answered `max(salary)`, and any viewer read whatever a cleared
+    caller's run had stored. In `app/aip_agents.py`:
+    - **The tools.** An object query masks its rows. A function masks nothing it returns,
+      because it returns one value: one that reads a masked field's values (sum, avg, min, max)
+      is denied, and a count is not.
+    - **Denials.** A tool whose filter names a masked property is denied in the tools' own
+      shape, `masked_fields` with `policy_decision: DENIED`. The run goes on and counts the
+      denial, as an invalid action does, instead of failing whole.
+    - **Scope and retrieval.** Both tools now read in the agent's project. Retrieval reads
+      through the masked context pack.
+    - **Whose mask.** A synchronous invocation uses its caller's mask. A worker (an async
+      invocation, a task graph's context, tool and synthesis stages) uses nobody's, whoever
+      submitted the job. The worker knows the submitter only as an actor string, and any execute
+      caller may post a job's payload. An invocation that names no mask uses nobody's.
+    - **Masked on read.** A stored run is masked again for whoever reads it, as are the four
+      shapes of agent job result: `GET /aip/agents/{id}/runs` and `GET /api/v1/agents/tasks/{id}`.
+      That covers a cleared caller's run, and every run and job stored before R16. A function's
+      output now names its type, field and op, so it can be masked on read; an older one is
+      looked up by the function it names.
+    - **The readers beside them.** Three routes the ratchet named handed values back.
+      `POST /ontology-functions/{id}/run` now masks a query function's rows and refuses an
+      aggregate that reads a masked field's values. `POST /interfaces/{id}/query-objects` refuses
+      a filter whose mapped property is masked and masks the mapped values. `GET /cases` and
+      `GET /cases/{id}` mask the Sentinel case objects. The function runner and the case reads
+      took no principal at all, so each now takes one. They still authorize no project, which is
+      T2's: `unauthorized_reference` in the tenancy census rose 50 → 53 for exactly these three.
+    - **The audit.** `AgentToolRun` and `_invoke_agent` join its readers, and their three routes
+      mask. With the three readers above, the ceiling falls **42 → 38** of 79. Step 5a had
+      re-recorded the baseline with the ceiling unchanged, which `audit_ratchet_motion` rightly
+      read as a ratchet recorded twice and never lowered. This lowering is what clears it.
+      `unscoped_reads_ceiling` falls 343 → 342, because the function tool now reads in the agent's
+      project.
+  - **Proof.** The same test, now 128 assertions. 23 negative runs each fail it:
+    - the agents (15): tool rows raw; a tool filter, or a function over a masked field, not
+      denied; either denial not recorded; the synchronous invocation, the worker or an omitted
+      mask cleared; either retrieval raw; stored runs or task results not masked on read; a stored
+      function output not masked, or an old one not looked up; stored retrieval not masked;
+    - the readers (8): function rows raw, an aggregate not refused, the runner cleared; an
+      interface filter not refused, or read by the interface's name rather than the mapped one;
+      interface values raw; either case read raw.
+  - **Named, not done.** A cleared caller who submits an async job or a task graph gets masked
+    results. Honouring their clearance would need it stored on the job, which is a migration and
+    the owner's choice. `GET /jobs/{id}`, the generic job read, still returns an agent job's
+    result as stored. From now on that result is masked when it is written; one stored before
+    R16 is not.
+  - **5c, AIP Logic.** An operator who may run a logic function read the salary from its
+    `object_query` rows, took `max(salary)` from an aggregate, and could write back what it read.
+    `runtime.execute_logic_blocks` takes a mask, and every block that reads objects applies it:
+    - **Reads.** `object_query` and a `for_each` over a type mask their rows. `retrieve_context`
+      reads through the masked pack of 5a. `explain_object` masks the object and its duplicate
+      reasons, and `run_scenario` masks the scenario as its own route does.
+    - **Refusals.** A filter on a masked property is refused in `object_query`, `object_aggregate`,
+      a `for_each` over a type, and a condition's `object_count`, since which objects it keeps
+      answers the value. An aggregate that reads a masked field's values (sum, avg, min, max) is
+      refused; a count is not. A refusal fails the run with the 403's message, naming the field.
+    - **Write-back.** `apply_action` and `propose_action` refuse a parameter that holds `***`,
+      anywhere inside it. Without this, a run that read a masked row and passed it on would write
+      the literal `***` over the real value, or stage it for approval.
+    - **Whose mask.** `POST /logic-functions/{id}/run` and `POST /aip/evals/grade-logic` build it
+      from their caller. A grade reads what its caller reads, so a masked value fails its grader
+      and a pass cannot answer it; a stored eval run keeps only metrics, and no route reads a
+      stored logic run but a backup. The mask threads through nested branches and loop bodies.
+      `ontology_core._run_function_backed` passes none: it turns a function's outputs into edits,
+      and its caller sees only the mutated ids.
+    - **Scope.** The four blocks that read objects now read in the function's project. They read
+      across projects before.
+  - **Proof.** The same test, now 214 assertions. 20 negative runs each fail it: the refusal a
+    no-op; rows raw; masked parameters allowed, or read only at the top level; a proposal or an
+    apply not refused; a condition's filter not refused, or its mask dropped; a query's or a
+    loop's filter not refused; a value aggregate allowed, or a count refused; an explanation's
+    object or its duplicate reasons raw; a scenario raw; the mask dropped in a branch, in a loop
+    body or at the top; and either route cleared.
+  - **Named, not done.** `score_risk` returns a score, its band and its drivers, not a value, but a
+    scorecard feature over a masked field still moves the score. Who may author one over a masked
+    field is the owner's question, already named with rules and match jobs.
+  - **5d, MCP.** `POST /mcp/tools/{name}/call` and the proposal commit took no principal. Their
+    router asks `administer`, which a scoped token can hold without `view_sensitive`, and such a
+    token read every salary from `query_foundry_objects`. Both routes now take the caller and pass
+    its mask to the tool. `query_foundry_objects` masks its rows and refuses a filter on a masked
+    property. `aggregate_foundry_objects` refuses the same filter, a group key on a masked
+    property (each group's key is the value itself), and a sum, mean or bound over one; a count
+    is not refused. `*` reads raw, as before. The masking audit does not see these two routes,
+    because they reach `_logic_object_rows` through a dispatch table, so the ceiling is unchanged
+    and the test pins them instead.
+  - **Proof.** The same test, now 248 assertions, as an operator (403 at the router), a scoped
+    token, a cleared token and the administrator. 8 negative runs each fail it: rows raw; the
+    query's filter, the aggregate's filter, a group key or a value aggregate not refused; a count
+    refused; the call cleared; the mask built for nobody rather than the caller.
+  - **Named, not done.** The tools still read across projects, and `run_sql_query_on_foundry_dataset`
+    returns a dataset's rows by id. Both are tenancy's (D3b of the tenancy designs): a dataset
+    holds no property specs to mask by.
+  - **5e, the model gateway.** `POST /models/gateway/infer` put each named object's raw properties
+    into what it sent the provider, for any caller who may execute. `_ontology_context` now takes a
+    mask:
+    - **Uncleared callers.** Their context is masked. A request whose `fields` name a masked
+      property is refused with 403 before anything is sent: the caller asked for the value, and
+      `***` would answer a different question without saying so.
+    - **Cleared callers.** Their context goes raw, as it did. Whether it may go raw to an
+      external provider is the owner's decision (D2b of the masking designs). Until then the run
+      records which it was: `policy_decision.sensitive_context` is `masked`, `raw`, or `none` when
+      no named type has a sensitive property.
+    - **The digest.** The deterministic adapter sends nothing out, but its digest is stored in
+      the run, and `GET /models/gateway/runs` hands it to every viewer of the project. Over a
+      cleared caller's raw salary it was an offline oracle, since a salary has few values to try.
+      It now hashes the context as anyone may read it, so a cleared caller's digest and an
+      operator's are the same.
+  - **Proof.** The same test, now 270 assertions, with the adapter replaced by one that records
+    what it was sent. 7 negative runs each fail it: the context raw; a named masked field not
+    refused; every caller cleared; a cleared caller masked; the decision not recorded; the digest
+    over raw values; the readable context sent to an external provider in place of the caller's.
+  - **Named, not done.** A cleared caller's run stores whatever its provider answered, and a
+    viewer reads it from the run list. A provider that echoes a value it was sent leaks it there.
+    Scrubbing free text for values is unreliable, so this goes with D2b.
+- **What is left.** The ratchet's tail, 38 handlers. Export, and whether a cleared caller may send raw values to an external
+  model, are the owner's decisions.
+
+## What reviewing two merges found
+
+On 2026-11-27 two branches from parallel sessions were merged. 071cd61 makes the sign-in
+redirect refuse `//host` and `/\host`, has `/health/ready` answer 503 when not ready, and puts
+the plugin OCI daemon on a unix socket only the executor mounts. 2d94c12 makes `find_token`
+refuse a stored `hashed:` marker presented as a secret. One reviewer per fix and two refuters
+per finding found no way past either. They confirmed three defects beside them, all older than
+the merges.
+
+- **A session's cookie in the audit log.** `oidc_callback` recorded `auth.session.created` with
+  `subject_id=session.id`, and that id is the whole value of the `ontology_session` cookie.
+  `/audit-logs` and `/audit-logs/search` list rows to any signed-in viewer. A viewer could copy
+  an administrator's cookie off the log and be that administrator until the session expired.
+  Logout recorded the presented cookie the same way. Both rows now record
+  `production_auth.session_reference(id)`: `sha256:` and the hex digest of the id. A sign-in
+  and its sign-out still pair, and the reference presented as a cookie signs nobody in.
+  - **Copies.** The outbox's flush listener copies each audit row into `event_outbox`, keyed by
+    its `subject_id`. The dispatcher copies that into `platform_event_log`, and into the Kafka
+    envelope where Kafka is configured. These rows name no project, so they land in `default`,
+    whose viewers read them from `/api/v1/outbox/events` and `/api/v1/events/log`. After the fix
+    every copy carries the digest.
+  - **Proof.** `oms/test_auth_session_audit.py`, 22 assertions, runs a real sign-in with the
+    identity provider's three calls stubbed. It checks the outbox and the event log as well as
+    the audit log. 7 negative runs each fail it:
+    - either row logging the raw cookie;
+    - sign-out naming no session;
+    - sign-in naming the principal;
+    - a reference that is the cookie with a prefix;
+    - an empty logout recording a digest of nothing;
+    - the row hashed on insert, which is too late: the outbox has already copied the cookie.
+  - **Named, not done.** Sign-ins before the fix left live cookies in the audit log, the outbox,
+    the event log and any Kafka topic. They work until those sessions expire, at most
+    `SESSION_TTL_SECONDS` (8 hours by default) after each sign-in. Rewriting the old audit rows
+    does not close the other copies, and a copy already sent to Kafka cannot be rewritten. Only
+    ending the sessions closes every copy. Whether to do that is the owner's call, and so is
+    who may read the audit log and the event log at all.
+- **A deactivated user's token kept working.** Deactivating a user answers that "tokens are
+  invalid while the account is inactive", and `/admin/tokens/validate` agreed. Bearer
+  authentication checked only revocation and expiry. So a deactivated administrator's token
+  kept every scope: it could issue service-account tokens and reactivate its own account.
+  - **The rule.** Both paths now ask `admin_auth.token_refusal`. It refuses a token that is
+    revoked, expired, or a user's token whose account is missing or not active.
+  - **Expiry.** Both paths now refuse at `<=`. Validate used `<`, so a token expiring that
+    second was valid there and refused at sign-in.
+  - **Unchanged.** Service-account tokens. Deactivation still does not revoke, so reactivating
+    the account brings its tokens back.
+  - **Proof.** `oms/test_inactive_user_tokens.py`, 29 assertions. 7 negative runs each fail it,
+    the first being the code as it was.
+  - **Named, not done.** The collaboration WebSocket and the server-sent event streams check
+    authorization once, at connect. They keep serving after the account
+    is deactivated, or the token revoked or expired, until the client disconnects. This
+    predates the fix. Closing it means choosing how often a live stream re-checks its caller.
+- **Production published the API and Postgres past Caddy.** `docker-compose.production.yml` set
+  `ports: []` on oms-api and postgres, meaning to publish nothing. Compose appends `ports`
+  across `-f` files, so the base file's `8000:8000` and `5432:5432` survived. Run on the two
+  files, `docker compose config` listed both on every interface. The API answered without
+  Caddy's TLS and headers, and Postgres answered anyone who could reach the host. Both services
+  now say `ports: !reset []`. Of the services that start without a profile, the rendered model
+  publishes only Caddy's 80 and 443.
+  - **Readers.** `yaml.safe_load` refuses the tag. The two tests that parsed the production
+    file now read it through `oms/compose_files.py`, which keeps a merge tag on the value it
+    marks and applies Compose's rule for `ports` and `profiles`. `!override` replaces the list
+    with its value. `!reset` clears the list and ignores any value it carries. The first
+    version treated the two alike, and the review below caught it.
+  - **Proof.** `oms/test_production_compose_ports.py`, 32 assertions. It checks the file model
+    and, when docker is installed, `docker compose config` itself. It also checks the model's
+    merge rule against Compose on four small overlays: `[]` keeps the base's port, `!reset []`
+    empties it, `!reset` with a port still empties it, and `!override` replaces it. 10 negative
+    runs each fail it:
+    - either service back to `[]`;
+    - postgres on loopback through `!override`;
+    - the executor or Caddy publishing a port;
+    - `!reset` taking its value, or `!override` clearing;
+    - the model appending tagged lists, letting a bare list replace, or reading through the
+      tags.
+  - **Named, not done.**
+    - Services behind a profile publish on every interface when the profile is enabled: the
+      demo identity provider (8080), and the CDC, object-storage and connector stacks from
+      the development file. The test names them and does not hold them.
+    - The rehearsal's pipeline daemons listen on TCP 2375 on its default network. That is a
+      local fixture, and the reviewers split on it.
+
+A second review of the three fixes ran one reviewer per fix and two refuters per finding.
+Eleven findings came back and three stood:
+- the cookie copies above;
+- the streams above;
+- the `!reset` model above.
+
+Of the rest, one split. Token issuance and user creation always record the actor `admin`, so
+nothing ties a service-account token to the administrator who minted it. That predates the
+fix and is named here, not done. The other seven were refuted.
 
 ## Non-completion rule
 

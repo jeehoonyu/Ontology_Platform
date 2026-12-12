@@ -1,3 +1,7 @@
+import { checkDashboard } from "./workshopFields";
+import { DashboardEditor } from "./DashboardEditor";
+import { PublishedWorkshop, WorkshopPreview } from "./WorkshopPreview";
+import { listProjectDatasets } from "../api/dataMediaApi";
 import "@xyflow/react/dist/style.css";
 import { SegmentedControl } from "../components/layout/Tabs";
 import { Tooltip } from "../components/layout/Tooltip";
@@ -64,7 +68,8 @@ import {
   type PlatformArtifact
 } from "../api/artifactApi";
 import { EmptyState, ErrorBanner, LoadingState, StatusBadge, UnknownResource } from "../components/data/DataDisplay";
-import { navigate, openResource, useRouteParams, viewOf, type ResourceKind } from "../utils/navigation";
+import { useRecordRecent } from "../lib/recents";
+import { hrefFor, navigate, openResource, useRouteParams, viewOf, type ResourceKind } from "../utils/navigation";
 import { CHECK_RESULT, JOB_STATUS, LIFECYCLE, NODE_STATUS, intentOf } from "../components/data/intents";
 import { ArtifactReviewPanel, NEW_REVIEW_DRAFT, type ReviewDraft } from "../components/workbench/ArtifactReviewPanel";
 import { autoLayout, diffArtifactCommands, duplicateSelection, removeSelection, replaceStateCommand, selectedNodeIds } from "../lib/builderKernel";
@@ -183,7 +188,13 @@ const BREAKPOINTS: ReadonlyArray<{ id: Breakpoint; label: string }> = [
   { id: "desktop", label: "Desktop" }, { id: "tablet", label: "Tablet" }, { id: "mobile", label: "Mobile" },
 ];
 
-export function VisualBuilder({ artifactType, title, subtitle }: VisualBuilderProps) {
+export function VisualBuilder(props: VisualBuilderProps) {
+  const route = useRouteParams(viewOf(props.artifactType));
+  if (props.artifactType === "workshop" && route.published) return <PublishedWorkshop id={route.published} />;
+  return <ArtifactEditor {...props} />;
+}
+
+function ArtifactEditor({ artifactType, title, subtitle }: VisualBuilderProps) {
   const queryClient = useQueryClient();
   const artifacts = useQuery({ queryKey: ["artifacts", artifactType], queryFn: () => listArtifacts(artifactType) });
   // The artifact is the URL's (GOAL_FOUNDATIONS A6). With none named, the newest, derived and
@@ -202,6 +213,8 @@ export function VisualBuilder({ artifactType, title, subtitle }: VisualBuilderPr
   }, [requestedId, artifact, artifacts.data, artifacts.isFetching, recheckedFor]);
   const artifactUnknown = Boolean(requestedId) && !artifact && Boolean(artifacts.data)
     && recheckedFor === requestedId && !artifacts.isFetching;
+  // The artifact the URL names, once listed, is a recent (GOAL_HOME H5).
+  useRecordRecent(artifactType, requestedId && artifact ? requestedId : null, artifact?.display_name || artifact?.id);
   const [nodes, setNodes] = useState<Node<ArtifactNodeData>[]>([]);
   const [edges, setEdges] = useState<Edge[]>([]);
   const [selectedNodeId, setSelectedNodeId] = useState("");
@@ -209,6 +222,11 @@ export function VisualBuilder({ artifactType, title, subtitle }: VisualBuilderPr
   const [collaboration, setCollaboration] = useState<ArtifactCollaborationSession | null>(null);
   const [collaborationConflict, setCollaborationConflict] = useState("");
   const [dirty, setDirty] = useState(false);
+  const edits = useRef(0);
+  function markEdited() {
+    edits.current++;
+    setDirty(true);
+  }
   const [message, setMessage] = useState("");
   const [search, setSearch] = useState("");
   // Typed into a pane and not yet sent, held here because a pane moved to another
@@ -226,13 +244,31 @@ export function VisualBuilder({ artifactType, title, subtitle }: VisualBuilderPr
   const [instance, setInstance] = useState<ReactFlowInstance<Node<ArtifactNodeData>, Edge> | null>(null);
   // A preview answers the artifact it ran on, and shows under that one only.
   const [loadedPreview, setPreview] = useState<ArtifactPreview | null>(null);
-  const preview = loadedPreview && loadedPreview.artifact_id === artifact?.id ? loadedPreview : null;
+  const preview = loadedPreview && loadedPreview.artifact_id === artifact?.id &&
+    (artifactType !== "workshop" || (!dirty && loadedPreview.revision === artifact.current_revision)) ? loadedPreview : null;
+  const workshop = artifactType === "workshop";
+  // Only frame a graph on open. Changing fitView after the first save would
+  // reframe the next drop and move the card away from the pointer.
+  const fitOnOpen = useMemo(() => Boolean(artifact?.state.nodes.length), [artifact?.id]);
+  const [dashboard, setDashboard] = useState<ArtifactState["dashboard"]>();
+  const [arranging, setArranging] = useState(false);
+  const [publishing, setPublishing] = useState(false);
+  const [live, setLive] = useState<PlatformArtifact | null>(null);
+  const [ghost, setGhost] = useState<{ x: number; y: number; zoom: number; label: string } | null>(null);
+  const [snap, setSnap] = useState(true);
+  const [marquee, setMarquee] = useState(false);
+  const datasets = useQuery({
+    queryKey: ["workshop-datasets", artifact?.project_id],
+    queryFn: () => listProjectDatasets(artifact!.project_id),
+    enabled: workshop && !!artifact
+  });
+  const binding = String(nodes.find(node => node.data.workshopDataset)?.data.workshopDataset || "");
   const [breakpoint, setBreakpoint] = useState<Breakpoint>("desktop");
-  const undoStack = useRef<Array<{ nodes: Node<ArtifactNodeData>[]; edges: Edge[] }>>([]);
+  const undoStack = useRef<Array<{ nodes: Node<ArtifactNodeData>[]; edges: Edge[]; dashboard?: ArtifactState["dashboard"] }>>([]);
   // The node and box the last Inspector edit changed, while edits to it keep coming. Any
   // other entry, an Undo or a Redo ends the run, so the next keystroke starts a new one.
   const editing = useRef("");
-  const redoStack = useRef<Array<{ nodes: Node<ArtifactNodeData>[]; edges: Edge[] }>>([]);
+  const redoStack = useRef<Array<{ nodes: Node<ArtifactNodeData>[]; edges: Edge[]; dashboard?: ArtifactState["dashboard"] }>>([]);
   const hydratedArtifact = useRef("");
   const clipboard = useRef<{ nodes: Node<ArtifactNodeData>[]; edges: Edge[] } | null>(null);
   const dirtyRef = useRef(false);
@@ -243,7 +279,7 @@ export function VisualBuilder({ artifactType, title, subtitle }: VisualBuilderPr
   const nodeDrag = useRef<{
     nodes: Node<ArtifactNodeData>[];
     edges: Edge[];
-    redo: Array<{ nodes: Node<ArtifactNodeData>[]; edges: Edge[] }>;
+    redo: Array<{ nodes: Node<ArtifactNodeData>[]; edges: Edge[]; dashboard?: ArtifactState["dashboard"] }>;
     dirty: boolean;
     cancelled: boolean;
   } | null>(null);
@@ -301,8 +337,11 @@ export function VisualBuilder({ artifactType, title, subtitle }: VisualBuilderPr
       redoStack.current = [];
       editing.current = "";
       nodeDrag.current = null;
+      setArranging(false);
+      setLive(null);
       setMessage("");
     }
+    setDashboard(artifact.state.dashboard);
     setNodes(stateNodes(artifact));
     setEdges(stateEdges(artifact));
     setDirty(false);
@@ -435,19 +474,24 @@ export function VisualBuilder({ artifactType, title, subtitle }: VisualBuilderPr
   const saveMutation = useMutation({
     mutationFn: async ({ reason }: { reason: string }) => {
       if (!artifact) throw new Error("Select an artifact before saving.");
+      const replacement = replaceStateCommand(nodes, edges, workshop ? { ...artifact.state, dashboard } : artifact.state);
       if (collaboration) {
-        const commands = diffArtifactCommands(artifact.state, nodes, edges);
+        const commands = workshop && JSON.stringify(dashboard) !== JSON.stringify(artifact.state.dashboard)
+          ? [replacement] : diffArtifactCommands(artifact.state, nodes, edges);
         if (!commands.length) return artifact;
         return applyCollaborativeCommands(artifact, collaboration.participant_token, commands, reason);
       }
       if (!lease) throw new Error("The editor is not connected. Wait for collaboration or an editing lease.");
-      return applyArtifactCommands(artifact, [replaceStateCommand(nodes, edges, artifact.state)], lease.token, reason);
+      return applyArtifactCommands(artifact, [replacement], lease.token, reason);
     },
-    onSuccess: async (saved) => {
-      setDirty(false);
-      setMessage(`Saved revision ${saved.current_revision}`);
-      setCollaborationConflict("");
-      hydratedArtifact.current = `${saved.id}:${saved.current_revision}`;
+    onMutate: () => edits.current,
+    onSuccess: async (saved, _variables, atSave) => {
+      if (hydratedArtifact.current.startsWith(`${saved.id}:`)) {
+        setDirty(edits.current !== atSave);
+        setMessage(`Saved revision ${saved.current_revision}`);
+        setCollaborationConflict("");
+        hydratedArtifact.current = `${saved.id}:${saved.current_revision}`;
+      }
       queryClient.setQueryData<PlatformArtifact[]>(["artifacts", artifactType], (current = []) => current.map((item) => item.id === saved.id ? saved : item));
       await queryClient.invalidateQueries({ queryKey: ["artifact-versions", saved.id] });
     },
@@ -465,7 +509,7 @@ export function VisualBuilder({ artifactType, title, subtitle }: VisualBuilderPr
     },
     onSuccess: (result) => {
       setPreview(result);
-      setMessage(`Preview completed in ${result.metrics.duration_ms} ms`);
+      setMessage(`${workshop ? "Graph validation" : "Preview"} completed in ${result.metrics.duration_ms} ms`);
     },
     onError: (error) => setMessage(error instanceof Error ? error.message : String(error))
   });
@@ -474,11 +518,11 @@ export function VisualBuilder({ artifactType, title, subtitle }: VisualBuilderPr
     if (!dirty || !artifact || (!collaboration && !lease) || collaborationConflict || saveMutation.isPending) return;
     const timer = window.setTimeout(() => saveMutation.mutate({ reason: "Autosaved visual edit" }), 1200);
     return () => window.clearTimeout(timer);
-  }, [dirty, nodes, edges, artifact?.id, artifact?.lock_version, collaboration?.participant_token, lease?.token, collaborationConflict]);
+  }, [dirty, nodes, edges, artifact?.id, artifact?.lock_version, collaboration?.participant_token, lease?.token, collaborationConflict, saveMutation.isPending]);
 
   function snapshot() {
     editing.current = "";
-    undoStack.current.push({ nodes: structuredClone(nodes), edges: structuredClone(edges) });
+    undoStack.current.push({ nodes: structuredClone(nodes), edges: structuredClone(edges), dashboard });
     if (undoStack.current.length > 50) undoStack.current.shift();
     redoStack.current = [];
   }
@@ -504,7 +548,7 @@ export function VisualBuilder({ artifactType, title, subtitle }: VisualBuilderPr
       || (change.type === "position" && !drag));
     if (persistent) snapshot();
     if (kept.length) setNodes((current) => applyNodeChanges(kept, current));
-    if (persistent) setDirty(true);
+    if (persistent) markEdited();
   }
 
   function startNodeDrag() {
@@ -521,7 +565,7 @@ export function VisualBuilder({ artifactType, title, subtitle }: VisualBuilderPr
   function stopNodeDrag() {
     const drag = nodeDrag.current;
     nodeDrag.current = null;
-    if (drag && !drag.cancelled) setDirty(true);
+    if (drag && !drag.cancelled) markEdited();
   }
 
   /**
@@ -549,13 +593,13 @@ export function VisualBuilder({ artifactType, title, subtitle }: VisualBuilderPr
     const persistent = changes.some((change) => change.type === "add" || change.type === "remove" || change.type === "replace");
     if (persistent) snapshot();
     setEdges((current) => applyEdgeChanges(changes, current));
-    if (persistent) setDirty(true);
+    if (persistent) markEdited();
   }
 
   function connect(connection: Connection) {
     snapshot();
     setEdges((current) => addEdge({ ...connection, id: crypto.randomUUID() }, current));
-    setDirty(true);
+    markEdited();
   }
 
   function addNode(nodeType: string, position?: { x: number; y: number }) {
@@ -570,6 +614,7 @@ export function VisualBuilder({ artifactType, title, subtitle }: VisualBuilderPr
       id,
       position: position || { x: 120 + current.length * 28, y: 100 + current.length * 28 },
       data: {
+        ...(workshop && binding ? { workshopDataset: binding } : {}),
         label: item.label,
         description: item.description,
         nodeType,
@@ -583,7 +628,7 @@ export function VisualBuilder({ artifactType, title, subtitle }: VisualBuilderPr
       className: `visual-node visual-node-${nodeType}`
     }]);
     setSelectedNodeId(id);
-    setDirty(true);
+    markEdited();
   }
 
   function dropLibraryNode(event: DragEndEvent) {
@@ -591,27 +636,30 @@ export function VisualBuilder({ artifactType, title, subtitle }: VisualBuilderPr
     if (event.over?.id !== "visual-canvas" || !instance) return;
     const point = dropPointOf(event);
     if (!point) return;
-    addNode(nodeType, instance.screenToFlowPosition(point));
+    const position = instance.screenToFlowPosition(point);
+    addNode(nodeType, workshop ? { x: position.x - 95, y: position.y - 32 } : position);
   }
 
   function undo() {
     editing.current = "";
     const previous = undoStack.current.pop();
     if (!previous) return;
-    redoStack.current.push({ nodes: structuredClone(nodes), edges: structuredClone(edges) });
+    redoStack.current.push({ nodes: structuredClone(nodes), edges: structuredClone(edges), dashboard });
+    setDashboard(previous.dashboard);
     setNodes(previous.nodes);
     setEdges(previous.edges);
-    setDirty(true);
+    markEdited();
   }
 
   function redo() {
     editing.current = "";
     const next = redoStack.current.pop();
     if (!next) return;
-    undoStack.current.push({ nodes: structuredClone(nodes), edges: structuredClone(edges) });
+    undoStack.current.push({ nodes: structuredClone(nodes), edges: structuredClone(edges), dashboard });
+    setDashboard(next.dashboard);
     setNodes(next.nodes);
     setEdges(next.edges);
-    setDirty(true);
+    markEdited();
   }
 
   function updateSelected(data: ArtifactNodeData) {
@@ -623,7 +671,7 @@ export function VisualBuilder({ artifactType, title, subtitle }: VisualBuilderPr
     if (!run || run !== editing.current) snapshot();
     editing.current = run;
     setNodes((current) => current.map((node) => node.id === selectedNodeId ? { ...node, data } : node));
-    setDirty(true);
+    markEdited();
   }
 
   function duplicateNodes(ids = selectedNodeIds(nodes).length ? selectedNodeIds(nodes) : selectedNodeId ? [selectedNodeId] : []) {
@@ -633,7 +681,7 @@ export function VisualBuilder({ artifactType, title, subtitle }: VisualBuilderPr
     setNodes(next.nodes);
     setEdges(next.edges);
     setSelectedNodeId(next.nodes.find((node) => node.selected)?.id || "");
-    setDirty(true);
+    markEdited();
   }
 
   function deleteSelection() {
@@ -645,7 +693,7 @@ export function VisualBuilder({ artifactType, title, subtitle }: VisualBuilderPr
     setNodes(next.nodes);
     setEdges(next.edges);
     setSelectedNodeId("");
-    setDirty(true);
+    markEdited();
   }
 
   function copySelection() {
@@ -674,13 +722,13 @@ export function VisualBuilder({ artifactType, title, subtitle }: VisualBuilderPr
     setNodes((current) => [...current.map((node) => ({ ...node, selected: false })), ...pastedNodes]);
     setEdges((current) => [...current, ...pastedEdges]);
     setSelectedNodeId(pastedNodes[0]?.id || "");
-    setDirty(true);
+    markEdited();
   }
 
   function layoutNodes() {
     snapshot();
     setNodes((current) => autoLayout(current));
-    setDirty(true);
+    markEdited();
     window.setTimeout(() => instance?.fitView({ padding: 0.2, duration: 300 }), 0);
   }
 
@@ -692,6 +740,8 @@ export function VisualBuilder({ artifactType, title, subtitle }: VisualBuilderPr
       }
       const target = event.target as HTMLElement | null;
       if (target?.closest("input, textarea, select, [contenteditable='true']")) return;
+      // A key pressed in a dialog over the canvas (Quicksearch's rows, a chip) is the dialog's.
+      if (target?.closest('[role="dialog"][aria-modal="true"]')) return;
       const modifier = event.ctrlKey || event.metaKey;
       if (modifier && event.key.toLowerCase() === "z") {
         event.preventDefault();
@@ -743,7 +793,9 @@ export function VisualBuilder({ artifactType, title, subtitle }: VisualBuilderPr
       domAttributes: { title: `Selected by ${holders.join(", ")}`, "data-held-by": holders.join(", ") } as Node["domAttributes"]
     };
   }) : nodes, [nodes, heldBy]);
-  const pendingCommands = artifact ? diffArtifactCommands(artifact.state, nodes, edges) : [];
+  const pendingCommands = !artifact ? [] : workshop && JSON.stringify(dashboard) !== JSON.stringify(artifact.state.dashboard)
+    ? [replaceStateCommand(nodes, edges, { ...artifact.state, dashboard })]
+    : diffArtifactCommands(artifact.state, nodes, edges);
 
   if (artifacts.isLoading) return <LoadingState label={`Loading ${title} artifacts...`} />;
   if (artifacts.error) return <ErrorBanner message={artifacts.error instanceof Error ? artifacts.error.message : String(artifacts.error)} />;
@@ -762,6 +814,15 @@ export function VisualBuilder({ artifactType, title, subtitle }: VisualBuilderPr
 
   return (
     <section className="visual-builder-shell">
+      {workshop && arranging && <DashboardEditor nodes={nodes} sections={dashboard} assets={datasets.data || []}
+        close={() => setArranging(false)} apply={(sections, settings) => {
+          snapshot();
+          setDashboard(sections);
+          setNodes(current => current.map(node => ({ ...node, data: { ...node.data, ...settings[node.id] } })));
+          markEdited();
+          setArranging(false);
+        }} />}
+      {workshop && live?.id === artifact.id && <WorkshopPreview artifact={live} close={() => setLive(null)} />}
       <header className="visual-builder-header">
         <div>
           <span className="eyebrow">Visual builder</span>
@@ -788,15 +849,55 @@ export function VisualBuilder({ artifactType, title, subtitle }: VisualBuilderPr
           <button title="Redo" aria-label="Redo" onClick={redo} disabled={!redoStack.current.length}><Redo2 size={16} /></button>
           <Tooltip content="Auto-layout nodes" placement="bottom"><button onClick={layoutNodes}><AlignHorizontalSpaceAround size={16} /> Layout</button></Tooltip>
           {artifactType === "workshop" ? <SegmentedControl className="builder-breakpoint-control" label="Workshop breakpoint" value={breakpoint} onChange={setBreakpoint} options={BREAKPOINTS} /> : null}
-          <button onClick={() => previewMutation.mutate()} disabled={previewMutation.isPending}><Eye size={16} /> {previewMutation.isPending ? "Running" : "Preview"}</button>
+          {workshop && <>
+            <button onClick={() => setArranging(true)}>Dashboard</button>
+            {artifact.published_revision && <a className="ws-open" href={hrefFor(view, { published: artifact.id })} target="_blank" rel="noreferrer">Open published</a>}
+            <select aria-label="Bind data" value={binding} disabled={!nodes.length || datasets.isError}
+              onChange={event => {
+                const workshopDataset = event.target.value;
+                snapshot();
+                setNodes(current => current.map(node => ({ ...node, data: { ...node.data, workshopDataset } })));
+                markEdited();
+              }}>
+              <option value="">{datasets.isError ? "Cannot load datasets" : !nodes.length ? "Add a widget first" : "Bind data"}</option>
+              {datasets.data?.map(asset => <option key={asset.id} value={asset.id}>{asset.display_name}</option>)}
+            </select>
+            <button title={marquee ? "Switch to panning" : "Switch to rectangle selection"}
+              onClick={() => setMarquee(!marquee)}>{marquee ? "Select" : "Pan"}</button>
+            <button aria-pressed={snap} onClick={() => setSnap(!snap)}>Snap</button>
+            <button disabled={saveMutation.isPending || !!collaborationConflict} onClick={async () => {
+              try {
+                const before = edits.current;
+                const saved = dirty ? await saveMutation.mutateAsync({ reason: "Save before preview" }) : artifact;
+                if (before === edits.current) setLive(saved);
+                else setMessage("The draft changed while saving. Preview again to include your edits.");
+              } catch { /* saveMutation displays the error */ }
+            }}><Eye size={16} /> Preview</button>
+          </>}
+          <button onClick={() => previewMutation.mutate()} disabled={previewMutation.isPending || (workshop && (dirty || saveMutation.isPending))}><Eye size={16} /> {previewMutation.isPending ? "Running" : workshop ? "Validate graph" : "Preview"}</button>
           <button onClick={() => saveMutation.mutate({ reason: "Manual save" })} disabled={!dirty || saveMutation.isPending}><Save size={16} /> Save</button>
-          <button className="primary-action" onClick={async () => {
-            const saved = dirty ? await saveMutation.mutateAsync({ reason: "Save before publish" }) : null;
-            const current = saved || (queryClient.getQueryData<PlatformArtifact[]>(["artifacts", artifactType]) || []).find((item) => item.id === artifact.id) || artifact;
-            const published = await publishArtifact(current);
-            queryClient.setQueryData<PlatformArtifact[]>(["artifacts", artifactType], (items = []) => items.map((item) => item.id === published.id ? published : item));
-            setMessage(`Published revision ${published.current_revision}`);
-          }}><Send size={16} /> Publish</button>
+          <button className="primary-action" disabled={publishing || saveMutation.isPending || !!collaborationConflict}
+            onClick={async () => {
+              setPublishing(true);
+              try {
+                const before = edits.current;
+                const current = dirty ? await saveMutation.mutateAsync({ reason: "Save before publish" }) : artifact;
+                if (before !== edits.current) throw new Error("Draft changed while saving. Review and publish again.");
+                if (workshop) {
+                  const assets = await listProjectDatasets(current.project_id);
+                  checkDashboard(current.state, assets);
+                  if (before !== edits.current) throw new Error("Draft changed during validation. Review and publish again.");
+                }
+                const published = await publishArtifact(current);
+                queryClient.setQueryData<PlatformArtifact[]>(["artifacts", artifactType], (items = []) => items.map((item) => item.id === published.id ? published : item));
+                void queryClient.invalidateQueries({ queryKey: ["artifact-versions", published.id] });
+                setMessage(`Published revision ${published.published_revision}`);
+              } catch (error) {
+                setMessage(error instanceof Error ? error.message : String(error));
+              } finally {
+                setPublishing(false);
+              }
+            }}><Send size={16} /> {publishing ? "Publishing…" : "Publish"}</button>
         </div>
       </header>
       {message ? <div className="operation-message" role="status">{message}<button aria-label="Dismiss message" onClick={() => setMessage("")}>×</button></div> : null}
@@ -813,7 +914,20 @@ export function VisualBuilder({ artifactType, title, subtitle }: VisualBuilderPr
         </div>
       ) : null}
       <div className="visual-builder-panes">
-        <DndContext sensors={sensors} collisionDetection={slotAwareCollision} onDragEnd={(event) => {
+        <DndContext sensors={sensors} collisionDetection={slotAwareCollision}
+          onDragMove={event => {
+            if (!workshop || !instance || !String(event.active.id).startsWith("library:")) return;
+            const point = dropPointOf(event);
+            const target = event.over;
+            if (!point || target?.id !== "visual-canvas") return setGhost(null);
+            const center = instance.flowToScreenPosition(instance.screenToFlowPosition(point));
+            const zoom = instance.getZoom();
+            setGhost({ x: center.x - target.rect.left - 95 * zoom, y: center.y - target.rect.top - 32 * zoom,
+              zoom, label: String(event.active.id).slice(8).replaceAll("_", " ") });
+          }}
+          onDragCancel={() => setGhost(null)}
+          onDragEnd={(event) => {
+          setGhost(null);
           // A pane move stops here; anything else is a library node onto the canvas.
           if (paneState.handleDragEnd(event)) return;
           dropLibraryNode(event);
@@ -837,6 +951,8 @@ export function VisualBuilder({ artifactType, title, subtitle }: VisualBuilderPr
           );
           if (pane === "canvas") return (
           <BuilderCanvas breakpoint={breakpoint}>
+            {ghost && <div aria-hidden="true" className="canvas-drop-ghost"
+              style={{ left: ghost.x, top: ghost.y, width: 190 * ghost.zoom, height: 64 * ghost.zoom }}>{ghost.label}</div>}
             <ReactFlow<Node<ArtifactNodeData>, Edge>
               nodes={flowNodes}
               edges={edges}
@@ -850,13 +966,14 @@ export function VisualBuilder({ artifactType, title, subtitle }: VisualBuilderPr
               onConnect={connect}
               onNodeClick={(_, node) => setSelectedNodeId(node.id)}
               onPaneClick={() => setSelectedNodeId("")}
-              fitView
-              snapToGrid
+              fitView={!workshop || fitOnOpen}
+              maxZoom={workshop ? 1.5 : 2}
+              snapToGrid={!workshop || snap}
               snapGrid={[16, 16]}
               deleteKeyCode={null}
               multiSelectionKeyCode={["Control", "Meta"]}
-              selectionOnDrag
-              panOnDrag={[1, 2]}
+              selectionOnDrag={!workshop || marquee}
+              panOnDrag={workshop && !marquee ? true : [1, 2]}
             >
               <Background gap={16} size={1} />
               <MiniMap pannable zoomable />
@@ -880,7 +997,7 @@ export function VisualBuilder({ artifactType, title, subtitle }: VisualBuilderPr
                   <div className="preview-row-list">{preview.sample_output.slice(0, 6).map((row) => <span key={row.node_id}><strong>{row.label}</strong><small>{row.node_type}</small><StatusBadge value={row.status} intent={intentOf(NODE_STATUS, row.status)} /></span>)}</div>
                 </>
               ) : (
-                <p>Select Preview to validate the current revision and inspect deterministic execution evidence.</p>
+                <p>Select {workshop ? "Validate graph" : "Preview"} to check the saved revision.</p>
               )}
             </div>
             {artifactType === "aip_logic" ? <AgentRuntimePanel draft={agentDraft} onDraft={setAgentDraft} run={agentRun} /> : null}

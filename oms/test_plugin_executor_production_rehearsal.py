@@ -3,6 +3,8 @@ from pathlib import Path
 
 import yaml
 
+import compose_files
+
 
 root = Path(__file__).resolve().parents[1]
 compose = yaml.safe_load((root / "docker-compose.rehearsal.yml").read_text(encoding="utf-8"))
@@ -25,11 +27,34 @@ assert "--insecure-registry=plugin-registry:5000" in daemon["command"]
 assert executor["read_only"] is True
 assert executor["cap_drop"] == ["ALL"]
 assert "no-new-privileges:true" in executor["security_opt"]
-assert executor["environment"]["DOCKER_HOST"] == "tcp://plugin-oci-daemon:2375"
 assert executor["environment"]["PLUGIN_SANDBOX_NETWORK"] == "ontology-plugin-egress"
 assert executor["environment"]["PLUGIN_EGRESS_PROXY_URL"] == "http://plugin-egress-proxy:8080"
 assert executor["environment"]["PLUGIN_EGRESS_ALLOW_PRIVATE"] == "false"
 assert "/var/run/docker.sock" not in (root / "docker-compose.rehearsal.yml").read_text(encoding="utf-8")
+
+# The rehearsal rehearses production's daemon wiring: the Docker API only on a unix
+# socket the executor alone also mounts (test_plugin_executor_deployment.py holds
+# production to that). The one difference is the rehearsal's own registry.
+production = compose_files.services(root / "docker-compose.production.yml")
+rehearsal_registry_flag = "--insecure-registry=plugin-registry:5000"
+assert [arg for arg in daemon["command"] if arg != rehearsal_registry_flag] == production["plugin-oci-daemon"]["command"], \
+    f"the rehearsal daemon runs {daemon['command']}, not production's {production['plugin-oci-daemon']['command']}"
+assert daemon["healthcheck"]["test"] == production["plugin-oci-daemon"]["healthcheck"]["test"]
+assert executor["environment"]["DOCKER_HOST"] == production["plugin-executor"]["environment"]["DOCKER_HOST"]
+assert not daemon.get("ports") and not daemon.get("expose"), "the rehearsal daemon publishes or exposes a port"
+
+
+def socket_mounts(service):
+    return [volume.split(":", 1)[1] for volume in service.get("volumes") or [] if "plugin_oci_socket:" in str(volume)]
+
+
+assert socket_mounts(executor) == socket_mounts(production["plugin-executor"]), socket_mounts(executor)
+assert socket_mounts(daemon) == socket_mounts(production["plugin-oci-daemon"]), socket_mounts(daemon)
+mounting = sorted(name for name, service in services.items() if socket_mounts(service))
+assert mounting == ["plugin-executor", "plugin-oci-daemon"], f"the rehearsal daemon socket is mounted by {mounting}"
+# Only the registry shares the daemon's network, so the daemon can pull from it by name.
+joined = sorted(name for name, service in services.items() if "plugin_runtime" in (service.get("networks") or []))
+assert joined == ["plugin-oci-daemon", "plugin-registry"], f"plugin_runtime is joined by {joined}"
 
 script = (root / "scripts/rehearse-production-acceptance.ps1").read_text(encoding="utf-8")
 for stage in ('"bootstrap"', '"queue_recovery"', '"verify_recovery"'):

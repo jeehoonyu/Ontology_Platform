@@ -3040,8 +3040,8 @@ async function loadOpsAlertRules() { state.ops.alertRules = await api("/ops/aler
 async function loadOpsAlerts() { state.ops.alerts = await api("/ops/alerts"); }
 async function loadOpsIncidents() { state.ops.incidents = await api("/ops/incidents"); }
 async function loadOpsRunbooks() { state.ops.runbooks = await api("/ops/runbooks"); }
-async function loadOpsInbox() { state.ops.inbox = await api("/ops/inbox"); }
-async function loadOpsApprovals() { state.ops.approvals = await api("/approvals"); }
+async function loadOpsInbox() { state.ops.inbox = (await api("/ops/inbox?limit=500")).notifications; }
+async function loadOpsApprovals() { state.ops.approvals = (await api("/approvals?limit=20")).approvals; }
 async function loadReliabilitySummary() { state.ops.reliability = await api("/reliability/summary"); }
 async function loadDataContracts() { state.ops.dataContracts = await api("/reliability/data-contracts"); }
 async function loadBackfills() { state.ops.backfills = await api("/reliability/backfills"); }
@@ -5313,7 +5313,7 @@ async function generatePipeline() {
 
 async function loadApprovals() {
   try {
-    const approvals = await api("/approvals");
+    const approvals = (await api("/approvals?limit=8")).approvals;
     const container = el("approvalList");
     if (!approvals.length) {
       container.innerHTML = '<div class="empty-state">No approvals</div>';

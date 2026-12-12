@@ -1,4 +1,5 @@
 import { expect, test, type Page, type TestInfo } from "@playwright/test";
+import { openApp } from "./shell";
 
 /**
  * Every resource kind has a URL. `GOAL_FOUNDATIONS_2026-09-25.md` A6.
@@ -34,14 +35,13 @@ async function post<T = unknown>(page: Page, path: string, data: unknown): Promi
 test("navigate: a view change leaves the last view's query behind, the open view adds no entry, Back returns", async ({ page }, testInfo) => {
   desktopOnly(testInfo);
   await page.goto("/workspace/ops?tab=alerts");
-  const sidebar = page.getByRole("navigation", { name: "Workspaces" });
   await expect(page.getByRole("navigation", { name: "Operational control views" }).getByRole("button", { name: "Alerts", exact: true }))
     .toHaveAttribute("aria-current", "true");
   await markDocument(page);
-  await sidebar.getByRole("button", { name: /^Pipeline Builder/ }).click();
+  await openApp(page, "Pipeline Builder");
   await expect(page, "the view change carried the last view's query or a bare '?'").toHaveURL(/\/workspace\/pipeline$/);
   const entries = await page.evaluate(() => history.length);
-  await sidebar.getByRole("button", { name: /^Pipeline Builder/ }).click();
+  await openApp(page, "Pipeline Builder");
   expect(await page.evaluate(() => history.length), "opening the view already open added a history entry").toBe(entries);
   await page.goBack();
   await expect(page).toHaveURL(/\/workspace\/ops\?tab=alerts$/);
@@ -58,6 +58,11 @@ test("ops: ?tab= opens that tab, Back restores the one before, an unknown tab is
   await page.goto("/workspace/ops");
   await expect(tab("Command Center")).toHaveAttribute("aria-current", "true");
   await expect(page).toHaveURL(/\/workspace\/ops$/);
+
+  // GOAL_HOME A10: the Approvals tab is a URL too.
+  await page.goto("/workspace/ops?tab=approvals");
+  await expect(tab("Approvals"), "?tab=approvals did not open the Approvals tab").toHaveAttribute("aria-current", "true");
+  await expect(page.getByRole("heading", { name: "Open Approvals" })).toBeVisible();
 
   await page.goto("/workspace/ops?tab=alerts");
   await expect(tab("Alerts"), "the URL's tab, not Command Center").toHaveAttribute("aria-current", "true");
@@ -356,7 +361,7 @@ test("pipeline_graph: a new pipeline that lands after the user has moved on does
   });
   const created = page.waitForResponse((response) => response.request().method() === "POST" && new URL(response.url()).pathname === "/pipeline-builder/graphs");
   await page.getByRole("button", { name: "New pipeline" }).click();
-  await page.getByRole("navigation", { name: "Workspaces" }).getByRole("button", { name: /^Operational Control/ }).click();
+  await openApp(page, "Operational Control");
   await expect(page).toHaveURL(/\/workspace\/ops$/);
   await created;
   await page.waitForTimeout(500);
@@ -493,7 +498,7 @@ for (const [kind, view, title] of BUILDERS) {
     await expect(onCanvas(other.node)).toBeVisible();
     await expectSameDocument(page, "choosing an artifact");
     // Work on this one: a preview, and a node added, which Undo could take back.
-    await page.getByRole("button", { name: "Preview", exact: true }).click();
+    await page.getByRole("button", { name: kind === "workshop" ? "Validate graph" : "Preview", exact: true }).click();
     await expect(page.locator(".preview-metrics"), "the preview did not run, so its absence below proves nothing").toBeVisible();
     await page.locator(".node-library-list button").first().click();
     await expect(undo, "adding a node left nothing to undo, so its absence below proves nothing").toBeEnabled();
@@ -566,7 +571,7 @@ test("aip_logic: a draft that lands after the user has moved on does not pull th
   await page.goto("/workspace/aip");
   const created = page.waitForResponse((response) => response.request().method() === "POST" && new URL(response.url()).pathname === "/artifacts");
   await page.getByRole("button", { name: "Create draft" }).click();
-  await page.getByRole("navigation", { name: "Workspaces" }).getByRole("button", { name: /^Operational Control/ }).click();
+  await openApp(page, "Operational Control");
   await expect(page).toHaveURL(/\/workspace\/ops$/);
   await created;
   await page.waitForTimeout(500);
@@ -884,7 +889,7 @@ test("object_type: a draft applied after the user has moved on does not pull the
   });
   const applied = page.waitForResponse((response) => new URL(response.url()).pathname === `/ontology-generator/drafts/${draftId}/apply`);
   await row.click();
-  await page.getByRole("navigation", { name: "Workspaces" }).getByRole("button", { name: /^Operational Control/ }).click();
+  await openApp(page, "Operational Control");
   await expect(page).toHaveURL(/\/workspace\/ops$/);
   expect((await applied).ok(), "the apply failed, so this proves nothing").toBeTruthy();
   await page.waitForTimeout(500);
@@ -964,7 +969,7 @@ test("object-explorer filter: a search from the bare view is replaced and writes
   await post(page, "/object-types", { id: type, display_name: type, description: "", properties: { name: { type: "string" } } });
   // Opened from the sidebar, as a user opens it: the bare view, with its first type adopted.
   await page.goto("/workspace/ops");
-  await page.getByRole("navigation", { name: "Workspaces" }).getByRole("button", { name: /^Object Explorer/ }).click();
+  await openApp(page, "Object Explorer");
   await expect(page).toHaveURL(/\/workspace\/object-explorer$/);
   await expect(page.getByLabel("Object type")).not.toHaveValue("");
   const entries = await page.evaluate(() => history.length);
@@ -973,4 +978,51 @@ test("object-explorer filter: a search from the bare view is replaced and writes
   await box.press("Enter");
   await expect(page, "a search from the bare view wrote the adopted type, or no search").toHaveURL(new RegExp(`/workspace/object-explorer\\?q=needle_${s}$`));
   expect(await page.evaluate(() => history.length), "a search from the bare view pushed a history entry").toBe(entries);
+});
+
+test("search: ?q= opens the page with its text, ?kind= narrows it and is replaced, a new search is pushed and keeps the kind, and Back brings the last one back", async ({ page }, testInfo) => {
+  desktopOnly(testInfo);
+  const asked: string[] = [];
+  await page.route((url) => url.pathname === "/search", (route) => {
+    const url = new URL(route.request().url());
+    const q = url.searchParams.get("q") || "";
+    asked.push(q);
+    const row = (kind: string, id: string) => ({ kind, id, title: `${q}-${id}`, subtitle: "", url: `/x/${id}`,
+      app_url: kind === "dataset" ? `/workspace/data-media?dataset=${id}` : `/workspace/workshop?artifact=${id}`, project_id: "default", score: 10 });
+    const kinds = url.searchParams.getAll("kind");
+    const rows = kinds.length === 1 ? (kinds[0] === "dataset" ? [row("dataset", "d1"), row("dataset", "d2")] : [row("workshop", "w1")])
+      : [row("dataset", "d1"), row("dataset", "d2"), row("workshop", "w1")];
+    return route.fulfill({ contentType: "application/json", body: JSON.stringify({ query: q, count: rows.length, total: rows.length,
+      counts: { dataset: 2, workshop: 1 }, results: rows }) });
+  });
+  const box = page.locator("main.workspace").getByRole("searchbox", { name: "Search" });
+  const kinds = page.locator("main.workspace").getByRole("navigation", { name: "Kinds" });
+
+  await page.goto("/workspace/search?q=alpha");
+  await expect(box).toHaveValue("alpha");
+  await expect(kinds.getByRole("link")).toHaveCount(3);
+  expect(asked, "the page did not search the URL's text").toContain("alpha");
+  await markDocument(page);
+  const entries = await page.evaluate(() => history.length);
+
+  await kinds.getByRole("link").filter({ hasText: "Dataset" }).click();
+  await expect(page).toHaveURL(/\/workspace\/search\?q=alpha&kind=dataset$/);
+  expect(await page.evaluate(() => history.length), "a kind pushed a history entry").toBe(entries);
+  await expectSameDocument(page, "a kind");
+
+  await box.fill("beta");
+  await box.press("Enter");
+  await expect(page, "a new search dropped the kind chosen").toHaveURL(/\/workspace\/search\?q=beta&kind=dataset$/);
+  expect(await page.evaluate(() => history.length), "a new search replaced the entry: Back cannot return to the last one").toBe(entries + 1);
+
+  await page.goBack();
+  await expect(page).toHaveURL(/\/workspace\/search\?q=alpha&kind=dataset$/);
+  await expect(box, "a history step left another search in the field").toHaveValue("alpha");
+  await expectSameDocument(page, "Back");
+
+  await kinds.getByRole("link").filter({ hasText: "All kinds" }).click();
+  await expect(page).toHaveURL(/\/workspace\/search\?q=alpha$/);
+  // A push would have dropped the search ahead of it: Forward still reaches it.
+  await page.goForward();
+  await expect(page, "All kinds pushed a history entry, dropping the search ahead").toHaveURL(/\/workspace\/search\?q=beta&kind=dataset$/);
 });

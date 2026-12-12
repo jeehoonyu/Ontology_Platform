@@ -1,5 +1,5 @@
-import { lazy, Suspense, useEffect, useMemo, useState } from "react";
-import { Check, LogIn, LogOut, Menu, PlayCircle, Search, User, X, XCircle } from "lucide-react";
+import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentType } from "react";
+import { Check, PlayCircle, Search, XCircle } from "lucide-react";
 import { api, postJson } from "./api";
 import {
   bootstrapProjectDemo,
@@ -26,14 +26,20 @@ import {
 import { APPROVAL, intentOf, JOB_STATUS, READINESS, RISK_BAND, STEP_STATUS } from "./components/data/intents";
 import { Dialog } from "./components/layout/Dialog";
 import { ScreenBoundary } from "./components/layout/ScreenBoundary";
-import { Page, PlatformFlow } from "./components/workbench/Workbench";
+import { keepCollapsed, readCollapsed, Sidebar } from "./components/shell/Sidebar";
+import { OfflineBanner } from "./components/shell/Status";
+import { Walkthrough, WALKTHROUGH_BESIDE_BAR, WALKTHROUGH_DOCKED, WALKTHROUGH_ID } from "./components/shell/Walkthrough";
+import { Page } from "./components/workbench/Workbench";
 import { useAsyncState } from "./hooks/useAsyncState";
 import { asRows, asString, classNames } from "./utils/format";
-import { currentWorkspaceView, navigate, navigateHref } from "./utils/navigation";
-import { readStoredJson, writeStored } from "./lib/storage";
-import registry from "./apps.json";
-import { getAuthSession, logout, type AuthSession } from "./api/authApi";
-import { getJob, getJobSummary } from "./api/jobApi";
+import { currentWorkspaceView, follow, hrefFor, navigate, navigateHref, resourceParamsOf, useRouteParams } from "./utils/navigation";
+import { recordApp } from "./lib/recents";
+import { useMediaQuery } from "./lib/media";
+import { noteWorkflowChanged, useWorkflowGeneration } from "./lib/workflow";
+import { PALETTE_HOTKEY, QUICKSEARCH_HOTKEY } from "./lib/hotkeys";
+import { APP_ICONS, APPS, appsMatching, categoryLabel, SHELL_VIEWS, type AppEntry } from "./lib/apps";
+import { getAuthSession, type AuthSession } from "./api/authApi";
+import { getJob } from "./api/jobApi";
 import {
   createConnectionSource,
   getConnectionSource,
@@ -55,7 +61,6 @@ import type {
   ImportsUiState,
   IndustrialWorkflowState,
   JsonObject,
-  JobSummary,
   PlatformJob,
   ProjectReadiness,
   TableRow,
@@ -63,7 +68,7 @@ import type {
   WorkflowState
 } from "./types";
 
-const CORE_VIEWS = new Set(registry.apps.map((app) => app.id));
+const CORE_VIEWS = new Set([...APPS, ...SHELL_VIEWS].map((entry) => entry.id));
 const OntologyManager = lazy(() => import("./workspaces/OntologyManager").then((module) => ({ default: module.OntologyManager })));
 const PipelineBuilder = lazy(() => import("./workspaces/PipelineBuilder").then((module) => ({ default: module.PipelineBuilder })));
 const ObjectExplorer = lazy(() => import("./workspaces/ObjectExplorer").then((module) => ({ default: module.ObjectExplorer })));
@@ -81,16 +86,49 @@ const Analytics = lazy(() => import("./workspaces/Analytics").then((module) => (
 const Delivery = lazy(() => import("./workspaces/Delivery").then((module) => ({ default: module.Delivery })));
 const PlatformGraphWorkspace = lazy(() => import("./workspaces/PlatformGraph").then((module) => ({ default: module.PlatformGraphWorkspace })));
 const VisualBuilder = lazy(() => import("./workspaces/VisualBuilder").then((module) => ({ default: module.VisualBuilder })));
+// Quicksearch's body loads when it is first opened (GOAL_HOME H2). A chunk that will not load
+// says so inside the dialog, where a Try again could not help, rather than taking the shell down.
+const Quicksearch = lazy<ComponentType<{ onClose: () => void }>>(() => import("./components/shell/Quicksearch").then(
+  (module) => ({ default: module.Quicksearch }),
+  (error: unknown) => ({
+    default: () => (
+      <p className="quicksearch-failure" role="alert">
+        Search could not load ({error instanceof Error ? error.message : String(error)}). Reload the page to try again.
+      </p>
+    ),
+  })));
+// The Applications launcher (GOAL_HOME H6) loads when first opened, as Quicksearch does; a chunk
+// that will not load says so inside the dialog.
+const Launcher = lazy<ComponentType<{ onClose: () => void }>>(() => import("./components/shell/Launcher").then(
+  (module) => ({ default: module.Launcher }),
+  (error: unknown) => ({
+    default: () => (
+      <p className="launcher-failure" role="alert">
+        Applications could not load ({error instanceof Error ? error.message : String(error)}). Reload the page to try again.
+      </p>
+    ),
+  })));
+// AIP Assist (GOAL_HOME H15) loads when first opened, as Quicksearch does; a chunk that will not load says
+// so inside the dialog.
+const Assist = lazy<ComponentType<{ onClose: () => void }>>(() => import("./components/shell/Assist").then(
+  (module) => ({ default: module.Assist }),
+  (error: unknown) => ({
+    default: () => (
+      <p className="assist-failure" role="alert">
+        AIP Assist could not load ({error instanceof Error ? error.message : String(error)}). Reload the page to try again.
+      </p>
+    ),
+  })));
+// The search page (GOAL_HOME H3) loads when opened, with Quicksearch's chunk, whose helpers it shares.
+const SearchPage = lazy(() => import("./workspaces/Search").then((module) => ({ default: module.SearchPage })));
+// Home (GOAL_HOME H4), where /workspace arrives (decision Z), loads when opened.
+const Home = lazy(() => import("./workspaces/Home").then((module) => ({ default: module.Home })));
+type Overlay = "palette" | "quicksearch" | "launcher" | "assist";
+const MODAL = '[role="dialog"][aria-modal="true"]';
+// A live dnd-kit drag marks what it holds; keys typed into a dialog would still drive it.
+const DRAGGING = '[aria-roledescription][aria-pressed="true"]';
+const blocked = () => Boolean(document.querySelector(MODAL) || document.querySelector(DRAGGING));
 
-// The sidebar and the command palette read the registry (GOAL_FOUNDATIONS A9).
-const NAV_ITEMS = registry.apps.map((app) => ({ id: app.id, label: app.label, hint: app.description }));
-
-const LEGACY_ITEMS: string[] = [];
-
-// A recents list from storage is kept only if it is a list of view names: an
-// older build, or a hand edit, can leave anything there (GOAL_FOUNDATIONS A2).
-const isViewList = (value: unknown): value is string[] =>
-  Array.isArray(value) && value.every((item) => typeof item === "string");
 
 const ENDPOINT_INVENTORY: TableRow[] = [
   {
@@ -188,79 +226,75 @@ export function App() {
     return () => window.removeEventListener("popstate", handleNavigation);
   }, []);
   const view = currentWorkspaceView(CORE_VIEWS);
-  const backendReadiness = useAsyncState<ProjectReadiness>(getProjectReadiness, []);
-  const [runtimeRefresh, setRuntimeRefresh] = useState(0);
-  const jobSummary = useAsyncState<JobSummary>(getJobSummary, [runtimeRefresh]);
   const authSession = useAsyncState<AuthSession>(getAuthSession, []);
-  const [paletteOpen, setPaletteOpen] = useState(false);
-  const [navigationOpen, setNavigationOpen] = useState(false);
-  const [recentViews, setRecentViews] = useState<string[]>(() => readStoredJson("ontology.recentViews", isViewList, []));
+  // One overlay at a time, and none over another dialog (the Account menu's Keyboard shortcuts) or a
+  // live drag: two modals would each take Escape and Tab, so one Escape closed both and Tab could not
+  // leave either.
+  const [overlay, setOverlay] = useState<Overlay | null>(null);
+  // The walkthrough (GOAL_HOME H12): closed on every load, never in the URL (decision EV). Below the
+  // dock it covers the app, which goes inert while it is open; at 1100 and below the bar goes too.
+  const [walkthrough, setWalkthrough] = useState(false);
+  const docked = useMediaQuery(WALKTHROUGH_DOCKED);
+  const narrow = !useMediaQuery(WALKTHROUGH_BESIDE_BAR);
+  // The sidebar collapsed to its rail (GOAL_HOME H14): this browser's choice, read before the first
+  // paint (decision FX). It acts from 1101 up, where the sidebar stands beside the app.
+  const [collapsed, setCollapsed] = useState(readCollapsed);
+  const toggleCollapsed = () => { keepCollapsed(!collapsed); setCollapsed(!collapsed); };
+  // Focus goes back once the commit that closes the panel has lifted the inert it set.
+  const focusAfterClose = useRef<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    if (walkthrough || !focusAfterClose.current) return;
+    focusAfterClose.current.focus({ preventScroll: true });
+    focusAfterClose.current = null;
+  }, [walkthrough]);
+  const closeWalkthrough = (focusTo: HTMLElement | null) => { focusAfterClose.current = focusTo; setWalkthrough(false); };
+  // A width that turns the panel from beside the app to over it (or over the bar too) makes inert
+  // what holds focus: the panel takes it, rather than the page.
+  useLayoutEffect(() => {
+    const active = document.activeElement;
+    if (walkthrough && (!active || active === document.body || active.closest("[inert]"))) document.getElementById(WALKTHROUGH_ID)?.focus({ preventScroll: true });
+  }, [walkthrough, docked, narrow]);
+  // Get started opens it, or brings focus to it when it is already open; the row toggles it.
+  const openWalkthrough = () => { if (walkthrough) document.getElementById(WALKTHROUGH_ID)?.focus(); else setWalkthrough(true); };
+  const toggleWalkthrough = () => setWalkthrough((open) => !open);
+  const openOverlay = (which: Overlay) =>
+    setOverlay((open) => open ?? (blocked() ? null : which));
+  const closeOverlay = () => setOverlay(null);
+  // An app is a recent when its view opens naming no resource; a resource the URL names is
+  // its screen's to record, once resolved (GOAL_HOME H5).
+  const routeParams = useRouteParams(view);
+  const namesResource = resourceParamsOf(view).some((param) => routeParams[param]);
+  useEffect(() => {
+    if (!namesResource) recordApp(view);
+  }, [view, namesResource]);
   useEffect(() => {
     const handler = (event: KeyboardEvent) => {
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
-        event.preventDefault();
-        setPaletteOpen((value) => !value);
-      }
+      const which = QUICKSEARCH_HOTKEY.matches(event) ? "quicksearch" : PALETTE_HOTKEY.matches(event) ? "palette" : null;
+      if (!which) return;
+      // Always: Ctrl+J is the browser's Downloads, and Ctrl+K its search bar.
+      event.preventDefault();
+      setOverlay((open) => open ?? (blocked() ? null : which));
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
   }, []);
+  // The tab says which app this is (GOAL_HOME H16): the registry's label, so a renamed app
+  // renames its tab, and a person with six tabs open can tell them apart.
+  const viewLabel = [...APPS, ...SHELL_VIEWS].find((entry) => entry.id === view)?.label;
   useEffect(() => {
-    const timer = window.setInterval(() => setRuntimeRefresh((value) => value + 1), 15_000);
-    return () => window.clearInterval(timer);
-  }, []);
-
-  function openView(nextView: string) {
-    navigate(nextView);
-    setNavigationOpen(false);
-    const nextRecent = [nextView, ...recentViews.filter((item) => item !== nextView)].slice(0, 5);
-    setRecentViews(nextRecent);
-    writeStored("ontology.recentViews", JSON.stringify(nextRecent));
-  }
+    document.title = viewLabel ? `${viewLabel} · Ontology AIP` : "Ontology AIP";
+  }, [viewLabel]);
 
   return (
-    <div className="app-shell">
-      <aside className={classNames("sidebar", navigationOpen && "navigation-open")}>
-        <div className="brand">
-          <span>OA</span>
-          <div>
-            <strong>Ontology AIP</strong>
-            <small>React evaluator shell</small>
-          </div>
-        </div>
-        <button className="command-palette-trigger" aria-label="Search and commands" onClick={() => setPaletteOpen(true)}><Search size={16} /><span>Search and commands</span><kbd>Ctrl K</kbd></button>
-        <button
-          className="sidebar-toggle"
-          type="button"
-          aria-controls="primary-navigation"
-          aria-expanded={navigationOpen}
-          aria-label={navigationOpen ? "Close workspace navigation" : "Open workspace navigation"}
-          onClick={() => setNavigationOpen((open) => !open)}
-        >
-          {navigationOpen ? <X size={18} /> : <Menu size={18} />}
-        </button>
-        <nav id="primary-navigation" aria-label="Workspaces">
-          {NAV_ITEMS.map((item) => (
-            <button key={item.id} className={classNames("nav-item", view === item.id && "active")} onClick={() => openView(item.id)}>
-              <strong>{item.label}</strong>
-              <span>{item.hint}</span>
-            </button>
-          ))}
-        </nav>
-        {recentViews.length ? <div className="recent-links"><strong>Recent</strong>{recentViews.map((item) => {
-          const found = NAV_ITEMS.find((entry) => entry.id === item);
-          return found ? <button key={item} onClick={() => openView(item)}>{found.label}</button> : null;
-        })}</div> : null}
-        <div className="legacy-links">
-          <strong>Legacy during migration</strong>
-          {LEGACY_ITEMS.map((item) => <a key={item} href={`/workspace/${item}?legacy=1`}>{item}</a>)}
-        </div>
-        <AuthIdentity session={authSession.value} loading={authSession.loading} error={authSession.error} />
-      </aside>
-      <main className="workspace">
-        <PlatformFlow currentView={view} />
-        <BackendConnection readiness={backendReadiness.value} loading={backendReadiness.loading} error={backendReadiness.error} jobs={jobSummary.value} jobsError={jobSummary.error} />
-        <ScreenBoundary key={view} resetKey={window.location.search} screen={NAV_ITEMS.find((item) => item.id === view)?.label || view}>
+    <div className={classNames("app-shell", walkthrough && "walkthrough-open", collapsed && "sidebar-collapsed")}>
+      <Sidebar view={view} session={authSession} onSearch={() => openOverlay("quicksearch")} onApplications={() => openOverlay("launcher")}
+               walkthroughOpen={walkthrough} onWalkthrough={toggleWalkthrough} inert={walkthrough && narrow}
+               onAssist={() => openOverlay("assist")}
+               collapsed={collapsed} wide={!narrow} onCollapse={toggleCollapsed} />
+      {walkthrough ? <Walkthrough docked={docked} onClose={closeWalkthrough} /> : null}
+      <main className="workspace" inert={walkthrough && !docked}>
+        <OfflineBanner />
+        <ScreenBoundary key={view} resetKey={window.location.search} screen={viewLabel || view}>
         <Suspense fallback={<LoadingState label="Loading visual workspace..." />}>
           {view === "command-center" && <CommandCenter />}
           {view === "imports" && <DataOnboarding />}
@@ -285,80 +319,87 @@ export function App() {
           {view === "fusion" && <Fusion />}
           {view === "analytics" && <Analytics />}
           {view === "delivery" && <Delivery />}
+          {view === "search" && <SearchPage />}
+          {view === "home" && <Home session={authSession} onSearch={() => openOverlay("quicksearch")} walkthroughOpen={walkthrough} onWalkthrough={openWalkthrough} />}
         </Suspense>
         </ScreenBoundary>
       </main>
-      {paletteOpen ? <CommandPalette onClose={() => setPaletteOpen(false)} onOpen={(item) => { openView(item); setPaletteOpen(false); }} /> : null}
+      {overlay === "palette" ? <CommandPalette onClose={closeOverlay} onOpen={(item) => { navigate(item); closeOverlay(); }} /> : null}
+      {overlay === "quicksearch" ? (
+        <Dialog className="quicksearch" backdropClassName="quicksearch-backdrop" label="Quicksearch" onClose={closeOverlay}>
+          <ScreenBoundary screen="Quicksearch">
+            <Suspense fallback={<p className="quicksearch-loading">Loading search...</p>}>
+              <Quicksearch onClose={closeOverlay} />
+            </Suspense>
+          </ScreenBoundary>
+        </Dialog>
+      ) : null}
+      {overlay === "launcher" ? (
+        <Dialog className="launcher" label="Applications" onClose={closeOverlay}>
+          <ScreenBoundary screen="Applications">
+            <Suspense fallback={<p className="launcher-loading">Loading applications...</p>}>
+              <Launcher onClose={closeOverlay} />
+            </Suspense>
+          </ScreenBoundary>
+        </Dialog>
+      ) : null}
+      {overlay === "assist" ? (
+        <Dialog className="assist" label="AIP Assist" onClose={closeOverlay}>
+          <ScreenBoundary screen="AIP Assist">
+            <Suspense fallback={<p className="assist-loading">Loading AIP Assist...</p>}>
+              <Assist onClose={closeOverlay} />
+            </Suspense>
+          </ScreenBoundary>
+        </Dialog>
+      ) : null}
     </div>
   );
 }
 
-function AuthIdentity({ session, loading, error }: { session: AuthSession | null; loading: boolean; error: string }) {
-  if (loading) return <div className="auth-identity"><User size={16} /><span>Checking session...</span></div>;
-  if (error || !session?.authenticated) return <a className="auth-identity" href={`/auth/login?next=${encodeURIComponent(window.location.pathname + window.location.search)}`}><LogIn size={16} /><span>Sign in</span></a>;
+// Each app with its registry icon and category (GOAL_HOME H6a); a category's name finds
+// its apps, so "governance" lists Security & Governance and Control Panel.
+function PaletteEntry({ app, onOpen }: { app: AppEntry; onOpen: (view: string) => void }) {
+  // An icon the map lacks draws nothing rather than taking the palette down; the registry
+  // test and home.spec.ts both name it.
+  const Icon = APP_ICONS[app.icon] as (typeof APP_ICONS)[string] | undefined;
   return (
-    <div className="auth-identity">
-      <User size={16} />
-      <span><strong>{session.display_name}</strong><small>{session.roles.join(", ")}</small></span>
-      {session.auth_mode === "oidc" ? <button title="Sign out" aria-label="Sign out" onClick={async () => { await logout(); window.location.assign("/auth/login"); }}><LogOut size={15} /></button> : null}
-    </div>
+    <button onClick={() => onOpen(app.id)}>
+      {Icon ? <Icon size={16} aria-hidden="true" /> : <span aria-hidden="true" />}
+      <span><strong>{app.label}</strong><small>{categoryLabel(app)} · {app.description}</small></span>
+    </button>
   );
 }
 
 function CommandPalette({ onClose, onOpen }: { onClose: () => void; onOpen: (view: string) => void }) {
   const [query, setQuery] = useState("");
-  const filtered = useMemo(() => NAV_ITEMS.filter((item) => `${item.label} ${item.hint}`.toLowerCase().includes(query.toLowerCase())), [query]);
+  const filtered = useMemo(() => appsMatching(query), [query]);
   return (
     <Dialog className="command-palette" backdropClassName="command-palette-backdrop" label="Search workspaces" onClose={onClose}>
         <label><Search size={18} /><input autoFocus value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Find a workspace or capability" /></label>
-        <div>{filtered.map((item) => <button key={item.id} onClick={() => onOpen(item.id)}><strong>{item.label}</strong><small>{item.hint}</small></button>)}</div>
+        <div>{filtered.map((app) => <PaletteEntry key={app.id} app={app} onOpen={onOpen} />)}</div>
         {!filtered.length ? <p>No matching workspaces.</p> : null}
     </Dialog>
   );
 }
 
-/**
- * Every part of this bar is drawn from the first render, with a word in place of what has
- * not arrived. The readiness disclosure used to appear only once `/project/readiness`
- * answered, and the job counts once `/jobs/summary` did -- and below 640px each part is its
- * own row. Whatever workspace sat under the bar moved down when they landed, so a pointer
- * aimed at a node a moment earlier came down on the canvas beside it. That is why two drag
- * tests failed now and then in a long run and never alone.
- */
-function BackendConnection({ readiness, loading, error, jobs, jobsError }: { readiness: ProjectReadiness | null; loading: boolean; error: string; jobs: JobSummary | null; jobsError: string }) {
-  const status = error ? "OFFLINE" : loading ? "CHECKING" : readiness?.status || "UNKNOWN";
-  const failedJobs = jobs?.counts.FAILED || 0;
-  return (
-    <div className={classNames("backend-connection", error && "offline", status === "READY" && "ready", failedJobs > 0 && "execution-warning")}>
-      <div className="backend-connection-main">
-        <StatusBadge value={status} intent={intentOf(READINESS, status)} />
-        <span>{error ? `Backend connection failed: ${error}` : `Backend connection: ${status}`}</span>
-        {jobs ? <span className="execution-health" aria-label="Asynchronous execution health">
-          <strong>{jobs.counts.RUNNING || 0}</strong> running
-          <strong>{jobs.counts.QUEUED || 0}</strong> queued
-          <strong>{failedJobs}</strong> failed
-          <strong>{jobs.active_workers}</strong> workers
-        </span> : <span className="execution-health">{jobsError ? "Execution status unavailable" : "Execution status loading"}</span>}
-        {readiness?.summary ? (
-          <small>
-            {asString(readiness.summary.ready_checks, "0")}/{asString(readiness.summary.check_count, "0")} checks ready
-          </small>
-        ) : <small>{error ? "Readiness checks unavailable" : loading ? "Readiness checks loading" : "No readiness checks"}</small>}
-      </div>
-      <DeveloperEvidence title="Developer evidence: readiness checks">
-        {readiness ? (
-          <>
-            <DataTable rows={readiness.checks || []} />
-            <DataTable rows={readiness.recommended_actions || []} empty="No recommended actions." />
-          </>
-        ) : <p>{error ? "The readiness checks could not be loaded." : "The readiness checks are loading."}</p>}
-      </DeveloperEvidence>
-    </div>
-  );
-}
+// GOAL_HOME A10: every open approval is in Operational Control's Approvals tab, opened in this page.
+const APPROVALS_HREF = hrefFor("ops", { tab: "approvals" });
 
 function CommandCenter() {
   const [refreshKey, setRefreshKey] = useState(0);
+  // A change made elsewhere on this page (the walkthrough, Ops' Approvals) asks again here, and drops
+  // the approval and action this screen last touched, so the panel shows the server's (GOAL_HOME H12).
+  // A change made here notes itself seen, so this screen asks once.
+  const generation = useWorkflowGeneration();
+  const seenWorkflow = useRef(generation);
+  useEffect(() => {
+    if (generation === seenWorkflow.current) return;
+    seenWorkflow.current = generation;
+    setActiveApproval(null);
+    setActionResult(null);
+    setRefreshKey((key) => key + 1);
+  }, [generation]);
+  const changed = () => { seenWorkflow.current = noteWorkflowChanged(); setRefreshKey((key) => key + 1); };
   const [lastRun, setLastRun] = useState<JsonObject | null>(null);
   const [activeApproval, setActiveApproval] = useState<ApprovalRequest | null>(null);
   const [actionResult, setActionResult] = useState<GovernedActionEvidence | null>(null);
@@ -386,7 +427,8 @@ function CommandCenter() {
   const openApprovals = Number(kpis.open_approvals ?? 0);
   const highRisk = summary.high_risk_assets || [];
   const evaluatorSummary = ui.value?.evaluator_summary || {};
-  const approval = activeApproval || industrialWorkflow?.summary.latest_approval || summary.approvals?.[0] || summary.latest_approval || null;
+  const readyToRun = summary.latest_approval?.status === "APPROVED" && !summary.latest_approval.consumed_at ? summary.latest_approval : null;
+  const approval = activeApproval || industrialWorkflow?.summary.latest_approval || readyToRun || summary.approvals?.[0] || summary.latest_approval || null;
   const latestAction = actionResult || industrialWorkflow?.summary.latest_action || summary.latest_action || null;
   const actionMatchesApproval = Boolean(approval?.id && latestAction?.approval_request_id === approval.id);
   const activeWorkflow = industrialWorkflow || workflow;
@@ -415,7 +457,7 @@ function CommandCenter() {
           setIndustrialResult(next.result);
           await refreshIndustrialWorkflow(industrialSource.projectId);
           setGovernanceMessage("Background onboarding completed. Snapshot, ontology, risk, and execution evidence are ready.");
-          setRefreshKey((key) => key + 1);
+          changed();
         } else if (["FAILED", "CANCELLED"].includes(next.status)) {
           setGovernanceError(next.error || `Background onboarding ${next.status.toLowerCase()}.`);
         }
@@ -440,7 +482,7 @@ function CommandCenter() {
       setIndustrialResult(null);
       setIndustrialJob(null);
       setGovernanceMessage("Sample data, pipeline evidence, ontology objects, and reliability checks are ready.");
-      setRefreshKey((key) => key + 1);
+      changed();
     } catch (error) {
       setGovernanceError(error instanceof Error ? error.message : "Scenario bootstrap failed");
     } finally {
@@ -459,7 +501,7 @@ function CommandCenter() {
       setIndustrialResult(null);
       setIndustrialJob(null);
       setGovernanceMessage("Demo resources are ready.");
-      setRefreshKey((key) => key + 1);
+      changed();
     } catch (error) {
       setGovernanceError(error instanceof Error ? error.message : "Demo reset failed");
     } finally {
@@ -479,7 +521,7 @@ function CommandCenter() {
       setActionResult(null);
       setGovernanceMessage("Triage completed. The proposed action is waiting for human approval.");
       if (industrialWorkflow) await refreshIndustrialWorkflow(industrialWorkflow.project_id);
-      setRefreshKey((key) => key + 1);
+      changed();
     } catch (error) {
       setGovernanceError(error instanceof Error ? error.message : "Reliability triage failed");
     } finally {
@@ -500,7 +542,7 @@ function CommandCenter() {
       setActiveApproval(decided);
       setGovernanceMessage(decision === "APPROVED" ? "Approval recorded. The governed action is ready to execute." : "Proposal rejected. No object state was changed.");
       if (industrialWorkflow) await refreshIndustrialWorkflow(industrialWorkflow.project_id);
-      setRefreshKey((key) => key + 1);
+      changed();
     } catch (error) {
       setGovernanceError(error instanceof Error ? error.message : "Approval decision failed");
     } finally {
@@ -523,7 +565,7 @@ function CommandCenter() {
       setActionResult({ ...result, approval_request_id: approval.id, action_type_id: approval.action_type_id });
       setGovernanceMessage("Governed action executed. Audit and transactional outbox evidence are available.");
       if (industrialWorkflow) await refreshIndustrialWorkflow(industrialWorkflow.project_id);
-      setRefreshKey((key) => key + 1);
+      changed();
     } catch (error) {
       setGovernanceError(error instanceof Error ? error.message : "Action execution failed");
     } finally {
@@ -543,7 +585,7 @@ function CommandCenter() {
     link.download = industrialWorkflow ? `${industrialWorkflow.project_id}-asset-reliability-report.md` : "asset-reliability-report.md";
     link.click();
     URL.revokeObjectURL(url);
-    setRefreshKey((key) => key + 1);
+    changed();
   }
 
   async function exportEvaluatorEvidence() {
@@ -613,7 +655,7 @@ function CommandCenter() {
       setGovernanceMessage(asString(result.status) === "QUEUED"
         ? "Background onboarding queued. A worker will deliver the snapshot and reconcile ontology objects with resumable checkpoints."
         : "Your dataset is connected to a project-owned ontology, hydration pipeline, and explainable risk scorecard.");
-      setRefreshKey((key) => key + 1);
+      changed();
     } catch (error) {
       setGovernanceError(error instanceof Error ? error.message : "Industrial dataset onboarding failed");
     } finally {
@@ -718,12 +760,12 @@ function CommandCenter() {
         <Metric label="High risk assets" value={kpis.high_risk_assets ?? 0} />
         <Metric label="Open alerts" value={kpis.open_alerts ?? 0} />
         <Metric label="Failing checks" value={kpis.data_contract_status ?? "NOT_RUN"} />
-        <Metric label="Open approvals" value={kpis.open_approvals ?? 0} />
+        <Metric label={openApprovals > 0 ? <a href={APPROVALS_HREF} onClick={(event) => follow(event, APPROVALS_HREF)}>Open approvals</a> : "Open approvals"} value={kpis.open_approvals ?? 0} />
       </div>
       <Panel title="Governed Approval and Action" action={<StatusBadge value={actionMatchesApproval ? "EXECUTED" : approval?.status || "NOT_STAGED"} intent={intentOf(APPROVAL, actionMatchesApproval ? "EXECUTED" : approval?.status || "NOT_STAGED")} />}>
         {approval ? (
           <div className="governed-action-panel">
-            {approval.id === summary.approvals?.[0]?.id && openApprovals > 1 ? <p className="table-truncated" role="note">Showing the newest of {openApprovals.toLocaleString()} open approvals</p> : null}
+            {approval.id === summary.approvals?.[0]?.id && openApprovals > 1 ? <p className="table-truncated" role="note">Showing the newest of {openApprovals.toLocaleString()} open approvals. <a href={APPROVALS_HREF} onClick={(event) => follow(event, APPROVALS_HREF)}>Review all in Operational Control</a></p> : null}
             <div className="governed-action-summary">
               <div><span>Action</span><strong>{approval.action_type_id}</strong></div>
               <div><span>Requested by</span><strong>{approval.requester}</strong></div>

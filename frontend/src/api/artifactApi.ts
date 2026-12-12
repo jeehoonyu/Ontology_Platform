@@ -8,10 +8,26 @@ export interface ArtifactNodeData {
   description?: string;
   nodeType: string;
   fields?: Array<{ id: string; name: string; value: string; label?: string; type?: string; required?: boolean; options?: string[] }>;
+  datasetOverride?: string;
+  groupColumn?: string;
+  chartType?: "bar" | "line" | "area" | "donut";
+  operation?: "count" | "sum" | "average";
+  measureColumn?: string;
+  latitudeColumn?: string;
+  longitudeColumn?: string;
   configurationSchemaVersion?: number;
 }
 
+export interface DashboardSection {
+  id: string;
+  name: string;
+  width: number;
+  height: number;
+  items: string[];
+}
+
 export interface ArtifactState {
+  dashboard?: DashboardSection[];
   nodes: Array<{ id: string; type?: string; position: { x: number; y: number }; data: ArtifactNodeData }>;
   edges: Array<{ id: string; source: string; target: string; sourceHandle?: string | null; targetHandle?: string | null }>;
   widgets?: Array<Record<string, unknown>>;

@@ -342,12 +342,17 @@
 
   /* ============================================================ the shell */
   --shell-sidebar-width: 230px;              /* includes a 1px right border rgba(17,20,24,.4) */
+  --shell-rail-width: 51px;                  /* SHIP CHOICE (GOAL_HOME H14, FY): UI_CONFIG records no collapsed width; the 17px inset each side of a 16px icon, and the border */
   --shell-sidebar-bg: #252a31;
   --shell-sidebar-text: #f6f7f9;
   --shell-sidebar-icon: #abb3bf;             /* #f6f7f9 on the active item */
   --shell-sidebar-header-height: 50px;       /* logo + collapse; rule box-shadow 0 1px rgba(17,20,24,.4) */
   --shell-sidebar-item-height: 32px;         /* 36px for the current-app item under APPLICATIONS */
-  --shell-sidebar-item-padding: 0 17px;      /* 16px icon, then 12px to the label */
+  --shell-sidebar-inset: 17px;
+  --shell-sidebar-item-padding: 0 var(--shell-sidebar-inset); /* 16px icon, then 12px to the label */
+  --shell-sidebar-icon-gap: 12px;
+  --shell-sidebar-indent: calc(var(--shell-sidebar-inset) + var(--control-icon) + var(--shell-sidebar-icon-gap)); /* to the label */
+  --shell-logo-size: 24px;
   --shell-sidebar-item-hover: #383e47;
   --shell-sidebar-item-active: #1c2127;      /* label 600 */
   --shell-sidebar-group-gap: 21px;
@@ -525,5 +530,7 @@
   /* ============================================================ banners */
   --banner-announcement-bg: rgba(253, 204, 0, 0.1);    /* border rgba(253,204,0,.4), text rgb(185,150,0) 600 */
   --banner-info-bg: #f6f7f9;                           /* inset rule --border-header */
+  --banner-height: 39px;                               /* the announcement's geometry */
+  --banner-danger-rule: rgba(205, 66, 70, 0.4);        /* the offline banner's rule (GOAL_HOME H9) */
   --count-pill-bg: rgba(76, 144, 240, 0.1);            /* border rgba(76,144,240,.4), text #4c90f0 */
 }

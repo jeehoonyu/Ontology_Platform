@@ -1,7 +1,8 @@
 # Resume here — the Foundry look work
 
 Started 2026-09-24 and updated at the end of each working session. The last update was
-2026-09-26, after GOAL_FOUNDATIONS A6 was met. Read this first, then the goal. Check `git status` and `git log` against
+2026-11-07, after the evaluator sweep went green (`dc689d9`); before that, 2026-10-10, after GOAL_HOME
+H15, AIP Assist, the last of its stages. Read this first, then the goal. Check `git status` and `git log` against
 it before trusting it.
 
 ## Where things stand
@@ -72,11 +73,61 @@ it before trusting it.
 | `ac32af8` | **A6, 6**: Ontology Manager's `?type=&section=&page=`; no hand-built workspace link left; route payload re-baselined |
 | `98d896d` | **A6, 7**: Object Explorer's `?q=`, the first filter, replaced and never pushed |
 | `e567069` | **A6 Met**: the final spec fails 22 of 24 at `38b096a`; default tier 27 of 27 |
+| `27cc953` | This note, updated |
+| `1270d0c`, `7c4c25d` | Another session: [`GOAL_HOME_2026-10-01.md`](GOAL_HOME_2026-10-01.md) stated at the owner's request, and GitHub's readiness fix merged in |
+| `43ebe22` | **H1 Met**: the workflow strip gone; the pipeline page 106px, the builders' empty track gone, their canvas 279px, the notices 37px from 1101 up; `home.spec.ts` begins; raw colours 563 → 551 |
+| `7c8b2a7` | **H16 Met**: each view's tab is "*App* · Ontology AIP"; no "React evaluator shell" |
+| `46c5e99` | **H11a**: the sidebar's empty legacy block gone; the account keeps its place at the foot |
+| `6d38a67` | **H6a**: `apps.json` categories (decision AA, assumed) and icons; `lib/apps.ts`; the palette shows both |
+| `9728846` | `.top-actions` locked out of the shared classes |
+| `743a293` | **H5**, the sidebar half: `lib/recents.ts`, resources recorded when resolved, links, "5 of 12, in this browser"; route payload re-baselined |
+| `6452aa2` | This note, updated |
+| `1893593` | **H7**, the rows: `components/shell/Sidebar.tsx`, `.shell-*` on tokens, the Applications dialog, `default_apps`, the narrow menu by category; raw colours 551 → 546; specs and critiques in `look-census/specs/h7_*` |
+| `ff42622` | This note, updated |
+| `7af8cc3` | **H9 Met**: `components/shell/Status.tsx` (a Status row, its popover asking on open) and the offline banner (`lib/backendReach.ts`); the header at the workspace's top; pipeline 100vh, canvas 173px; notices at the foot, all dismissible; two requests fewer per route; raw colours 546 → 534; route payload re-baselined |
+| `955d0c2` | This note, updated |
+| `dbcd351` | **H10 and H11 Met**: `components/shell/Account.tsx`, the Account menu (sign-outs disabled with a reason in local mode, Keyboard shortcuts from `lib/hotkeys.ts`, Open legacy shell, Documentation); `Menu` takes links and focus; `POST /auth/logout` returns `ended`; the header Legacy links gone; route payload re-baselined; spec and review in `look-census/specs/h10_*` |
+| `0c889fb` | This note, updated |
+| `49c5cfa` | **H2a**, search's server half: `GET /search` counts every match before the cut (a window count in the page's statement), `counts` per kind, a repeatable `kind`, `app_url` and `project_id` per row, Pipeline Builder graphs and builder artifacts searchable; `oms/test_search_totals.py`; request-cost baseline re-recorded for `/search`; spec, critique and review in `look-census/specs/h2a_*` |
+| `7db5e9f` | This note, updated |
+| `0933ef9` | **H2**, Quicksearch: `components/shell/Quicksearch.tsx` on Ctrl+J and the Search row (a lazy body in App's Dialog; chips; links; "Showing 25 of 30"); Ctrl+K stays the palette; Dialog locks the page, is React Flow's no-key zone, leaves a composing Escape alone and falls back to a menu's button; route payload re-baselined; spec, critique and review in `look-census/specs/h2_*` |
+| `3827baa` | This note, updated |
+| `77abe23` | **H3**, the search page: `workspaces/Search.tsx` at `/workspace/search?q=&kind=`, a lazy shell view (`apps.json` `views`, decision CM); kinds counted by one request, a kind asking for itself, "Showing 250 of 1,234 ... there is no next page" (no offset, CP); Quicksearch's All results; navigation's `isOpen`; route payload re-baselined; spec, critique and review in `look-census/specs/h3_*` |
+| `965eb55` | This note, updated |
+| `5e11784` | **H4**, Home: `workspaces/Home.tsx` at `/workspace` and `/workspace/home`, a lazy shell view (decision CV); "Welcome back, *name*", the search pill, Get started, Recently opened (Files and Projects), Apps "8 of 23" with View all; the sidebar's Home row; sign-in lands on `/workspace`; Command Center last in the registry; **H5 Met**; route payload re-baselined, home and search route-cost ceilings added by hand; spec, critique and review in `look-census/specs/h4_*` |
+| `11c542d` | This note, updated |
+| `0c33642` | **H6 Met**, the Applications launcher: `components/shell/Launcher.tsx`, a lazy body in App's Dialog opened by the sidebar's Applications row (decision DG); "All apps 23" and the nine categories counting the matches; rows that select, Open, and Create new only under a `create` its route can carry; H7's Applications dialog retired, the narrow menu keeps its directory; the IME's committing Enter refused in Quicksearch too; route payload re-baselined; spec, critique and review in `look-census/specs/h6_*` |
+| `6f395bc` | This note, updated |
+| `4d832fd` | **H8a**, the inbox bounded and counting: `GET /ops/inbox` takes `limit`, counts `total` and `unacknowledged` before the cut, lists `unacknowledged=true`, and says per row `app_url` and `can_acknowledge`; `tenancy` reads memberships once for every permission; Ops' inbox states its cut and disables a refused Acknowledge; `oms/test_ops_inbox_window.py`; suite cost raised by hand for two rows, named; spec and review in `look-census/specs/h8*` |
+| `341bfd4` | This note, updated |
+| `fb30eef` | **H8**, the Notifications popover: the row after Home, "Notifications, 3 unacknowledged", with the unread dot, one count per page load (decision DX: nothing polls); `lib/inbox.ts`, one store every inbox answer feeds in turn; the popover, Status's mechanics lifted into `components/shell/popover.ts`, a lazy list of the newest 20 unacknowledged, "Showing 20 of 57", subject links, Acknowledge (disabled with its reason where refused), View all to Ops' inbox; Ops' inbox and the popover ask again after either acknowledges; the OIDC tier's viewer step written, not run (ED); spec and review in `look-census/specs/h8_*` |
+| `5bab667` | This note, updated |
+| `b7482bf` | **A10a**, the approvals list bounded and totalling: `GET /approvals` takes `limit`, counts `total` before the cut, and says per row `can_decide` by the decision route's two gates (approve, not edit); `/ops/summary` counts pending approvals in SQL; Command Center's newest breaks ties by id; `/api/v1/approvals` changed with it (named); `oms/test_approvals_window.py`; suite cost raised by hand for one row, named; spec and review in `look-census/specs/a10*` |
+| `07c3a1f` | This note, updated |
+| `513e7bd` | **A10**, the approvals inbox: Ops' `?tab=approvals`, asked when it opens, on Refresh and after each decision; the newest 500 open approvals with "N of M", Approve and Reject in place with an optional reason, disabled with a reason naming both gates where refused; the decision held by the page, so a tab reopened mid-decision asks again; the row in its place takes focus a render took away; Ops' notice and error line there before they speak; "Pending approvals" and Command Center's "Open approvals" and note link to the tab (`navigation.follow`); `frontend/tests/approvals.spec.ts`; the OIDC tier's viewer step written, not run (EQ); spec and review in `look-census/specs/a10*` |
+| `21438b0`, `11b5308` | This note, updated, and the stop recorded |
+| `f0561cd` | **H12a**, the walkthrough's steps from one builder (`_workflow_steps`) for Command Center, workflow-state and the new `GET /ui-state/walkthrough`; true statuses; each step's `run`, `href` and `reason` by the route's own gates; the risk findings read rules once per project; tenancy 343; `oms/test_walkthrough_state.py`; spec, errata and review in `look-census/specs/h12*` |
+| `701c201` | This note, updated |
+| `8141988` | **H12**, the walkthrough panel: `components/shell/Walkthrough.tsx`, a dark 450px panel opened from the sidebar's Walkthrough row and Home's Get started, closed on every load; its steps a lazy chunk asking `GET /ui-state/walkthrough` on open, on Refresh and after any change on the page (`lib/workflow.ts`, one generation; the run in flight the page's); Run behind a confirm, Open moving this page, a refusal's reason; docked from 1680px, measured, over the app with the app inert from 1101 and a sheet below; Command Center follows a change made elsewhere; route payload and the transfer ceilings re-baselined in the open; `frontend/tests/walkthrough.spec.ts`; spec, errata and review in `look-census/specs/h12*` |
+| `0878d2c` | This note, updated |
+| `e1b19db` | **H13a**, favorites kept for the principal: migration `0049_principal_favorites` (`platform_favorites`, unique on principal, kind and target, in the order starred); `GET` and an idempotent `PUT /ui-state/favorites` answering the list; apps only, bounded by the registry (`workspace_routes.APPS`, which `WORKSPACE_VIEWS` is built from); a viewer may star (`VIEW_WRITES`); the browser-evidence writer records every test that executed as `ran`; the four baselines re-recorded at 0049; `oms/test_favorites.py`; spec, errata and review in `look-census/specs/h13*` |
+| `e8a0cd3` | This note, updated |
+| `420d94b` | **H13**, the stars, the section and Home: `components/shell/Favorites.tsx`, one store asked once per page load by the sidebar and replaced by each star's answer; Favorite in the launcher's details, confirmed, one write page-wide, keyed by its app; the APPLICATIONS section the current app first, then the starred apps, else the defaults; Home's Favorites after Apps; a late answer never takes the focused row; one request more on every route (FG, the gate sentence amended in the open); `frontend/tests/favorites.spec.ts`; the OIDC tier's viewer step written, not run (FW); review in `look-census/specs/h13_review.txt` |
+| `2d569d6` | This note, updated |
+| `be6d7ca` | **H14**, the rail: from 1101 a header toggle collapses the sidebar to a 51px rail by a class (`sidebar-collapsed`), this browser's choice read before the first paint; every item named, its tooltip its name (Tooltip's new `off`, Menu's `tip`); Recent expands the sidebar with its list open; `--shell-sidebar-column` read by the grid, the walkthrough and the notices; the map follows its container; `frontend/tests/rail.spec.ts` and twelve collapsed copies in `shell-widths.spec.ts`; route payload re-baselined; review in `look-census/specs/h14_review.txt` |
+| `b4d4d7d` | This note, updated |
+| `0221e0a` | **H15**, AIP Assist: the sidebar foot's first row opens `components/shell/Assist.tsx`, a lazy body in App's Dialog that says where its answers come from (keyword matching over local metadata, no language model) before anything is asked; Find sends the keywords once to `GET /search`, kind words narrowing the kinds and words inside a kind's name left out and named; each match a link to its `app_url`; `Dialog` gives focus to the trigger when a width has hidden the opener; `frontend/tests/assist.spec.ts`; the OIDC tier's viewer step written, not run (GN is the owner's call); spec, errata and review in `look-census/specs/h15*` |
+| `9e98c9d` | This note, updated |
+| `7e9b5b6` | The header-tabs fix ported by hand from `claude/ecstatic-aryabhata-bf9a64` (never merged), with the tab bar's ring, the page's gutter at 1100 and below (not under a dialog) and the room above Security's tabs that the review added; the header describe in `shell-widths.spec.ts` and `shell-scrollbars.spec.ts` |
+| `dc689d9` | The evaluator sweep green, on the port: Data & Media's and Analytics' pickers named, Analytics' note muted by the token, Automate's tables named regions that take focus, a metric's value broken where it has no break; four tests in `evaluator.spec.ts`; the browser-evidence baseline re-recorded from the green run; `fullcheck.py` excuses nothing; spec, critiques, reviews and 29 mutations in `look-census/specs/sweep_green*` |
 
-GOAL_LOOK: **Met, U1–U11.** Nothing has been pushed. Never push tags. The work continues in
-[`GOAL_FOUNDATIONS_2026-09-25.md`](GOAL_FOUNDATIONS_2026-09-25.md): A1–A6, A8 and A9 are Met; A7
-is Open. A6 is Met. A7's Dialog, Menu and Tooltip are all in and adopted; it stays Open only as the
-owner of `raw_colour_ceiling` (see Next).
+GOAL_LOOK: **Met, U1–U11.** Never push tags; this session has pushed nothing (`7c4c25d` reached
+GitHub from another session). [`GOAL_FOUNDATIONS_2026-09-25.md`](GOAL_FOUNDATIONS_2026-09-25.md):
+A1–A6, A8 and A9 are Met; A7 is Open only as an owner of `raw_colour_ceiling`, which GOAL_HOME H7
+now also owns, so A7 can be marked Met on the owner's word. The work is in
+[`GOAL_HOME_2026-10-01.md`](GOAL_HOME_2026-10-01.md): H1 and H16 are Met; H11 (sidebar half), H6
+(registry half), H7 (the rows), H2a (search's server half), H2 (Quicksearch, Met on the owner's BV), H3 (the search page, Met on BV and CP), H4 (Home, Met on CX, DA and DE), H8a (the inbox's server half), H8 (Notifications, Met on ED, the OIDC tier run), A10a (the approvals list's server half), A10 (the approvals inbox, Met on EQ), H12a (the walkthrough's server half), H12 (the walkthrough panel, Met on FE, the OIDC tier run, with EW and FA the owner's calls) H13a and H13 (favorites, Met on FW, the OIDC tier run, with FG and FI the owner's calls), H14 (the rail, Met on FY, its width) and H15 (AIP Assist, Met on GN, where it opens) are in, and H5, H6, H9, H10 and H11 are Met; the rest is Open. H7 cannot be Met
+until the owner settles decision H: the goal assumed (b), 230px, where the owner decided (a), 286px.
 
 **Decided 2026-09-26:** N (a), tabs and menus stay buttons; and for A5, existing media sets stay
 unassigned until someone assigns them.
@@ -99,38 +150,76 @@ I, M and N are still undecided, and the goal assumes their option (a).
    | Command | Expected |
    | --- | --- |
    | `python oms/verify.py --fast` | 25 of 25 |
-   | `python oms/test_style_tokens_audit.py` | 51 assertions (0 undefined names, 0 references, 563 raw colours, no alias used or defined) |
-   | `python oms/test_route_payload_audit.py` | 41 assertions, shared closure 511 KB |
-   | `python oms/audit_route_payload.py` | 17 routes, shared 516 KB measured against a 523,573 B record (re-baselined at `f951fda`) |
+   | `python oms/test_style_tokens_audit.py` | 51 assertions (0 undefined names, 0 references, 534 raw colours, no alias used or defined) |
+   | `python oms/test_route_payload_audit.py` | 41 assertions, shared closure 574 KB (the record's) |
+   | `python oms/audit_route_payload.py` | 19 routes, shared 574 KB against a 588,243 B record (re-baselined at `8141988`, H12) |
    | `python oms/audit_route_cost.py` | passes; no route issues more requests than it did |
-   | `python oms/audit_frontier.py` | every gap owned; the largest is `raw_colour_ceiling` 563, held by GOAL_FOUNDATIONS A7 |
+   | `python oms/audit_frontier.py` | every gap owned; the largest is `raw_colour_ceiling` 534, held by GOAL_FOUNDATIONS A7 and GOAL_HOME H7 |
    | `python oms/audit_ratchet_motion.py` | 0 ≤ 0 |
-   | `cd frontend && PYTHON_BIN=python npx playwright test look.spec.ts --project=desktop-1280` | 29 passed (needs a current build); `trust.spec.ts` 12 passed; `overlays.spec.ts` 22 passed |
+   | `python oms/test_workspace_registry.py` | 124 assertions (23 apps, 2 legacy-only views, the search and Home views, the launcher) |
+   | `python oms/test_search_totals.py` | 178 assertions (search's totals, counts, kinds, scope and ranking) |
+   | `python oms/test_ops_inbox_window.py` | 57 assertions (the inbox's bound, counts, order, scope, who may acknowledge, links) |
+   | `python oms/test_approvals_window.py` | 68 assertions (the approvals list's bound, total, order, scope, who may decide, the three counts agreeing) |
+   | `python oms/test_walkthrough_state.py` | 312 assertions (one builder, true statuses, runs as given, refused by the route's gates, lean) |
+   | `python oms/test_favorites.py` | 105 assertions (principal-scoped, in the order starred, bounded by the registry, idempotent, refused by name) |
+   | `cd frontend && PYTHON_BIN=python npx playwright test look.spec.ts home.spec.ts --project=desktop-1280` | all pass (needs a current build); `home.spec.ts` holds H1, H16, H11, H6a, H5, H7, H9, H10, H2, H3, H4, H6 and H8; `approvals.spec.ts` holds A10; `walkthrough.spec.ts` holds H12 (16 tests); `favorites.spec.ts` holds H13 (8 tests); `rail.spec.ts` holds H14 (11 tests); `assist.spec.ts` holds H15 (11 tests) |
 
 3. If `frontend/dist` is stale, rebuild it with `python oms/measure_browser_evidence.py --build`.
    Check first that port 8010 is free, since another session may be serving it.
 
-## Next: the owner's decisions, then A7's last question
+## Next: every GOAL_HOME stage is in; the owner's decisions
 
-1. **Decisions U–X are assumed, not decided** (the plan's owner-decisions table, 2026-09-26):
-   `page` names an ontology-level panel (U a); old spellings are not read (V a); the server
-   keeps a copy of the route table (W a); the node context menu's look waits for Y15, so A7
-   stays Open as `raw_colour_ceiling`'s owner (X b). Ask the owner. A6 is built on U, V and W;
-   each is cheap to change.
-   **2026-10-01:** the next goal is stated, at the owner's request:
-   [`GOAL_HOME_2026-10-01.md`](GOAL_HOME_2026-10-01.md), the plan's wave 2 (H1–H16 and A10),
-   re-read against `27cc953`. Its H7 names `raw_colour_ceiling`, so the ceiling now has two
-   open owners and A7 can be marked Met on the owner's word. It assumes H (b) as H7b, T, X (b)
-   and a new decision Z (Home replaces Command Center as the default route). Committed as `1270d0c`.
-2. **A7** closes when `raw_colour_ceiling` has another open owner: either X (a), the node context
-   menu's look inside A7 (563 → 556, then A7 can be marked with the ceiling passed on), or the
-   next goal taking the ceiling. With A7 the only open condition, GOAL_FOUNDATIONS is otherwise
-   done; the plan's next wave (H, home and shell) is where the next goal would come from, and
-   stating it is the owner's call.
-3. **The evaluator sweep's sixteen failures** (another session's `ccd7afb`) are that thread's;
-   two of them, which need a used database, are filed as their own task. Don't re-record the
-   browser-evidence baseline while they stand: it would record them as known.
-4. The default tier suggests re-measuring `tier-a-baseline.json` (32.8 days old).
+1. **Every GOAL_HOME stage is in.** H15 is in at `0221e0a` (Met on GN, where AIP Assist opens, the owner's
+   look call; its OIDC viewer step written, not run). Its review is in `look-census/specs/h15_review.txt`.
+   What is left is the owner's: the decisions in 2, the OIDC tier's runs (they need Keycloak), H7b
+   (decision H) and `raw_colour_ceiling` (534, held by GOAL_FOUNDATIONS A7 and H7). Do not start new
+   stages unasked.
+
+   H14 is in at `be6d7ca` (Met on FY, the rail's width, the owner's look call). Its review is in
+   `look-census/specs/h14_review.txt`; the collapsed covered band is the Workshop at 1101 alone.
+
+   H13 is in: H13a at `e1b19db` (migration 0049, the four baselines re-recorded) and the client at
+   `420d94b` (Met on FW: run the OIDC tier's new viewer step, which needs Keycloak; FG and FI are the
+   owner's calls). Reviews in `look-census/specs/h13a_review.txt` and `h13_review.txt`.
+
+   Stage 7 is in so far as H12: H12a at `f0561cd` and the panel at `8141988` (Met on FE: run the OIDC
+   tier's new viewer step, which needs Keycloak; EW, where it docks and covers, and FA, steps only,
+   are the owner's look calls; FB leaves Command Center's own stepper as it was). The review's
+   seventeen findings and their fixes are in `look-census/specs/h12_review.txt`.
+
+   Stage 6 is in: H8 at `fb30eef` (Met on ED) and A10 at `513e7bd` (Met on EQ: run the OIDC tier's
+   new viewer steps, which need Keycloak). Stage 5 is in: H4 (Met on CX, DA and DE) and H6, Met.
+   Stage 3 is done but for H7b (decision H).
+2. **Decisions assumed, not decided:** U–X (the plan's table), and GOAL_HOME's H (b) as H7b, T,
+   X (b), Z (Home is the default route), AA (the nine categories, our own; reading the
+   original's needs the owner's Chrome), AB–AR (how the sidebar's rows read, at H7) and AS–BA
+   (Status and the banner, at H9), BB–BL (the Account menu, at H10), BN–BU (search, at H2a) and
+   BW–CL (Quicksearch, at H2), CM–CU (the search page, at H3), CV–DF (Home, at H4), DG–DQ (the
+   launcher, at H6, where DO and DP are the owner's but do not gate it), DR–DV (the inbox, at
+   H8a), DW–ED (Notifications, at H8), EE–ER (approvals, at A10a and A10), ES–FE (the walkthrough,
+   at H12a and H12), FF–FW (favorites, at H13a and H13), FX–GG (the rail, at H14) and GH–GS (AIP Assist, at H15). BA, BM, BN, CP, DX (no polling), ED, EQ, FE
+   and FW (the OIDC tier's runs), FG (a request on every route for favorites), ET (the next step past the optional import), FA (steps only), FB (Command
+   Center's own stepper), FI (a viewer may star), FV (browser evidence re-recorded at 0049), EF (self-approval), EG (500, newest first, no offset), EH
+   (the optional reason) and ER (decision Q's bulk decision) are the owner's outright, and CX, DA, DE
+   and EC, EW (where the walkthrough docks and covers), FY (the rail's width) and GN (where AIP Assist opens) are the owner's look and wording calls;
+   H2 waited on BV alone, H3 on BV and CP, H4 on CX, DA and DE, H8 on ED, A10 on EQ, H12 on FE, H13 on FW, H14 on FY, H15 on GN. CP: no offset, so matches past the best 250
+   of one kind for one text are reachable only by narrowing; H3b would add one to `_search`. BN: automations, workbooks and Vertex graphs are
+   held out of search until each has a project and a screen, though the goal named them. BV is
+   closed: on 2026-11-12, R16 step 4 of `GOAL_REPAIR_2026-08-23.md` stopped object rows matching
+   on, being titled by or showing a masked property for a caller without `view_sensitive`, so H2
+   waits on nothing and H3 on CP alone. BM: a sign-out goes on to `/auth/login`, and with no RP-initiated logout a live
+   identity-provider session signs straight back in. BA: a notice still covers a control
+   from 1101 to about 1150 and at 768 on Ontology's health page, until dismissed. Decision H
+   itself was decided (a) by the owner, so H7b reopens it. Ask the owner.
+3. **The evaluator sweep is green** since `dc689d9`. Its sixteen failures (another session's
+   `ccd7afb`) each have a test that fails on `9e98c9d` and makes or answers its own data, the
+   two that needed a used database included, and the header-tabs fix they needed
+   (`claude/ecstatic-aryabhata-bf9a64`) is ported. The two sessions that left them, "Fix Control
+   Panel's sideways scroll at 375px" and "Make evaluator's overflow check read the workspace",
+   are archived and their worktrees removed. `known_failing` stays empty (FV: the browser-
+   evidence writer records every test that executed as `ran`, failures included), so a failure
+   in the sweep is a regression.
+4. The default tier suggests re-measuring `tier-a-baseline.json` (46.4 days old at H15).
 5. **The Platform Graph retry is fixed.** The test at 1366 timed out because
    `/project/readiness` built the whole project snapshot on every page load. That was 1.0 s of
    Python per call late in a run, and calls queued two dozen deep. Readiness now reads only the
@@ -162,6 +251,42 @@ I, M and N are still undecided, and the goal assumes their option (a).
   (U5), take the before set twice just before the change and mask what moves between the two.
 - **Negative runs rebuild dist:** fix, see green, break, build, see red, restore, build, see
   green. Check that the restored files are byte-identical and that the source hash matches.
+- **The step loop and its tools.** The harness scripts are kept in the local, git-excluded
+  `look-census/tools/` (copied there from the session scratchpad at the stop, since a new session
+  gets a new scratchpad):
+  - `negrun2.py <mutations.py>`: each mutation applied, the frontend built, the named tests run,
+    every file restored byte for byte, and the tree's hash checked at the end. A mutations file
+    defines `MUTATIONS = [(label, [(relpath, old, new), ...], spec, grep)]`; see
+    `example_browser_mutations.py` (A10's 47). Run it in the background with `NEG_BATCH=-1`, and
+    never edit `frontend/src`, `frontend/tests` or `oms` while it runs.
+  - `neg_repair.py <mutations.py> [--fix]`: after a harness was stopped, finds a mutation left in
+    the tree.
+  - `example_python_mutations.py` (A10a's 23): the same for a pytest, restoring each file itself.
+  - `fullrun.py <step>` then `fullcheck.py <step>`: the six-project run on port 8021 into
+    `look-census/<step>/`; it names every failure and flake, and exits 1 on any failure or a
+    sweep short of every route in every project.
+  - `example_docs_note.py` and `example_resume_update.py`: how a step's GOAL_HOME note, decisions
+    row and this note were written, by anchored edits that keep each file's line endings.
+  - `spec_workflow_h12.js` and `review_workflow_example.js`: the spec and review workflows, to
+    adapt for each step.
+
+  One step, as H8, A10a and A10 were done:
+  1. A spec workflow (three readers, a spec, three critiques), its output saved to
+     `look-census/specs/<step>_*`; take most critiques.
+  2. Implement, `npm run build`, then the targeted tests: `cd frontend && PYTHON_BIN=python
+     PW_PORT=8021 npx playwright test -c pw.local.config.ts <spec> --project=desktop-1280
+     --reporter=line --retries=0 -g "..."`.
+  3. Every claim run once failing with its part removed (`negrun2.py`, or a Python harness).
+  4. An adversarial review workflow (lenses, each finding put to two refuters) on a snapshot of
+     the changed files taken when no harness is running; fix what it confirms, with a mutation
+     for each fix.
+  5. Gates: `measure_browser_evidence.py --build`; truncation, inert controls and style tokens with
+     `--write`; style scope `--set-baseline`; primitives, UI states, pane layout, tenancy; payload
+     (re-baselined when it moves past the tolerance, by name); route cost measured and audited;
+     suite cost after a backend change; the fast tier.
+  6. The six-project run and the default tier (`python oms/verify.py`, about 27 minutes; they can
+     run together). Docs (the GOAL_HOME note and decisions row, the plan's row), the commit, this
+     note in its own commit, and memory.
 
 ## House rules this work follows
 
@@ -216,28 +341,67 @@ I, M and N are still undecided, and the goal assumes their option (a).
 - **Late-run backend stalls** can fail a test whose route handler fetches after the test ends
   (the shell-widths strip test once, teardown past 45 s). It passed alone and in the next run;
   the stall was readiness's queue, fixed with the retry (item 5).
-- **The evaluator sweep fails 14 to 16 tests on master** since `ccd7afb` (another session's):
-  control-panel and security at 375, data-media and analytics in axe, and, with a well-used
-  database, Imports' metric overflow and an Automate scroll box (filed as a task). Compare a
-  full run's failures against that list before calling anything a regression.
+- **The evaluator sweep has no known failures** since `dc689d9`; a failure in a full run is a
+  regression until shown otherwise.
 - **Playwright can orphan its web server on Windows.** A later run then fails with "port 8021
   is already used". Find the uvicorn on the port (`Get-NetTCPConnection -LocalPort 8021`), check
   its command line is this session's, and stop it. Never touch 8010.
 - **A test that relies on data it did not make passes in a full run and fails alone.** Negative
   runs start from a fresh database, so they find it: create what the test reads.
 - **The original** is signed in only in the user's Chrome. Use Claude in Chrome read-only and
-  never type credentials. The JS tool returns about 1,000 characters; write results into an
-  `<article>` and read them with `get_page_text`.
+  never type credentials, and ask before using it. The JS tool returns about 1,000 characters;
+  write results into an `<article>` and read them with `get_page_text`.
+- **Never `git stash` to compare an audit with HEAD.** An audit rewrote
+  `docs/enforcement-runs.json` while the work was stashed and the pop refused; untracked files are
+  not stashed at all. `git checkout -- docs/enforcement-runs.json` then `git stash pop` recovered it.
+- **A new control named like a test's target breaks that test.** `getByRole("button", { name })`
+  matches by substring, so the first sidebar recent named after a dataset failed seven Data &
+  Media tests. A place belongs in a link, which is also right; scope a test's own locators to
+  `main.workspace` where a name can repeat.
+- **Lucide's `Map` shadows the built-in `Map`** when imported by name; `lib/apps.ts` imports it as
+  `MapIcon`.
+- **Start long runs with the tool's background option**, not `&`: a backgrounded `&` gives no
+  completion notice.
+- **A negative-run batch longer than ten minutes** moves to the background, and a background task
+  is stopped at thirty: split a long batch, and after any stop run
+  `look-census/tools/neg_repair.py <mutations>` to find a mutation left in the tree.
+- **Stopping a negative-run harness mid-mutation leaves the mutation in the tree.** An inserted
+  line keeps its anchor, so a check for the old text misses it; `neg_repair.py` now looks for the
+  new text when the old is inside it. Run it after any stop, and before trusting a later batch.
+- **A spec imports frontend source** (`truncation-sites.spec.ts` imports `src/api/opsApi`): a
+  module on that import chain that touches `window` at load stops every test from running, and a
+  full run then "records no tests". Guard such code with `typeof window`.
+- **SQLite stores JSON with its non-ASCII escaped** (`\uXXXX`, the default `json.dumps`), so a
+  `LIKE` over a JSON column cannot find a Hangul or accented value; search matches an object's
+  name through `->>`, which decodes it. SQLite's `lower()` folds ASCII alone, so search registers
+  `search_fold` (Python's `lower()`) on each SQLite connection in `database.py`.
+- **`test_worker_daemon.py` can fail under load**: its waits are 3 and 5 seconds. It failed once
+  in a default tier while other sessions ran, and passed alone three times and in the next tier.
+- **A review that reads the tree must not overlap a negative-run harness**, which mutates it.
+  Snapshot the clean files (and `git diff HEAD`) to the scratchpad and point the reviewers there,
+  as at H10; and never mutate a file by hand while a harness is running. A snapshot taken while a
+  harness runs can hold its mutation: A10's held one, an inserted line whose anchor stayed, and three
+  reviewers duly reported it. Take the snapshot before the harness starts or after it ends.
+- **Workflow script files must be LF.** Python's `write_text` on Windows writes CRLF, and the
+  Workflow tool refuses the CRs as hidden control characters.
+- **An Escape from a control that unmounts does not bubble on.** React unmounts it in the
+  microtask after the first listener, and the rest of the dispatch finds no fiber: so a test that
+  presses Escape from such a control cannot prove a `stopPropagation`. Press it from the trigger.
+- **Two modals each take Escape and Tab** (`Dialog` has no stack); App's Ctrl+K opens no palette
+  over another dialog since H7.
+- **The truncation gate declares deliberate cuts** in `DELIBERATE_CUTS` in
+  `oms/audit_table_truncation.py`, and the baseline's `na` must hold the same name; a retention cap
+  goes there, through one helper.
 
 ## Numbers to hold on to
 
 | Measure | Value after U11 |
 | --- | --- |
-| Route payload | re-baselined at `ac32af8` (A6's table and navigation in the entry chunk, and `64738d4`'s CSS); earlier at `f951fda` for the Menu |
-| Route cost | 266 requests on open across 16 routes. One reading taken straight after a full run once gave Automate 8, and it read 13 when measured again |
-| Six-project run | 483 passed at `98d896d`, with the evaluator sweep's 16 known failures (another session's). 432 passed at `67427c8`, 0 failed, none flaky. Earlier: 399 passed, 1,239 skipped, 0 failed; baseline re-recorded at A5, migration head `0048` (1,638 entries). The Platform Graph test at 1366 usually retries once | Known single retries under full-run load: movement-contract, the evaluator's Ctrl+K, the map's feature count, and `net::ERR_NO_BUFFER_SPACE` on a reload. Each was clean when repeated |
+| Route payload | held at `0221e0a`: shared 600,442 B, 2,944 B over the record and inside the tolerance (H15's row, the lazy stub, `Dialog`'s fallback and the styles; AIP Assist is a 4,840 B lazy chunk); re-baselined at `be6d7ca`: shared 597,498 B (H13's 4,682 B, its store, star and section, and H14's 4,573, the rail's toggle, tooltips and styles; the map's route 188 B more for its resize); at `8141988`: shared 588,243 B (A10's 1,249 B and H12's 8,122: the walkthrough's styles about 5.6 KB, its frame, the generation and run stores, the media hook and App's wiring about 2.5 KB; the steps are a 5,027 B lazy chunk, outside every closure; Ops' route 681,949 B); at `fb30eef`: shared 578,872 B (H8's row, its icon, the inbox store, the lifted popover hook and the styles, about 4.6 KB; the Notifications list is a 3,209 B lazy chunk, outside every closure); at `0c33642`: shared 574,188 B (H6's styles, the lazy stub and overlay arm, less H7's dialog, about 5 KB; the launcher is a 4,072 B lazy chunk, outside every closure); at `5e11784` 569,179 B (H4's styles, the Home row and its icon, the lazy stub, the views row and navigation's drawn views about 3.2 KB; Home is a 4,569 B lazy chunk); at `77abe23` 565,997 B (H3's styles, All results, the lazy stub, the views row and `isOpen` about 3.2 KB; the page is a 4,234 B lazy chunk that imports Quicksearch's 4,785 B); at `0933ef9` 562,751 B (H2's styles, overlay and Dialog about 4.9 KB; Quicksearch's body is a 4,368 B lazy chunk); at `dbcd351` 557,821 B (H10's `Menu`, hotkey tables and Account about 7.4 KB); at `7af8cc3` 550,382 B (H7's sidebar about 6.4 KB, H9's status 3.8 KB); at `743a293` 540,188 B; earlier at `ac32af8` and `f951fda` |
+| Route cost | 292 requests on open across 18 routes after H13, every route at its ceiling and none above: H13's favorites read took the one request of room each had (FG, the goal's gate sentence amended in the open); no request ceiling moved. Before H13, 274 across 18 routes after H12, each one under its ceiling: H9 freed two and H8's count takes one (decision AY). The transfer ceilings were re-recorded for all eighteen at H12 from one measurement, since command-center and object-explorer had passed September's record plus 15%; each route carries about 75 KB more than then. One reading taken straight after a full run once gave Automate 8, and it read 13 when measured again |
+| Six-project run | 692 passed at `dc689d9`, 0 failed, none flaky, the evaluator sweep 150 of 150; 651 at `0221e0a`, 3 flaky (concurrent-drags, graph-editor, home); 642 at `be6d7ca`; 619 at `420d94b`; 611 at `8141988`; 591 at `513e7bd`; 582 at `fb30eef`; 573 at `4d832fd`; 572 at `0c33642`; 564 at `5e11784`; 551 at `77abe23`; 538 at `0933ef9`; 528 at `dbcd351`; 520 at `7af8cc3`; 512 at `1893593`; 504 at `743a293`, each with the evaluator sweep's 16 known failures (another session's), fixed at `dc689d9`. 483 passed at `98d896d`. 432 passed at `67427c8`, 0 failed, none flaky. Earlier: 399 passed, 1,239 skipped, 0 failed; baseline re-recorded at A5, migration head `0048` (1,638 entries). The Platform Graph test at 1366 usually retries once | Known single retries under full-run load: movement-contract, the evaluator's Ctrl+K, the map's feature count, and `net::ERR_NO_BUFFER_SPACE` on a reload. Each was clean when repeated |
 | Style tokens | 0 undefined names and references; 0 legacy alias uses (the block is gone) |
-| Raw colours outside `tokens.css` | 563 (661 at U1's census); held by GOAL_FOUNDATIONS A7 |
+| Raw colours outside `tokens.css` | 534 after H9, 546 after H7, 551 after H1 (661 at U1's census); held by GOAL_FOUNDATIONS A7 and GOAL_HOME H7 |
 | Raw empty states | 7 (`audit_ui_states`), from 32 |
 | Look tests | 29 in `look.spec.ts`, 12 in `trust.spec.ts`, 22 in `overlays.spec.ts` (Dialog 2, Menu 7, Tooltip 13), 24 in `routes.spec.ts`, each shown to fail with what it defends removed |
 | Tenancy | `unscoped_reads_ceiling` 344, `tenant_orphan_ceiling` 50 (from 52 at A5) |

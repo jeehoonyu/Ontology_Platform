@@ -227,6 +227,15 @@ def compare(found: Dict[Tuple[str, str], str],
     return not failures, failures, notes
 
 
+def _recorded(outcome: str) -> str:
+    """What a baseline keeps of one outcome: whether the test executed. A flake is recorded as `ran`:
+    it is coverage, and a baseline that flipped between `ran` and `flaky` from run to run would make the
+    ratchet fail for reasons that have nothing to do with coverage. A failure is `ran` too: `compare`
+    fails it by name on every run unless it is quarantined, and written as `failed` it left the
+    narrowing check, so a later skip of a test still failing passed unseen (GOAL_HOME H13a, decision FV)."""
+    return RAN if outcome in (FLAKY, FAILED) else outcome
+
+
 def build_baseline(found: Dict[Tuple[str, str], str],
                    known_failing: Dict[str, str] | None = None) -> Dict[str, Any]:
     counts = per_viewport(found)
@@ -255,10 +264,7 @@ def build_baseline(found: Dict[Tuple[str, str], str],
                  "not gated."),
         "viewports": {project: dict(sorted(entry.items()))
                       for project, entry in sorted(counts.items())},
-        # A flake is recorded as `ran`: it is coverage, and a baseline that
-        # flipped between `ran` and `flaky` from run to run would make the
-        # ratchet fail for reasons that have nothing to do with coverage.
-        "tests": {f"{project} :: {title}": (RAN if outcome == FLAKY else outcome)
+        "tests": {f"{project} :: {title}": _recorded(outcome)
                   for (project, title), outcome in sorted(found.items())},
     }
 

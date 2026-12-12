@@ -441,6 +441,7 @@ class AssistRequest(BaseModel):
     prompt: str
     application_context: Optional[str] = None
     include_mcp_context: bool = True
+    project_id: Optional[str] = None
 
 class AssistResponse(BaseModel):
     answer: str

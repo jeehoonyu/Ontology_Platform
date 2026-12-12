@@ -685,8 +685,10 @@ def cuts_in(text: str) -> List[Dict[str, Any]]:
 # Cuts declared not to be a list a person reads, each with its reason. Declaring one is this
 # gate's evasion path, so a name here that the baseline's `na` does not hold fails.
 DELIBERATE_CUTS: Dict[str, str] = {
-    "cut:App.tsx::App::[nextView, ...recentViews.filter((item) => item !== nextView)]":
-        "the five most recent views kept for navigation history; the full list of views is the nav itself",
+    "cut:recents.ts::kept::unique":
+        "the twenty most recent places kept in this browser, every list the recents keep passing through "
+        "one cap; an older one is forgotten, not hidden, and the sidebar says how many of the twenty it "
+        "shows and shows them all on request",
 }
 
 # Filters of a hidden set that draw nothing. Each is declared here with the reason,
@@ -1223,6 +1225,26 @@ WINDOWS: Dict[str, Dict[str, Any]] = {
         "claims": ["default:GET /imports/jobs::limit"],
         "screen": "App.tsx", "note": "of {(jobs.value?.total ?? 0).toLocaleString()} import jobs",
         "state": {"stated": "truncation-sites.spec.ts::Data Onboarding counts every import job and says the recent list is a window"}},
+    "quicksearch": {
+        "claims": ["request:components/shell/Quicksearch.tsx::searchResources::GET /search::limit"],
+        "screen": "components/shell/Quicksearch.tsx", "note": "Showing {answer.count} of {answer.total.toLocaleString()}",
+        "state": {"stated": "home.spec.ts::Ctrl+J opens Quicksearch, which asks for the routed kinds by name, shows a dataset under Datasets, opens it on Enter, and says Showing 25 of 30"}},
+    # GOAL_HOME H15: AIP Assist asks search for ten matches and says how many there are.
+    "assist": {
+        "claims": ["request:components/shell/Assist.tsx::matchKeywords::GET /search::limit"],
+        "screen": "components/shell/Assist.tsx", "note": "Showing {answer.count} of {answer.total.toLocaleString()}",
+        "state": {"stated": "assist.spec.ts::blank, empty, cut, refused and failed each say so; the lines are there before they speak; answers land in turn"}},
+    "search-page": {
+        "claims": ["request:workspaces/Search.tsx::searchPage::GET /search::limit"],
+        "screen": "workspaces/Search.tsx", "note": "Showing {answer.count} of {answer.total.toLocaleString()}",
+        "state": {"stated": "home.spec.ts::a cut is stated: the search page says Showing 250 of 1,234 and that there is no next page, its kinds count what the server counted, and Quicksearch offers All results only for a cut answer of its own"}},
+    # GOAL_HOME H8: the popover lists the newest 20 unacknowledged and says how many there are. The
+    # row's count asks for one row, which nothing draws: it reads the counts this window states.
+    "notifications": {
+        "claims": ["request:api/inboxApi.ts::countNotifications::GET /ops/inbox::limit",
+                   "request:api/inboxApi.ts::listNotifications::GET /ops/inbox::limit"],
+        "screen": "components/shell/NotificationsPanel.tsx", "note": "Showing {page.count} of {page.total.toLocaleString()}",
+        "state": {"stated": "home.spec.ts::seed 57: the popover lists the newest 20 unacknowledged and says Showing 20 of 57; View all opens Ops' inbox in this page, closes the popover and gives focus back to the row"}},
     "vertex-seeds": {
         "claims": ["request:api/vertexApi.ts::searchSeedObjects::POST /object-sets/search::limit"],
         "screen": "workspaces/Vertex.tsx", "note": "of {seedTotal.toLocaleString()} objects",
@@ -1252,6 +1274,16 @@ WINDOWS: Dict[str, Dict[str, Any]] = {
         "claims": ["cap:ops_control.ops_summary::open_incidents[:10]"],
         "screen": "workspaces/OpsWorkspace.tsx", "note": "of {summary.open_incidents.toLocaleString()} open incidents",
         "state": {"stated": "truncation-sites.spec.ts::Latest incidents lists the most recently updated and says how many are open"}},
+    # GOAL_HOME H8a: the inbox lists the newest 500, the server's ceiling, and says how many there are.
+    "ops-inbox": {
+        "claims": ["request:api/inboxApi.ts::listInbox::GET /ops/inbox::limit"],
+        "screen": "workspaces/OpsWorkspace.tsx", "note": "of {inbox.total.toLocaleString()} notifications",
+        "state": {"stated": "truncation-sites.spec.ts::Ops' inbox says how many notifications there are when it lists the newest 500"}},
+    # GOAL_HOME A10: Ops' Approvals lists the newest 500 open approvals, the server's ceiling, and says how many there are.
+    "ops-approvals": {
+        "claims": ["request:api/opsApi.ts::listOpenApprovals::GET /approvals::limit"],
+        "screen": "workspaces/OpsWorkspace.tsx", "note": "of {page.total.toLocaleString()} open approvals",
+        "state": {"stated": "truncation-sites.spec.ts::Ops' approvals say how many are open when they list the newest 500"}},
     # --- gaps: a screen draws part of a set as the set -----------------------------------------------------
     "mapping-preview": {
         "claims": ["request:api/workspaceState.ts::previewOntologyMapping::POST /ontology/mappings/preview::limit"],
@@ -1318,7 +1350,8 @@ WINDOWS: Dict[str, Dict[str, Any]] = {
         "screen": "workspaces/PipelineBuilder.tsx",
         "state": {"na": "it bounds the rows a queued preview job computes; the builder shows the job's status, not its rows"}},
     "workflow-audit-rows": {
-        "claims": ["cap:asset_reliability_scenario._workflow_state::.limit(100)"],
+        # GOAL_HOME H12a: the read moved into the steps' one builder, which the walkthrough reaches too.
+        "claims": ["cap:asset_reliability_scenario._workflow_steps::.limit(100)"],
         "screen": "App.tsx",
         "state": {"na": "the audit rows only decide whether a report was exported"}},
     "transform-preview-rows": {

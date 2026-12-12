@@ -1,8 +1,8 @@
 {
   "provenance": {
-    "recorded_at": "2026-10-01T22:51:55Z",
+    "recorded_at": "2026-10-10T07:54:41Z",
     "stale_after": "migration head",
-    "migration_head": "0048_media_set_project"
+    "migration_head": "0049_principal_favorites"
   },
   "note": "Per-request database round-trips. Written by oms/audit_request_cost.py --write-baseline.",
   "repeat_ceiling": 6,
@@ -663,9 +663,9 @@
       "worst_repeat": 0
     },
     "/search": {
-      "distinct_shapes": 19,
-      "queries": 27,
-      "worst_repeat": 2
+      "distinct_shapes": 21,
+      "queries": 21,
+      "worst_repeat": 0
     },
     "/search/commands": {
       "distinct_shapes": 0,
@@ -707,6 +707,11 @@
       "queries": 67,
       "worst_repeat": 4
     },
+    "/ui-state/favorites": {
+      "distinct_shapes": 1,
+      "queries": 1,
+      "worst_repeat": 0
+    },
     "/ui-state/imports": {
       "distinct_shapes": 13,
       "queries": 13,
@@ -736,6 +741,11 @@
       "distinct_shapes": 162,
       "queries": 168,
       "worst_repeat": 4
+    },
+    "/ui-state/walkthrough": {
+      "distinct_shapes": 9,
+      "queries": 10,
+      "worst_repeat": 2
     },
     "/ui-state/worker-fleet": {
       "distinct_shapes": 2,

@@ -15,10 +15,10 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
-from sqlalchemy import Boolean, Integer, JSON, String
+from sqlalchemy import Boolean, Integer, JSON, String, case, func
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
-from . import models, models_action, production_auth, semantic_scope
+from . import models, models_action, production_auth, semantic_scope, tenancy, workspace_routes
 from .database import Base, get_db
 
 router = APIRouter(tags=["ops_control"])
@@ -50,6 +50,43 @@ def incident_is_open(status: Any) -> bool:
 def open_incident_clause():
     """`incident_is_open`, as a filter on `Incident` for a query that counts in SQL."""
     return Incident.status.notin_(CLOSED_INCIDENT_STATUSES)
+
+
+# A notification is unacknowledged until someone acknowledges it, whatever else its status says (a
+# restored row can carry any): the inbox's count and /ops/summary's both read this clause, so the
+# sidebar's Notifications row and Operations' metric cannot disagree (GOAL_HOME H8a).
+ACKNOWLEDGED = "ACKED"
+
+
+def unacknowledged_clause():
+    return OpsNotification.status != ACKNOWLEDGED
+
+
+def _inbox_query(db: Session, principal: production_auth.Principal, recipient: str = "workspace"):
+    return semantic_scope.accessible_query(db, principal, OpsNotification).filter(OpsNotification.recipient == recipient)
+
+
+def _subject_url(kind: Optional[str], subject_id: Optional[str], type_id: Optional[str] = None) -> Optional[str]:
+    """The screen that opens a subject, where routes.json has a kind for it; else None."""
+    entry = workspace_routes.KINDS.get(kind or "")
+    if not entry or not subject_id or (entry.get("requires") and not type_id):
+        return None
+    return workspace_routes.app_url(kind, subject_id, **({"type": type_id} if entry.get("requires") else {}))
+
+
+def _notification_links(db: Session, principal: production_auth.Principal, notes: List["OpsNotification"]) -> Dict[str, Optional[str]]:
+    """Each notification's screen. An alert's is its object's, else its subject's where a screen
+    opens that kind, read in one scoped statement for the page; a runbook's has none, so its title
+    stays text. Alerts and runbooks are the only notifications anything writes."""
+    alert_ids = sorted({note.subject_id for note in notes if note.subject_type == "alert" and note.subject_id})
+    alerts = {alert.id: alert for alert in semantic_scope.accessible_query(db, principal, AlertEvent)
+              .filter(AlertEvent.id.in_(alert_ids)).all()} if alert_ids else {}
+    links: Dict[str, Optional[str]] = {}
+    for note in notes:
+        alert = alerts.get(note.subject_id) if note.subject_type == "alert" else None
+        links[note.id] = ((_subject_url("object", alert.object_id, alert.object_type_id)
+                           or _subject_url(alert.subject_type, alert.subject_id)) if alert else None)
+    return links
 
 
 def _now() -> int:
@@ -942,7 +979,8 @@ def ops_summary(db: Session = Depends(get_db), principal: production_auth.Princi
     # every open incident, and the screen says so when it lists fewer.
     open_incidents = (semantic_scope.accessible_query(db, principal, Incident).filter(open_incident_clause())
                       .order_by(Incident.updated_at.desc(), Incident.created_at.desc(), Incident.id).all())
-    pending_approvals = semantic_scope.accessible_query(db, principal, models_action.ApprovalRequest).filter(models_action.ApprovalRequest.status == models_action.ApprovalStatus.PENDING.value).all()
+    # Counted in SQL: the summary needs how many, not the rows (GOAL_HOME A10a).
+    pending_approvals = semantic_scope.accessible_query(db, principal, models_action.ApprovalRequest).filter(models_action.ApprovalRequest.status == models_action.ApprovalStatus.PENDING.value).count()
     failed_pipelines = semantic_scope.accessible_query(db, principal, models.PipelineRun).filter(models.PipelineRun.status == "FAILED").order_by(models.PipelineRun.created_at.desc()).limit(10).all()
     latest_events = semantic_scope.accessible_query(db, principal, OpsEvent).order_by(OpsEvent.created_at.desc()).limit(10).all()
     severity_counts: Dict[str, int] = {}
@@ -953,8 +991,8 @@ def ops_summary(db: Session = Depends(get_db), principal: production_auth.Princi
         "open_alerts": len(open_alerts),
         "open_incidents": len(open_incidents),
         "runbooks": semantic_scope.accessible_query(db, principal, Runbook).count(),
-        "pending_approvals": len(pending_approvals),
-        "unread_notifications": semantic_scope.accessible_query(db, principal, OpsNotification).filter(OpsNotification.status == "UNREAD").count(),
+        "pending_approvals": pending_approvals,
+        "unread_notifications": _inbox_query(db, principal).filter(unacknowledged_clause()).count(),
         "failed_pipelines": [{"id": run.id, "pipeline_id": run.pipeline_id, "error": run.error} for run in failed_pipelines],
         "severity_counts": severity_counts,
         "latest_events": [_event_dict(event) for event in latest_events],
@@ -1141,18 +1179,36 @@ def execute_runbook(runbook_id: str, body: RunbookExecutionRequest = RunbookExec
 
 
 @router.get("/ops/inbox")
-def inbox(status: Optional[str] = None, recipient: str = "workspace", db: Session = Depends(get_db), principal: production_auth.Principal = Depends(production_auth.require_permission("view"))):
+def inbox(status: Optional[str] = None, recipient: str = "workspace", unacknowledged: bool = False,
+          limit: int = Query(50, ge=1, le=500), db: Session = Depends(get_db),
+          principal: production_auth.Principal = Depends(production_auth.require_permission("view"))):
+    """The newest notifications, at most `limit`, with how many match before the cut (`total`) and how
+    many of those are unacknowledged (GOAL_HOME H8a). `unacknowledged=true` lists only those. Each row
+    says the screen its subject opens on, and whether this caller may acknowledge it."""
     _ensure_tables(db)
-    query = semantic_scope.accessible_query(db, principal, OpsNotification).filter(OpsNotification.recipient == recipient)
+    query = _inbox_query(db, principal, recipient)
     if status:
         query = query.filter(OpsNotification.status == status)
-    return [_notification_dict(note) for note in query.order_by(OpsNotification.created_at.desc()).all()]
+    if unacknowledged:
+        query = query.filter(unacknowledged_clause())
+    # Counted in the page's own statement, over every match before the LIMIT, as search counts: one
+    # snapshot, so neither count can disagree with its rows. Equal times fall back to the id.
+    page = (query.add_columns(func.count().over(), func.sum(case((unacknowledged_clause(), 1), else_=0)).over())
+            .order_by(OpsNotification.created_at.desc(), OpsNotification.id.desc()).limit(limit).all())
+    notes = [row[0] for row in page]
+    links = _notification_links(db, principal, notes)
+    # Both of the acknowledge route's gates: edit everywhere, and edit in the row's project.
+    editable = tenancy.accessible_project_ids(db, principal, "edit") if principal.allows("edit") else set()
+    return {"count": len(notes), "limit": limit,
+            "total": int(page[0][1]) if page else 0, "unacknowledged": int(page[0][2] or 0) if page else 0,
+            "notifications": [{**_notification_dict(note), "app_url": links[note.id],
+                               "can_acknowledge": editable is None or note.project_id in editable} for note in notes]}
 
 
 @router.post("/ops/inbox/{notification_id}/ack")
 def ack_notification(notification_id: str, db: Session = Depends(get_db), principal: production_auth.Principal = Depends(production_auth.require_permission("edit"))):
     note = semantic_scope.owned_row(db, principal, OpsNotification, notification_id, "edit", "OpsNotification")
-    note.status = "ACKED"
+    note.status = ACKNOWLEDGED
     note.acknowledged_at = _now()
     db.commit()
     db.refresh(note)

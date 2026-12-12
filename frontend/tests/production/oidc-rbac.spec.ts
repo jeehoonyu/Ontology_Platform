@@ -23,7 +23,7 @@ async function signIn(page: Page, username: string, password: string) {
   await expect(page.locator(".app-shell")).toBeVisible();
 }
 
-test("real OIDC login and backend RBAC enforcement", async ({ page }) => {
+test("real OIDC login and backend RBAC enforcement", async ({ page, browser }) => {
   test.skip(!adminPassword || !viewerPassword, "Rehearsal account passwords are required.");
   await waitForReadiness();
 
@@ -572,6 +572,48 @@ test("real OIDC login and backend RBAC enforcement", async ({ page }) => {
   await page.goto("/workspace/ontology");
   await expect(page.locator(".ontology-relationship-canvas .react-flow")).toBeVisible();
 
+  // GOAL_HOME H8: a notification the viewer will be shown and may not acknowledge.
+  const h8Stamp = Date.now();
+  const h8Seed = await page.evaluate(async (stamp) => {
+    const made = await fetch("/ops/runbooks", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ id: `h8_viewer_${stamp}`, project_id: "default", display_name: "H8 viewer notice",
+        steps: [{ type: "create_notification", title: `H8 viewer notice ${stamp}` }] })
+    });
+    const ran = await fetch(`/ops/runbooks/h8_viewer_${stamp}/execute`, {
+      method: "POST", headers: { "content-type": "application/json" }, body: "{}"
+    });
+    return [made.status, ran.status];
+  }, h8Stamp);
+  expect(h8Seed).toEqual([200, 200]);
+  // GOAL_HOME A10: an approval the viewer will be shown and may not decide.
+  const a10Seed = await page.evaluate(async (stamp) => {
+    const made = await fetch("/action-types", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ id: `a10_viewer_${stamp}`, project_id: "default", display_name: "A10 viewer approval",
+        parameters: {}, rules: { requires_approval: true } })
+    });
+    const staged = await fetch("/actions/execute", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ action_type_id: `a10_viewer_${stamp}`, parameters: {}, idempotency_key: `a10_viewer_${stamp}` })
+    });
+    return [made.status, (await staged.json()).status];
+  }, h8Stamp);
+  expect(a10Seed).toEqual([200, "REQUIRES_APPROVAL"]);
+  // GOAL_HOME H13: the admin's favorite, which the viewer below must not see as theirs. Idempotent.
+  const adminStar = await page.evaluate(async () => (await fetch("/ui-state/favorites", {
+    method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ kind: "app", id: "graph", starred: true }) })).status);
+  expect(adminStar).toBe(200);
+  // GOAL_HOME H15: a dataset the viewer below finds through AIP Assist.
+  const assistProbe = await page.evaluate(async (stamp) => (await fetch("/data-assets", {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ id: `h15_viewer_${stamp}`, project_id: "default", display_name: `H15 assist probe ${stamp}`, kind: "dataset", asset_schema: {}, records: [] })
+  })).status, h8Stamp);
+  expect(assistProbe).toBe(200);
+
   await page.evaluate(async () => fetch("/auth/logout", {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -684,4 +726,112 @@ test("real OIDC login and backend RBAC enforcement", async ({ page }) => {
   expect(viewerAccess.scenarioTriageStatus).toBe(403);
   expect(viewerAccess.scenarioReportStatus).toBe(403);
   expect(viewerAccess.detail.detail).toContain("Permission 'edit' is required");
+
+  // GOAL_HOME H8: the viewer's Notifications row counts, and its popover shows the notification
+  // with Acknowledge disabled and the reason given; the server refuses the acknowledge as well.
+  await page.goto("/workspace/decision");
+  const notifications = page.locator(".sidebar").getByRole("button", { name: /^Notifications, \d[\d,]* unacknowledged$/ });
+  await expect(notifications).toBeVisible();
+  await notifications.click();
+  const viewerNotice = page.getByRole("group", { name: "Notifications", exact: true }).locator("li").filter({ hasText: `H8 viewer notice ${h8Stamp}` });
+  const viewerAcknowledge = viewerNotice.getByRole("button", { name: "Acknowledge" });
+  await expect(viewerAcknowledge).toBeDisabled();
+  await expect(viewerAcknowledge).toHaveAccessibleDescription("You can read these notifications, but acknowledging one needs edit permission in its project.");
+  const viewerAck = await page.evaluate(async (stamp) => {
+    const inbox = await (await fetch("/ops/inbox?unacknowledged=true&limit=500")).json();
+    const notice = inbox.notifications.find((row: { title: string }) => row.title === `H8 viewer notice ${stamp}`);
+    return (await fetch(`/ops/inbox/${notice.id}/ack`, { method: "POST" })).status;
+  }, h8Stamp);
+  expect(viewerAck).toBe(403);
+
+  // GOAL_HOME A10: the viewer's Approvals tab lists the approval with Approve and Reject disabled and
+  // the reason given; the server refuses the decision as well, and Pending approvals keeps its count.
+  await page.goto("/workspace/ops?tab=approvals");
+  const pendingBefore = await page.locator(".ops-metrics .metric-card").filter({ hasText: "Pending approvals" }).locator("strong").textContent();
+  const viewerApproval = page.getByRole("group", { name: "Open approvals" }).locator("article").filter({ hasText: `a10_viewer_${h8Stamp}` });
+  for (const name of ["Approve", "Reject"]) {
+    await expect(viewerApproval.getByRole("button", { name })).toBeDisabled();
+    await expect(viewerApproval.getByRole("button", { name })).toHaveAccessibleDescription("Approving or rejecting needs the approve permission, both for your role and in the approval's project.");
+  }
+  const viewerDecision = await page.evaluate(async (stamp) => {
+    const listed = await (await fetch("/approvals?status=PENDING&limit=500")).json();
+    const approval = listed.approvals.find((row: { action_type_id: string }) => row.action_type_id === `a10_viewer_${stamp}`);
+    return (await fetch(`/approvals/${approval.id}/decision`, { method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ actor: "viewer", decision: "APPROVED" }) })).status;
+  }, h8Stamp);
+  expect(viewerDecision).toBe(403);
+  await page.reload();
+  await expect(page.locator(".ops-metrics .metric-card").filter({ hasText: "Pending approvals" }).locator("strong")).toHaveText(pendingBefore || "");
+
+  // GOAL_HOME H12: the viewer's walkthrough offers no step the server would refuse: each Run is
+  // disabled with the gate that refuses it, and the server refuses triage as well.
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await page.goto("/workspace/ops");
+  await page.locator(".shell-walkthrough-row").click();
+  const walkthrough = page.getByRole("complementary", { name: "Walkthrough" });
+  await expect(walkthrough.getByRole("list", { name: "Steps" }).locator("li")).toHaveCount(8);
+  for (const [name, reason] of [["Run Start with sample data", "Needs the edit permission."],
+                                ["Run Run reliability triage", "Needs the execute permission."],
+                                ["Run Export proof report", "Needs the export permission."]]) {
+    await expect(walkthrough.getByRole("button", { name })).toBeDisabled();
+    await expect(walkthrough.getByRole("button", { name })).toHaveAccessibleDescription(reason);
+  }
+  const viewerTriage = await page.evaluate(async () => (await fetch("/scenarios/asset-reliability/run-triage", {
+    method: "POST", headers: { "content-type": "application/json" }, body: "{}" })).status);
+  expect(viewerTriage).toBe(403);
+
+  // GOAL_HOME H13: a viewer may star (decision FI); the server keeps it for them, so a second browser
+  // of theirs sees it, and the admin's favorite is not theirs. Unstarred first, so a run cut short
+  // before leaves nothing to trip on.
+  const putMap = (starred: boolean) => page.evaluate(async (on) => (await fetch("/ui-state/favorites", {
+    method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ kind: "app", id: "map", starred: on }) })).status, starred);
+  expect(await putMap(false)).toBe(200);
+  await page.goto("/workspace/decision");
+  await page.locator(".sidebar").getByRole("button", { name: "Applications", exact: true }).click();
+  const applications = page.getByRole("dialog", { name: "Applications" });
+  await applications.getByRole("option", { name: "Operational Map" }).click();
+  await applications.getByRole("button", { name: "Favorite" }).click();
+  await expect(applications.locator(".favorite-star [role=status]")).toHaveText("Operational Map is pinned to the sidebar and Home.");
+  await page.keyboard.press("Escape");
+  const viewerSection = page.locator(".shell-section .shell-item");
+  await expect(viewerSection.filter({ hasText: "Operational Map" })).toHaveCount(1);
+  await expect(viewerSection.filter({ hasText: "Platform Graph" }), "the viewer's section shows the admin's favorite").toHaveCount(0);
+  const second = await browser.newContext({ baseURL: productionBaseUrl, viewport: { width: 1920, height: 1080 } });
+  try {
+    const other = await second.newPage();
+    await signIn(other, "pilot-viewer", viewerPassword as string);
+    await other.goto("/workspace/decision");
+    await expect(other.locator(".shell-section .shell-item").filter({ hasText: "Operational Map" }),
+      "a second browser of the viewer does not see their favorite").toHaveCount(1);
+    await other.locator(".sidebar").getByRole("button", { name: "Applications", exact: true }).click();
+    const otherApplications = other.getByRole("dialog", { name: "Applications" });
+    await otherApplications.getByRole("option", { name: "Operational Map" }).click();
+    await otherApplications.getByRole("button", { name: "Favorite" }).click();
+    await expect(otherApplications.locator(".favorite-star [role=status]")).toHaveText("Operational Map is no longer pinned.");
+  } finally {
+    await second.close();
+  }
+  await page.reload();
+  // The whole section, which only the answer completes: an absence alone would hold before it lands.
+  await expect(page.locator(".shell-section .shell-item"), "an unstar in the viewer's second browser did not reach this one on reload")
+    .toHaveText(["Decision Intelligence", "Pipeline Builder", "Object Explorer", "Operational Control"]);
+  expect(await putMap(false)).toBe(200);
+
+  // GOAL_HOME H15: AIP Assist says where its answers come from, and a viewer finds the probe through it,
+  // a link to the place search names for it.
+  await page.goto("/workspace/decision");
+  await page.locator(".shell-assist-row").click();
+  const assist = page.getByRole("dialog", { name: "AIP Assist" });
+  await expect(assist.locator(".assist-source")).toHaveText("Answers come from keyword matching over local metadata; no language model is used");
+  await assist.getByRole("textbox", { name: "AIP Assist keywords" }).fill(`Where is the H15 assist probe ${h8Stamp}?`);
+  await assist.getByRole("textbox", { name: "AIP Assist keywords" }).press("Enter");
+  const probeLink = assist.getByRole("link").filter({ hasText: `H15 assist probe ${h8Stamp}` });
+  await expect(probeLink).toHaveCount(1);
+  const probeHref = await page.evaluate(async (stamp) => {
+    const found = await (await fetch(`/search?q=${encodeURIComponent(`h15 assist probe ${stamp}`)}&kind=dataset`)).json();
+    return found.results.find((entry: { id: string }) => entry.id === `h15_viewer_${stamp}`)?.app_url;
+  }, h8Stamp);
+  await expect(probeLink).toHaveAttribute("href", probeHref);
+  await probeLink.click();
+  await expect(page).toHaveURL(new RegExp(`dataset=h15_viewer_${h8Stamp}$`));
 });

@@ -1,126 +1,180 @@
 {
-  "about": "The workspace apps, in sidebar order: the one list the sidebar, the command palette and the client's view check read (GOAL_FOUNDATIONS A9). The server's view list is these ids plus legacy_only, the legacy UI's own views; oms/test_workspace_registry.py holds them equal, and holds App.tsx's screen switch to these ids.",
+  "about": "The workspace apps, in the order the launcher, the narrow menu and the command palette list them within each category: the one list the sidebar, the palette and the client's view check read (GOAL_FOUNDATIONS A9). The server's view list is these ids plus legacy_only, the legacy UI's own views; oms/test_workspace_registry.py holds them equal, and holds App.tsx's screen switch to these ids. categories: the launcher's groups, in its order; each app names one (GOAL_HOME H6a). icon: a lucide-react component name, which frontend/src/lib/apps.ts maps to the component. create: present only on an app that reads a create intent, the href that asks it to create; no app reads one yet. default_apps: the APPLICATIONS section's apps under the current one, in order, when the person has starred no app (GOAL_HOME H13); Ontology Manager has its own sidebar row and is not one (GOAL_HOME H7). views: pages the shell draws that are not launcher apps (GOAL_HOME H3, H4): the search page, and Home, which bare /workspace opens (decision Z). Never listed among the apps (the launcher, the palette, the narrow menu's directory, the APPLICATIONS section) and never a recent; Home has a sidebar row of its own. The server serves them as it serves the apps. Command Center is listed last, as it was while Home's Get started opened it (until GOAL_HOME H12).",
+  "categories": [
+    { "id": "data", "label": "Data" },
+    { "id": "ontology", "label": "Ontology" },
+    { "id": "analytics", "label": "Analytics" },
+    { "id": "building", "label": "App building" },
+    { "id": "models", "label": "Models and decisions" },
+    { "id": "operations", "label": "Operations" },
+    { "id": "governance", "label": "Governance" },
+    { "id": "developer", "label": "Developer tools" },
+    { "id": "support", "label": "Support" }
+  ],
   "apps": [
-    {
-      "id": "command-center",
-      "label": "Command Center",
-      "description": "Guided asset reliability workflow"
-    },
     {
       "id": "imports",
       "label": "Data Onboarding",
-      "description": "Upload, map, transform, connect, replay"
+      "description": "Upload, map, transform, connect, replay",
+      "category": "data",
+      "icon": "FileInput"
     },
     {
       "id": "ontology",
       "label": "Ontology Manager",
-      "description": "Generate and manage object types"
+      "description": "Generate and manage object types",
+      "category": "ontology",
+      "icon": "Boxes"
     },
     {
       "id": "pipeline",
       "label": "Pipeline Builder",
-      "description": "Canvas, previews, outputs"
+      "description": "Canvas, previews, outputs",
+      "category": "data",
+      "icon": "Workflow"
     },
     {
       "id": "object-explorer",
       "label": "Object Explorer",
-      "description": "Search, filter, inspect, and act"
+      "description": "Search, filter, inspect, and act",
+      "category": "ontology",
+      "icon": "ScanSearch"
     },
     {
       "id": "map",
       "label": "Operational Map",
-      "description": "Layers, MGRS, geofences, and risk"
+      "description": "Layers, MGRS, geofences, and risk",
+      "category": "operations",
+      "icon": "Map"
     },
     {
       "id": "models",
       "label": "ModelOps",
-      "description": "Train, gate, deploy, monitor, and infer"
+      "description": "Train, gate, deploy, monitor, and infer",
+      "category": "models",
+      "icon": "BrainCircuit"
     },
     {
       "id": "decision",
       "label": "Decision Intelligence",
-      "description": "Explain risk, history, duplicates, and scenarios"
+      "description": "Explain risk, history, duplicates, and scenarios",
+      "category": "models",
+      "icon": "Scale"
     },
     {
       "id": "ops",
       "label": "Operational Control",
-      "description": "Alerts, incidents, runbooks, and reliability"
+      "description": "Alerts, incidents, runbooks, and reliability",
+      "category": "operations",
+      "icon": "Siren"
     },
     {
       "id": "workshop",
       "label": "Workshop",
-      "description": "Compose operational applications"
+      "description": "Compose operational applications",
+      "category": "building",
+      "icon": "LayoutDashboard"
     },
     {
       "id": "aip",
       "label": "AIP Logic",
-      "description": "Build governed decision logic"
+      "description": "Build governed decision logic",
+      "category": "building",
+      "icon": "Sparkles"
     },
     {
       "id": "investigations",
       "label": "Investigations",
-      "description": "Evidence, entities, hypotheses"
+      "description": "Evidence, entities, hypotheses",
+      "category": "analytics",
+      "icon": "FileSearch"
     },
     {
       "id": "entity-resolution",
       "label": "Entity Resolution",
-      "description": "Review and merge duplicates"
+      "description": "Review and merge duplicates",
+      "category": "ontology",
+      "icon": "Merge"
     },
     {
       "id": "graph",
       "label": "Platform Graph",
-      "description": "Inspect relationships and evidence"
+      "description": "Inspect relationships and evidence",
+      "category": "ontology",
+      "icon": "Network"
     },
     {
       "id": "validation",
       "label": "Validation",
-      "description": "Trust, conformance, schema health"
+      "description": "Trust, conformance, schema health",
+      "category": "developer",
+      "icon": "ListChecks"
     },
     {
       "id": "data-media",
       "label": "Data & Media",
-      "description": "Upload files, datasets, media"
+      "description": "Upload files, datasets, media",
+      "category": "data",
+      "icon": "Database"
     },
     {
       "id": "automate",
       "label": "Automate",
-      "description": "Automations, conditions, effects, runs"
+      "description": "Automations, conditions, effects, runs",
+      "category": "building",
+      "icon": "Zap"
     },
     {
       "id": "security",
       "label": "Security & Governance",
-      "description": "Markings, CBAC, projects, cipher"
+      "description": "Markings, CBAC, projects, cipher",
+      "category": "governance",
+      "icon": "ShieldCheck"
     },
     {
       "id": "control-panel",
       "label": "Control Panel",
-      "description": "Orgs, users, groups, roles, tokens"
+      "description": "Orgs, users, groups, roles, tokens",
+      "category": "governance",
+      "icon": "Settings"
     },
     {
       "id": "vertex",
       "label": "Vertex",
-      "description": "Graph explorer: expand, layout, merge"
+      "description": "Graph explorer: expand, layout, merge",
+      "category": "ontology",
+      "icon": "Waypoints"
     },
     {
       "id": "fusion",
       "label": "Fusion",
-      "description": "Spreadsheet: cells, formulas, lookups"
+      "description": "Spreadsheet: cells, formulas, lookups",
+      "category": "analytics",
+      "icon": "Sheet"
     },
     {
       "id": "analytics",
       "label": "Analytics",
-      "description": "Object Explorer charts + Contour boards"
+      "description": "Object Explorer charts + Contour boards",
+      "category": "analytics",
+      "icon": "ChartColumn"
     },
     {
       "id": "delivery",
       "label": "Delivery",
-      "description": "Marketplace, DevOps, code & compute"
+      "description": "Marketplace, DevOps, code & compute",
+      "category": "developer",
+      "icon": "Package"
+    },
+    {
+      "id": "command-center",
+      "label": "Command Center",
+      "description": "Guided asset reliability workflow",
+      "category": "support",
+      "icon": "LifeBuoy"
     }
   ],
-  "legacy_only": [
-    "home",
-    "files",
-    "applications",
-    "search"
-  ]
+  "default_apps": ["pipeline", "object-explorer", "ops"],
+  "views": [{ "id": "search", "label": "Search" }, { "id": "home", "label": "Home" }],
+  "legacy_only": ["files", "applications"]
 }

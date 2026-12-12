@@ -5,8 +5,8 @@
 holds it equal to the JSON, as `test_workspace_registry.py` does for `WORKSPACE_VIEWS`. Every
 workspace link the server writes with a query is built here, so a link and the screen that
 reads it cannot spell a param two ways. Before A6 the server spelled one id as `object_type`,
-`object_type_id` and `objectType`, and no screen read any of them. Search's `app_url` (H2) and
-the resource index (Q4) use it when they land.
+`object_type_id` and `objectType`, and no screen read any of them. Search's `app_url` uses it
+(GOAL_HOME H2a), and the resource index (Q4) will.
 """
 from __future__ import annotations
 
@@ -24,6 +24,7 @@ VIEWS: Dict[str, Dict[str, Any]] = {
     "entity-resolution": {"params": ["artifact"]},
     "object-explorer": {"params": ["type", "q", "object"], "filters": ["q"]},
     "ontology": {"params": ["type", "section", "page"], "defaults": {"section": "overview"}},
+    "search": {"params": ["q", "kind"], "filters": ["kind"]},
 }
 KINDS: Dict[str, Dict[str, Any]] = {
     "dataset": {"view": "data-media", "param": "dataset"},
@@ -35,6 +36,14 @@ KINDS: Dict[str, Dict[str, Any]] = {
     "object": {"view": "object-explorer", "param": "object", "requires": ["type"]},
     "object_type": {"view": "ontology", "param": "type"},
 }
+# The registry's apps (`apps.json`'s `apps`), not its views or legacy-only screens: what a person can
+# star (GOAL_HOME H13a), and with the views what the server serves (`main.WORKSPACE_VIEWS`).
+# `oms/test_workspace_registry.py` holds it equal to the registry.
+APPS = frozenset({
+    "imports", "ontology", "pipeline", "object-explorer", "map", "models", "decision", "ops", "workshop",
+    "aip", "investigations", "entity-resolution", "graph", "validation", "data-media", "automate", "security",
+    "control-panel", "vertex", "fusion", "analytics", "delivery", "command-center",
+})
 
 
 def workspace_href(view: str, **params: object) -> str:

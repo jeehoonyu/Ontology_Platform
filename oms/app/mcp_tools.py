@@ -25,7 +25,8 @@ from sqlalchemy.orm import Mapped, mapped_column, Session
 from pydantic import BaseModel, Field
 
 from .database import Base, get_db
-from . import models, runtime
+from . import models, property_masking, runtime
+from .production_auth import Principal, current_principal
 
 router = APIRouter(tags=["mcp_tools"])
 
@@ -78,7 +79,12 @@ def _is_num(v):
     return isinstance(v, (int, float)) and not isinstance(v, bool)
 
 
-def _t_search(db: Session, args: Dict[str, Any]) -> Dict[str, Any]:
+# The two tools that read objects take the caller's mask. The router asks `administer`, a tier a
+# scoped token can hold without `view_sensitive`, so `*` alone reads raw. R16 of GOAL_REPAIR.
+_VALUE_AGGS = frozenset({"sum", "avg", "min", "max"})
+
+
+def _t_search(db: Session, args: Dict[str, Any], mask: property_masking.PropertyMask) -> Dict[str, Any]:
     kw = str(args.get("keyword", "")).lower()
     ots = [ot for ot in db.query(models.ObjectType).all()
            if kw in ot.id.lower() or kw in (ot.display_name or "").lower()]
@@ -88,23 +94,31 @@ def _t_search(db: Session, args: Dict[str, Any]) -> Dict[str, Any]:
             "link_types": [{"id": l.id} for l in lts]}
 
 
-def _t_query(db: Session, args: Dict[str, Any]) -> Dict[str, Any]:
+def _t_query(db: Session, args: Dict[str, Any], mask: property_masking.PropertyMask) -> Dict[str, Any]:
     otid = args.get("object_type_id")
     if not db.query(models.ObjectType).filter(models.ObjectType.id == otid).first():
         raise HTTPException(status_code=404, detail=f"ObjectType '{otid}' not found")
+    # Which objects a filter keeps answers the value it names.
+    mask.refuse(otid, {"filter": property_masking.filter_fields(args.get("filters") or {})})
     rows, _ = runtime._logic_object_rows(db, otid, args.get("filters") or {}, limit=10 ** 9)
     return {"object_type_id": otid, "count": len(rows),
-            "objects": [{"id": r.id, "properties": r.properties or {}} for r in rows]}
+            "objects": [{"id": r.id, "properties": mask.properties(otid, r.properties or {})} for r in rows]}
 
 
-def _t_aggregate(db: Session, args: Dict[str, Any]) -> Dict[str, Any]:
+def _t_aggregate(db: Session, args: Dict[str, Any], mask: property_masking.PropertyMask) -> Dict[str, Any]:
     otid = args.get("object_type_id")
     if not db.query(models.ObjectType).filter(models.ObjectType.id == otid).first():
         raise HTTPException(status_code=404, detail=f"ObjectType '{otid}' not found")
-    rows, _ = runtime._logic_object_rows(db, otid, args.get("filters") or {}, limit=10 ** 9)
     group_by = args.get("group_by")
     metric = args.get("metric")
     agg = (args.get("agg") or "count").lower()
+    # A group key is the value itself, and a sum, mean or bound reads it; a count does not.
+    mask.refuse(otid, {
+        "filter": property_masking.filter_fields(args.get("filters") or {}),
+        "group_by": [group_by] if group_by else [],
+        "aggregate": [metric] if metric and agg in _VALUE_AGGS else [],
+    })
+    rows, _ = runtime._logic_object_rows(db, otid, args.get("filters") or {}, limit=10 ** 9)
     groups: Dict[str, Dict[str, Any]] = {}
     for r in rows:
         props = r.properties or {}
@@ -128,7 +142,7 @@ def _t_aggregate(db: Session, args: Dict[str, Any]) -> Dict[str, Any]:
     return {"object_type_id": otid, "group_by": group_by, "groups": out}
 
 
-def _t_sql(db: Session, args: Dict[str, Any]) -> Dict[str, Any]:
+def _t_sql(db: Session, args: Dict[str, Any], mask: property_masking.PropertyMask) -> Dict[str, Any]:
     asset = db.query(models.DataAsset).filter(models.DataAsset.id == args.get("dataset_id")).first()
     if not asset:
         raise HTTPException(status_code=404, detail=f"DataAsset '{args.get('dataset_id')}' not found")
@@ -162,7 +176,7 @@ def _t_sql(db: Session, args: Dict[str, Any]) -> Dict[str, Any]:
     return {"dataset_id": asset.id, "grouped": False, "row_count": len(rows), "rows": rows}
 
 
-def _t_upsert_object_type(db: Session, args: Dict[str, Any]) -> Dict[str, Any]:
+def _t_upsert_object_type(db: Session, args: Dict[str, Any], mask: property_masking.PropertyMask) -> Dict[str, Any]:
     otid = args.get("id")
     if not otid:
         raise HTTPException(status_code=422, detail="id is required")
@@ -200,8 +214,14 @@ def list_tools():
     return {"tools": _TOOLS}
 
 
+def _mask(db: Session, principal: Any, args: Dict[str, Any]) -> property_masking.PropertyMask:
+    otid = args.get("object_type_id")
+    return property_masking.for_principal(db, principal, object_type_ids=[otid] if otid else None)
+
+
 @router.post("/mcp/tools/{name}/call")
-def call_tool(name: str, body: McpCallRequest, db: Session = Depends(get_db)):
+def call_tool(name: str, body: McpCallRequest, db: Session = Depends(get_db),
+              principal: Principal = Depends(current_principal)):
     if name not in _TOOL_NAMES:
         raise HTTPException(status_code=404, detail=f"unknown MCP tool '{name}'")
     # Proposal gate: mutating tools stage a proposal unless explicitly committed.
@@ -211,7 +231,7 @@ def call_tool(name: str, body: McpCallRequest, db: Session = Depends(get_db)):
         db.commit()
         return {"staged": True, "proposal_id": pid, "tool": name,
                 "note": "mutation staged; POST /mcp/proposals/{id}/commit or recall with commit=true"}
-    result = _DISPATCH[name](db, body.arguments)
+    result = _DISPATCH[name](db, body.arguments, _mask(db, principal, body.arguments))
     return {"staged": False, "tool": name, "result": result}
 
 
@@ -222,13 +242,14 @@ def list_proposals(db: Session = Depends(get_db)):
 
 
 @router.post("/mcp/proposals/{proposal_id}/commit")
-def commit_proposal(proposal_id: str, db: Session = Depends(get_db)):
+def commit_proposal(proposal_id: str, db: Session = Depends(get_db),
+                    principal: Principal = Depends(current_principal)):
     p = db.query(McpProposal).filter(McpProposal.id == proposal_id).first()
     if not p:
         raise HTTPException(status_code=404, detail=f"proposal '{proposal_id}' not found")
     if p.status == "committed":
         raise HTTPException(status_code=400, detail="proposal already committed")
-    result = _DISPATCH[p.tool](db, p.arguments)
+    result = _DISPATCH[p.tool](db, p.arguments, _mask(db, principal, p.arguments))
     p.status = "committed"
     db.commit()
     return {"committed": True, "proposal_id": proposal_id, "tool": p.tool, "result": result}

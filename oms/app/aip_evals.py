@@ -33,7 +33,7 @@ from sqlalchemy.orm import Mapped, mapped_column, Session
 from pydantic import BaseModel, ConfigDict, Field
 
 from .database import Base, get_db
-from . import models, models_action, runtime, tenancy
+from . import models, models_action, property_masking, runtime, tenancy
 from .production_auth import Principal, require_permission
 
 router = APIRouter(tags=["aip_evals"])
@@ -474,8 +474,11 @@ def grade_logic(body: GradeLogicRequest, principal: Principal = Depends(require_
     case_results = []
     total = 0
     passed = 0
+    # Graded as the caller reads: a masked value fails its grader, so a grade cannot answer it.
+    # A stored run's results are read by no route; `GET /aip/evals/runs` returns its metrics. R16.
+    mask = property_masking.for_principal(db, principal, project_ids=[fn.project_id])
     for case in body.cases:
-        run_result = runtime.execute_logic_blocks(db, logic_function=fn, inputs=case.inputs)
+        run_result = runtime.execute_logic_blocks(db, logic_function=fn, inputs=case.inputs, mask=mask)
         actual = {"outputs": run_result["outputs"], "proposed_actions": run_result["proposed_actions"]}
         graded = _grade_all([g if isinstance(g, dict) else g.dict() for g in case.graders], actual)
         total += graded["metrics"]["total"]

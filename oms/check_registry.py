@@ -66,6 +66,7 @@ DECLARATIONS: Dict[str, Dict[str, str]] = {
     "audit_inert_controls": {"gates": "no file gains a control that renders and does nothing, and an empty handler does not count as wired", "cadence": "every suite run"},
     "audit_table_truncation": {"gates": "no table, list or loaded window shows part of a set without saying how much and reaching the rest; a cut the scanner cannot place, an unclaimed request limit or server cap, or a new n/a counts", "cadence": "every suite run"},
     "audit_movement_contract": {"gates": "every movement surface is counted against cancel, recover and a single-pointer alternative; a met stage names a test that exists, and gaps may only fall", "cadence": "every suite run"},
+    "audit_property_masking": {"gates": "no route handler that reads objects is added without consulting the property mask; the count of those that do not may only fall", "cadence": "every suite run"},
     "audit_graph_editor": {"gates": "every control the original's graph editor offers is mapped to a handler the pipeline canvas still has, or counted as a gap; a met control names a test that exists, and gaps may only fall", "cadence": "every suite run"},
     "audit_style_tokens": {"gates": "no var() names a property no imported stylesheet defines beyond those recorded, raw colour literals outside tokens.css may only fall, and tokens.css holds nothing but custom properties", "cadence": "every suite run"},
     "audit_route_coverage": {"gates": "compatibility routes have typed equivalents before retirement", "cadence": "every push"},
@@ -118,10 +119,21 @@ BROWSER_GATES: Dict[str, Dict[str, str]] = {
     "shell-widths.spec.ts": {
         "gates": "every screen with panes starts its workspace in the first viewport, keeps its "
                  "canvas the widest pane, and clips no pane title, and the pipeline header keeps a "
-                 "150-character name whole and off its buttons, at every width in SHELL_WIDTHS",
+                 "150-character name whole and off its buttons, at every width in SHELL_WIDTHS, "
+                 "and with the walkthrough open where it is docked (GOAL_HOME H12), and with the sidebar "
+                 "collapsed to its rail at every width from 1101 (GOAL_HOME H14); every header with "
+                 "tabs keeps them whole and in place, the workspace not scrolling sideways, at every "
+                 "width in SHELL_WIDTHS and collapsed to the rail from 1101; "
+                 "the pipeline page and the builders end at the first screen's bottom",
         "cadence": "manual: needs node and a Chrome channel",
         # S1 of GOAL_SHELL_2026-09-23: the width list is the gate, so it must parse.
         "widths": "SHELL_WIDTHS",
+    },
+    "shell-scrollbars.spec.ts": {
+        "gates": "a header's tabs stay put when the workspace, or at 1100 and below the page, starts "
+                 "or stops scrolling, with the scrollbar the suite's browser otherwise hides, and a "
+                 "dialog's backdrop reaches the window's edge where the page keeps its gutter",
+        "cadence": "manual: needs node and a Chrome channel",
     },
 }
 

@@ -174,6 +174,7 @@ async function stageToScreen(page: Page, x: number, y: number) {
 
 /** Presses on bare canvas at one stage point and drags to another, live, not released. */
 async function startLasso(page: Page, from: [number, number], to: [number, number], shift = false) {
+  await page.getByRole("button", { name: "Select region" }).click();
   const start = await stageToScreen(page, ...from);
   const end = await stageToScreen(page, ...to);
   await page.mouse.move(start.x, start.y);
@@ -459,6 +460,24 @@ test.describe("every hotkey has a button, and the reference is the wiring", () =
     }
   });
 
+  // H10. The account's Keyboard shortcuts reads the same table as the reference, from
+  // lib/hotkeys.ts, so a key added to the canvas alone shows here as a disagreement.
+  test("the Account menu's Keyboard shortcuts lists the reference's rows", async ({ page }) => {
+    await openFixture(page);
+    const rowsOf = (table: ReturnType<Page["locator"]>) => table.locator("tbody tr").evaluateAll((trs) =>
+      trs.map((tr) => Array.from(tr.querySelectorAll("td")).slice(0, 2).map((cell) => (cell.textContent || "").trim())));
+    await page.getByRole("button", { name: "View hotkeys" }).click();
+    const reference = page.getByRole("dialog", { name: "Hotkeys" });
+    await expect(reference).toBeVisible();
+    const rows = await rowsOf(reference);
+    await page.keyboard.press("Escape");
+    await expect(reference).toHaveCount(0);
+    await page.locator(".sidebar .auth-identity").click();
+    await page.getByRole("group", { name: "Account" }).getByRole("button", { name: "Keyboard shortcuts" }).click();
+    const listed = await rowsOf(page.getByRole("dialog", { name: "Keyboard shortcuts" }).getByRole("table", { name: /^Pipeline Builder/ }));
+    expect(listed, "the account's shortcuts and the pipeline's reference disagree").toEqual(rows);
+  });
+
   test("a search selects what matches, and a tool used after it takes that", async ({ page }) => {
     await openFixture(page);
     await page.getByRole("button", { name: "Search pipeline" }).click();
@@ -503,6 +522,43 @@ test.describe("a hotkey never takes a key a drag is using", () => {
     await page.keyboard.press("Space");
     await expect.poll(topOf, { message: "the keyboard drag did not move the node up" }).toBeLessThan(before);
     expect(await zoomOf(page), "Up Arrow refitted the canvas after the drag").toBe(zoomBefore);
+  });
+
+  // GOAL_HOME H2. Keys typed into Quicksearch would still drive a live drag behind it.
+  test("Ctrl+J opens no Quicksearch over a live keyboard drag, and opens it once the drag is done", async ({ page }) => {
+    await openFixture(page);
+    const quicksearch = page.getByRole("dialog", { name: "Quicksearch" });
+    await node(page, "b").focus();
+    const announcement = page.locator("[id^='DndLiveRegion']").filter({ hasText: /node:/ });
+    await page.keyboard.press("Space");
+    await expect(announcement, "the keyboard drag never started").toContainText(/draggable item/i);
+    await page.keyboard.press("Control+j");
+    await page.waitForTimeout(200);
+    expect(await quicksearch.count(), "Ctrl+J opened Quicksearch over a live keyboard drag").toBe(0);
+    await page.keyboard.press("Escape");
+    await expect(announcement, "Escape did not cancel the drag").toContainText(/cancel/i);
+    await page.keyboard.press("Control+j");
+    await expect(quicksearch, "Ctrl+J opened no Quicksearch once the drag was done").toBeVisible();
+    await page.keyboard.press("Escape");
+  });
+
+  // GOAL_HOME H6. The launcher's arrows and Enter would move or drop the node a live drag holds.
+  test("the sidebar's Applications opens no launcher over a live keyboard drag, and opens it once the drag is done", async ({ page }) => {
+    await openFixture(page);
+    const launcher = page.getByRole("dialog", { name: "Applications" });
+    const applications = page.locator(".sidebar").getByRole("button", { name: "Applications", exact: true });
+    await node(page, "b").focus();
+    const announcement = page.locator("[id^='DndLiveRegion']").filter({ hasText: /node:/ });
+    await page.keyboard.press("Space");
+    await expect(announcement, "the keyboard drag never started").toContainText(/draggable item/i);
+    await applications.click();
+    await page.waitForTimeout(200);
+    expect(await launcher.count(), "Applications opened the launcher over a live keyboard drag").toBe(0);
+    await page.keyboard.press("Escape");
+    await expect(announcement, "Escape did not cancel the drag").toContainText(/cancel/i);
+    await applications.click();
+    await expect(launcher, "Applications opened no launcher once the drag was done").toBeVisible();
+    await page.keyboard.press("Escape");
   });
 });
 
@@ -797,4 +853,27 @@ test.describe("the strip says whether there is unsaved work", () => {
     await expect(strip.locator(".saved-state"), "saving the configuration left it counted as unsaved")
       .toHaveText("Saved");
   });
+});
+
+test("Pan moves the viewport and Fit frames a wide graph", async ({ page }, info) => {
+  test.skip(info.project.name !== "desktop-1280");
+  const { canvas } = await openFixture(page, [{ id: "a", x: 80, y: 90 }, { id: "b", x: 1300, y: 520 }], [["a", "b"]]);
+  const start = await stageToScreen(page, 190, 210);
+  await page.mouse.move(start.x, start.y);
+  await page.mouse.down();
+  await page.mouse.move(start.x + 32, start.y + 20, { steps: 5 });
+  await page.mouse.up();
+  const end = await stageToScreen(page, 190, 210);
+  expect(end.x - start.x).toBeCloseTo(32, 0);
+  expect(end.y - start.y).toBeCloseTo(20, 0);
+  await expect(page.getByRole("button", { name: "Undo move" })).toBeDisabled();
+  await page.getByRole("button", { name: "Fit to view" }).click();
+  const view = (await canvas.boundingBox())!;
+  for (const id of ["a", "b"]) {
+    const card = (await node(page, id).boundingBox())!;
+    expect(card.x).toBeGreaterThanOrEqual(view.x);
+    expect(card.y).toBeGreaterThanOrEqual(view.y);
+    expect(card.x + card.width).toBeLessThanOrEqual(view.x + view.width);
+    expect(card.y + card.height).toBeLessThanOrEqual(view.y + view.height);
+  }
 });

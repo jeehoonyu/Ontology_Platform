@@ -3,6 +3,7 @@ import { Dialog } from "../components/layout/Dialog";
 import { BookmarkPlus, ChevronRight, Filter, Network, Play, RefreshCw, Search, ShieldCheck, X } from "lucide-react";
 import { EmptyState, ErrorBanner, KeyValueGrid, LoadingState, Panel, StatusBadge, UnknownResource } from "../components/data/DataDisplay";
 import { isNotFound } from "../api";
+import { useRecordRecent } from "../lib/recents";
 import { navigate, useRouteParams } from "../utils/navigation";
 import { ACTION_RESULT, intentOf, RISK_BAND } from "../components/data/intents";
 import { Page } from "../components/workbench/Workbench";
@@ -152,6 +153,10 @@ export function ObjectExplorer() {
   const query = loadedQuery && loadedQuery.object_type_id === routeType && !typeUnknown ? loadedQuery : null;
   const answered = profileAnswer && profileAnswer.type === routeType && profileAnswer.object === route.object ? profileAnswer : null;
   const profile = route.object && !typeUnknown ? answered?.value ?? null : null;
+  // The object the URL names, once its profile has loaded, is a recent (GOAL_HOME H5).
+  useRecordRecent("object", profile ? route.object : null,
+    profile ? formatValue(profile.object.properties.name || profile.object.properties.title || profile.object.id) : null,
+    { type: routeType });
   // Named only once the types are known: under an unknown type, the type is what is unknown.
   const objectMissing = typesLoaded && !typeUnknown && route.object !== "" && Boolean(answered?.notFound);
 

@@ -85,7 +85,7 @@ assert all(call["citations"] and call["duration_ms"] >= 1 for call in result["to
 proposal = result["proposed_actions"][0]
 assert proposal["executed"] is False and proposal["approval_request_id"], proposal
 
-approval = ok(client.get("/approvals?status=PENDING"), "inspect staged approval")
+approval = ok(client.get("/approvals?status=PENDING"), "inspect staged approval")["approvals"]
 assert any(row["id"] == proposal["approval_request_id"] for row in approval), approval
 runs = ok(client.get("/aip/agents/async_ops_agent/runs"), "inspect persisted agent runs")
 assert len(runs) == 1 and runs[0]["execution_job_id"] == queued["id"], runs

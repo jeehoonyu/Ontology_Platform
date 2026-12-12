@@ -109,6 +109,7 @@ test.describe("a cancelled drag leaves everything where it was", () => {
     }
     // Live, and over the canvas: the entry carries dnd-kit's `dragging` class and the
     // canvas marks itself as the drop target. Released here instead, this adds a node.
+    await expect(canvas.locator(".canvas-drop-ghost")).toBeVisible();
     await expect(entry, "the palette drag never started").toHaveClass(/\bdragging\b/);
     await expect(canvas, "the palette drag was not over the canvas when Escape was pressed")
       .toHaveClass(/\bdrag-active\b/);
@@ -441,12 +442,19 @@ test.describe("a graph node move is one entry, and Escape takes it back", () => 
     const kept = await ids(page);
 
     await carryFromLibrary(page);
+    const ghost = page.locator(".visual-flow-canvas .canvas-drop-ghost");
+    await expect(ghost).toBeVisible();
+    const target = (await ghost.boundingBox())!;
     await page.mouse.up();
     // dnd-kit swallows the click that follows a drop: it stops the click's propagation until its
     // listeners detach, 50 ms after the drag ends (@dnd-kit/core, core.esm.js:1479, 1506). An Undo
     // pressed sooner never runs, which no person does and a test does without this.
     await page.waitForTimeout(150);
     await expect(nodes(page), "the drop placed no node").toHaveCount(kept.length + 1);
+    await expect(ghost).toHaveCount(0);
+    const landed = (await nodes(page).last().boundingBox())!;
+    expect(Math.abs(landed.x - target.x)).toBeLessThanOrEqual(2);
+    expect(Math.abs(landed.y - target.y)).toBeLessThanOrEqual(2);
 
     const undo = page.getByRole("button", { name: "Undo" });
     await expect(undo, "the dropped node left nothing to undo").toBeEnabled();
@@ -739,7 +747,7 @@ test.describe("a pipeline node's preview lands where its drop does", () => {
 
   const levels: Array<[string, string, number, number]> = [
     ["the zoom floor", "Zoom out", 12, 0.55],
-    ["the fitted zoom", "Fit to view", 1, 0.86],
+    ["the initial zoom", "Zoom in", 0, 0.86],
     ["the zoom ceiling", "Zoom in", 20, 1.35],
   ];
 

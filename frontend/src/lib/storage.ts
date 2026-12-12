@@ -24,6 +24,14 @@ export function writeStored(key: string, value: string): void {
   }
 }
 
+export function removeStored(key: string): void {
+  try {
+    window.localStorage.removeItem(key);
+  } catch {
+    /* a value that cannot be removed is ignored by its reader instead */
+  }
+}
+
 /** A stored JSON value, kept only if it has the shape the caller expects. */
 export function readStoredJson<T>(key: string, isShape: (value: unknown) => value is T, fallback: T): T {
   const raw = readStored(key);

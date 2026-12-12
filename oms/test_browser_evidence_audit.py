@@ -133,6 +133,28 @@ check(any("FLAKY" in n and "drag a node" in n for n in flaky[2]), flaky[2])
 # and a flake does not count as narrowing, because the test did execute
 check(not any("narrowed" in f for f in flaky[1]), flaky[1])
 
+# --- a baseline recorded while tests fail keeps them in the narrowing check ------
+# Written as `failed`, a failing test left the check: skipping it later passed unseen. A failure
+# executed, so it is recorded `ran` (GOAL_HOME H13a, decision FV), whether it ran at the last baseline
+# or is new since; `compare` still fails it by name on every run.
+FAILING_ROWS = surface(("desktop-1280", "drag a node", "unexpected"),
+                       ("mobile-375", "drag a node", "skipped"),
+                       ("desktop-1280", "publish a package", "expected"),
+                       ("desktop-1280", "a new test", "unexpected"))
+REDONE = build_baseline(outcomes(FAILING_ROWS), {})
+for name in ("desktop-1280 :: drag a node", "desktop-1280 :: a new test"):
+    check(REDONE["tests"][name] == RAN,
+          f"a test failing when the baseline was recorded was written {REDONE['tests'][name]!r}: a later skip of it would pass unseen")
+later = compare(outcomes(surface(("desktop-1280", "drag a node", "skipped"),
+                                 ("mobile-375", "drag a node", "skipped"),
+                                 ("desktop-1280", "publish a package", "expected"),
+                                 ("desktop-1280", "a new test", "skipped"))), REDONE)
+check(not later[0] and all(any("narrowed" in f and test in f for f in later[1]) for test in ("drag a node", "a new test")),
+      f"a failing test skipped after a re-record passed the gate: {later[1]}")
+still = compare(outcomes(FAILING_ROWS), REDONE)
+check(not still[0] and any(f.startswith("FAILED") and "a new test" in f for f in still[1]),
+      "a failure recorded as ran stopped failing the gate by name")
+
 # --- the baseline records a flake as ran, so it does not wobble --------------
 wobble = build_baseline(outcomes(surface(("desktop-1280", "drag a node", "flaky"))))
 check(wobble["tests"]["desktop-1280 :: drag a node"] == RAN, wobble["tests"])

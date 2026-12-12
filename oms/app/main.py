@@ -1,15 +1,17 @@
-from fastapi import FastAPI, Depends, HTTPException, Request
+from fastapi import FastAPI, Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
+from sqlalchemy import func
 from sqlalchemy.orm import Session
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 from pathlib import Path
 import time
 import os
 
-from . import models, models_action, object_writes, schemas, semantic_scope
+from . import models, models_action, object_writes, property_masking, schemas, semantic_scope
 # New Foundry tool-equivalent modules (self-contained routers + ORM models).
 # Importing them here registers their tables on the shared Base before create_all().
+from . import workspace_routes
 from . import (
     ontology_interfaces,
     ontology_versioning,
@@ -91,6 +93,7 @@ from . import (
     data_plane,
     model_gateway,
     platform_runtime,
+    workshop_data,
     ingestion_runtime,
     runtime_observability,
     pilot_observability,
@@ -123,6 +126,7 @@ from .domain_sentinel import (
     summarize_case,
 )
 from .runtime import (
+    _object_to_dict,
     aggregate_object_set,
     apply_action_mutations,
     answer_assist_query,
@@ -326,6 +330,7 @@ for _ext_module in (
     data_plane,
     model_gateway,
     platform_runtime,
+    workshop_data,
     ingestion_runtime,
     runtime_observability,
     pilot_observability,
@@ -444,16 +449,12 @@ def serve_workspace(request: Request):
     return _workspace_shell(legacy=request.query_params.get("legacy") == "1")
 
 
-# The workspace views the shell serves: the app registry's ids (frontend/src/apps.json)
-# plus its legacy_only views, which only the legacy UI draws. The production image
+# The workspace views the shell serves: the app registry's ids (frontend/src/apps.json), its
+# shell views (the search page and Home, GOAL_HOME H3, H4), and its legacy_only views, which only
+# the legacy UI draws. The production image
 # ships frontend/dist, not the registry's source, so this is a constant, and
 # oms/test_workspace_registry.py holds it equal to the registry (GOAL_FOUNDATIONS A9).
-WORKSPACE_VIEWS = frozenset({
-    "command-center", "imports", "ontology", "pipeline", "object-explorer", "map", "models", "decision",
-    "ops", "workshop", "aip", "investigations", "entity-resolution", "graph", "validation", "data-media",
-    "automate", "security", "control-panel", "vertex", "fusion", "analytics", "delivery",
-    "home", "files", "applications", "search",
-})
+WORKSPACE_VIEWS = workspace_routes.APPS | frozenset({"home", "files", "applications", "search"})
 
 
 @app.get("/workspace/{view}", include_in_schema=False)
@@ -670,10 +671,12 @@ def list_object_instances(
     principal: production_auth.Principal = Depends(production_auth.require_permission("view")),
 ):
     object_type = semantic_scope.object_type_for(db, principal, object_type_id, "view")
-    return db.query(models.ObjectInstance).filter(
+    rows = db.query(models.ObjectInstance).filter(
         models.ObjectInstance.object_type_id == object_type_id,
         models.ObjectInstance.project_id == object_type.project_id,
     ).limit(limit).all()
+    mask = _object_mask(db, principal, object_type.project_id, [object_type_id])
+    return rows if mask.empty else [mask.object(_object_to_dict(row)) for row in rows]
 
 
 @app.get("/api/v1/objects/{object_type_id}/{object_id}", response_model=schemas.ObjectInstance)
@@ -684,7 +687,8 @@ def get_object_instance(object_type_id: str, object_id: str,
     db_obj = semantic_scope.object_for(db, principal, object_id, "view")
     if db_obj.object_type_id != object_type_id:
         _not_found("ObjectInstance", object_id)
-    return db_obj
+    mask = _object_mask(db, principal, db_obj.project_id, [object_type_id])
+    return db_obj if mask.empty else mask.object(_object_to_dict(db_obj))
 
 
 @app.get("/objects/{object_type_id}/{object_id}/profile", response_model=schemas.ObjectProfileResponse)
@@ -699,7 +703,7 @@ def get_object_profile(
     if db_obj.object_type_id != object_type_id:
         _not_found("ObjectInstance", object_id)
     try:
-        return build_object_profile(
+        profile = build_object_profile(
             db,
             object_type_id=object_type_id,
             object_id=object_id,
@@ -708,6 +712,8 @@ def get_object_profile(
         )
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
+    # The neighbours are of any type in the project.
+    return _object_mask(db, principal, db_obj.project_id).profile(profile)
 
 # --- Link Type Endpoints ---
 
@@ -847,6 +853,32 @@ def list_link_instances(link_type_id: Optional[str] = None, db: Session = Depend
     return query.all()
 
 
+# --- Property masking, R16 ---
+
+def _object_mask(db: Session, principal: Any, project_id: str, object_type_ids: Optional[List[str]] = None) -> property_masking.PropertyMask:
+    return property_masking.for_principal(db, principal, project_ids=[project_id], object_type_ids=object_type_ids)
+
+
+def _spatial_mask(db: Session, principal: Any, project_id: str, object_type_id: str, geometry_field: Any, filters: Any) -> property_masking.PropertyMask:
+    """A spatial read returns the geometry and filters on columns made from it, so a masked
+    geometry source refuses the whole read rather than masking a value it has already used."""
+    mask = _object_mask(db, principal, project_id, [object_type_id])
+    mask.refuse(object_type_id, {
+        "filter": property_masking.filter_fields(filters),
+        "spatial": mask.geometry_masked(object_type_id, geometry_field),
+    })
+    return mask
+
+
+def _masked_features(mask: property_masking.PropertyMask, object_type_id: str, collection: Dict[str, Any]) -> Dict[str, Any]:
+    if not mask.fields(object_type_id):
+        return collection
+    return {**collection, "features": [
+        {**feature, "properties": mask.properties(object_type_id, feature.get("properties"))}
+        for feature in collection.get("features") or []
+    ]}
+
+
 # --- Object Set and Graph Exploration Endpoints ---
 
 @app.post("/object-sets/search", response_model=schemas.ObjectSetResponse)
@@ -854,8 +886,10 @@ def search_object_sets(request: schemas.ObjectSetQuery,
                        db: Session = Depends(get_db),
                        principal: production_auth.Principal = Depends(production_auth.require_permission("view"))):
     object_type = semantic_scope.object_type_for(db, principal, request.object_type_id, "view")
+    mask = _object_mask(db, principal, object_type.project_id, [request.object_type_id])
+    mask.refuse(request.object_type_id, {"filter": property_masking.filter_fields(request.filters)})
     try:
-        return query_object_set(
+        result = query_object_set(
             db,
             object_type_id=request.object_type_id,
             project_id=object_type.project_id,
@@ -868,6 +902,7 @@ def search_object_sets(request: schemas.ObjectSetQuery,
         )
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
+    return {**result, "objects": mask.objects(result["objects"])}
 
 
 @app.post("/object-sets/aggregate", response_model=schemas.ObjectSetAggregateResponse)
@@ -875,6 +910,12 @@ def aggregate_object_sets(request: schemas.ObjectSetAggregateRequest,
                           db: Session = Depends(get_db),
                           principal: production_auth.Principal = Depends(production_auth.require_permission("view"))):
     object_type = semantic_scope.object_type_for(db, principal, request.object_type_id, "view")
+    # Before the rollup is read: it stores each group's raw key. R16.
+    _object_mask(db, principal, object_type.project_id, [request.object_type_id]).refuse(request.object_type_id, {
+        "filter": property_masking.filter_fields(request.filters),
+        "group_by": [request.group_by] if request.group_by else [],
+        "aggregate": [metric.get("field") for metric in (request.metrics or []) if isinstance(metric, dict) and metric.get("field")],
+    })
     try:
         return aggregate_object_set(
             db,
@@ -906,6 +947,9 @@ def refresh_object_set_facets(request: schemas.FacetRollupRefreshRequest,
     start.
     """
     object_type = semantic_scope.object_type_for(db, principal, request.object_type_id, "edit")
+    # The rollup it writes is read by every viewer of the type, and keyed by the raw value.
+    _object_mask(db, principal, object_type.project_id, [request.object_type_id]).refuse(
+        request.object_type_id, {"group_by": [request.field]})
     started = time.perf_counter()
     try:
         stored = refresh_facet_counts(
@@ -937,7 +981,7 @@ def search_around_object_set(request: schemas.ObjectSetSearchAroundRequest,
         if target_type.project_id != project_id:
             raise HTTPException(status_code=409, detail="Target object type belongs to another project")
     try:
-        return search_around_objects(
+        result = search_around_objects(
             db,
             object_ids=request.object_ids,
             project_id=project_id,
@@ -948,6 +992,7 @@ def search_around_object_set(request: schemas.ObjectSetSearchAroundRequest,
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
+    return {**result, "nodes": _object_mask(db, principal, project_id).objects(result["nodes"])}
 
 
 @app.post("/object-sets/saved", response_model=schemas.SavedObjectSet)
@@ -1004,7 +1049,11 @@ def evaluate_saved_object_set_endpoint(
     principal: production_auth.Principal = Depends(production_auth.require_permission("view")),
 ):
     saved = semantic_scope.owned_row(db, principal, models.SavedObjectSet, object_set_id, "view", "SavedObjectSet")
-    return evaluate_saved_object_set(db, saved_object_set=saved, limit=limit, include_lineage=include_lineage)
+    # Which objects a filter over a masked property admits answers the filter, whoever wrote it.
+    mask = _object_mask(db, principal, saved.project_id, [saved.object_type_id])
+    mask.refuse(saved.object_type_id, {"filter": property_masking.filter_fields(saved.filters)})
+    result = evaluate_saved_object_set(db, saved_object_set=saved, limit=limit, include_lineage=include_lineage)
+    return {**result, "objects": mask.objects(result["objects"])}
 
 
 @app.get("/ontology/validate", response_model=schemas.OntologyValidationResponse)
@@ -1021,8 +1070,9 @@ def query_gis_spatial_objects(request: schemas.GISSpatialQuery,
                               db: Session = Depends(get_db),
                               principal: production_auth.Principal = Depends(production_auth.require_permission("view"))):
     object_type = semantic_scope.object_type_for(db, principal, request.object_type_id, "view")
+    mask = _spatial_mask(db, principal, object_type.project_id, request.object_type_id, request.geometry_field, request.filters)
     try:
-        return spatial_query_objects(
+        result = spatial_query_objects(
             db,
             object_type_id=request.object_type_id,
             project_id=object_type.project_id,
@@ -1037,6 +1087,7 @@ def query_gis_spatial_objects(request: schemas.GISSpatialQuery,
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
+    return {**result, "objects": mask.objects(result["objects"])}
 
 
 @app.post("/gis/feature-collection", response_model=schemas.GISFeatureCollectionResponse)
@@ -1044,8 +1095,9 @@ def export_gis_feature_collection(request: schemas.GISFeatureCollectionRequest,
                                   db: Session = Depends(get_db),
                                   principal: production_auth.Principal = Depends(production_auth.require_permission("view"))):
     object_type = semantic_scope.object_type_for(db, principal, request.object_type_id, "view")
+    mask = _spatial_mask(db, principal, object_type.project_id, request.object_type_id, request.geometry_field, request.filters)
     try:
-        return object_set_feature_collection(
+        collection = object_set_feature_collection(
             db,
             object_type_id=request.object_type_id,
             project_id=object_type.project_id,
@@ -1056,6 +1108,7 @@ def export_gis_feature_collection(request: schemas.GISFeatureCollectionRequest,
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
+    return _masked_features(mask, request.object_type_id, collection)
 
 
 @app.post("/gis/geofence/evaluate", response_model=schemas.GISGeofenceResponse)
@@ -1063,6 +1116,7 @@ def evaluate_gis_geofence(request: schemas.GISGeofenceRequest,
                           db: Session = Depends(get_db),
                           principal: production_auth.Principal = Depends(production_auth.require_permission("execute"))):
     object_type = semantic_scope.object_type_for(db, principal, request.object_type_id, "execute")
+    mask = _spatial_mask(db, principal, object_type.project_id, request.object_type_id, request.geometry_field, request.filters)
     try:
         result = evaluate_geofence(
             db,
@@ -1087,7 +1141,7 @@ def evaluate_gis_geofence(request: schemas.GISGeofenceRequest,
             payload={"project_id": object_type.project_id, **summary},
         )
         db.commit()
-        return result
+        return {**result, "inside": mask.objects(result["inside"]), "outside": mask.objects(result["outside"])}
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
 
@@ -1163,9 +1217,14 @@ def render_gis_map_layer(layer_id: str, limit: int = 1000,
                          principal: production_auth.Principal = Depends(production_auth.require_permission("view"))):
     layer = semantic_scope.owned_row(db, principal, models.MapLayerDefinition, layer_id, "view", "MapLayerDefinition")
     try:
-        return render_map_layer(db, layer=layer, limit=limit)
+        collection = render_map_layer(db, layer=layer, limit=limit)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
+    # The layer resolves its type and filters through its saved set, so they are read back
+    # from what it rendered; nothing reaches the caller before the refusal.
+    resolved = collection["layer"]
+    mask = _spatial_mask(db, principal, layer.project_id, resolved["object_type_id"], resolved["geometry_field"], resolved["filters"])
+    return _masked_features(mask, resolved["object_type_id"], collection)
 
 # --- Action Type Endpoints ---
 
@@ -1718,19 +1777,33 @@ def execute_action(request: schemas.ActionExecutionRequest, db: Session = Depend
     )
 
 
-@app.get("/approvals", response_model=List[schemas.ApprovalRequest])
-def list_approvals(status: Optional[str] = None, project_id: Optional[str] = None, principal: production_auth.Principal = Depends(production_auth.require_permission("view")), db: Session = Depends(get_db)):
-    query = db.query(models_action.ApprovalRequest)
+@app.get("/approvals")
+def list_approvals(status: Optional[str] = None, project_id: Optional[str] = None,
+                   limit: int = Query(50, ge=1, le=500),
+                   principal: production_auth.Principal = Depends(production_auth.require_permission("view")),
+                   db: Session = Depends(get_db)):
+    """The newest approvals, at most `limit`, with how many match before the cut (GOAL_HOME A10a).
+    Each row says whether this caller may decide it, by both of the decision route's gates, so a
+    screen disables what the server would refuse."""
+    Approval = models_action.ApprovalRequest
     if project_id:
         tenancy.assert_project_permission(db, principal, project_id, "view")
-        query = query.filter(models_action.ApprovalRequest.project_id == project_id)
-    else:
-        accessible = tenancy.accessible_project_ids(db, principal, "view")
-        if accessible is not None:
-            query = query.filter(models_action.ApprovalRequest.project_id.in_(accessible)) if accessible else query.filter(models_action.ApprovalRequest.id == "__none__")
+    query = semantic_scope.accessible_query(db, principal, Approval)
+    if project_id:
+        query = query.filter(Approval.project_id == project_id)
     if status:
-        query = query.filter(models_action.ApprovalRequest.status == status.upper())
-    return query.order_by(models_action.ApprovalRequest.created_at.desc()).all()
+        query = query.filter(Approval.status == status.upper())
+    # Counted in the page's own statement, over every match before the LIMIT, as the inbox counts
+    # (H8a): one snapshot, so the total cannot disagree with its rows. Equal times fall back to the id.
+    page = query.add_columns(func.count().over()).order_by(Approval.created_at.desc(), Approval.id.desc()).limit(limit).all()
+    rows = [row[0] for row in page]
+    actor = semantic_scope.effective_principal(principal)
+    # Both of the decision route's gates: approve everywhere, and approve in the row's project.
+    approvable = tenancy.accessible_project_ids(db, actor, "approve") if actor.allows("approve") else set()
+    return {"count": len(rows), "limit": limit, "total": int(page[0][1]) if page else 0,
+            "approvals": [{**schemas.ApprovalRequest.model_validate(row).model_dump(),
+                           "can_decide": row.status == models_action.ApprovalStatus.PENDING.value
+                                         and (approvable is None or row.project_id in approvable)} for row in rows]}
 
 
 @app.post("/approvals/{approval_id}/decision", response_model=schemas.ApprovalRequest)
@@ -1855,12 +1928,14 @@ def run_agent_session(
         principal = production_auth._local_principal()
     agent = _agent_for(db, agent_id, principal, "execute")
 
+    # The session holds what its caller may read, and no route but a backup reads it back. R16.
     context, plan, proposed_actions, status = plan_agent_session(
         db,
         agent=agent,
         user_prompt=request.user_prompt,
         filters=request.filters,
         max_context_objects=request.max_context_objects,
+        mask=_object_mask(db, principal, agent.project_id),
     )
     session_id = str(uuid.uuid4())
     db_model = models.AgentSession(
@@ -1906,7 +1981,8 @@ def get_agent_context(
     db: Session = Depends(get_db),
 ):
     agent = _agent_for(db, agent_id, principal, "view")
-    return build_context_pack(db, allowed_object_types=agent.allowed_object_types or [], limit=limit, project_id=agent.project_id)
+    return build_context_pack(db, allowed_object_types=agent.allowed_object_types or [], limit=limit, project_id=agent.project_id,
+                              mask=_object_mask(db, principal, agent.project_id))
 
 
 # --- AIP Tooling Surface ---
@@ -1917,25 +1993,32 @@ def list_aip_tools():
 
 
 @app.get("/mcp/context")
-def get_mcp_context(db: Session = Depends(get_db)):
-    return build_mcp_context(db)
+def get_mcp_context(db: Session = Depends(get_db), project_id: Optional[str] = None,
+                    principal: production_auth.Principal = Depends(production_auth.require_permission("view"))):
+    # Over the projects the caller may view, as `/object-types` reads the same rows. T2 of GOAL_TENANCY.
+    return build_mcp_context(db, project_ids=semantic_scope.visible_projects(db, principal, project_id))
 
 
-@app.post("/aip/assist/query", dependencies=[Depends(production_auth.require_permission("view"))], response_model=schemas.AssistResponse)
-def query_assist(request: schemas.AssistRequest, db: Session = Depends(get_db)):
+@app.post("/aip/assist/query", response_model=schemas.AssistResponse)
+def query_assist(request: schemas.AssistRequest, db: Session = Depends(get_db),
+                 principal: production_auth.Principal = Depends(production_auth.require_permission("view"))):
     result = answer_assist_query(
         db,
         prompt=request.prompt,
         application_context=request.application_context,
         include_mcp_context=request.include_mcp_context,
+        project_ids=semantic_scope.visible_projects(db, principal, request.project_id),
     )
+    payload = {"prompt": request.prompt, "referenced_tools": result["referenced_tools"]}
+    if request.project_id:
+        payload["project_id"] = request.project_id
     create_audit_log(
         db,
-        actor="assist",
+        actor=semantic_scope.principal_id(principal),
         event_type="aip.assist.query",
         subject_type="assist",
         subject_id=str(uuid.uuid4()),
-        payload={"prompt": request.prompt, "referenced_tools": result["referenced_tools"]},
+        payload=payload,
     )
     db.commit()
     return result
@@ -2063,21 +2146,26 @@ def create_sentinel_case(request: schemas.SentinelCaseCreate, db: Session = Depe
 
 
 @app.get("/cases", response_model=List[schemas.ObjectInstance])
-def list_sentinel_cases(db: Session = Depends(get_db)):
-    return db.query(models.ObjectInstance).filter(
+def list_sentinel_cases(db: Session = Depends(get_db),
+                        principal: production_auth.Principal = Depends(production_auth.require_permission("view"))):
+    rows = db.query(models.ObjectInstance).filter(
         models.ObjectInstance.object_type_id == "sentinel_case"
     ).all()
+    mask = property_masking.for_principal(db, principal, object_type_ids=["sentinel_case"])
+    return rows if mask.empty else [mask.object(_object_to_dict(row)) for row in rows]
 
 
 @app.get("/cases/{case_id}", response_model=schemas.ObjectInstance)
-def get_sentinel_case(case_id: str, db: Session = Depends(get_db)):
+def get_sentinel_case(case_id: str, db: Session = Depends(get_db),
+                      principal: production_auth.Principal = Depends(production_auth.require_permission("view"))):
     case = db.query(models.ObjectInstance).filter(
         models.ObjectInstance.id == case_id,
         models.ObjectInstance.object_type_id == "sentinel_case",
     ).first()
     if not case:
         _not_found("SentinelCase", case_id)
-    return case
+    mask = property_masking.for_principal(db, principal, object_type_ids=["sentinel_case"])
+    return case if mask.empty else mask.object(_object_to_dict(case))
 
 
 @app.post("/cases/{case_id}/evidence", dependencies=[Depends(production_auth.require_permission("edit"))])
@@ -2387,7 +2475,9 @@ def run_logic_function(
 
     run_id = str(uuid.uuid4())
     try:
-        result = execute_logic_blocks(db, logic_function=logic, inputs=request.inputs)
+        # The run goes back to its caller, and no route reads it back but a backup. R16.
+        result = execute_logic_blocks(db, logic_function=logic, inputs=request.inputs,
+                                      mask=_object_mask(db, principal, logic.project_id))
         status = "ACTION_PROPOSED" if result["proposed_actions"] else "SUCCESS"
         db_model = models.LogicRun(
             id=run_id,
@@ -2557,6 +2647,7 @@ def run_eval_suite(
     run_id = str(uuid.uuid4())
     results = []
     scores = []
+    mask = _object_mask(db, principal, agent.project_id)
     for case in suite.cases or []:
         context, plan, proposed_actions, status = plan_agent_session(
             db,
@@ -2564,6 +2655,7 @@ def run_eval_suite(
             user_prompt=case.get("prompt", ""),
             filters=case.get("filters", {}),
             max_context_objects=int(case.get("max_context_objects", 5)),
+            mask=mask,
         )
         session = models.AgentSession(
             id=str(uuid.uuid4()),

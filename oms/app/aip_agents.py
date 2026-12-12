@@ -21,7 +21,7 @@ from sqlalchemy.orm import Mapped, mapped_column, Session
 from pydantic import BaseModel, ConfigDict, Field
 
 from .database import Base, get_db
-from . import models, models_action, ops_control, platform_runtime, runtime, semantic_scope, tenancy
+from . import models, models_action, ops_control, platform_runtime, property_masking, runtime, semantic_scope, tenancy
 from .production_auth import Principal, require_permission
 
 router = APIRouter(tags=["aip_agents"])
@@ -204,20 +204,54 @@ def _aggregate(instances, op: str, field: Optional[str]) -> Any:
     return len(instances)
 
 
-def _run_tool(db: Session, tool: Dict[str, Any], prompt: str, parameters: Dict[str, Any]) -> Dict[str, Any]:
+# The function ops that read their field's values; any other counts rows.
+_VALUE_OPS = frozenset({"sum", "avg", "min", "max"})
+
+
+def _masked_denial(mask: property_masking.PropertyMask, object_type_id: Any, uses: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """A tool that computes over a masked property is denied in the tools' own error shape, so the
+    run goes on and records the denial instead of failing whole. R16 of GOAL_REPAIR."""
+    found = mask.masked_uses(object_type_id, uses)
+    if not found:
+        return None
+    return {
+        "object_type_id": object_type_id,
+        "error": f"Masked properties cannot be used for {', '.join(sorted(found))} without {property_masking.SENSITIVE_PERMISSION}",
+        "masked_fields": sorted({name for names in found.values() for name in names}),
+    }
+
+
+def _run_tool(db: Session, tool: Dict[str, Any], prompt: str, parameters: Dict[str, Any], *,
+              project_id: Optional[str], mask: property_masking.PropertyMask) -> Dict[str, Any]:
+    """One tool, in the agent's project, as read by `mask`: the invoker's, or nobody's for a worker."""
     ttype = tool.get("type")
     if ttype == "object_query":
-        rows, count = runtime._logic_object_rows(db, tool.get("object_type_id"), tool.get("filters", {}), 50)
-        return {"object_type_id": tool.get("object_type_id"), "count": count,
-                "rows": [{"id": r.id, "properties": r.properties} for r in rows]}
+        object_type_id = tool.get("object_type_id")
+        filters = tool.get("filters", {}) or {}
+        denied = _masked_denial(mask, object_type_id, {"filter": property_masking.filter_fields(filters)})
+        if denied:
+            return denied
+        rows, count = runtime._logic_object_rows(db, object_type_id, filters, 50, project_id=project_id)
+        return {"object_type_id": object_type_id, "count": count,
+                "rows": [{"id": r.id, "properties": mask.properties(object_type_id, r.properties)} for r in rows]}
     if ttype == "function":
         from . import ontology_functions as _of
         fn = db.get(_of.OntologyFunction, tool.get("function_id"))
         if not fn:
             return {"error": f"function '{tool.get('function_id')}' not found"}
-        insts = db.query(models.ObjectInstance).filter(models.ObjectInstance.object_type_id == fn.object_type_id).all() if fn.object_type_id else []
         expr = fn.expression or {}
-        return {"function_id": fn.id, "output": _aggregate(insts, expr.get("op", "count"), expr.get("field"))}
+        op, field = expr.get("op", "count"), expr.get("field")
+        if op in _VALUE_OPS:
+            denied = _masked_denial(mask, fn.object_type_id, {"aggregate": [field]})
+            if denied:
+                return {**denied, "function_id": fn.id}
+        insts = db.query(models.ObjectInstance).filter(
+            models.ObjectInstance.object_type_id == fn.object_type_id,
+            *([models.ObjectInstance.project_id == project_id] if project_id is not None else []),
+        ).all() if fn.object_type_id else []
+        # The type, field and op are kept so a stored run can be masked again when it is read.
+        return {"function_id": fn.id, "object_type_id": fn.object_type_id, "field": field, "op": op,
+                "output": _aggregate(insts, op, field)}
     if ttype == "action":
         action = db.get(models.ActionType, tool.get("action_type_id"))
         if not action:
@@ -278,10 +312,70 @@ def _run_dict(run: AgentToolRun) -> Dict[str, Any]:
     }
 
 
+def _masked_call(db: Session, mask: property_masking.PropertyMask, call: Any) -> Any:
+    """A stored tool call as `mask` reads it: an object query's rows, or a function's value."""
+    output = call.get("output") if isinstance(call, dict) else None
+    if not isinstance(output, dict):
+        return call
+    type_id = output.get("object_type_id")
+    if isinstance(output.get("rows"), list):
+        output = {**output, "rows": [
+            {**row, "properties": mask.properties(type_id, row.get("properties"))} if isinstance(row, dict) else row
+            for row in output["rows"]]}
+    elif output.get("function_id") and "output" in output:
+        field, op = output.get("field"), output.get("op")
+        if "op" not in output:
+            # Stored before the output named its field: the function says what it read.
+            from . import ontology_functions as _of
+            fn = db.get(_of.OntologyFunction, output["function_id"])
+            expr = (fn.expression or {}) if fn else {}
+            type_id, field, op = (fn.object_type_id if fn else None), expr.get("field"), expr.get("op", "count")
+        if op in _VALUE_OPS and mask.is_masked(type_id, field):
+            output = {**output, "output": property_masking.MASK_VALUE}
+    return {**call, "output": output}
+
+
+def _masked_retrieval(mask: property_masking.PropertyMask, retrieval: Any) -> Any:
+    packs = retrieval.get("ontology_packs") if isinstance(retrieval, dict) else None
+    if not isinstance(packs, list):
+        return retrieval
+    masked_packs = []
+    for pack in packs:
+        if not isinstance(pack, dict) or not isinstance(pack.get("objects"), list):
+            masked_packs.append(pack)
+            continue
+        type_id = pack.get("object_type_id")
+        masked_packs.append({**pack, "objects": [
+            {**obj, "properties": mask.properties(type_id, obj.get("properties")),
+             **({"lineage": mask.lineage(type_id, obj["lineage"])} if "lineage" in obj else {})}
+            if isinstance(obj, dict) else obj
+            for obj in pack["objects"]]})
+    return {**retrieval, "ontology_packs": masked_packs}
+
+
+def _masked_run(db: Session, mask: property_masking.PropertyMask, run: Any) -> Any:
+    """A stored run, or a job's result in any of the four agent shapes, as `mask` reads it.
+
+    A run holds what its invoker could read, and a run from before R16 holds everything, so
+    each is masked again for whoever reads it.
+    """
+    if not isinstance(run, dict) or mask.empty:
+        return run
+    masked = dict(run)
+    if isinstance(run.get("tool_calls"), list):
+        masked["tool_calls"] = [_masked_call(db, mask, call) for call in run["tool_calls"]]
+    if isinstance(run.get("tool_call"), dict):
+        masked["tool_call"] = _masked_call(db, mask, run["tool_call"])
+    if isinstance(run.get("retrieval"), dict):
+        masked["retrieval"] = _masked_retrieval(mask, run["retrieval"])
+    return masked
+
+
 def _agent_retrieval(
     db: Session,
     agent: models.AgentDefinition,
     retrieval_cfg: Dict[str, Any],
+    mask: property_masking.PropertyMask,
 ) -> Dict[str, Any]:
     ontology_types = retrieval_cfg.get("ontology") or agent.allowed_object_types or []
     context = runtime.build_context_pack(
@@ -290,6 +384,7 @@ def _agent_retrieval(
         filters={},
         limit=5,
         project_id=agent.project_id,
+        mask=mask,
     ) if ontology_types else {"packs": [], "project_id": agent.project_id}
     return {
         "ontology_packs": context.get("packs", []),
@@ -308,11 +403,16 @@ def _tool_call_result(
     tool: Dict[str, Any],
     prompt: str,
     parameters: Dict[str, Any],
+    *,
+    project_id: str,
+    mask: property_masking.PropertyMask,
 ) -> Dict[str, Any]:
     started = time.perf_counter()
-    output = _run_tool(db, tool, prompt, parameters)
+    output = _run_tool(db, tool, prompt, parameters, project_id=project_id, mask=mask)
     policy_decision = "ALLOWED"
-    if tool.get("type") == "action" and output.get("validation_errors"):
+    if output.get("masked_fields"):
+        policy_decision = "DENIED"
+    elif tool.get("type") == "action" and output.get("validation_errors"):
         policy_decision = "DENIED"
     elif tool.get("type") == "action" and output.get("staged"):
         policy_decision = "APPROVAL_REQUIRED" if output.get("requires_approval") else "REVIEW_REQUIRED"
@@ -337,7 +437,10 @@ def _invoke_agent(
     execution_job_id: Optional[str] = None,
     execution_lease_token: Optional[str] = None,
     expected_project_id: Optional[str] = None,
+    mask: Optional[property_masking.PropertyMask] = None,
 ) -> Dict[str, Any]:
+    """`mask` is the invoker's for a synchronous call, and nobody's for a worker; left out, it is
+    nobody's, so a caller that names no one fails closed. R16."""
     if execution_job_id:
         prior = db.query(AgentToolRun).filter(AgentToolRun.execution_job_id == execution_job_id).first()
         if prior:
@@ -347,6 +450,8 @@ def _invoke_agent(
         raise HTTPException(status_code=404, detail=f"Agent '{agent_id}' not found")
     if expected_project_id is not None and agent.project_id != expected_project_id:
         raise HTTPException(status_code=403, detail="Agent belongs to another project")
+    if mask is None:
+        mask = property_masking.uncleared(db, project_ids=[agent.project_id])
     cfg = db.get(AgentToolConfig, agent_id)
     tools = (cfg.tools if cfg else []) or []
     retrieval_cfg = (cfg.retrieval if cfg else {}) or {}
@@ -361,6 +466,7 @@ def _invoke_agent(
         filters={},
         limit=5,
         project_id=agent.project_id,
+        mask=mask,
     ) if ontology_types else {"packs": [], "project_id": agent.project_id}
     documents = retrieval_cfg.get("documents", [])
     retrieval = {
@@ -378,9 +484,12 @@ def _invoke_agent(
         if not _select(tool, prompt_lc, body.select):
             continue
         started = time.perf_counter()
-        output = _run_tool(db, tool, body.prompt, body.parameters)
+        output = _run_tool(db, tool, body.prompt, body.parameters, project_id=agent.project_id, mask=mask)
         policy_decision = "ALLOWED"
         approval_request_id = None
+        if output.get("masked_fields"):
+            policy_decision = "DENIED"
+            denied_tools += 1
         if tool.get("type") == "action" and output.get("validation_errors"):
             policy_decision = "DENIED"
             denied_tools += 1
@@ -480,7 +589,8 @@ def _invoke_agent(
 @router.post("/aip/agents/{agent_id}/invoke")
 def invoke_agent(agent_id: str, body: InvokeRequest, principal: Principal = Depends(require_permission("execute")), db: Session = Depends(get_db)):
     agent = _agent_for(db, agent_id, principal, "execute")
-    return _invoke_agent(agent_id, body, db, actor=principal.id, expected_project_id=agent.project_id)
+    return _invoke_agent(agent_id, body, db, actor=principal.id, expected_project_id=agent.project_id,
+                         mask=property_masking.for_principal(db, principal, project_ids=[agent.project_id]))
 
 
 def _task_graph_key(base: Optional[str], agent_id: str, group_id: str, stage: str) -> Optional[str]:
@@ -584,7 +694,8 @@ def enqueue_agent_task_graph(
     return finalizer
 
 
-def _execute_agent_context_job(db: Session, payload: Dict[str, Any], project_id: str) -> Dict[str, Any]:
+def _execute_agent_context_job(db: Session, payload: Dict[str, Any], project_id: str,
+                               mask: property_masking.PropertyMask) -> Dict[str, Any]:
     agent_id = str(payload.get("agent_id") or "")
     agent = db.get(models.AgentDefinition, agent_id)
     if not agent or agent.project_id != project_id:
@@ -595,11 +706,12 @@ def _execute_agent_context_job(db: Session, payload: Dict[str, Any], project_id:
         "stage": "context",
         "task_graph_id": payload.get("task_graph_id"),
         "agent_config_hash": payload.get("agent_config_hash"),
-        "retrieval": _agent_retrieval(db, agent, retrieval_cfg),
+        "retrieval": _agent_retrieval(db, agent, retrieval_cfg, mask),
     }
 
 
-def _execute_agent_tool_job(db: Session, payload: Dict[str, Any], project_id: str) -> Dict[str, Any]:
+def _execute_agent_tool_job(db: Session, payload: Dict[str, Any], project_id: str,
+                            mask: property_masking.PropertyMask) -> Dict[str, Any]:
     agent_id = str(payload.get("agent_id") or "")
     agent = db.get(models.AgentDefinition, agent_id)
     if not agent or agent.project_id != project_id:
@@ -616,6 +728,8 @@ def _execute_agent_tool_job(db: Session, payload: Dict[str, Any], project_id: st
             tool,
             str(payload.get("prompt") or ""),
             dict(payload.get("parameters") or {}),
+            project_id=project_id,
+            mask=mask,
         ),
     }
 
@@ -822,7 +936,11 @@ def get_agent_task(
     principal: Principal = Depends(require_permission("view")),
     db: Session = Depends(get_db),
 ):
-    return _agent_task_or_404(task_id, principal, db)
+    job = _agent_task_or_404(task_id, principal, db)
+    if isinstance(job.get("result"), dict):
+        mask = property_masking.for_principal(db, principal, project_ids=[str(job.get("project_id") or "default")])
+        job = {**job, "result": _masked_run(db, mask, job["result"])}
+    return job
 
 
 def _child_job(db: Session, job_id: Any, project_id: str):
@@ -915,10 +1033,13 @@ def run_next_agent_job(
         ), principal, db)
         job_type = str(claimed.get("job_type") or "")
         project_id = str(claimed.get("project_id") or "default")
+        # The submitter is known here only as an actor string, and any execute caller may post a
+        # job's payload, so what a job stores is what nobody in particular may read. R16.
+        mask = property_masking.uncleared(db, project_ids=[project_id])
         if job_type == "aip.agent.context":
-            result = _execute_agent_context_job(db, payload, project_id)
+            result = _execute_agent_context_job(db, payload, project_id, mask)
         elif job_type == "aip.agent.tool":
-            result = _execute_agent_tool_job(db, payload, project_id)
+            result = _execute_agent_tool_job(db, payload, project_id, mask)
         elif job_type == "aip.agent.synthesize":
             result = _synthesize_agent_task_graph(
                 db, payload, actor=principal.id,
@@ -938,6 +1059,7 @@ def run_next_agent_job(
                 execution_job_id=job_id,
                 execution_lease_token=lease_token,
                 expected_project_id=project_id,
+                mask=mask,
             )
         db.expire_all()
         current = db.get(platform_runtime.PlatformJob, job_id)
@@ -981,6 +1103,7 @@ def list_agent_runs(
     principal: Principal = Depends(require_permission("view")),
     db: Session = Depends(get_db),
 ):
-    _agent_for(db, agent_id, principal, "view")
+    agent = _agent_for(db, agent_id, principal, "view")
     rows = db.query(AgentToolRun).filter(AgentToolRun.agent_id == agent_id).order_by(AgentToolRun.created_at.desc()).limit(max(1, min(limit, 200))).all()
-    return [_run_dict(row) for row in rows]
+    mask = property_masking.for_principal(db, principal, project_ids=[agent.project_id])
+    return [_masked_run(db, mask, _run_dict(row)) for row in rows]

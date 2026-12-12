@@ -500,7 +500,8 @@ button:hover,
 .ops-compact-list,
 .ops-alert-list,
 .ops-incident-list,
-.ops-inbox-list {
+.ops-inbox-list,
+.ops-approval-list {
   display: grid;
   gap: 8px;
   margin-bottom: 12px;
@@ -509,7 +510,8 @@ button:hover,
 .ops-compact-list article,
 .ops-alert-list article,
 .ops-incident-list article,
-.ops-inbox-list article {
+.ops-inbox-list article,
+.ops-approval-list article {
   display: flex;
   justify-content: space-between;
   align-items: center;
@@ -521,7 +523,8 @@ button:hover,
 }
 
 .ops-alert-list article,
-.ops-inbox-list article {
+.ops-inbox-list article,
+.ops-approval-list article {
   justify-content: flex-start;
 }
 
@@ -533,7 +536,8 @@ button:hover,
 .ops-compact-list article > span,
 .ops-alert-list article > span,
 .ops-incident-list article header > span,
-.ops-inbox-list article > span {
+.ops-inbox-list article > span,
+.ops-approval-list article > span {
   display: grid;
   gap: 4px;
   min-width: 0;
@@ -542,16 +546,36 @@ button:hover,
 .ops-compact-list strong,
 .ops-alert-list strong,
 .ops-incident-list strong,
-.ops-inbox-list strong {
+.ops-inbox-list strong,
+.ops-approval-list strong {
   overflow-wrap: anywhere;
 }
 
 .ops-compact-list small,
 .ops-alert-list small,
 .ops-incident-list small,
-.ops-inbox-list small {
+.ops-inbox-list small,
+.ops-approval-list small {
   color: var(--text-muted);
   overflow-wrap: anywhere;
+}
+
+/* Ops' Approvals (GOAL_HOME A10): Approve and Reject at the row's end, stacked under it below 761px.
+   The list takes focus when a decided row's buttons leave, so it draws the ring the buttons did. */
+.ops-approval-list article > .button-row {
+  flex: 0 0 auto;
+  margin: 0 0 0 auto;
+}
+
+.ops-approval-list article > .ops-approval-decided {
+  margin-left: auto;
+  flex: 0 0 auto;
+}
+
+.ops-approval-list:focus-visible,
+.ops-approval-list article:focus-visible {
+  outline: var(--focus-width) solid var(--focus-color);
+  outline-offset: var(--focus-offset);
 }
 
 .ops-incident-list article {
@@ -621,9 +645,15 @@ button:hover,
   }
 
   .ops-topbar,
-  .ops-inbox-list article {
+  .ops-inbox-list article,
+  .ops-approval-list article {
     align-items: stretch;
     flex-direction: column;
+  }
+
+  .ops-approval-list article > .button-row,
+  .ops-approval-list article > .ops-approval-decided {
+    margin-left: 0;
   }
 
   .ops-topbar button,
@@ -648,95 +678,181 @@ button:disabled {
   cursor: not-allowed;
 }
 
+/* The sidebar's column, which the walkthrough's places and the notices read: 286px while decision H
+   stands at (a), the rail's from 1101 when collapsed (GOAL_HOME H14). */
 .app-shell {
+  --shell-sidebar-column: 286px;
   display: grid;
-  grid-template-columns: 286px minmax(0, 1fr);
+  grid-template-columns: var(--shell-sidebar-column) minmax(0, 1fr);
   min-height: 100vh;
 }
 
-/* The original's sidebar (GOAL_LOOK U9, decision H (a)): its dark gray, the item
-   hover and the active item with a 600 label. The width and breakpoints stay. */
+/* The original's sidebar (GOAL_LOOK U9, GOAL_HOME H7): grouped single-line rows on its dark
+   gray, each a 16px icon, 12px, then a 14px label; the hover and the current row in its
+   colours, the current row's label 600. 286px wide while decision H stands at (a). These
+   base rules sit above the narrow-width blocks further down, which override them at equal
+   specificity because they come later. */
 .sidebar {
   background: var(--shell-sidebar-bg);
   color: var(--shell-sidebar-text);
-  padding: 18px 14px;
   display: flex;
   flex-direction: column;
-  gap: 18px;
+  border-right: 1px solid var(--dark-border);
 }
 
-.brand {
+.shell-header {
+  flex: none;
   display: flex;
-  gap: 12px;
   align-items: center;
+  gap: var(--shell-sidebar-icon-gap);
+  height: var(--shell-sidebar-header-height);
+  padding: var(--shell-sidebar-item-padding);
+  box-shadow: 0 1px 0 var(--dark-border);
+  font-weight: var(--font-weight-bold);
 }
 
-.brand > div {
-  display: grid;
-  gap: 2px;
-  min-width: 0;
-}
-
-.brand > span {
-  width: 38px;
-  height: 38px;
-  border-radius: 8px;
+.shell-logo {
+  flex: none;
   display: grid;
   place-items: center;
-  background: #e8f4ff;
-  color: #15364c;
-  font-weight: 800;
+  width: var(--shell-logo-size);
+  height: var(--shell-logo-size);
+  border-radius: var(--radius);
+  background: var(--dark-link);
+  color: var(--dark-surface-sunken);
+  font-size: var(--font-size-x-small);
+  font-weight: var(--font-weight-bold);
 }
 
-.brand small,
-.nav-item span,
-.legacy-links a {
-  color: var(--dark-text-muted);
-}
-
-.sidebar nav {
+.shell-item {
+  flex: none;
   display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.nav-item {
-  box-shadow: none;
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 3px;
-  padding: 10px 12px;
+  align-items: center;
+  gap: var(--shell-sidebar-icon-gap);
+  width: 100%;
+  min-width: 0;
+  height: var(--shell-sidebar-item-height);
+  min-height: 0;
+  padding: var(--shell-sidebar-item-padding);
+  border: 0;
+  border-radius: 0;
   background: transparent;
+  box-shadow: none;
   color: var(--shell-sidebar-text);
-  border-color: transparent;
+  font-size: var(--font-size-medium);
+  font-weight: var(--font-weight-default);
   text-align: left;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.shell-item > svg {
+  flex: none;
+  color: var(--shell-sidebar-icon);
+}
+
+.shell-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.shell-hint {
+  margin-left: auto;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--shell-sidebar-hint);
+  font: inherit;
+}
+
+:is(button, a).shell-item:hover {
+  background: var(--shell-sidebar-item-hover);
+}
+
+.shell-item[aria-current="page"] {
+  background: var(--shell-sidebar-item-active);
+  font-weight: var(--font-weight-bold);
+}
+
+.shell-item[aria-current="page"] > svg {
+  color: var(--shell-sidebar-text);
+}
+
+.shell-item:focus-visible {
+  outline-offset: calc(-1 * var(--focus-width));
+}
+
+.shell-chevron {
+  margin-left: auto;
+}
+
+.shell-item[aria-expanded="true"] > .shell-chevron {
+  transform: rotate(90deg);
+}
+
+/* The rail's toggle acts only beside the app, from 1101 up (GOAL_HOME H14). */
+.shell-collapse {
+  display: none;
+}
+
+.shell-body {
+  flex: 1 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--shell-sidebar-group-gap);
+  padding-top: var(--shell-sidebar-group-gap);
+}
+
+.shell-group {
+  display: flex;
+  flex-direction: column;
   min-width: 0;
 }
 
-.nav-item strong {
-  font-weight: var(--font-weight-default);
-}
-
-.nav-item:hover {
-  background: var(--shell-sidebar-item-hover);
-  border-color: transparent;
-}
-
-.nav-item strong,
-.nav-item span {
-  max-width: 100%;
-  white-space: normal;
-  overflow-wrap: anywhere;
-}
-
-.nav-item.active {
-  background: var(--shell-sidebar-item-active);
-  border-color: transparent;
-}
-
-.nav-item.active strong {
+.shell-section-label {
+  display: flex;
+  align-items: center;
+  height: var(--shell-sidebar-item-height);
+  padding: var(--shell-sidebar-item-padding);
+  color: var(--text-section-label);
+  font-size: var(--shell-sidebar-section-label);
   font-weight: var(--font-weight-bold);
+  text-transform: uppercase;
+}
+
+/* The account's place: the foot, under a rule. */
+.shell-foot {
+  margin-top: auto;
+  border-top: 1px solid var(--dark-border);
+}
+
+.shell-menu-directory {
+  display: none;
+}
+
+/* Status (GOAL_HOME H9), its row open. Its own selector: the Recent row is aria-expanded too. */
+.shell-status[aria-expanded="true"] {
+  background: var(--shell-sidebar-item-active);
+}
+
+/* The Walkthrough row (GOAL_HOME H12), its panel open. */
+.shell-walkthrough-row[aria-expanded="true"] {
+  background: var(--shell-sidebar-item-active);
+}
+
+/* The Account row open (GOAL_HOME H10), and what a refused sign-out says under it. */
+.auth-identity[aria-expanded="true"] {
+  background: var(--shell-sidebar-item-active);
+}
+
+.account-failure {
+  margin: 0;
+  padding: var(--space) var(--shell-sidebar-inset);
+  color: var(--dark-text);
+  font-size: var(--font-size-small);
+  white-space: normal;
 }
 
 .sidebar-toggle {
@@ -750,16 +866,9 @@ button:disabled {
   color: var(--dark-text);
 }
 
-.legacy-links {
-  margin-top: auto;
-  border-top: 1px solid var(--dark-divider);
-  padding-top: 14px;
-  display: grid;
-  gap: 7px;
-}
-
-.legacy-links a {
-  text-decoration: none;
+/* The global button hover paints a blue border the dark bar has no use for. */
+.sidebar-toggle:hover {
+  border-color: var(--dark-divider);
 }
 
 /* --workspace-gutter is the workspace's padding; the page header (GOAL_LOOK U10)
@@ -771,30 +880,16 @@ button:disabled {
   min-width: 0;
 }
 
-.command-palette-trigger {
-  width: 100%;
-  display: grid;
-  grid-template-columns: 20px minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 7px;
-  padding: 9px 10px;
-  border-color: var(--dark-divider);
-  background: var(--dark-surface-input);
-  color: var(--dark-text);
-  text-align: left;
-}
-
-.command-palette-trigger kbd {
-  padding: 2px 5px;
-  border: 1px solid var(--dark-divider);
-  border-radius: 4px;
-  color: var(--dark-text-muted);
-  font-size: 10px;
-}
-
 .visual-builder-shell {
+  /* Rows as the children need them: the header and the panes; the notices float over
+     the page. A third track of minmax(620px, calc(100vh - 195px)) sized the canvas
+     row of the fixed grid, and stayed when the canvas moved onto panes (GOAL_PANES M7):
+     from then on it was 620 to 885px of empty ground below the panes, its 195px the
+     workflow strip, the status bar and the header, measured when the strip was removed
+     (GOAL_HOME H1). The rows start at the top, so a short screen's spare height falls
+     below them rather than stretching the header. */
   display: grid;
-  grid-template-rows: auto auto minmax(620px, calc(100vh - 195px));
+  align-content: start;
   min-height: calc(100vh - 44px);
   margin: -22px;
   background: var(--surface-app);
@@ -899,10 +994,13 @@ button:disabled {
   display: inline-flex;
 }
 
+/* A notice floats at the foot of the window (GOAL_HOME H9). It floated over the status bar,
+   an inert band at the top; with the bar gone, the top is the screen's header and its
+   controls, so it sits at the bottom, centred over the workspace. */
 .operation-message {
-  position: absolute;
+  position: fixed;
   z-index: 30;
-  top: 92px;
+  bottom: calc(2 * var(--overlay-offset));
   left: 50%;
   translate: -50% 0;
   display: flex;
@@ -925,9 +1023,9 @@ button:disabled {
 }
 
 .collaboration-conflict {
-  position: absolute;
+  position: fixed;
   z-index: 31;
-  top: 92px;
+  bottom: calc(2 * var(--overlay-offset));
   left: 50%;
   translate: -50% 0;
   width: min(720px, calc(100vw - 40px));
@@ -1027,8 +1125,11 @@ button:disabled {
   padding: 8px;
 }
 
+/* The canvas reaches the first screen's bottom on a wide screen, where the header is one
+   line: 173px stands above it at 1920 by 1080, measured when the status bar went into the
+   sidebar (GOAL_HOME H9). It was 279 with the bar (H1), and 330 with the workflow strip. */
 .visual-builder-panes .visual-flow-canvas {
-  height: max(440px, calc(100vh - 330px));
+  height: max(440px, calc(100vh - 173px));
 }
 
 .visual-flow-canvas {
@@ -2005,7 +2106,6 @@ button:disabled {
 @media (max-width: 1100px) {
   .visual-builder-shell {
     margin: -16px;
-    grid-template-rows: auto auto minmax(600px, calc(100vh - 180px));
   }
 
   .visual-builder-header {
@@ -2068,62 +2168,25 @@ button:disabled {
   }
 }
 
-.backend-connection {
-  display: grid;
-  gap: 8px;
-  min-height: 34px;
-  margin: -8px 0 16px;
-  padding: 8px 10px;
-  color: #4f5f69;
-  background: #ffffff;
-  border: 1px solid #d7dedf;
-  border-radius: 8px;
-}
-
-.backend-connection-main {
+/* The offline banner (GOAL_HOME H9): above the screen, flush with the workspace's top, only
+   while the backend cannot be reached. Its bottom margin meets the screen's own negative top
+   margin, so the screen's header starts at the banner's foot. */
+.backend-offline {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 9px;
-  min-width: 0;
+  gap: calc(2 * var(--space));
+  min-height: var(--banner-height);
+  margin: calc(-1 * var(--workspace-gutter)) calc(-1 * var(--workspace-gutter)) var(--workspace-gutter);
+  padding: var(--space) var(--workspace-gutter);
+  background: var(--tag-danger-bg);
+  box-shadow: inset 0 -1px 0 var(--banner-danger-rule);
+  color: var(--text-danger-hover);
+  font-weight: var(--font-weight-bold);
 }
 
-.backend-connection-main > span {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.backend-connection.ready {
-  border-color: #b9d9c2;
-  background: #f4fbf6;
-}
-
-.backend-connection.offline {
-  border-color: #e6b8aa;
-  background: #fff6f3;
-}
-
-.backend-connection.execution-warning {
-  border-color: #dfc27a;
-}
-
-.execution-health {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
+.backend-offline > button {
   margin-left: auto;
-  color: #53616b;
-  white-space: nowrap;
-}
-
-.execution-health strong {
-  color: #1f3039;
-  font-variant-numeric: tabular-nums;
-}
-
-.execution-health strong:not(:first-child) {
-  margin-left: 6px;
 }
 
 .pipeline-execution-state {
@@ -2177,32 +2240,29 @@ button:disabled {
   accent-color: #147d78;
 }
 
-.backend-connection small {
-  margin-left: auto;
-  color: #64717a;
-}
-
 /* The original's app header (GOAL_LOOK U10): a 50px white bar ruled below, running
    to the workspace's edges, with the screen's name in 16px 600. The subtitle stays
    under the name, because it says what the screen is for; the bar grows when it
-   wraps. The original's sits at the top of the window; ours sits under the flow
-   strip and the backend bar, so it is ruled above as well. */
+   wraps. It sits at the top of the workspace, as the original's sits at the top of the
+   window, since nothing stands above it (GOAL_HOME H9). */
 .page-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 16px;
   min-height: var(--shell-header-height);
-  margin: 0 calc(-1 * var(--workspace-gutter)) 16px;
+  margin: calc(-1 * var(--workspace-gutter)) calc(-1 * var(--workspace-gutter)) 16px;
   padding: 6px var(--workspace-gutter);
   background: var(--surface-card);
-  box-shadow: var(--shell-header-rule), 0 -1px 0 0 var(--divider);
+  box-shadow: var(--shell-header-rule);
   flex-wrap: wrap;
   min-width: 0;
 }
 
 .page-header h1 {
   font: var(--font-title-app);
+  /* A name with no break in it (Home's welcome) wraps rather than widening the page. */
+  overflow-wrap: anywhere;
 }
 
 .page-header > div {
@@ -2315,10 +2375,14 @@ h2 {
   padding: 14px;
 }
 
+/* A metric's value breaks where it has no break of its own. The newest import job's id,
+   import_window_1791657982059_47, ran 45px past its card at 1366 and scrolled the workspace
+   sideways (GOAL_HOME, the evaluator sweep); a value that fits is set as before. */
 .metric-card strong {
   display: block;
   font-size: 25px;
   margin-bottom: 3px;
+  overflow-wrap: anywhere;
 }
 
 .metric-card span {
@@ -2393,6 +2457,19 @@ h2 {
   color: #64717a;
   background: #f8fafb;
   border-bottom: 1px solid #e3e8ea;
+}
+
+/* A way to the rest inside a note, and a count that opens its list (GOAL_HOME A10). They keep the
+   underline: the note's grey and the link's blue are too close for colour alone to mark the link. */
+.table-truncated a,
+.metric-card a {
+  color: var(--text-link);
+}
+
+.table-truncated a:focus-visible,
+.metric-card a:focus-visible {
+  outline: var(--focus-width) solid var(--focus-color);
+  outline-offset: var(--focus-offset);
 }
 
 table {
@@ -2572,10 +2649,14 @@ pre {
   margin-bottom: 0;
 }
 
+/* A title, a row of tabs, and a badge or buttons. The title's track is never narrower than
+   the title and takes no more until the tabs have theirs: at 180px it held 40px the Control
+   Panel's title does not use, and at 900 and 1200 its tabs need that room to keep one row.
+   The height is a minimum, for tabs that wrap. */
 .workspace-header {
-  height: 42px;
+  min-height: 42px;
   display: grid;
-  grid-template-columns: minmax(180px, 1fr) minmax(180px, auto) auto;
+  grid-template-columns: minmax(max-content, 1fr) minmax(180px, auto) auto;
   align-items: center;
   gap: 16px;
   background: #ffffff;
@@ -2585,10 +2666,16 @@ pre {
   min-width: 0;
 }
 
-/* Tabs in the 42px workspace header: the header's border is their rule, so the bar
-   draws none of its own (GOAL_FOUNDATIONS A8). */
+/* Tabs in the workspace header: the header's border is their rule, so the bar draws none
+   of its own (GOAL_FOUNDATIONS A8). A row too wide for its track wraps, its rows touching,
+   rather than scrolling the tabs past its edge out of sight. Wrapped, the row never scrolls,
+   so it does not clip: the bar's own `overflow-x: auto` cut a focused tab's ring at the top,
+   at the bottom and at a row's first tab. */
 .workspace-header .tabs {
   box-shadow: none;
+  flex-wrap: wrap;
+  row-gap: 0;
+  overflow: visible;
 }
 
 .workspace-header > div:first-child {
@@ -2618,6 +2705,22 @@ pre {
   padding: 8px 10px;
 }
 
+/* The Control Panel's badge names the open section, and its track took the name's width:
+   each press gave the tabs another width, so the row slid sideways, and where the tabs wrap
+   a pressed tab could move to another row, out from under the pointer. Every name sits in
+   the one cell and all but the open one are hidden, so the cell keeps the longest name's. */
+.section-badge {
+  display: grid;
+  justify-items: end;
+}
+
+.section-badge > * {
+  grid-area: 1 / 1;
+}
+
+.section-badge > [aria-hidden="true"] {
+  visibility: hidden;
+}
 
 .toolbar-strip {
   display: flex;
@@ -3049,8 +3152,6 @@ pre {
   transform-origin: 0 0;
 }
 
-/* Bare canvas, under everything else on the stage, which a drag turns into a
-   selection rectangle. No `touch-action`: a finger here scrolls. X2 of GOAL_GRAPH. */
 /* How many nodes this view hides, and the control that shows them. X6 of GOAL_GRAPH. */
 .canvas-hidden-note {
   position: absolute;
@@ -3558,6 +3659,13 @@ pre {
 .pipeline-workbench-page .workspace-header > div:first-child strong {
   min-width: 0;
   overflow-wrap: anywhere;
+}
+
+/* The builder's header has no tabs, and its title is the pipeline's name, as long as someone
+   made it. A floor of the title's own width would be the whole name on one line, which the rule
+   above lets break, so the title keeps a 180px track. */
+.pipeline-workbench-page .workspace-header {
+  grid-template-columns: minmax(180px, 1fr) minmax(180px, auto) auto;
 }
 
 .pipeline-workbench-page .toolbar-strip {
@@ -4610,59 +4718,6 @@ pre {
   line-height: 1.45;
 }
 
-.platform-flow {
-  position: sticky;
-  top: -22px;
-  z-index: 20;
-  display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
-  gap: 1px;
-  margin: -22px -22px 18px;
-  padding: 10px 18px;
-  background: rgba(247, 250, 251, 0.96);
-  border-bottom: 1px solid #d7dedf;
-  backdrop-filter: blur(10px);
-  overflow-x: auto;
-}
-
-.flow-stage {
-  min-height: 38px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  color: #53626c;
-  text-decoration: none;
-  border: 1px solid #d7dedf;
-  background: #ffffff;
-  font-weight: 700;
-  font-size: 13px;
-  white-space: nowrap;
-}
-
-.flow-stage span {
-  width: 21px;
-  height: 21px;
-  display: grid;
-  place-items: center;
-  border-radius: 50%;
-  background: #e7eef2;
-  color: #364653;
-  font-size: 11px;
-}
-
-.flow-stage.active {
-  border-color: #1e6a96;
-  color: #17344a;
-  background: #edf8ff;
-}
-
-.flow-stage.complete span,
-.flow-stage.active span {
-  background: #17344a;
-  color: #ffffff;
-}
-
 .state-block {
   border: 1px solid #d6e0e4;
   border-radius: 8px;
@@ -5310,6 +5365,15 @@ pre {
     grid-template-rows: auto 1fr;
   }
 
+  /* Here the shell has no height and the page scrolls, not the workspace, so the gutter the
+     workspace keeps from 1101 is the root's: a press between a section that fits and one that
+     scrolls brought the window's bar or took it away, and the header's tabs slid 15px. Not while
+     a dialog is up: its `overflow: hidden` keeps a stable gutter, and the backdrop, fixed at
+     `inset: 0`, stops short of it, a strip beside the scrim that a press does not close. */
+  html:has(.workspace-header .tabs):not(:has(.dialog-backdrop)) {
+    scrollbar-gutter: stable;
+  }
+
   .sidebar {
     position: sticky;
     top: 0;
@@ -5320,6 +5384,7 @@ pre {
     align-items: center;
     gap: 8px;
     padding: 10px 12px;
+    border-right: 0;
     border-bottom: 1px solid var(--dark-divider);
   }
 
@@ -5327,30 +5392,63 @@ pre {
     display: grid;
   }
 
-  .sidebar nav {
+  /* The bar: the name, Search boxed as a field, and the toggle. Below it, the menu: the
+     recents, every app by category, and the account (GOAL_HOME H7). The wide-only rows
+     (Ontology, Applications, the section) fold away, so each app is named once. */
+  .shell-header {
+    height: auto;
+    padding: 0;
+    box-shadow: none;
+  }
+
+  .shell-search {
+    height: var(--control-height-large);
+    padding: 0 10px;
+    border: 1px solid var(--dark-divider);
+    border-radius: var(--radius);
+    background: var(--dark-surface-input);
+    color: var(--dark-text);
+  }
+
+  .shell-search:hover {
+    border-color: var(--dark-divider);
+  }
+
+  .shell-body {
     display: none;
     position: absolute;
     top: 100%;
     left: 0;
     right: 0;
-    grid-column: 1 / -1;
-    grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
     max-height: min(62vh, 520px);
-    padding: 10px 12px 12px;
+    padding: 10px 0 12px;
+    gap: 12px;
     overflow: auto;
     background: var(--shell-sidebar-bg);
     border-bottom: 1px solid var(--dark-divider);
-    box-shadow: 0 14px 28px rgb(11 27 37 / 22%);
+    box-shadow: var(--shadow-overlay);
   }
 
-  .sidebar.navigation-open nav {
-    display: grid;
+  .sidebar.navigation-open .shell-body {
+    display: flex;
   }
 
-  .sidebar .recent-links,
-  .sidebar .legacy-links,
-  .sidebar .auth-identity {
+  .shell-wide-only {
     display: none;
+  }
+
+  .shell-menu-directory {
+    display: block;
+  }
+
+  .shell-menu-directory .shell-directory {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+    gap: 12px 0;
+  }
+
+  .shell-foot {
+    margin-top: 0;
   }
 
   .two-col,
@@ -5436,8 +5534,9 @@ pre {
     justify-content: flex-start;
   }
 
+  /* At the workspace's top, as the page header is (GOAL_HOME H9); no side bleed here. */
   .workbench-page {
-    margin: 0;
+    margin: calc(-1 * var(--workspace-gutter)) 0 0;
   }
 
   .pipeline-workbench-page .builder-shell {
@@ -5465,12 +5564,6 @@ pre {
 
   .workspace {
     --workspace-gutter: 16px;
-  }
-
-  .platform-flow {
-    top: -16px;
-    margin: -16px -16px 16px;
-    grid-template-columns: repeat(6, minmax(116px, 1fr));
   }
 
   .workspace-header,
@@ -5525,16 +5618,6 @@ pre {
 }
 
 @media (max-width: 520px) {
-  .platform-flow {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    overflow-x: hidden;
-  }
-
-  .flow-stage {
-    min-width: 0;
-    white-space: normal;
-  }
-
   .ontology-health-score-grid,
   .policy-simulator-form {
     grid-template-columns: 1fr;
@@ -5555,61 +5638,67 @@ pre {
   }
 }
 
+/* The recents (GOAL_HOME H5) under the Recent row, indented to its label. They are
+   second-level rows: a name wraps rather than clipping, with its kind after it. */
 .recent-links {
-  display: grid;
-  gap: 4px;
-  padding-top: 8px;
-  border-top: 1px solid var(--dark-divider);
-}
-
-.recent-links > strong,
-.legacy-links > strong {
-  color: var(--text-section-label);
-  font-size: 11px;
-  text-transform: uppercase;
-}
-
-.recent-links button {
-  box-shadow: none;
-  padding: 5px 7px;
-  border: 0;
-  background: transparent;
-  color: var(--dark-text-muted);
-  text-align: left;
-}
-
-.auth-identity {
+  display: flex;
+  flex-direction: column;
   min-width: 0;
-  display: grid;
-  grid-template-columns: 20px minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 7px;
-  padding: 9px;
-  border: 1px solid var(--dark-divider);
-  border-radius: 6px;
-  color: #e4edf2;
+}
+
+.recent-links > small,
+.shell-recent-empty {
+  margin: 0;
+  padding: 2px var(--shell-sidebar-inset) 4px var(--shell-sidebar-indent);
+  color: var(--dark-text-muted);
+  font-size: var(--font-size-small);
+}
+
+.recent-links a {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  min-height: var(--shell-sidebar-item-height);
+  padding: 7px var(--shell-sidebar-inset) 7px var(--shell-sidebar-indent);
+  color: var(--dark-text-muted);
   text-decoration: none;
 }
 
-.auth-identity > span {
+.recent-links a:hover {
+  background: var(--shell-sidebar-item-hover);
+  color: var(--shell-sidebar-text);
+}
+
+.recent-links a span {
   min-width: 0;
-  display: grid;
+  overflow-wrap: anywhere;
 }
 
-.auth-identity small {
-  overflow: hidden;
-  color: #94a8b4;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.auth-identity button {
-  box-shadow: none;
-  width: 30px;
-  height: 30px;
-  padding: 0;
-  background: transparent;
+.recent-links a small {
+  flex: none;
   color: var(--dark-text-muted);
+  font-size: var(--font-size-small);
+}
+
+/* Inside the row, as a row's ring is: the sidebar's scroll box would clip one drawn outside. */
+.recent-links a:focus-visible,
+.recent-links .recent-links-more:focus-visible {
+  outline: var(--focus-width) solid var(--focus-color);
+  outline-offset: calc(-1 * var(--focus-width));
+}
+
+/* Its own reset: the global button base would give it a light fill under light text. */
+.recent-links .recent-links-more {
+  min-height: 0;
+  padding: 4px var(--shell-sidebar-inset) 4px var(--shell-sidebar-indent);
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  color: var(--shell-sidebar-text);
+  text-align: left;
+  text-decoration: underline;
 }
 
 /* Dialog (GOAL_FOUNDATIONS A7): UI_CONFIG's light dialog, centred over the backdrop.
@@ -5634,6 +5723,186 @@ pre {
 
 .dialog:focus {
   outline: none;
+}
+
+/* AIP Assist (GOAL_HOME H15): UI_CONFIG's light dialog, its height fixed so the field and Find stay put
+   as matches arrive, the matches scrolling inside it. Where the height runs short (a landscape phone,
+   400% zoom) the matches keep room for two rows and the dialog scrolls instead. The edges are
+   transparent until forced colours draw them, where the dialog's shadow is gone. */
+.dialog.assist {
+  display: flex;
+  flex-direction: column;
+  gap: calc(3 * var(--space));
+  width: min(640px, calc(100vw - 32px));
+  height: min(560px, calc(100dvh - 32px));
+  padding: calc(4 * var(--space));
+  border: 1px solid transparent;
+  color: var(--text-rest);
+}
+
+.assist-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: calc(2 * var(--space));
+}
+
+.assist-head h2 {
+  display: flex;
+  align-items: center;
+  gap: calc(2 * var(--space));
+  margin: 0;
+  color: var(--text-rest);
+}
+
+.assist-close {
+  display: grid;
+  place-items: center;
+  padding: 0 var(--space);
+  border: 1px solid transparent;
+  background: transparent;
+  box-shadow: none;
+  color: var(--text-muted);
+}
+
+.assist-close:hover {
+  background: var(--surface-hover);
+}
+
+.assist-source,
+.assist-said,
+.assist-alert,
+.assist-loading,
+.assist-failure {
+  margin: 0;
+}
+
+.assist-source,
+.assist-loading {
+  color: var(--text-muted);
+}
+
+.assist-alert,
+.assist-failure {
+  color: var(--text-danger-hover);
+}
+
+/* The live lines are there before they speak; empty, they take no room. */
+.assist-said:empty,
+.assist-alert:empty {
+  position: absolute;
+  width: 0;
+  height: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+.assist-field {
+  display: flex;
+  gap: calc(2 * var(--space));
+}
+
+.assist-field input {
+  flex: 1;
+  min-width: 0;
+}
+
+.assist-results {
+  display: grid;
+  flex: 1 1 0;
+  align-content: start;
+  min-height: 7.5rem;
+  margin: 0;
+  padding: 0;
+  overflow: auto;
+  list-style: none;
+}
+
+.assist-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: calc(3 * var(--space));
+  padding: calc(2 * var(--space));
+  border-radius: var(--radius);
+  color: var(--text-link);
+  text-decoration: none;
+}
+
+.assist-row:hover {
+  background: var(--surface-hover);
+}
+
+.assist-row strong {
+  overflow-wrap: anywhere;
+}
+
+.assist-row small {
+  grid-column: 1;
+  color: var(--text-muted);
+  font-size: var(--font-size-small);
+}
+
+.assist-kind {
+  grid-column: 2;
+  grid-row: 1 / span 2;
+  align-self: center;
+  color: var(--text-muted-2);
+  font-size: var(--font-size-small);
+}
+
+/* --focus-color reads 4.40:1 on the hover fill; the input ring would be 2.99. */
+.assist-row:focus-visible {
+  outline: var(--focus-width) solid var(--focus-color);
+  outline-offset: calc(-1 * var(--focus-width));
+}
+
+/* The narrow menu's directory (GOAL_HOME H7): every app by category. */
+.shell-directory {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: var(--shell-sidebar-group-gap) 0;
+  padding: 12px 0;
+}
+
+.shell-directory-group {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+/* Keyboard shortcuts (GOAL_HOME H10): the tables their listeners are driven by. The global
+   table rules hold a table to 620px and cut its cells; these two are small, and wrap. */
+.dialog.shortcuts-dialog {
+  display: grid;
+  gap: calc(3 * var(--space));
+  width: min(560px, calc(100vw - 32px));
+  padding: calc(4 * var(--space));
+}
+
+.shortcuts-dialog-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.shortcuts-dialog p {
+  margin: 0;
+}
+
+.shortcuts-dialog table {
+  min-width: 0;
+  table-layout: auto;
+}
+
+.shortcuts-dialog :is(th, td) {
+  max-width: none;
+  white-space: normal;
+}
+
+.shortcuts-dialog caption {
+  padding-bottom: var(--space);
+  font-weight: var(--font-weight-bold);
+  text-align: left;
 }
 
 .command-palette-backdrop {
@@ -5675,10 +5944,24 @@ pre {
   box-shadow: none;
   width: 100%;
   display: grid;
-  gap: 2px;
+  grid-template-columns: 16px minmax(0, 1fr);
+  align-items: start;
+  column-gap: 10px;
   padding: 10px;
   border-color: transparent;
   text-align: left;
+}
+
+/* The app's registry icon, level with its name (GOAL_HOME H6a). */
+.command-palette > div > button > svg {
+  margin-top: 1px;
+  color: var(--text-muted);
+}
+
+.command-palette > div > button > span {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
 }
 
 .command-palette > div > button:hover,
@@ -5687,8 +5970,1061 @@ pre {
   background: #eef5f8;
 }
 
+/* The muted text token: #607480 was 4.42:1 on a focused row's #eef5f8, under AA. */
 .command-palette small {
-  color: #607480;
+  color: var(--text-muted);
+}
+
+/* Quicksearch (GOAL_HOME H2): UI_CONFIG's dark quick search on the sidebar's surface. Its body
+   is a fragment, so the dialog lays it out: the list takes the room that is left, and scrolls. */
+.quicksearch-backdrop {
+  place-items: start center;
+  padding-top: var(--dialog-top);
+}
+
+.dialog.quicksearch {
+  display: flex;
+  flex-direction: column;
+  width: min(var(--shell-quicksearch-width), calc(100vw - 32px));
+  max-height: min(640px, calc(100dvh - var(--dialog-top) - 16px));
+  overflow: hidden;
+  background: var(--dark-surface-sidebar);
+  color: var(--dark-text);
+  border-radius: var(--radius-dialog-dark);
+  box-shadow: var(--shadow-dialog-dark);
+}
+
+.quicksearch-field {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: calc(2 * var(--space));
+  min-height: 45px;
+  padding: 0 calc(4 * var(--space));
+  border-bottom: 1px solid var(--dark-divider);
+}
+
+.quicksearch-field svg,
+.quicksearch-row svg,
+.quicksearch-all svg {
+  flex: none;
+  color: var(--dark-text-muted);
+}
+
+.quicksearch-field input {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  border: 0;
+  outline: 0;
+  box-shadow: none;
+  background: transparent;
+  color: var(--dark-text);
+  font-size: var(--font-size-large);
+}
+
+.quicksearch-field input::placeholder {
+  color: var(--dark-text-muted);
+}
+
+.quicksearch-chips {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: calc(2 * var(--space));
+  padding: calc(3 * var(--space)) calc(4 * var(--space)) 0;
+}
+
+.quicksearch-chips button {
+  min-height: var(--pill-toggle-height);
+  padding: 0 calc(2.5 * var(--space));
+  border: 1px solid var(--dark-divider);
+  border-radius: var(--radius-round);
+  background: transparent;
+  box-shadow: none;
+  color: var(--dark-text);
+}
+
+.quicksearch-chips button:hover {
+  background: var(--dark-surface-raised);
+}
+
+/* Pressed is a light border as well as a fill, so it is told from hover and survives forced colours. */
+.quicksearch-chips button[aria-pressed="true"] {
+  border-color: var(--dark-text);
+  background: var(--dark-surface-control);
+}
+
+@media (forced-colors: active) {
+  .quicksearch-chips button[aria-pressed="true"] {
+    border-color: Highlight;
+    outline: 2px solid Highlight;
+  }
+}
+
+/* The light-surface ring is under 3:1 on these fills; the input ring is not. */
+.quicksearch-chips button:focus-visible {
+  outline: var(--focus-width) solid var(--focus-input-border);
+  outline-offset: var(--focus-width);
+}
+
+.quicksearch-note,
+.quicksearch-alert {
+  flex: none;
+  margin: 0;
+  padding: calc(2 * var(--space)) calc(4 * var(--space));
+  font-size: var(--font-size-small);
+}
+
+.quicksearch-note {
+  color: var(--dark-text-muted);
+}
+
+.quicksearch-alert {
+  color: var(--dark-text);
+}
+
+/* 1px in from each side, so a row's fill stops inside the dialog's edge ring; a scroll past its
+   end stays in the list. */
+.quicksearch-results {
+  flex: 1 1 auto;
+  min-height: 0;
+  margin: 0;
+  padding: 0 1px calc(2 * var(--space));
+  overflow: auto;
+  overscroll-behavior: contain;
+  list-style: none;
+}
+
+/* A newer answer is awaited: the icons dim, and the note says so; the text keeps its contrast. */
+.quicksearch-results[aria-busy="true"] svg {
+  opacity: 0.4;
+}
+
+.quicksearch-row {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: calc(3 * var(--space));
+  padding: calc(2 * var(--space)) calc(4 * var(--space));
+  color: var(--dark-text);
+  text-decoration: none;
+}
+
+.quicksearch-row strong,
+.quicksearch-all strong {
+  display: block;
+  font-weight: var(--font-weight-bold);
+  overflow-wrap: anywhere;
+}
+
+.quicksearch-row small,
+.quicksearch-all small {
+  display: block;
+  color: var(--dark-text-muted);
+  font-size: var(--font-size-small);
+  overflow-wrap: anywhere;
+}
+
+.quicksearch-row:hover,
+.quicksearch-all:hover {
+  background: var(--dark-surface-raised);
+}
+
+/* The ring drawn inside the row: --focus-color is 2.28:1 on the raised fill, the input ring 3.36:1. */
+.quicksearch-row:focus-visible,
+.quicksearch-all:focus-visible {
+  background: var(--dark-surface-raised);
+  outline: var(--focus-width) solid var(--focus-input-border);
+  outline-offset: calc(-1 * var(--focus-width));
+}
+
+/* Enter in the field opens the first row: it is marked while the field has focus, with a bar
+   hover never draws, so the row Enter opens is not mistaken for the row under the pointer. */
+.quicksearch:has(.quicksearch-field input:focus) .quicksearch-results:not([aria-busy="true"]) li:first-child .quicksearch-row {
+  background: var(--dark-surface-raised);
+  box-shadow: inset 2px 0 0 var(--focus-input-border);
+}
+
+.quicksearch-kind {
+  padding: var(--tag-padding);
+  border-radius: var(--tag-radius);
+  background: var(--tag-bg-minimal);
+  font-size: var(--font-size-small);
+  white-space: nowrap;
+}
+
+/* All results (H3): under the list, outside its scroll, so it is always in sight; 1px in from the
+   dialog's edge ring, as the rows are. */
+.quicksearch-all {
+  flex: none;
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr);
+  align-items: center;
+  column-gap: calc(3 * var(--space));
+  margin: 0 1px 1px;
+  padding: calc(2 * var(--space)) calc(4 * var(--space));
+  border-top: 1px solid var(--dark-divider);
+  color: var(--dark-text);
+  text-decoration: none;
+}
+
+.quicksearch-loading {
+  margin: 0;
+  padding: calc(4 * var(--space));
+  color: var(--dark-text-muted);
+}
+
+.quicksearch-failure {
+  margin: 0;
+  padding: calc(4 * var(--space));
+  color: var(--dark-text);
+}
+
+@media (max-width: 1100px) {
+  .quicksearch-backdrop {
+    padding-top: 16px;
+  }
+
+  .dialog.quicksearch {
+    max-height: calc(100dvh - 32px);
+  }
+}
+
+/* The Applications launcher (GOAL_HOME H6): UI_CONFIG's dark modal, 1300 x 750 on the sunken surface,
+   centred as light dialogs are. The search row over three columns: the categories in the facet
+   column's 250px, the rows, the details. Only the columns scroll. The fallback, a failure or a
+   boundary's alert is the dialog's only child, and spans them. */
+.dialog.launcher {
+  display: grid;
+  grid-template-columns: var(--shell-facet-panel-width) minmax(0, 1fr) 320px;
+  grid-template-rows: auto minmax(0, 1fr);
+  width: min(var(--shell-launcher-width), calc(100vw - 32px));
+  height: min(750px, calc(100dvh - 32px));
+  max-height: none;
+  overflow: hidden;
+  background: var(--dark-surface-sunken);
+  color: var(--dark-text);
+  border-radius: var(--radius-dialog-dark);
+  box-shadow: var(--shadow-dialog-dark);
+}
+
+.dialog.launcher > :only-child {
+  grid-column: 1 / -1;
+}
+
+.launcher-loading,
+.launcher-failure {
+  margin: 0;
+  padding: calc(4 * var(--space));
+  color: var(--dark-text-muted);
+}
+
+.launcher-failure {
+  color: var(--dark-text);
+}
+
+.launcher-field {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: calc(2 * var(--space));
+  min-height: var(--control-height-large);
+  padding: 0 calc(4 * var(--space));
+  border-bottom: 1px solid var(--dark-divider);
+}
+
+.launcher-field svg,
+.launcher-tile svg {
+  color: var(--dark-text-muted);
+}
+
+.launcher-field input {
+  flex: 1;
+  min-height: 0;
+  border: 0;
+  outline: 0;
+  box-shadow: none;
+  background: transparent;
+  color: var(--dark-text);
+  font-size: var(--font-size-large);
+}
+
+.launcher-field input::placeholder {
+  color: var(--dark-text-muted);
+}
+
+/* Each column scrolls on its own, in its track of the grid's minmax(0, 1fr) row; a scroll past its
+   end goes no further. */
+.launcher-categories,
+.launcher-rows,
+.launcher-details {
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.launcher-categories {
+  padding: var(--space) 1px;
+  border-right: 1px solid var(--dark-divider);
+}
+
+/* These buttons drop the default button's ring, fill, hover border and one-line rule. */
+.launcher-categories button,
+.launcher-row {
+  width: 100%;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  color: var(--dark-text);
+  text-align: left;
+  white-space: normal;
+}
+
+.launcher-categories button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: calc(2 * var(--space));
+  padding: 0 calc(3 * var(--space));
+}
+
+.launcher-count {
+  color: var(--dark-text-muted);
+  font-size: var(--font-size-small);
+}
+
+.launcher-categories button:hover {
+  background: var(--surface-minimal-hover);
+}
+
+/* The muted count is 4.58:1 on this fill over the sunken surface; over the sidebar's it would be 4.14:1. */
+.launcher-categories button[aria-current="true"] {
+  background: var(--surface-minimal-active);
+  font-weight: var(--font-weight-bold);
+}
+
+.launcher-list {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.launcher-note {
+  flex: none;
+  margin: 0;
+  padding: calc(2 * var(--space)) calc(4 * var(--space));
+  color: var(--dark-text-muted);
+  font-size: var(--font-size-small);
+}
+
+.launcher-rows {
+  flex: 1 1 auto;
+  padding: 0 1px calc(2 * var(--space));
+}
+
+.launcher-group-label {
+  display: block;
+  padding: calc(3 * var(--space)) calc(4 * var(--space)) var(--space);
+  color: var(--dark-text-muted);
+  font-size: var(--font-size-small);
+  font-weight: var(--font-weight-bold);
+  text-transform: uppercase;
+}
+
+.launcher-row {
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr);
+  align-items: center;
+  column-gap: calc(3 * var(--space));
+  padding: calc(2 * var(--space)) calc(4 * var(--space));
+}
+
+.launcher-row strong,
+.launcher-row small {
+  display: block;
+  overflow-wrap: anywhere;
+}
+
+.launcher-row strong {
+  font-weight: var(--font-weight-bold);
+}
+
+.launcher-row small {
+  color: var(--dark-text-muted);
+  font-size: var(--font-size-small);
+}
+
+.launcher-row:hover {
+  background: var(--dark-surface-raised);
+}
+
+/* The row the details show and Enter opens: the raised fill (muted 5.10:1) and a bar that hover never draws. */
+.launcher-row[aria-selected="true"] {
+  background: var(--dark-surface-raised);
+  box-shadow: inset 2px 0 0 var(--focus-input-border);
+}
+
+.launcher-tile {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: var(--radius);
+  background: var(--dark-surface-control);
+}
+
+/* --focus-color is 2.05:1 on the pressed fill; the input ring is 3.02:1 there and 3.36:1 on a row. */
+.launcher-categories button:focus-visible,
+.launcher-row:focus-visible {
+  outline: var(--focus-width) solid var(--focus-input-border);
+  outline-offset: calc(-1 * var(--focus-width));
+}
+
+.launcher-details {
+  padding: calc(4 * var(--space));
+  border-left: 1px solid var(--dark-divider);
+}
+
+.launcher-details .launcher-tile {
+  width: 40px;
+  height: 40px;
+}
+
+.launcher-details h2 {
+  margin-top: calc(3 * var(--space));
+  color: var(--dark-text);
+  overflow-wrap: anywhere;
+}
+
+/* The global p is #52616b, 2.53:1 here. */
+.launcher-details p {
+  margin-top: var(--space);
+  color: var(--dark-text);
+}
+
+.launcher-details .launcher-category {
+  color: var(--dark-text-muted);
+  font-size: var(--font-size-small);
+}
+
+.launcher-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: calc(2 * var(--space));
+  margin-top: calc(4 * var(--space));
+}
+
+.launcher-actions a {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--control-height);
+  padding: 0 calc(3 * var(--space));
+  border-radius: var(--radius);
+  font-weight: var(--font-weight-bold);
+  text-decoration: none;
+}
+
+.launcher-open {
+  background: var(--intent-primary-rest);
+  color: var(--intent-primary-foreground);
+}
+
+.launcher-open:hover {
+  background: var(--intent-primary-hover);
+}
+
+.launcher-create {
+  background: var(--intent-success-rest);
+  color: var(--intent-success-foreground);
+}
+
+.launcher-create:hover {
+  background: var(--intent-success-hover);
+}
+
+.launcher-actions a:focus-visible {
+  outline: var(--focus-width) solid var(--focus-input-border);
+  outline-offset: var(--focus-width);
+}
+
+/* A favorite's star (GOAL_HOME H13): pressed when the server lists the app, shown by a filled star as
+   well as aria-pressed, a shape forced colours keep. Its lines sit under it and take no room empty; a
+   star waiting on another's write says so by its cursor and muted text. */
+.favorite-star {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space);
+}
+
+.favorite-star > :is([role="status"], [role="alert"], small) {
+  flex-basis: 100%;
+  font-size: var(--font-size-small);
+}
+
+.favorite-star > :is([role="status"], [role="alert"]):empty {
+  position: absolute;
+  width: 0;
+  height: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+.favorite-star button {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space);
+}
+
+.favorite-star button[aria-pressed="true"] svg {
+  fill: currentColor;
+}
+
+.favorite-star button[aria-disabled="true"] {
+  cursor: not-allowed;
+}
+
+/* Its parts are the actions' own: the star stays beside Open, and a line that speaks takes a row below
+   rather than carrying the star onto a new line. */
+.launcher-favorite {
+  display: contents;
+}
+
+.launcher-favorite button {
+  padding: 0 calc(3 * var(--space));
+  border: 1px solid var(--dark-divider);
+  background: transparent;
+  box-shadow: none;
+  color: var(--dark-text);
+  font-weight: var(--font-weight-bold);
+}
+
+.launcher-favorite button:hover:not(:disabled) {
+  border-color: var(--dark-divider);
+  background: var(--dark-surface-raised);
+}
+
+.launcher-favorite button[aria-disabled="true"],
+.launcher-favorite > :is([role="status"], [role="alert"], small) {
+  color: var(--dark-text-muted);
+}
+
+.launcher-favorite button:focus-visible {
+  outline: var(--focus-width) solid var(--focus-input-border);
+  outline-offset: var(--focus-width);
+}
+
+@media (forced-colors: active) {
+  .favorite-star button[aria-disabled="true"] {
+    color: GrayText;
+  }
+}
+
+/* Forced colours drop the fills and the shadow ring: the pressed category and the selected row take
+   the system highlight, and the dialog gets an edge. */
+@media (forced-colors: active) {
+  .dialog.launcher {
+    outline: 1px solid CanvasText;
+  }
+
+  .launcher-categories button[aria-current="true"],
+  .launcher-row[aria-selected="true"] {
+    forced-color-adjust: none;
+    background: Highlight;
+    color: HighlightText;
+  }
+
+  .launcher-categories button[aria-current="true"] .launcher-count,
+  .launcher-row[aria-selected="true"] small,
+  .launcher-row[aria-selected="true"] svg {
+    color: inherit;
+  }
+
+  /* forced-color-adjust is inherited: the tile and the ring inside a highlight keep author colours
+     unless given system ones that read on Highlight. */
+  .launcher-row[aria-selected="true"] .launcher-tile {
+    background: transparent;
+  }
+
+  .launcher-categories button[aria-current="true"]:focus-visible,
+  .launcher-row[aria-selected="true"]:focus-visible {
+    outline-color: HighlightText;
+  }
+}
+
+/* Search (GOAL_HOME H3): every match for a text on a page with a URL. The kinds sit in UI_CONFIG's
+   250px facet column from 1101 up and wrap above the list below it; a row is the Files table's
+   name over path. */
+.search-page-form {
+  display: flex;
+  gap: calc(2 * var(--space));
+  margin-bottom: calc(4 * var(--space));
+}
+
+.search-page-form input {
+  flex: 1;
+  min-width: 0;
+}
+
+.search-page {
+  display: grid;
+  gap: calc(4 * var(--space));
+  align-items: start;
+}
+
+.search-page:has(> .search-page-facets) {
+  grid-template-columns: var(--shell-facet-panel-width) minmax(0, 1fr);
+}
+
+.search-page-body {
+  min-width: 0;
+}
+
+.search-page-facets ul,
+.search-page-results {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.search-page-facets a {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: calc(2 * var(--space));
+  min-height: var(--menu-item-height);
+  padding: 0 calc(2 * var(--space));
+  border-radius: var(--radius);
+  color: var(--text-rest);
+  text-decoration: none;
+}
+
+.search-page-facets a:hover {
+  background: var(--surface-minimal-hover);
+}
+
+.search-page-facets a[aria-current="page"] {
+  background: var(--surface-selected);
+  color: var(--text-selected);
+  font-weight: var(--font-weight-bold);
+}
+
+.search-page-count {
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Muted is 4.46:1 on the selected tint and 4.44:1 on the hover fill: the count takes its
+   kind's text colour there. */
+.search-page-facets a:hover .search-page-count,
+.search-page-facets a[aria-current="page"] .search-page-count {
+  color: inherit;
+}
+
+/* The text searched, or a kind's name from the URL, can be one long word: it wraps in the card. */
+.search-page-body .empty-state-card strong {
+  overflow-wrap: anywhere;
+}
+
+.search-page-note {
+  margin: 0 0 calc(2 * var(--space));
+  color: var(--text-muted);
+  font-size: var(--font-size-small);
+}
+
+.search-page-row {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: calc(3 * var(--space));
+  min-height: var(--table-row-height-two-line);
+  padding: calc(2 * var(--space)) calc(3 * var(--space));
+  box-shadow: var(--table-row-rule);
+  color: var(--text-rest);
+  text-decoration: none;
+}
+
+.search-page-row:hover {
+  background: var(--table-row-hover);
+}
+
+.search-page-row svg {
+  color: var(--text-muted);
+}
+
+.search-page-row strong,
+.search-page-row small {
+  display: block;
+  overflow-wrap: anywhere;
+}
+
+.search-page-row strong {
+  font-weight: var(--font-weight-bold);
+}
+
+.search-page-row small {
+  color: var(--text-muted);
+  font-size: var(--font-size-small);
+}
+
+.search-page-facets a:focus-visible,
+.search-page-row:focus-visible {
+  outline: var(--focus-width) solid var(--focus-color);
+  outline-offset: calc(-1 * var(--focus-width));
+}
+
+.search-page-kind {
+  padding: var(--tag-padding);
+  border-radius: var(--tag-radius);
+  background: var(--tag-bg-minimal);
+  font-size: var(--font-size-small);
+  white-space: nowrap;
+}
+
+@media (max-width: 1100px) {
+  .search-page:has(> .search-page-facets) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .search-page-facets ul {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space);
+  }
+}
+
+/* Home (GOAL_HOME H4): where /workspace arrives. One column, at most the original's 1200px and
+   centred: the search pill, then Get started, Recently opened and Apps as section cards. */
+.home {
+  display: grid;
+  gap: calc(4 * var(--space));
+  max-width: 1200px;
+  margin: 0 auto;
+}
+
+.home > .panel {
+  margin-bottom: 0;
+}
+
+.home-search {
+  display: flex;
+  align-items: center;
+  gap: calc(3 * var(--space));
+  width: 100%;
+  min-height: var(--search-home-height);
+  /* A transparent border, which forced colours draw: there the shadow ring, its only edge, goes. */
+  padding: 0 14px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-pill);
+  background: var(--surface-card);
+  box-shadow: var(--shadow-0);
+  color: var(--text-muted);
+  font-size: var(--font-size-large);
+  text-align: left;
+}
+
+.home-search:hover {
+  color: var(--text-rest);
+}
+
+.home-search span {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.home-search kbd {
+  font: inherit;
+  font-size: var(--font-size-small);
+}
+
+/* Get started opens the walkthrough (GOAL_HOME H12): a button now, not a link. */
+.home-start {
+  justify-self: start;
+  font-weight: var(--font-weight-bold);
+}
+
+.home-actions {
+  display: flex;
+  align-items: center;
+  gap: calc(2 * var(--space));
+}
+
+.home-actions small,
+.home-note {
+  color: var(--text-muted);
+  font-size: var(--font-size-small);
+}
+
+.home-note {
+  margin: 0 0 calc(2 * var(--space));
+}
+
+.home-recent,
+.home-projects,
+.home-apps {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.home-recent a,
+.home-projects li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: calc(3 * var(--space));
+  min-height: var(--table-row-height-recent);
+  padding: var(--space) calc(3 * var(--space));
+  box-shadow: var(--table-row-rule);
+}
+
+.home-recent a {
+  color: var(--text-rest);
+  text-decoration: none;
+}
+
+/* The original turns the name #2d72d2 here, 4.2:1 on this fill: the link colour is 5.7:1. */
+.home-recent a:hover {
+  background: var(--table-row-hover-recent);
+  color: var(--text-link);
+}
+
+.home-recent span,
+.home-projects span > * {
+  display: block;
+  overflow-wrap: anywhere;
+}
+
+.home-recent small,
+.home-projects small,
+.home-projects time {
+  color: var(--text-muted);
+}
+
+.home-projects strong {
+  font-weight: var(--font-weight-bold);
+}
+
+.home-apps {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: calc(2 * var(--space));
+}
+
+.home-apps a {
+  display: grid;
+  justify-items: center;
+  gap: calc(2 * var(--space));
+  padding: calc(3 * var(--space));
+  border-radius: var(--radius);
+  color: var(--text-rest);
+  text-align: center;
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+
+.home-apps a:hover {
+  background: var(--surface-minimal-hover);
+}
+
+.home-apps svg {
+  color: var(--text-muted);
+}
+
+/* Rows and tiles take their ring inside their padding; the inline Get started link, outside its text. */
+.home-recent a:focus-visible,
+.home-apps a:focus-visible {
+  outline: var(--focus-width) solid var(--focus-color);
+  outline-offset: calc(-1 * var(--focus-width));
+}
+
+.home-start:focus-visible {
+  outline: var(--focus-width) solid var(--focus-color);
+  outline-offset: var(--focus-offset);
+}
+
+@media (max-width: 640px) {
+  .home-apps {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+/* Status's popover (GOAL_HOME H9), and Notifications' (H8): a light panel beside the sidebar,
+   placed by script on position: fixed. Its colour, weight and wrapping are set here because it
+   sits inside the dark sidebar; forced colours drop the shadow and keep the outline. */
+.status-popover,
+.notifications-popover {
+  position: fixed;
+  z-index: var(--z-overlay);
+  top: 0;
+  left: 0;
+  display: flex;
+  flex-direction: column;
+  gap: calc(3 * var(--space));
+  width: min(var(--notifications-width), calc(100vw - 2 * var(--overlay-offset)));
+  max-height: calc(100vh - 2 * var(--overlay-offset));
+  overflow-y: auto;
+  padding: calc(4 * var(--space));
+  border-radius: var(--popover-radius);
+  background: var(--surface-card);
+  box-shadow: var(--shadow-overlay);
+  outline: 1px solid transparent;
+  color: var(--text-rest);
+  font-size: var(--font-size-medium);
+  font-weight: var(--font-weight-default);
+  white-space: normal;
+  text-align: left;
+}
+
+.status-popover-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: calc(2 * var(--space));
+}
+
+.status-popover-line > button {
+  margin-left: auto;
+}
+
+.status-popover small {
+  color: var(--text-muted);
+  font-size: var(--font-size-small);
+}
+
+.status-popover .state-block {
+  margin: 0;
+}
+
+.status-popover strong {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Notifications (GOAL_HOME H8): UI_CONFIG's unread dot at the row's right while any notification
+   is unacknowledged, the count in the row's name; and the row open. */
+.shell-unread {
+  width: 10px;
+  height: 10px;
+  margin-left: auto;
+  flex: none;
+  border-radius: var(--radius-circle);
+  background: var(--shell-unread-dot);
+  box-shadow: 0 0 0 1px var(--dark-surface-app);
+}
+
+.shell-notifications[aria-expanded="true"] {
+  background: var(--shell-sidebar-item-active);
+}
+
+/* Its popover is Status's panel with the list edge to edge, and the way to the rest pinned at its
+   foot while the panel scrolls. The panel itself scrolls, not the list, so the scroll the placing
+   puts back is the one that moved. Taking focus after an acknowledge draws no ring, as Menu's panel
+   does, and keeps the outline forced colours paint. */
+.notifications-popover {
+  padding: 0;
+  gap: 0;
+  /* What Tab brings into view clears the pinned foot. */
+  scroll-padding-bottom: calc(12 * var(--space));
+}
+
+.notifications-popover .state-block {
+  margin: calc(4 * var(--space));
+}
+
+.notifications-done:empty {
+  padding: 0;
+}
+
+.notifications-sent {
+  color: var(--text-muted);
+  font-size: var(--font-size-small);
+}
+
+/* Forced colours drop a background: the dot takes the text colour, so it still shows. */
+@media (forced-colors: active) {
+  .shell-unread {
+    forced-color-adjust: none;
+    background: CanvasText;
+  }
+}
+
+.notifications-popover:focus {
+  outline: 1px solid transparent;
+}
+
+.notifications-note,
+.notifications-done,
+.notifications-reason,
+.notifications-failure,
+.notifications-unloaded {
+  margin: 0;
+  padding: calc(2 * var(--space)) calc(4 * var(--space));
+  font-size: var(--font-size-small);
+}
+
+.notifications-note,
+.notifications-done,
+.notifications-reason {
+  color: var(--text-muted);
+}
+
+.notifications-note {
+  border-bottom: 1px solid var(--divider);
+}
+
+.notifications-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.notifications-list li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  column-gap: calc(3 * var(--space));
+  padding: calc(3 * var(--space)) calc(4 * var(--space));
+  border-bottom: 1px solid var(--divider-faint);
+}
+
+.notifications-list :is(a, strong) {
+  font-weight: var(--font-weight-bold);
+  overflow-wrap: anywhere;
+}
+
+.notifications-popover a {
+  color: var(--text-link);
+}
+
+.notifications-popover a:focus-visible {
+  outline: var(--focus-width) solid var(--focus-color);
+  outline-offset: var(--focus-offset);
+}
+
+/* The global p is #52616b. */
+.notifications-list p {
+  margin: var(--space) 0 0;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+
+.notifications-list small {
+  display: block;
+  margin-top: var(--space);
+  color: var(--text-muted);
+  font-size: var(--font-size-small);
+}
+
+.notifications-foot {
+  position: sticky;
+  bottom: 0;
+  padding: calc(2 * var(--space)) calc(4 * var(--space));
+  background: var(--surface-card);
+  border-top: 1px solid var(--divider);
 }
 
 /* Menu (GOAL_FOUNDATIONS A7): UI_CONFIG's menu. A popover of plain buttons 8px from its
@@ -5716,6 +7052,17 @@ pre {
   text-align: left;
 }
 
+/* Capped to the room beside its button, the panel scrolls: its items keep their height
+   rather than shrinking under it, which squashed a two-line item onto its neighbours. */
+.menu-panel > * {
+  flex-shrink: 0;
+}
+
+/* The panel takes focus only from a press on its text (Menu.tsx), never from Tab. */
+.menu-panel:focus {
+  outline: none;
+}
+
 .menu-panel ul {
   margin: 0;
   padding: 0;
@@ -5724,7 +7071,7 @@ pre {
 
 /* The default button's ring, fill and drop come off (that rule is at no specificity);
    with no border, `button:hover`'s border colour has nothing to paint. */
-.menu-panel button {
+.menu-panel :is(button, a) {
   display: flex;
   align-items: center;
   gap: var(--control-icon-gap);
@@ -5737,23 +7084,52 @@ pre {
   box-shadow: none;
   color: inherit;
   text-align: inherit;
+  text-decoration: none;
   white-space: normal;
 }
 
-.menu-panel button:hover,
-.menu-panel button:focus-visible {
+.menu-panel :is(button, a):hover,
+.menu-panel :is(button, a):focus-visible {
   background: var(--surface-minimal-hover);
 }
 
 /* SHIP CHOICE: a pressed item was not read; the launcher's active fill is the one on record. */
-.menu-panel button:active {
+.menu-panel :is(button, a):active {
   background: var(--surface-minimal-active);
 }
 
 /* The ring drawn inside the row, so it does not spill over the next item. */
-.menu-panel button:focus-visible {
+.menu-panel :is(button, a):focus-visible {
   outline: var(--focus-width) solid var(--focus-color);
   outline-offset: calc(-1 * var(--focus-width));
+}
+
+/* An item's second line (UI_CONFIG's 52px two-line item), a divider, and the account's own
+   parts (GOAL_HOME H10). */
+.menu-panel small {
+  display: block;
+  color: var(--text-muted);
+  font-size: var(--font-size-small);
+}
+
+.menu-panel hr {
+  width: 100%;
+  margin: var(--menu-padding) 0;
+  border: 0;
+  border-top: 1px solid var(--menu-divider);
+}
+
+.account-who {
+  display: grid;
+  padding: var(--menu-item-padding);
+  overflow-wrap: anywhere;
+}
+
+.account-note {
+  margin: 0;
+  padding: var(--menu-item-padding);
+  color: var(--text-muted);
+  font-size: var(--font-size-small);
 }
 
 /* Tooltip (GOAL_FOUNDATIONS A7): UI_CONFIG's dark tooltip. #404854 with #f6f7f9 14px/18px
@@ -5795,7 +7171,7 @@ pre {
 }
 
 @media (max-width: 640px) {
-  .sidebar nav,
+  .shell-menu-directory .shell-directory,
   .two-col,
   .metrics,
   .workspace-summary-row,
@@ -5806,16 +7182,9 @@ pre {
     grid-template-columns: 1fr;
   }
 
-  .backend-connection-main,
   .manager-header-card {
     align-items: flex-start;
     flex-direction: column;
-  }
-
-  .execution-health {
-    margin-left: 0;
-    flex-wrap: wrap;
-    white-space: normal;
   }
 
   button,
@@ -5831,22 +7200,31 @@ pre {
     grid-template-columns: minmax(0, 1fr) 40px 40px;
   }
 
-  .brand small,
-  .command-palette-trigger span,
-  .command-palette-trigger kbd {
+  .shell-search .shell-label,
+  .shell-search .shell-hint {
     display: none;
   }
 
-  .command-palette-trigger {
+  .shell-search {
     width: 40px;
     height: 40px;
-    grid-template-columns: 1fr;
-    place-items: center;
     padding: 0;
+    justify-content: center;
   }
 
   .registry-publish-form {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  /* One column, the tabs a row of their own. At 375 the three tracks were wider than the
+     header: the Control Panel's workspace scrolled 125px sideways and Security's 97px. */
+  .workspace-header {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 6px;
+  }
+
+  .section-badge {
+    justify-items: start;
   }
 
   .pipeline-workbench-page .workspace-header {
@@ -5894,14 +7272,40 @@ pre {
     overflow: hidden;
   }
 
+  /* Centred over the workspace, not the window: a notice centred on the window reached over the
+     sidebar's foot at 1101. The sidebar's column is read, so it follows the rail. */
+  .operation-message,
+  .collaboration-conflict {
+    left: calc(50% + var(--shell-sidebar-column) / 2);
+  }
+
   .sidebar,
   .workspace {
     height: 100vh;
     overflow: auto;
   }
 
+  /* A workspace whose header holds tabs keeps its scrollbar's width whether or not the open
+     section scrolls. Windows draws a 15px bar, and a press between a section that fits and
+     one that scrolls took it away or brought it back: the header changed width, and the tabs
+     slid 15px under the pointer or, where one row only just held them, changed rows. */
+  .workspace:has(.workspace-header .tabs) {
+    scrollbar-gutter: stable;
+  }
+
+  /* A workbench page bleeds through the workspace's gutter, so its header sits on the edge where
+     the workspace's scroll box clips, and a focused tab's ring, drawn --focus-offset outside the
+     tab, lost its top there (Security's). The tabs keep room above them for it, less the border. */
+  .workbench-page > .workspace-header:has(> .tabs) {
+    padding-top: calc(var(--focus-width) + var(--focus-offset) - 1px);
+  }
+
+  /* The page is the first screen's height: nothing stands above it since the status bar
+     went into the sidebar (GOAL_HOME H9), measured then as 106px short. It was 106px when
+     the bar stood above it (H1), and 142 with the workflow strip before that.
+     shell-widths.spec.ts holds the page to the bottom. */
   .pipeline-workbench-page {
-    height: calc(100vh - 142px);
+    height: 100vh;
     min-height: 620px;
     overflow: hidden;
   }
@@ -5969,6 +7373,330 @@ pre {
     overflow: visible;
   }
 }
+
+/* The walkthrough (GOAL_HOME H12): the original's dark panel, 450px, between the sidebar and the app.
+   From 1680px up it is a column of the shell and the app keeps the rest; from 1101 to 1679 it stands
+   over the app's left edge, and at 1100 and below it is a sheet from the left over the bar, while the
+   app behind goes inert (decision EW). The sheet is the rule and the wider places override it with
+   min-width alone, as App's queries read them, so no width, a zoomed one included, is left with no
+   place. It scrolls itself wherever it stands. Its status words are text in the palette's light
+   steps, not the light badges, which read 1.4 to 2.4:1 on its dark. */
+.shell-walkthrough {
+  position: fixed;
+  inset: 0 auto 0 0;
+  z-index: calc(var(--z-4) + 1);
+  width: min(var(--shell-walkthrough-width), 100vw);
+  display: flex;
+  flex-direction: column;
+  gap: calc(3 * var(--space));
+  box-sizing: border-box;
+  padding: calc(4 * var(--space));
+  overflow: auto;
+  overscroll-behavior: contain;
+  background: var(--dark-surface-sunken);
+  color: var(--dark-text);
+  border-right: 1px solid var(--dark-border);
+  box-shadow: var(--shadow-docked-panel);
+  line-height: var(--line-height-large);
+}
+
+@media (min-width: 1101px) {
+  .shell-walkthrough {
+    left: var(--shell-sidebar-column);
+    width: var(--shell-walkthrough-width);
+    z-index: var(--z-3);
+  }
+
+  /* Notices centre over what is right of the panel and keep to it, docked or over the app: one at
+     the app's own centre would stand over the panel's foot. */
+  .app-shell.walkthrough-open .operation-message,
+  .app-shell.walkthrough-open .collaboration-conflict {
+    left: calc(50% + (var(--shell-sidebar-column) + var(--shell-walkthrough-width)) / 2);
+    max-width: calc(100vw - var(--shell-sidebar-column) - var(--shell-walkthrough-width) - 40px);
+  }
+}
+
+@media (min-width: 1680px) {
+  .app-shell.walkthrough-open {
+    grid-template-columns: var(--shell-sidebar-column) var(--shell-walkthrough-width) minmax(0, 1fr);
+  }
+
+  .shell-walkthrough {
+    position: static;
+    width: auto;
+    height: 100vh;
+    z-index: auto;
+  }
+}
+
+.shell-walkthrough:focus-visible,
+.shell-walkthrough :focus-visible {
+  outline: var(--focus-width) solid var(--focus-input-border);
+  outline-offset: var(--focus-offset);
+}
+
+.shell-walkthrough-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: calc(2 * var(--space));
+}
+
+.shell-walkthrough-eyebrow {
+  color: var(--dark-link);
+  font-size: var(--font-size-small);
+  font-weight: var(--font-weight-bold);
+}
+
+.shell-walkthrough-close,
+.shell-walkthrough-refresh {
+  border: 1px solid var(--dark-border);
+  background: var(--dark-surface-control);
+  color: var(--dark-text);
+}
+
+.shell-walkthrough-refresh {
+  align-self: flex-start;
+}
+
+.shell-walkthrough-body {
+  display: flex;
+  flex-direction: column;
+  gap: calc(3 * var(--space));
+}
+
+.shell-walkthrough-title {
+  margin: 0;
+  color: var(--dark-text);
+  font-size: var(--font-size-medium);
+  font-weight: var(--font-weight-bold);
+}
+
+.shell-walkthrough-alert,
+.shell-walkthrough-said,
+.shell-walkthrough-loading,
+.shell-walkthrough-unloaded {
+  margin: 0;
+  color: var(--dark-text);
+}
+
+.shell-walkthrough-loading {
+  color: var(--dark-text-muted);
+}
+
+/* The live lines are there before they speak; empty, they take no room. */
+.shell-walkthrough-alert:empty,
+.shell-walkthrough-said:empty {
+  position: absolute;
+  width: 0;
+  height: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+.shell-walkthrough-steps {
+  display: grid;
+  gap: calc(2 * var(--space));
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* The current step is marked by a rule, not colour alone: forced colours keep it. The other rows
+   draw no border at all, which forced colours would paint. */
+.shell-walkthrough-steps > li {
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr) auto;
+  grid-template-areas: "number label control" "number status control" ". reason reason";
+  column-gap: calc(2 * var(--space));
+  align-items: center;
+  padding: calc(2 * var(--space));
+  padding-left: calc(2 * var(--space) + 3px);
+}
+
+.shell-walkthrough-steps > li[aria-current="step"] {
+  border-left: 3px solid var(--dark-link);
+  padding-left: calc(2 * var(--space));
+}
+
+.shell-walkthrough-number {
+  grid-area: number;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: var(--radius-circle);
+  background: var(--dark-surface-control);
+  color: var(--dark-text);
+  font-size: var(--font-size-small);
+}
+
+.shell-walkthrough-label {
+  grid-area: label;
+  overflow-wrap: anywhere;
+}
+
+.shell-walkthrough-status {
+  grid-area: status;
+  color: var(--dark-text-muted);
+  font-size: var(--font-size-small);
+}
+
+.shell-walkthrough-status[data-intent="success"] {
+  color: var(--palette-green-5);
+}
+
+.shell-walkthrough-status[data-intent="primary"] {
+  color: var(--dark-link);
+}
+
+.shell-walkthrough-status[data-intent="warning"] {
+  color: var(--palette-orange-5);
+}
+
+.shell-walkthrough-run,
+.shell-walkthrough-open {
+  grid-area: control;
+}
+
+/* A transparent edge, which forced colours draw: there the fill goes, and Run would read as a word. */
+.shell-walkthrough-run {
+  border: 1px solid transparent;
+  background: var(--intent-primary-rest);
+  color: var(--intent-primary-foreground);
+}
+
+.shell-walkthrough-run:hover:not(:disabled) {
+  background: var(--intent-primary-hover);
+}
+
+.shell-walkthrough-open {
+  color: var(--dark-link);
+  text-decoration: underline;
+}
+
+.shell-walkthrough-reason {
+  grid-area: reason;
+  margin: 0;
+  color: var(--dark-text-muted);
+  font-size: var(--font-size-small);
+}
+
+/* The sidebar's rail (GOAL_HOME H14): from 1101 up the header's toggle collapses the sidebar to its
+   icons, each named and showing its name in a tooltip, and the toggle stands alone in the header.
+   Every rule here is the rail's, so nothing changes at 1100 and below. */
+@media (min-width: 1101px) {
+  .shell-collapse {
+    display: grid;
+    place-items: center;
+    width: var(--shell-logo-size);
+    height: var(--shell-logo-size);
+    min-height: 0;
+    margin-left: auto;
+    padding: 0;
+    border: 1px solid transparent;
+    border-radius: var(--radius);
+    background: transparent;
+    box-shadow: none;
+    color: var(--shell-sidebar-icon);
+  }
+
+  .shell-collapse:hover {
+    border-color: transparent;
+    background: var(--shell-sidebar-item-hover);
+  }
+
+  /* The lighter ring reads 3:1 on every rail fill; the default's 2.28 on a hovered row did not. */
+  .shell-collapse:focus-visible,
+  .sidebar-collapsed .shell-item:focus-visible {
+    outline: var(--focus-width) solid var(--focus-input-border);
+  }
+
+  .app-shell.sidebar-collapsed {
+    --shell-sidebar-column: var(--shell-rail-width);
+  }
+
+  .sidebar-collapsed .shell-header {
+    justify-content: center;
+    padding: 0;
+  }
+
+  .sidebar-collapsed .shell-collapse {
+    margin-left: 0;
+  }
+
+  .sidebar-collapsed :is(.shell-logo, .shell-header strong, .shell-label, .shell-hint, .shell-chevron, .shell-section-label) {
+    display: none;
+  }
+
+  .sidebar-collapsed .shell-item {
+    position: relative;
+    justify-content: center;
+    padding: 0;
+  }
+
+  /* UI_CONFIG's dot, over the bell's top right corner. */
+  .sidebar-collapsed .shell-unread {
+    position: absolute;
+    top: calc((var(--shell-sidebar-item-height) - var(--control-icon)) / 2 - 5px);
+    left: calc(50% + var(--control-icon) / 2 - 5px);
+    margin: 0;
+  }
+
+  /* The session still loading draws no unnamed icon. */
+  .sidebar-collapsed div.auth-identity > svg {
+    visibility: hidden;
+  }
+
+  /* A refused sign-out's words float beside the foot, not one to a line in the rail, under the
+     popovers and the Account menu, which open over them. */
+  .sidebar-collapsed .account-failure {
+    position: fixed;
+    z-index: var(--z-4);
+    bottom: var(--overlay-offset);
+    left: calc(var(--shell-sidebar-column) + var(--overlay-offset));
+    width: max-content;
+    max-width: min(var(--overlay-max-width), calc(100vw - var(--shell-sidebar-column) - 2 * var(--overlay-offset)));
+    padding: var(--tooltip-padding);
+    border-radius: var(--popover-radius);
+    outline: 1px solid transparent;
+    background: var(--tooltip-bg);
+    color: var(--tooltip-text);
+    box-shadow: var(--shadow-overlay);
+  }
+
+  /* Forced colours drop the current row's fill, and the rail has no label to carry its weight. */
+  @media (forced-colors: active) {
+    .sidebar-collapsed .shell-item[aria-current="page"] {
+      forced-color-adjust: none;
+      background: Highlight;
+      color: HighlightText;
+    }
+
+    .sidebar-collapsed .shell-item[aria-current="page"] > svg {
+      color: inherit;
+    }
+
+    /* The ring on the highlight is the highlight's text, as the launcher's is. */
+    .sidebar-collapsed .shell-item[aria-current="page"]:focus-visible {
+      outline-color: HighlightText;
+    }
+  }
+}
+
+/* Run's confirm, on the page rather than in the panel: UI_CONFIG's light dialog in the page's text. */
+.dialog.shell-walkthrough-confirm {
+  display: grid;
+  gap: calc(3 * var(--space));
+  width: min(480px, calc(100vw - 32px));
+  padding: calc(4 * var(--space));
+  color: var(--text-rest);
+}
+
+.shell-walkthrough-confirm :is(h2, p) {
+  margin: 0;
+}
+
 .inline-success {
   margin: 10px 0;
   padding: 9px 12px;
@@ -5976,6 +7704,20 @@ pre {
   background: #edf8f1;
   color: #1f5d3a;
   font-size: 13px;
+}
+
+/* Ops' notice and its error line are there before they speak (GOAL_HOME A10); empty, they take no
+   room and leave the layout as it was. */
+.inline-success:empty,
+.ops-error:empty {
+  position: absolute;
+  width: 0;
+  height: 0;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  border: 0;
 }
 
 .extension-inspect-actions {
@@ -6456,6 +8198,9 @@ pre {
 
 .operational-map {
   position: relative;
+  /* Leaflet's panes carry z-indexes from 400 up. Kept inside the map, they stay under the
+     narrow bar's menu and the Status popover, which the bar holds at 40 (GOAL_HOME H9). */
+  isolation: isolate;
   min-width: 0;
   min-height: 650px;
   overflow: hidden;
@@ -7034,3 +8779,100 @@ pre {
 .grid-table [data-pinned-edge] {
   box-shadow: inset -2px 0 0 #cfd8dc;
 }
+
+.canvas-controls button[aria-pressed] { width: 48px; font-size: 12px; }
+.canvas-controls button[aria-pressed=true],
+.visual-builder-actions button[aria-pressed=true] { color: white; background: #17658e; }
+.dialog.workshop-preview { width: min(1080px, 94vw); max-height: 90vh; overflow: auto; padding: 24px; background: #f4f7fa; }
+.workshop-preview header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.workshop-preview h2, .workshop-preview h3 { margin: 6px 0; }
+.workshop-preview h3 { font-size: 15px; margin-bottom: 14px; }
+.workshop-widgets { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.workshop-widgets > section { min-width: 0; padding: 18px; border: 1px solid #ccd8df; border-radius: 6px; background: white; }
+.workshop-widgets .wide { grid-column: 1 / -1; overflow: auto; }
+.workshop-widgets output { display: block; color: #146082; font-size: 36px; font-weight: 600; }
+.workshop-filter { display: flex; gap: 8px; flex-wrap: wrap; }
+.workshop-filter select { flex: 1; min-width: 0; }
+
+@media (min-width: 1101px) {
+  .pipeline-workbench-page .pane-host > .pane-host-row {
+    height: clamp(410px, calc(100vh - 275px), 100vh);
+    min-height: 0;
+  }
+  .pipeline-workbench-page .pane:has(> #pane-body-canvas):not(.pane-collapsed) { flex: 1 1 0; }
+  .pipeline-workbench-page #pane-body-canvas > .pipeline-body {
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+  }
+  .pipeline-body > .pipeline-canvas { flex: 1 1 auto; min-height: 200px; }
+  .pipeline-body > :not(.pipeline-canvas) { flex: none; }
+}
+.visual-builder-actions select[aria-label="Bind data"] { width: min(170px, 32vw); }
+
+@media (max-width: 700px) {
+  .workshop-widgets { grid-template-columns: minmax(0, 1fr); }
+}
+
+.canvas-legend { pointer-events: none; }
+.canvas-drop-ghost {
+  position: absolute;
+  pointer-events: none;
+  z-index: 8;
+  display: grid;
+  place-items: center;
+  border: 2px dashed #12689b;
+  border-radius: 5px;
+  background: rgb(224 242 255 / 90%);
+  color: #10577e;
+  font-weight: 600;
+}
+.visual-flow-canvas { position: relative; }
+.ws-open { color: #11618e; font-weight: 600; padding: 6px; }
+.ws-published { padding: clamp(10px, 3vw, 36px); background: #f4f7fa; min-height: 100%; }
+.ws-published h2, .ws-section h3, .ws-section h4 { margin: 4px 0 12px; }
+.ws-grid { display: grid; grid-template-columns: repeat(12,minmax(0,1fr)); gap: 14px; align-items: start; }
+.ws-section { background: #edf2f6; border: 1px solid #d4e0e7; border-radius: 8px; padding: 12px; min-width: 0; overflow-wrap: anywhere; container-type: inline-size; }
+.ws-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.ws-row label { display: grid; gap: 4px; color: #425766; font-size: 12px; min-width: 0; flex: 1 1 110px; margin: 4px 0; }
+.ws-row input, .ws-row select { max-width: 100%; min-width: 0; border: 1px solid #c2d0d9; border-radius: 4px; padding: 5px; }
+.ws-row input[type=range] { width: 100%; padding: 0; accent-color: #17658e; }
+.ws-target, .ws-drag { margin-top: 8px; border: 1px solid #c9d7e1; border-radius: 5px; padding: 9px; background: white; }
+.ws-target.over { box-shadow: inset 0 4px #0b83c4; background: #e2f4ff; }
+.ws-drag { color: #095d8b; box-shadow: 0 5px 20px #183f5533; }
+.ws-end { text-align: center; border: 1px dashed #8daac0; color: #486377; padding: 16px 4px; }
+.ws-row .ws-grip { cursor: grab; touch-action: none; margin-right: auto; color: #134968; font-weight: 600; }
+.ws-map.leaflet-container { height: 300px; background: #dceef6; margin: 10px 0; z-index: 0; }
+.ws-chart { margin: 10px 0; }
+.ws-chart figcaption { color: #516778; margin-bottom: 12px; }
+.ws-values > div { display: grid; grid-template-columns: minmax(45px, 25%) 1fr auto; align-items: center; gap: 10px; margin: 7px 0; }
+.ws-chart span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ws-chart i { display: block; height: 18px; background: #117d94; border-radius: 3px; }
+@container (max-width: 475px) { .workshop-widgets { grid-template-columns: minmax(0,1fr); } }
+@media (max-width: 760px) {
+  .ws-grid > .ws-section { grid-column: 1 / -1 !important; }
+  .workshop-preview header { flex-wrap: wrap; }
+}
+
+.ws-source { display: block; color: #567185; margin-bottom: 10px; overflow-wrap: anywhere; }
+.ws-published > p, .workshop-preview > p { margin: 6px 0 12px; overflow-wrap: anywhere; }
+.ws-published header h2 { font-size: 22px; color: #17374a; }
+.ws-section:has(.ws-resize) { position: relative; padding-bottom: 36px; }
+.ws-section .ws-resize { position: absolute; bottom: 3px; right: 4px; min-width: 30px; padding: 2px; color: #285f80; background: transparent; border: 0; font-size: 18px; touch-action: none; cursor: nwse-resize; }
+.ws-section:has(.ws-resize[aria-pressed=true]) { z-index: 3; outline: 2px dashed #12749c; }
+@media (max-width: 760px) { .ws-resize { display: none; } }
+
+.ws-chart svg { display: block; width: 100%; max-height: 280px; color: #456377; }
+.ws-chart svg text { font-size: 13px; fill: currentColor; }
+.ws-chart .ws-values { max-height: 240px; overflow: auto; }
+.ws-donut { margin: 12px auto; width: min(200px,90%); aspect-ratio: 1; border-radius: 50%; display: grid; place-items: center; }
+.ws-donut span { width: 66%; aspect-ratio: 1; background: white; border-radius: 50%; display: grid; place-items: center; font-size: 18px; font-weight: 600; }
+.ws-map-tools { margin: 10px 0; }
+.ws-map-tools button[aria-pressed=true] { background: #126781; color: white; }
+.ws-locations { max-height: 160px; overflow: auto; display: grid; gap: 5px; }
+.ws-locations button { text-align: left; }
+
+.ws-map .ws-cluster-count { background: transparent; color: white; box-shadow: none; border: 0; font-size: 11px; font-weight: 700; pointer-events: none; }
+.ws-chart[data-chart=donut] .ws-values { max-width: 420px; margin: auto; }
+.ws-chart[data-chart=donut] .ws-values > div { grid-template-columns: 16px minmax(0, 1fr) auto; }
+.ws-chart[data-chart=donut] .ws-values > div > div { grid-area: 1 / 1; }

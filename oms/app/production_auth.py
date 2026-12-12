@@ -92,7 +92,7 @@ class OidcFlow(Base):
     state: Mapped[str] = mapped_column(String, unique=True, index=True)
     nonce: Mapped[str] = mapped_column(String)
     code_verifier: Mapped[str] = mapped_column(String)
-    next_path: Mapped[str] = mapped_column(String, default="/workspace/command-center")
+    next_path: Mapped[str] = mapped_column(String, default="/workspace")
     created_at: Mapped[int] = mapped_column(Integer)
     expires_at: Mapped[int] = mapped_column(Integer, index=True)
 
@@ -179,7 +179,7 @@ def _bearer_principal(db: Session, authorization: Optional[str]) -> Optional[Pri
         return None
     secret = authorization.split(" ", 1)[1].strip()
     token = admin_auth.find_token(db, secret)
-    if not token or token.revoked or (token.expires_at is not None and token.expires_at <= _now()):
+    if not token or admin_auth.token_refusal(db, token):
         return None
     scopes = [str(item) for item in (token.scopes or [])]
     project_ids = sorted({scope.split(":", 2)[1] for scope in scopes if scope.startswith("project:") and len(scope.split(":", 2)) == 3})
@@ -216,6 +216,8 @@ def current_principal(request: Request, db: Session = Depends(get_db)) -> Princi
 # tuple would let the audit and the gate drift apart while both looked right.
 PUBLIC_PREFIXES = ("/auth/", "/health/", "/workspace", "/react/", "/ui/",
                    "/docs", "/redoc", "/openapi.json")
+# Viewer POSTs for personal favorites and read-only dashboard queries. Exact paths only.
+VIEW_WRITES = frozenset({"/ui-state/favorites", "/workshop-data/query"})
 
 
 def require_permission(permission: str):
@@ -308,10 +310,23 @@ def _claim_roles(claims: Dict[str, Any]) -> List[str]:
     return sorted({str(role).lower() for role in roles}) or [os.getenv("OIDC_DEFAULT_ROLE", "viewer")]
 
 
+def _safe_next(next: str) -> str:
+    """Where sign-in goes after: a path on this site, or where /workspace arrives, Home (GOAL_HOME H4, decision Z).
+
+    A path on this site starts with exactly one "/". Browsers read "//host" and "/\\host" as
+    another site, and drop tabs and newlines before parsing, so "/<tab>/host" is "//host" too:
+    a second "/" or "\\" after the first, or any control character, sends sign-in Home.
+    """
+    on_site = next.startswith("/") and next[1:2] not in ("/", "\\")
+    if on_site and not any(ord(char) < 0x20 or ord(char) == 0x7F for char in next):
+        return next
+    return "/workspace"
+
+
 @router.get("/auth/login")
-def login(request: Request, next: str = "/workspace/command-center", db: Session = Depends(get_db)):
+def login(request: Request, next: str = "/workspace", db: Session = Depends(get_db)):
     if auth_mode() == "local":
-        return RedirectResponse(next if next.startswith("/") else "/workspace/command-center")
+        return RedirectResponse(_safe_next(next))
     discovery = _discovery()
     state = secrets.token_urlsafe(32)
     nonce = secrets.token_urlsafe(32)
@@ -322,7 +337,7 @@ def login(request: Request, next: str = "/workspace/command-center", db: Session
         state=state,
         nonce=nonce,
         code_verifier=verifier,
-        next_path=next if next.startswith("/") else "/workspace/command-center",
+        next_path=_safe_next(next),
         created_at=_now(),
         expires_at=_now() + 600,
     )
@@ -385,7 +400,7 @@ def oidc_callback(request: Request, code: str, state: str, db: Session = Depends
         actor=session.principal_id,
         event_type="auth.session.created",
         subject_type="auth_session",
-        subject_id=session.id,
+        subject_id=session_reference(session.id),
         payload={"roles": roles},
     ))
     db.commit()
@@ -402,6 +417,12 @@ def oidc_callback(request: Request, code: str, state: str, db: Session = Depends
     return response
 
 
+def session_reference(session_id: str) -> str:
+    """What the audit log names a session by. The id is the cookie, so the log holds its digest:
+    a sign-in and its sign-out still pair, and nothing a reader of the log copies signs anyone in."""
+    return "sha256:" + hashlib.sha256(session_id.encode("utf-8")).hexdigest()
+
+
 @router.get("/auth/session")
 def session_info(principal: Principal = Depends(current_principal)):
     return principal.as_dict()
@@ -412,20 +433,24 @@ def logout(body: LogoutRequest, request: Request, db: Session = Depends(get_db))
     session_id = request.cookies.get(SESSION_COOKIE)
     row = db.get(AuthSession, session_id) if session_id else None
     principal_id = row.principal_id if row else "anonymous"
+    # How many sessions ended, so a client asking to end all of them can tell a request that
+    # carried no live session (and so could find none of the others) from one that did.
+    ended = 0
     if body.all_sessions and row:
-        db.query(AuthSession).filter(AuthSession.principal_id == row.principal_id).delete()
+        ended = db.query(AuthSession).filter(AuthSession.principal_id == row.principal_id).delete()
     elif row:
         db.delete(row)
+        ended = 1
     db.add(models_action.AuditLog(
         id=uuid.uuid4().hex,
         actor=principal_id,
         event_type="auth.session.ended",
         subject_type="auth_session",
-        subject_id=session_id or "none",
-        payload={"all_sessions": body.all_sessions},
+        subject_id=session_reference(session_id) if session_id else "none",
+        payload={"all_sessions": body.all_sessions, "ended": ended},
     ))
     db.commit()
-    response = JSONResponse({"authenticated": False})
+    response = JSONResponse({"authenticated": False, "ended": ended})
     response.delete_cookie(SESSION_COOKIE)
     return response
 
@@ -441,6 +466,8 @@ def _permission_for_request(method: str, path: str) -> str:
         lowered = "/"
     elif lowered.startswith("/api/v1/"):
         lowered = lowered[len("/api/v1"):]
+    if lowered in VIEW_WRITES:
+        return "view"
     if (
         lowered.startswith("/runtime/workers/")
         or lowered == "/jobs/claim"

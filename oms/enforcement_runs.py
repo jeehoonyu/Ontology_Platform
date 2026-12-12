@@ -145,6 +145,10 @@ DECLARED: Dict[str, Dict[str, str]] = {
         "purpose": "a move can be cancelled and taken back, or the gap is counted",
         "runs_in": "suite",
     },
+    "audit_property_masking": {
+        "purpose": "a route that reads objects consults the property mask, or is counted",
+        "runs_in": "suite",
+    },
     "audit_graph_editor": {
         "purpose": "the pipeline canvas's gap to the original's graph controls is a kept table",
         "runs_in": "suite",

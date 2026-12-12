@@ -173,18 +173,46 @@ def token_digest(secret: str) -> str:
     return hashlib.sha256(secret.encode("utf-8")).hexdigest()
 
 
+# A hashed token keeps only the non-secret marker "hashed:<id>" in its token column,
+# and GET /admin/tokens lists every id. The legacy plaintext lookup below must never
+# match that marker: presenting "hashed:<id>" would authenticate as the token's
+# principal, and the rehash would overwrite the real token's digest with the marker's.
+# The legacy lookup itself stays: main.py builds development schemas with
+# create_all, so 0011_hashed_service_tokens never ran over their plaintext rows.
+HASHED_MARKER_PREFIX = "hashed:"
+
+
 def find_token(db: Session, secret: str) -> Optional[ApiToken]:
     digest = token_digest(secret)
     token = db.query(ApiToken).filter(ApiToken.token_hash == digest).first()
     if token:
         return token
-    legacy = db.query(ApiToken).filter(ApiToken.token == secret).first()
+    if secret.startswith(HASHED_MARKER_PREFIX):
+        return None
+    legacy = (db.query(ApiToken)
+              .filter(ApiToken.token == secret, ~ApiToken.token.startswith(HASHED_MARKER_PREFIX, autoescape=True))
+              .first())
     if legacy:
         legacy.token_hash = digest
         legacy.token_prefix = secret[:12]
         legacy.token = f"hashed:{legacy.id}"
         db.flush()
     return legacy
+
+
+def token_refusal(db: Session, tok: ApiToken) -> Optional[str]:
+    """Why a found token authenticates nobody, or None when it does. Bearer sign-in and
+    `/admin/tokens/validate` both ask this, so a token one refuses the other cannot accept."""
+    if tok.revoked:
+        return "revoked"
+    if tok.expires_at is not None and tok.expires_at <= _now():
+        return "expired"
+    # tokens are invalid while the owning user account is inactive
+    if tok.principal_type == "user":
+        user = db.get(_dir.AdminUser, tok.principal_id)
+        if not user or user.status != "active":
+            return "principal inactive"
+    return None
 
 
 @router.post("/admin/service-accounts", status_code=201)
@@ -226,15 +254,9 @@ def validate_token(body: TokenValidateRequest, db: Session = Depends(get_db)):
     tok = find_token(db, body.token)
     if not tok:
         return {"valid": False, "reason": "unknown token"}
-    if tok.revoked:
-        return {"valid": False, "reason": "revoked"}
-    if tok.expires_at is not None and tok.expires_at < _now():
-        return {"valid": False, "reason": "expired"}
-    # tokens are invalid while the owning user account is inactive
-    if tok.principal_type == "user":
-        user = db.get(_dir.AdminUser, tok.principal_id)
-        if not user or user.status != "active":
-            return {"valid": False, "reason": "principal inactive"}
+    refusal = token_refusal(db, tok)
+    if refusal:
+        return {"valid": False, "reason": refusal}
     if body.required_scope and body.required_scope not in (tok.scopes or []):
         return {"valid": False, "reason": "missing scope", "required_scope": body.required_scope}
     tok.last_used_at = _now()

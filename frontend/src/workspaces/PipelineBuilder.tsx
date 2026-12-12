@@ -2,13 +2,14 @@ import { ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { DndContext, useDraggable, type DragEndEvent } from "@dnd-kit/core";
 import { dropPointOf, slotAwareCollision, useWorkspaceSensors } from "../components/dnd/DragKit";
 import { Menu } from "../components/layout/Menu";
+import { useRecordRecent } from "../lib/recents";
 import { hrefForResource, openResource, useRouteParams } from "../utils/navigation";
 import { PaneHost, usePaneLayout } from "../components/layout/Pane";
 import { DataGrid } from "../components/data/DataGrid";
 import type { PaneSpec } from "../lib/paneLayout";
 import { columnLayout, layersOf } from "../lib/graphLayout";
 import { CLIPBOARD_KIND, readNodes, writeNodes } from "../lib/nodeClipboard";
-import { bare, ctrl, ctrlShift, useHotkeys, type Hotkey } from "../lib/hotkeys";
+import { PIPELINE_HOTKEYS, useHotkeys, type Hotkey, type PipelineHotkeyId } from "../lib/hotkeys";
 import { isNotFound, postJson } from "../api";
 import {
   cancelJob,
@@ -35,7 +36,7 @@ import {
   suggestPipelineNode,
   updatePipelineNode
 } from "../api/workspaceState";
-import { BottomDrawer, LASSO_ID, PipelineCanvas, ZOOM_FIT, ZOOM_MAX, ZOOM_MIN } from "../components/canvas/PipelineCanvas";
+import { BottomDrawer, LASSO_ID, PipelineCanvas, ZOOM_MAX, ZOOM_MIN } from "../components/canvas/PipelineCanvas";
 import { DataTable, EmptyState, KeyValueGrid, Panel, StatusBadge, UnknownResource } from "../components/data/DataDisplay";
 import { ACTION_RESULT, CHECK_RESULT, JOB_STATUS, NODE_STATUS, intentOf } from "../components/data/intents";
 import { Toolbar } from "../components/workbench/Workbench";
@@ -103,6 +104,8 @@ export function PipelineBuilder() {
   // land after the switch: measured, the new draft showed the old node, and a drop
   // on it was sent to connect from that node and refused 404, with nothing said.
   const canvas = loadedCanvas && loadedCanvas.graph.id === selectedGraphId ? loadedCanvas : null;
+  // The pipeline the URL names, once its canvas has loaded, is a recent (GOAL_HOME H5).
+  useRecordRecent("pipeline_graph", route.graph && canvas ? route.graph : null, canvas?.graph.display_name || canvas?.graph.id);
   // The selected node, if it is on that canvas. The id itself can outlive its
   // pipeline, so nothing that writes reads it bare.
   const nodeOnCanvas = canvas?.nodes.some((node) => node.id === selectedNodeId) ? selectedNodeId : "";
@@ -121,7 +124,12 @@ export function PipelineBuilder() {
   const outputs = loadedOutputs?.graph_id === selectedGraphId ? loadedOutputs : null;
   const [loadedContracts, setContracts] = useState<{ id: string; value: PipelineOntologyContractState } | null>(null);
   const contracts = loadedContracts?.id === selectedGraphId ? loadedContracts.value : null;
+  const [offset, setOffset] = useState({ x: 0, y: 0 });
   const [zoom, setZoom] = useState(0.86);
+  useEffect(() => {
+    setOffset({ x: 0, y: 0 });
+    setZoom(0.86);
+  }, [selectedGraphId]);
   // Committed node moves, newest last, each with every position before it. V6 of
   // GOAL_MOVEMENT_2026-09-12: a drop saved positions to the server and nothing
   // could take a move back. A move belongs to the graph it was made on, so a
@@ -478,30 +486,46 @@ export function PipelineBuilder() {
     hotkeysButton.current?.focus();
   }
 
-  // Every key the canvas answers to, in one table. The listener is driven by it and
-  // `View hotkeys` renders it, so the reference cannot disagree with the wiring, and
-  // every row names the button that does the same thing. X4 of GOAL_GRAPH_2026-09-23.
-  const hotkeys: Hotkey[] = [
-    { keys: "Ctrl+A", label: "Select all", button: "Select all", matches: ctrl("a"), run: selectAll },
-    { keys: "Ctrl+E", label: "Select parents", button: "Select parents", matches: ctrl("e"),
-      run: () => selectAlongEdges("parents") },
-    { keys: "Ctrl+D", label: "Select children", button: "Select children", matches: ctrl("d"),
-      run: () => selectAlongEdges("children") },
-    { keys: "Ctrl+F", label: "Search pipeline", button: "Search pipeline", matches: ctrl("f"), run: openSearch },
-    // Up Arrow is also how a keyboard drag moves a node up. While a drag is live the
-    // hotkeys stand down (`dragging` below), and a test proves the zoom stays put.
-    { keys: "Up Arrow", label: "Fit to view", button: "Fit to view", matches: bare("ArrowUp"),
-      run: () => setZoom(ZOOM_FIT) },
-    // With text selected on the page, Ctrl+C copies the text, as it always did.
-    { keys: "Ctrl+C", label: "Copy", button: "Copy",
-      matches: (event) => ctrl("c")(event) && !window.getSelection()?.toString(), run: () => void copySelection() },
-    { keys: "Ctrl+V", label: "Paste", button: "Paste", matches: ctrl("v"), run: () => void pasteNodes() },
-    { keys: "Delete", label: "Delete selected", button: "Delete selected", matches: bare("Delete"),
-      run: () => void deleteSelected() },
-    { keys: "Ctrl+H", label: "Hide selected", button: "Hide selected", matches: ctrl("h"), run: hideSelection },
-    // Not the original's Ctrl+K: that is this product's command palette on every screen.
-    { keys: "Ctrl+Shift+H", label: "Show all", button: "Show all", matches: ctrlShift("h"), run: showAllHidden },
-  ];
+  // Every key the canvas answers to, in one table (lib/hotkeys.ts, where the account's
+  // Keyboard shortcuts reads it too). The listener is driven by it and `View hotkeys`
+  // renders it, so the reference cannot disagree with the wiring, and every row names the
+  // button that does the same thing. Each row is joined to its handler here, and a row with
+  // no handler does not compile. X4 of GOAL_GRAPH_2026-09-23.
+  function fitCanvas() {
+    const view = canvasRef.current;
+    if (!view) return;
+    view.scrollTo(0, 0);
+    const cards = Array.from(view.querySelectorAll<HTMLElement>(".pipeline-node"));
+    if (!cards.length) {
+      setZoom(0.86);
+      setOffset({ x: 0, y: 0 });
+      return;
+    }
+    const left = Math.min(...cards.map(card => card.offsetLeft));
+    const top = Math.min(...cards.map(card => card.offsetTop));
+    const right = Math.max(...cards.map(card => card.offsetLeft + card.offsetWidth));
+    const bottom = Math.max(...cards.map(card => card.offsetTop + card.offsetHeight));
+    const scale = Math.min(ZOOM_MAX, Math.max(1, view.clientWidth - 88) / (right - left),
+      Math.max(1, view.clientHeight - 96) / (bottom - top));
+    setZoom(scale);
+    setOffset({ x: (view.clientWidth + 44 - (left + right) * scale) / 2,
+      y: (view.clientHeight + 48 - (top + bottom) * scale) / 2 });
+  }
+
+  const runs: Record<PipelineHotkeyId, () => void> = {
+    selectAll,
+    selectParents: () => selectAlongEdges("parents"),
+    selectChildren: () => selectAlongEdges("children"),
+    search: openSearch,
+    fit: fitCanvas,
+    copy: () => void copySelection(),
+    paste: () => void pasteNodes(),
+    deleteSelected: () => void deleteSelected(),
+    hide: hideSelection,
+    showAll: showAllHidden,
+  };
+  const hotkeys: Hotkey[] = (Object.keys(PIPELINE_HOTKEYS) as PipelineHotkeyId[])
+    .map((id) => ({ ...PIPELINE_HOTKEYS[id], run: runs[id] }));
   // Whether a drag is live on this screen: its keys are the drag's while it is.
   const dragging = useRef(false);
   useHotkeys(hotkeys, ".pipeline-body", Boolean(canvas), () => dragging.current);
@@ -770,8 +794,8 @@ export function PipelineBuilder() {
     if (!point || !container) return;
     const rect = container.getBoundingClientRect();
     void addNodeAtDrop({
-      x: Math.max(0, (point.x - rect.left + container.scrollLeft) / zoom - 86),
-      y: Math.max(0, (point.y - rect.top + container.scrollTop) / zoom - 28)
+      x: Math.max(0, (point.x - rect.left + container.scrollLeft - offset.x) / zoom - 86),
+      y: Math.max(0, (point.y - rect.top + container.scrollTop - offset.y) / zoom - 28)
     }, id.replace("palette:", ""));
   }
 
@@ -845,7 +869,6 @@ export function PipelineBuilder() {
               <button onClick={() => run("validate")} disabled={!selectedGraphId || graphMissing || Boolean(busyAction)}>Propose</button>
               <button onClick={() => run("preview")} disabled={!selectedGraphId || graphMissing || Boolean(busyAction)}>Preview</button>
               <button onClick={() => run("deliver")} disabled={!selectedGraphId || graphMissing || Boolean(busyAction)}>{busyAction === "deliver" ? "Queueing..." : "Deploy"}</button>
-              <a className="legacy-button compact" href="/workspace/pipeline?legacy=1">Legacy</a>
             </>}
           />
           <Toolbar groups={canvas?.toolbar_groups || state.value?.selected_canvas?.toolbar_groups || []} />
@@ -975,6 +998,7 @@ export function PipelineBuilder() {
             {graphMissing ? <UnknownResource noun="pipeline" id={route.graph} /> : <PipelineCanvas
               canvas={canvas}
               zoom={zoom}
+              offset={offset} onOffset={setOffset} onFit={fitCanvas}
               onZoom={(next) => setZoom(Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, next)))}
               selectedNodeId={selectedNodeId}
               selection={selection}

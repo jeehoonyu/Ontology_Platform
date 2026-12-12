@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import time
 import uuid
-from typing import Dict, List, Optional, Set
+from typing import Dict, FrozenSet, List, Optional, Set
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
@@ -140,26 +140,26 @@ def _forget_after_transaction(session: Session) -> None:
 
 
 def accessible_project_ids(db: Session, principal: Principal, permission: str = "view") -> Optional[Set[str]]:
+    granted = project_permission_map(db, principal)
+    if granted is None:
+        return None
+    return {project_id for project_id, permissions in granted.items() if permission in permissions or "*" in permissions}
+
+
+def project_permission_map(db: Session, principal: Principal) -> Optional[Dict[str, FrozenSet[str]]]:
+    """Each project the principal reaches, with what it may do there; None for every project. One
+    pass serves every permission asked of the same principal, so a request that asks for view and
+    for edit reads the memberships once (GOAL_HOME H8a: the inbox asks both)."""
     if "*" in principal.project_ids:
         return None
-    key = (principal.id, tuple(principal.project_ids), tuple(principal.permissions), principal.organization_id, permission)
+    key = (principal.id, tuple(principal.project_ids), tuple(principal.permissions), principal.organization_id)
     remembered = db.info.setdefault(_ACCESSIBLE, {})
-    if key in remembered:
-        return set(remembered[key])
-    answer = _accessible_project_ids(db, principal, permission)
-    remembered[key] = frozenset(answer)
-    return answer
-
-
-def _accessible_project_ids(db: Session, principal: Principal, permission: str) -> Set[str]:
-    candidates = set(principal.project_ids)
-    candidates.update(row.project_id for row in db.query(ProjectMembership).filter(ProjectMembership.principal_id == principal.id).all())
-    answer: Set[str] = set()
-    for project_id in candidates:
-        granted = project_permissions(db, principal, project_id)  # once per project, not once per test
-        if permission in granted or "*" in granted:
-            answer.add(project_id)
-    return answer
+    if key not in remembered:
+        candidates = set(principal.project_ids)
+        candidates.update(row.project_id for row in db.query(ProjectMembership).filter(ProjectMembership.principal_id == principal.id).all())
+        # once per project, not once per permission asked
+        remembered[key] = {project_id: frozenset(project_permissions(db, principal, project_id)) for project_id in candidates}
+    return remembered[key]
 
 
 def _organization_dict(row: PlatformOrganization) -> dict:

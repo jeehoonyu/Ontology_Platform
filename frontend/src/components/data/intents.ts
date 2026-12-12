@@ -68,7 +68,7 @@ export const CHECK_RESULT = words({
   primary: [],
 });
 
-/** The backend bar: READY or NEEDS_ATTENTION from the server; the rest the screen's own. */
+/** Status (GOAL_HOME H9): READY or NEEDS_ATTENTION from the server; OFFLINE when it cannot be reached; the rest the screens' own. */
 export const READINESS = words({
   success: ["READY", "connected"],
   warning: ["NEEDS_ATTENTION"],

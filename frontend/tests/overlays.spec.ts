@@ -35,8 +35,10 @@ test.describe("GOAL_FOUNDATIONS A7, Dialog", () => {
 
   test("The command palette holds focus, closes on Escape, and gives focus back", async ({ page }) => {
     await page.goto("/workspace/decision");
-    const trigger = page.getByRole("button", { name: "Search and commands" });
-    await trigger.click();
+    // Ctrl+K from a control that had focus: since GOAL_HOME H2 the Search row opens Quicksearch.
+    const trigger = page.locator(".sidebar").getByRole("button", { name: "Applications", exact: true });
+    await trigger.focus();
+    await page.keyboard.press("Control+k");
     const dialog = page.getByRole("dialog", { name: "Search workspaces" });
     await expect(dialog).toBeVisible();
     await expect(dialog.getByPlaceholder("Find a workspace or capability"), "the search field has focus").toBeFocused();
@@ -45,7 +47,7 @@ test.describe("GOAL_FOUNDATIONS A7, Dialog", () => {
     expect.soft(await axeClean(page), "axe, with the palette open").toEqual([]);
     await page.keyboard.press("Escape");
     await expect(dialog).toBeHidden();
-    await expect(trigger, "focus went back to the button that opened it").toBeFocused();
+    await expect(trigger, "focus went back to the control that had it").toBeFocused();
   });
 
   test("Object Explorer's action dialog closes on Escape and gives focus back", async ({ page }) => {
@@ -182,8 +184,13 @@ const box = async (locator: Locator) => (await locator.boundingBox())!;
 
 /**
  * Scrolls whatever scrolls the strip by 12px, up when it can so the button stays whole.
- * At 1280 by 900 that is the workspace, which has about 19px to give. Returns how far.
+ * That is the workspace, which scrolls once the screen is shorter than the pipeline
+ * page's 620px floor, so the tests that nudge it open a 600px-high screen. At 1280 by
+ * 900 the workspace used to have 19px to give, because the page ran 19px past the
+ * bottom; GOAL_HOME H1 made it end at the bottom. Returns how far.
  */
+const SHORT_SCREEN = { width: 1280, height: 600 };
+
 async function nudgeStrip(trigger: Locator) {
   return trigger.evaluate((element) => {
     let scroller: Element | null = element.parentElement;
@@ -265,6 +272,7 @@ test.describe("GOAL_FOUNDATIONS A7, Menu", () => {
 
   test("The unsaved list floats 8px under its button, moves with it, and closes when it goes out of sight", async ({ page }) => {
     const strip = page.locator(".workbench-status-strip");
+    await page.setViewportSize(SHORT_SCREEN);
     await openFixture(page);
     const { unsaved } = await editNodes(page, ["a"]);
     await unsaved.click();
@@ -345,6 +353,7 @@ test.describe("GOAL_FOUNDATIONS A7, Menu", () => {
   });
 
   test("The unsaved list keeps its own scroll when it is placed again", async ({ page }) => {
+    await page.setViewportSize(SHORT_SCREEN);
     await openFixture(page);
     const { unsaved } = await editNodes(page, ["a", "b"]);
     // Two items taller than the room under the strip, so the panel scrolls.
@@ -492,7 +501,10 @@ test.describe("GOAL_FOUNDATIONS A7, Tooltip", () => {
     const zoomIn = canvas.getByRole("button", { name: "Zoom in", exact: true });
     const tip = page.getByRole("tooltip");
     await expect(zoomIn, "the native title would show beside the tooltip").not.toHaveAttribute("title");
-    await zoomIn.scrollIntoViewIfNeeded();
+    // Mid-screen, so the bubble has room to centre on it. Scrolled only as far as needed,
+    // the button sits on the screen's bottom edge, where the bubble rightly moves up to
+    // stay on screen; the page used to run 19px past the bottom, which left room by luck.
+    await zoomIn.evaluate((element) => element.scrollIntoView({ block: "center" }));
 
     // It opens when the pointer rests, not while it sweeps across.
     const b = await box(zoomIn);

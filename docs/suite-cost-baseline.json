@@ -1,7 +1,7 @@
 {
   "provenance": {
-    "migration_head": "0048_media_set_project",
-    "recorded_at": "2026-09-26T17:54:53Z",
+    "migration_head": "0049_principal_favorites",
+    "recorded_at": "2026-10-10T08:23:42Z",
     "stale_after": "migration head"
   },
   "repeat_ceiling": 6,
@@ -308,9 +308,9 @@
       "calls": 2
     },
     "GET /approvals": {
-      "worst_repeat": 0,
-      "queries": 4,
-      "calls": 12
+      "worst_repeat": 2,
+      "queries": 5,
+      "calls": 39
     },
     "GET /apps/carbon": {
       "worst_repeat": 0,
@@ -370,7 +370,7 @@
     "GET /artifacts/{artifact_id}": {
       "worst_repeat": 2,
       "queries": 12,
-      "calls": 53
+      "calls": 57
     },
     "GET /artifacts/{artifact_id}/collaboration": {
       "worst_repeat": 2,
@@ -412,10 +412,15 @@
       "queries": 1,
       "calls": 5
     },
+    "GET /auth/login": {
+      "worst_repeat": 0,
+      "queries": 2,
+      "calls": 6
+    },
     "GET /auth/session": {
       "worst_repeat": 0,
-      "queries": 0,
-      "calls": 1
+      "queries": 1,
+      "calls": 6
     },
     "GET /automations": {
       "worst_repeat": 0,
@@ -689,8 +694,8 @@
     },
     "GET /health/ready": {
       "worst_repeat": 11,
-      "queries": 398,
-      "calls": 13
+      "queries": 399,
+      "calls": 14
     },
     "GET /imports/jobs": {
       "worst_repeat": 2,
@@ -790,7 +795,7 @@
     "GET /jobs/{job_id}": {
       "worst_repeat": 12,
       "queries": 17,
-      "calls": 25
+      "calls": 23
     },
     "GET /lineage/graph": {
       "worst_repeat": 0,
@@ -1143,9 +1148,9 @@
       "calls": 7
     },
     "GET /ops/inbox": {
-      "worst_repeat": 0,
-      "queries": 9,
-      "calls": 5
+      "worst_repeat": 2,
+      "queries": 12,
+      "calls": 24
     },
     "GET /ops/incidents": {
       "worst_repeat": 0,
@@ -1164,8 +1169,8 @@
     },
     "GET /ops/summary": {
       "worst_repeat": 0,
-      "queries": 16,
-      "calls": 9
+      "queries": 18,
+      "calls": 13
     },
     "GET /outbound-applications": {
       "worst_repeat": 0,
@@ -1180,7 +1185,7 @@
     "GET /pipeline-builder/graphs/{graph_id}": {
       "worst_repeat": 0,
       "queries": 3,
-      "calls": 13
+      "calls": 14
     },
     "GET /pipeline-builder/graphs/{graph_id}/ontology-contracts": {
       "worst_repeat": 0,
@@ -1228,14 +1233,14 @@
       "calls": 36
     },
     "GET /project/readiness": {
-      "worst_repeat": 22,
-      "queries": 1136,
-      "calls": 57
+      "worst_repeat": 33,
+      "queries": 870,
+      "calls": 62
     },
     "GET /project/validate": {
       "worst_repeat": 4,
       "queries": 172,
-      "calls": 9
+      "calls": 12
     },
     "GET /projects": {
       "worst_repeat": 0,
@@ -1289,7 +1294,7 @@
     },
     "GET /runtime/observability/summary": {
       "worst_repeat": 20,
-      "queries": 107,
+      "queries": 97,
       "calls": 15
     },
     "GET /runtime/pilot-evidence": {
@@ -1314,23 +1319,23 @@
     },
     "GET /scenarios/asset-reliability/report": {
       "worst_repeat": 6,
-      "queries": 93,
-      "calls": 6
+      "queries": 91,
+      "calls": 12
     },
     "GET /scenarios/asset-reliability/summary": {
       "worst_repeat": 4,
-      "queries": 70,
+      "queries": 68,
       "calls": 5
     },
     "GET /scenarios/asset-reliability/validation-dashboard": {
       "worst_repeat": 4,
-      "queries": 69,
+      "queries": 67,
       "calls": 4
     },
     "GET /scenarios/asset-reliability/workflow-state": {
       "worst_repeat": 4,
-      "queries": 75,
-      "calls": 4
+      "queries": 77,
+      "calls": 27
     },
     "GET /schedules": {
       "worst_repeat": 0,
@@ -1343,9 +1348,9 @@
       "calls": 1
     },
     "GET /search": {
-      "worst_repeat": 2,
-      "queries": 30,
-      "calls": 8
+      "worst_repeat": 0,
+      "queries": 24,
+      "calls": 49
     },
     "GET /search/commands": {
       "worst_repeat": 0,
@@ -1379,12 +1384,12 @@
     },
     "GET /system/migrations": {
       "worst_repeat": 11,
-      "queries": 402,
+      "queries": 403,
       "calls": 7
     },
     "GET /system/schema-health": {
       "worst_repeat": 11,
-      "queries": 396,
+      "queries": 397,
       "calls": 6
     },
     "GET /temporal/objects/{object_type_id}/{object_id}/diff": {
@@ -1409,13 +1414,18 @@
     },
     "GET /ui-state/command-center": {
       "worst_repeat": 4,
-      "queries": 76,
-      "calls": 18
+      "queries": 77,
+      "calls": 45
+    },
+    "GET /ui-state/favorites": {
+      "worst_repeat": 2,
+      "queries": 3,
+      "calls": 29
     },
     "GET /ui-state/imports": {
       "worst_repeat": 0,
-      "queries": 13,
-      "calls": 6
+      "queries": 16,
+      "calls": 7
     },
     "GET /ui-state/ontology": {
       "worst_repeat": 0,
@@ -1484,8 +1494,13 @@
     },
     "GET /ui-state/validation": {
       "worst_repeat": 11,
-      "queries": 567,
+      "queries": 568,
       "calls": 6
+    },
+    "GET /ui-state/walkthrough": {
+      "worst_repeat": 3,
+      "queries": 15,
+      "calls": 57
     },
     "GET /ui-state/worker-fleet": {
       "worst_repeat": 0,
@@ -1519,7 +1534,7 @@
     },
     "PATCH /action-types/{action_type_id}": {
       "worst_repeat": 2,
-      "queries": 25,
+      "queries": 28,
       "calls": 2
     },
     "PATCH /api/v1/artifacts/{artifact_id}/comments/{comment_id}": {
@@ -1605,7 +1620,7 @@
     "POST /actions/execute": {
       "worst_repeat": 2,
       "queries": 44,
-      "calls": 51
+      "calls": 52
     },
     "POST /admin/access-check": {
       "worst_repeat": 3,
@@ -1845,7 +1860,7 @@
     "POST /api/v1/datasets/{asset_id}/snapshots": {
       "worst_repeat": 0,
       "queries": 9,
-      "calls": 12
+      "calls": 11
     },
     "POST /api/v1/datasets/{asset_id}/snapshots/register": {
       "worst_repeat": 0,
@@ -1945,12 +1960,12 @@
     "POST /api/v1/pipeline-plans/{plan_id}/execute": {
       "worst_repeat": 5,
       "queries": 65,
-      "calls": 29
+      "calls": 28
     },
     "POST /api/v1/pipelines/{graph_id}/plans": {
       "worst_repeat": 6,
       "queries": 17,
-      "calls": 22
+      "calls": 21
     },
     "POST /api/v1/plugins/register": {
       "worst_repeat": 0,
@@ -2042,10 +2057,15 @@
       "queries": 5,
       "calls": 1
     },
+    "POST /approvals/oidc_approval/decision": {
+      "worst_repeat": 0,
+      "queries": 1,
+      "calls": 1
+    },
     "POST /approvals/{approval_id}/decision": {
       "worst_repeat": 2,
       "queries": 27,
-      "calls": 8
+      "calls": 18
     },
     "POST /apps/carbon": {
       "worst_repeat": 0,
@@ -2115,7 +2135,7 @@
     "POST /artifacts": {
       "worst_repeat": 2,
       "queries": 21,
-      "calls": 17
+      "calls": 26
     },
     "POST /artifacts/adopt": {
       "worst_repeat": 3,
@@ -2171,6 +2191,11 @@
       "worst_repeat": 3,
       "queries": 20,
       "calls": 1
+    },
+    "POST /auth/logout": {
+      "worst_repeat": 0,
+      "queries": 6,
+      "calls": 3
     },
     "POST /cipher/bulk-transform": {
       "worst_repeat": 2,
@@ -2325,7 +2350,7 @@
     "POST /data-assets": {
       "worst_repeat": 0,
       "queries": 9,
-      "calls": 105
+      "calls": 104
     },
     "POST /data-assets/{asset_id}/expectations/run": {
       "worst_repeat": 2,
@@ -2604,8 +2629,8 @@
     },
     "POST /jobs/claim": {
       "worst_repeat": 13,
-      "queries": 68,
-      "calls": 47
+      "queries": 48,
+      "calls": 45
     },
     "POST /jobs/{job_id}/cancel": {
       "worst_repeat": 2,
@@ -2615,7 +2640,7 @@
     "POST /jobs/{job_id}/complete": {
       "worst_repeat": 3,
       "queries": 22,
-      "calls": 26
+      "calls": 25
     },
     "POST /jobs/{job_id}/fail": {
       "worst_repeat": 3,
@@ -3140,7 +3165,7 @@
     "POST /ops/alert-rules": {
       "worst_repeat": 0,
       "queries": 17,
-      "calls": 13
+      "calls": 14
     },
     "POST /ops/alerts/evaluate": {
       "worst_repeat": 9,
@@ -3150,12 +3175,17 @@
     "POST /ops/events/ingest": {
       "worst_repeat": 2,
       "queries": 28,
-      "calls": 34
+      "calls": 37
+    },
+    "POST /ops/inbox/oidc_note/ack": {
+      "worst_repeat": 0,
+      "queries": 1,
+      "calls": 1
     },
     "POST /ops/inbox/{notification_id}/ack": {
       "worst_repeat": 0,
-      "queries": 3,
-      "calls": 1
+      "queries": 4,
+      "calls": 6
     },
     "POST /ops/incidents": {
       "worst_repeat": 3,
@@ -3185,7 +3215,7 @@
     "POST /pipeline-builder/graphs": {
       "worst_repeat": 0,
       "queries": 5,
-      "calls": 42
+      "calls": 41
     },
     "POST /pipeline-builder/graphs/{graph_id}/commands": {
       "worst_repeat": 0,
@@ -3230,7 +3260,7 @@
     "POST /pipeline-builder/graphs/{graph_id}/preview/async": {
       "worst_repeat": 2,
       "queries": 19,
-      "calls": 6
+      "calls": 5
     },
     "POST /pipeline-builder/graphs/{graph_id}/validate": {
       "worst_repeat": 2,
@@ -3240,7 +3270,7 @@
     "POST /pipeline-builder/workers/run-next": {
       "worst_repeat": 1004,
       "queries": 4203,
-      "calls": 44
+      "calls": 42
     },
     "POST /pipelines": {
       "worst_repeat": 2,
@@ -3269,12 +3299,12 @@
     },
     "POST /project/demo/bootstrap": {
       "worst_repeat": 52,
-      "queries": 857,
-      "calls": 5
+      "queries": 851,
+      "calls": 13
     },
     "POST /project/demo/reset": {
       "worst_repeat": 49,
-      "queries": 825,
+      "queries": 795,
       "calls": 1
     },
     "POST /project/import": {
@@ -3363,14 +3393,14 @@
       "calls": 1
     },
     "POST /runtime/workers/{worker_name}/drain": {
-      "worst_repeat": 2,
-      "queries": 18,
-      "calls": 3
+      "worst_repeat": 0,
+      "queries": 9,
+      "calls": 1
     },
     "POST /runtime/workers/{worker_name}/heartbeat": {
       "worst_repeat": 2,
-      "queries": 13,
-      "calls": 3
+      "queries": 12,
+      "calls": 1
     },
     "POST /runtime/workers/{worker_name}/resume": {
       "worst_repeat": 0,
@@ -3379,13 +3409,13 @@
     },
     "POST /scenarios/asset-reliability/bootstrap": {
       "worst_repeat": 44,
-      "queries": 716,
+      "queries": 714,
       "calls": 7
     },
     "POST /scenarios/asset-reliability/run-triage": {
       "worst_repeat": 19,
-      "queries": 301,
-      "calls": 7
+      "queries": 299,
+      "calls": 17
     },
     "POST /schedules": {
       "worst_repeat": 0,
@@ -3413,9 +3443,9 @@
       "calls": 2
     },
     "POST /search/query": {
-      "worst_repeat": 3,
-      "queries": 38,
-      "calls": 2
+      "worst_repeat": 0,
+      "queries": 27,
+      "calls": 10
     },
     "POST /security/access-decision": {
       "worst_repeat": 0,
@@ -3485,12 +3515,12 @@
     "POST /tenancy/organizations": {
       "worst_repeat": 2,
       "queries": 3,
-      "calls": 26
+      "calls": 27
     },
     "POST /tenancy/projects": {
       "worst_repeat": 2,
       "queries": 5,
-      "calls": 47
+      "calls": 49
     },
     "PUT /aip/agents/{agent_id}/tools": {
       "worst_repeat": 0,
@@ -3535,7 +3565,12 @@
     "PUT /runtime/workers/{worker_name}": {
       "worst_repeat": 3,
       "queries": 21,
-      "calls": 6
+      "calls": 4
+    },
+    "PUT /ui-state/favorites": {
+      "worst_repeat": 2,
+      "queries": 5,
+      "calls": 54
     }
   }
 }

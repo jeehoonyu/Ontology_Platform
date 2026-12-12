@@ -26,14 +26,15 @@ def check(condition, message):
 
 
 table = json.loads((ROOT / "frontend" / "src" / "routes.json").read_text(encoding="utf-8"))
-apps = {app["id"] for app in json.loads((ROOT / "frontend" / "src" / "apps.json").read_text(encoding="utf-8"))["apps"]}
+registry = json.loads((ROOT / "frontend" / "src" / "apps.json").read_text(encoding="utf-8"))
+apps = {app["id"] for app in registry["apps"]} | {view["id"] for view in registry.get("views", [])}
 
 check(VIEWS == table["views"] and KINDS == table["kinds"],
       f"the server's route table is not routes.json: views {VIEWS} vs {table['views']}, kinds {KINDS} vs {table['kinds']}")
 
 for view, route in table["views"].items():
     params = route["params"]
-    check(view in apps, f"routes.json names {view}, which apps.json does not list")
+    check(view in apps, f"routes.json names {view}, which apps.json lists neither as an app nor as a view")
     check(len(params) == len(set(params)), f"{view} lists a param twice: {params}")
     check("legacy" not in params, f"{view}: ?legacy=1 is the server's switch to the legacy UI, never a screen's param")
     check(set(route.get("defaults", {})) <= set(params), f"{view} has a default for a param it does not read")
@@ -69,10 +70,16 @@ check(found == HAND_BUILT,
 # Every kind, and every view no kind opens, has a case in the browser spec.
 spec = (ROOT / "frontend" / "tests" / "routes.spec.ts").read_text(encoding="utf-8")
 opened = {entry["view"] for entry in table["kinds"].values()}
-for name in list(table["kinds"]) + [view for view in table["views"] if view not in opened]:
+for name in table["kinds"]:
     check(re.search(rf"[\"'`]{re.escape(name)}[\"'`:]", spec), f"routes.spec.ts has no case for {name}")
+# A view no kind opens needs a case of its own, a test named for it: its name in a link of
+# another case is not one.
+for name in [view for view in table["views"] if view not in opened]:
+    check(re.search(rf"\btest\(\s*[\"'`]{re.escape(name)}:", spec), f"routes.spec.ts has no case for {name}")
 
 check(workspace_href("ops") == "/workspace/ops", workspace_href("ops"))
+check(workspace_href("search", q="a b", kind="dataset") == "/workspace/search?q=a+b&kind=dataset",
+      workspace_href("search", q="a b", kind="dataset"))
 check(workspace_href("ops", tab="command") == "/workspace/ops", "a param at its default is left out of the URL")
 check(workspace_href("ops", tab="incidents") == "/workspace/ops?tab=incidents", workspace_href("ops", tab="incidents"))
 try:

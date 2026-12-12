@@ -159,8 +159,8 @@ test.describe("a drag is never the only way", () => {
 
       const node = canvas.locator(".pipeline-node").first();
       await expect(node).toBeVisible();
-      // Creating the node is a server round-trip that bumps a refresh key, and
-      // the workspace polls readiness besides. Starting the drag while either is
+      // Creating the node is a server round-trip that bumps a refresh key, and the
+      // shell used to poll the backend's status besides. Starting the drag while either is
       // in flight loses the focus the keyboard sensor needs -- which is why this
       // passed alone and failed after other specs had put rows in the database.
       await desktop.waitForLoadState("networkidle", { timeout: 15_000 }).catch(() => {});

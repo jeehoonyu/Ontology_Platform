@@ -20,7 +20,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import Boolean, Integer, JSON, String
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
-from . import models, models_action, production_auth, tenancy
+from . import models, models_action, production_auth, property_masking, tenancy
 from .database import Base, get_db
 
 router = APIRouter(tags=["decision_intelligence"])
@@ -375,6 +375,50 @@ def _scenario_dict(scenario: DecisionScenario) -> Dict[str, Any]:
         "impact": scenario.impact or {},
         "created_at": scenario.created_at,
         "updated_at": scenario.updated_at,
+    }
+
+
+def _mask_for(db: Session, principal: Any, project_id: Optional[str], object_type_ids: Optional[List[str]] = None) -> property_masking.PropertyMask:
+    return property_masking.for_principal(db, principal, project_ids=[project_id] if project_id else None, object_type_ids=object_type_ids)
+
+
+def _masked_candidate(mask: property_masking.PropertyMask, payload: Dict[str, Any]) -> Dict[str, Any]:
+    """A candidate quotes both objects' values for every field it matched on. R16."""
+    type_id = payload.get("object_type_id")
+    if not mask.fields(type_id):
+        return payload
+    masked = {**payload, "reasons": [
+        {**reason, "left": property_masking.MASK_VALUE, "right": property_masking.MASK_VALUE}
+        if isinstance(reason, dict) and mask.is_masked(type_id, reason.get("field")) else reason
+        for reason in payload.get("reasons") or []
+    ]}
+    if "objects" in payload:
+        masked["objects"] = mask.objects(payload["objects"])
+    return masked
+
+
+def _masked_scenario(mask: property_masking.PropertyMask, payload: Dict[str, Any]) -> Dict[str, Any]:
+    """Baseline and output hold whole objects, the impact diffs them, and the overrides patch them. R16."""
+    if mask.empty:
+        return payload
+    baseline = payload.get("baseline") or {}
+    output = payload.get("scenario_output") or {}
+    types = {object_id: obj.get("object_type_id") for source in (baseline, output)
+             for object_id, obj in source.items() if isinstance(obj, dict)}
+    impact = dict(payload.get("impact") or {})
+    if isinstance(impact.get("by_object"), dict):
+        impact["by_object"] = {
+            object_id: ({**change, "properties": mask.diff(types.get(object_id), change.get("properties"))}
+                        if isinstance(change, dict) else change)
+            for object_id, change in impact["by_object"].items()
+        }
+    return {
+        **payload,
+        "baseline": {object_id: mask.object(obj) for object_id, obj in baseline.items()},
+        "scenario_output": {object_id: mask.object(obj) for object_id, obj in output.items()},
+        "overrides": {object_id: mask.properties(types.get(object_id), patch)
+                      for object_id, patch in (payload.get("overrides") or {}).items()},
+        "impact": impact,
     }
 
 
@@ -1181,7 +1225,10 @@ def run_scenario_inline(
     }
 
 
-def build_decision_context(db: Session, context: Dict[str, Any], project_id: Optional[str] = None) -> Dict[str, Any]:
+def build_decision_context(db: Session, context: Dict[str, Any], project_id: Optional[str] = None,
+                           mask: Optional[property_masking.PropertyMask] = None) -> Dict[str, Any]:
+    """Risk and duplicates for a context pack's objects. A duplicate quotes both objects' values for
+    every field it matched on, so with the caller's `mask` a masked one is quoted as `***`. R16."""
     object_risk = []
     duplicate_warnings = []
     for pack in context.get("packs", []):
@@ -1203,6 +1250,8 @@ def build_decision_context(db: Session, context: Dict[str, Any], project_id: Opt
                 "explanation": explanation["risk"]["explanation"],
             })
             duplicate_warnings.extend(explanation.get("duplicate_warnings", []))
+    if mask is not None:
+        duplicate_warnings = [_masked_candidate(mask, warning) for warning in duplicate_warnings]
     high_risk = [item for item in object_risk if item["band"] in {"high", "critical"}]
     return {
         "object_risk": object_risk,
@@ -1488,24 +1537,32 @@ def evaluate_decision_scope_inline(body: DecisionEvaluateRequest, db: Session) -
 def evaluate_decision_scope(body: DecisionEvaluateRequest, principal: production_auth.Principal = Depends(production_auth.require_permission("execute")), db: Session = Depends(get_db)):
     project_id = _request_project(db, body.object_type_id, body.project_id)
     tenancy.assert_project_permission(db, principal, project_id, "execute")
-    return evaluate_decision_scope_inline(body.model_copy(update={"project_id": project_id}), db)
+    result = evaluate_decision_scope_inline(body.model_copy(update={"project_id": project_id}), db)
+    mask = _mask_for(db, principal, project_id, [body.object_type_id])
+    result["findings"] = [{**finding, "object": mask.object(finding.get("object"))} for finding in result.get("findings") or []]
+    return result
 
 
 @router.get("/decision/objects/{object_type_id}/{object_id}/explain")
 def explain_decision_object(object_type_id: str, object_id: str, principal: production_auth.Principal = Depends(production_auth.require_permission("view")), db: Session = Depends(get_db)):
     obj = _get_object(db, object_type_id, object_id)
     tenancy.assert_project_permission(db, principal, obj.project_id, "view")
-    return explain_object_by_id(db, object_type_id, object_id)
+    result = explain_object_by_id(db, object_type_id, object_id)
+    mask = _mask_for(db, principal, obj.project_id, [object_type_id])
+    result["object"] = mask.object(result["object"])
+    result["duplicate_warnings"] = [_masked_candidate(mask, warning) for warning in result["duplicate_warnings"]]
+    return result
 
 
 @router.get("/temporal/objects/{object_type_id}/{object_id}/timeline")
 def object_timeline(object_type_id: str, object_id: str, principal: production_auth.Principal = Depends(production_auth.require_permission("view")), db: Session = Depends(get_db)):
     obj = _get_object(db, object_type_id, object_id)
     tenancy.assert_project_permission(db, principal, obj.project_id, "view")
+    mask = _mask_for(db, principal, obj.project_id, [object_type_id])
     return {
         "object_type_id": object_type_id,
         "object_id": object_id,
-        "timeline": _timeline(db, object_type_id, object_id),
+        "timeline": mask.objects(_timeline(db, object_type_id, object_id)),
     }
 
 
@@ -1537,16 +1594,24 @@ def object_diff(
         from_snap = by_seq.get(from_seq)
     if not from_snap:
         raise HTTPException(status_code=404, detail=f"Snapshot seq '{from_seq}' not found")
+    # Compared on the raw values, so a masked change is still found; then masked on the way out.
+    mask = _mask_for(db, principal, obj.project_id, [object_type_id])
+    lineage_changed = _dict_diff(from_snap.get("lineage") or {}, to_snap.get("lineage") or {})
+    if isinstance(lineage_changed.get("merge_conflicts"), dict):
+        lineage_changed["merge_conflicts"] = {
+            side: mask.lineage(object_type_id, {"merge_conflicts": value}).get("merge_conflicts")
+            for side, value in lineage_changed["merge_conflicts"].items()
+        }
     return {
         "object_type_id": object_type_id,
         "object_id": object_id,
         "from_seq": from_snap["seq"],
         "to_seq": to_snap["seq"],
-        "before": from_snap,
-        "after": to_snap,
+        "before": mask.object(from_snap),
+        "after": mask.object(to_snap),
         "changed": {
-            "properties": _dict_diff(from_snap.get("properties") or {}, to_snap.get("properties") or {}),
-            "lineage": _dict_diff(from_snap.get("lineage") or {}, to_snap.get("lineage") or {}),
+            "properties": mask.diff(object_type_id, _dict_diff(from_snap.get("properties") or {}, to_snap.get("properties") or {})),
+            "lineage": lineage_changed,
         },
     }
 
@@ -1590,11 +1655,12 @@ def create_entity_resolution_job(body: EntityResolutionJobRequest, principal: pr
             models.ObjectInstance.project_id == project_id,
             models.ObjectInstance.id.in_(candidate_ids[start:start + 500]),
         ).all()
+    mask = _mask_for(db, principal, job.project_id, [job.object_type_id])
     return {
         **_job_dict(job),
         "scan_order": "id",
         "scan_limit": _entity_scan_limit(body.limit),
-        "candidates": [_candidate_dict(candidate, db) for candidate in candidates],
+        "candidates": [_masked_candidate(mask, _candidate_dict(candidate, db)) for candidate in candidates],
     }
 
 
@@ -1614,9 +1680,10 @@ def list_entity_resolution_candidates(job_id: str, principal: production_auth.Pr
         raise HTTPException(status_code=404, detail=f"EntityResolutionJob '{job_id}' not found")
     tenancy.assert_project_permission(db, principal, job.project_id, "view")
     candidates = db.query(EntityCandidate).filter(EntityCandidate.project_id == job.project_id, EntityCandidate.job_id == job_id).order_by(EntityCandidate.score.desc()).all()
+    mask = _mask_for(db, principal, job.project_id, [job.object_type_id])
     return {
         "job": _job_dict(job),
-        "candidates": [_candidate_dict(candidate, db) for candidate in candidates],
+        "candidates": [_masked_candidate(mask, _candidate_dict(candidate, db)) for candidate in candidates],
     }
 
 
@@ -1683,7 +1750,7 @@ def accept_entity_candidate(candidate_id: str, body: EntityAcceptRequest = Entit
     _audit(db, "entity_resolution.candidate.accepted", "entity_candidate", candidate.id, {"project_id": candidate.project_id, "merged_object_id": canonical_id}, actor=principal.id)
     db.commit()
     db.refresh(candidate)
-    return _candidate_dict(candidate, db)
+    return _masked_candidate(_mask_for(db, principal, candidate.project_id, [candidate.object_type_id]), _candidate_dict(candidate, db))
 
 
 @router.post("/entity-resolution/candidates/{candidate_id}/reject")
@@ -1699,7 +1766,7 @@ def reject_entity_candidate(candidate_id: str, body: EntityRejectRequest = Entit
     _audit(db, "entity_resolution.candidate.rejected", "entity_candidate", candidate.id, {"project_id": candidate.project_id, "reason": body.reason}, actor=principal.id)
     db.commit()
     db.refresh(candidate)
-    return _candidate_dict(candidate, db)
+    return _masked_candidate(_mask_for(db, principal, candidate.project_id, [candidate.object_type_id]), _candidate_dict(candidate, db))
 
 
 @router.post("/entity-resolution/objects/{object_id}/split")
@@ -1726,7 +1793,7 @@ def split_entity_object(object_id: str, body: EntitySplitRequest = EntitySplitRe
     _audit(db, "entity_resolution.object.split", "object_instance", object_id, {"project_id": obj.project_id, "reason": body.reason}, actor=principal.id)
     db.commit()
     db.refresh(obj)
-    return _object_dict(obj)
+    return _mask_for(db, principal, obj.project_id, [obj.object_type_id]).object(_object_dict(obj))
 
 
 @router.post("/decision/scenarios")
@@ -1782,7 +1849,7 @@ def create_decision_scenario(body: DecisionScenarioRequest, principal: productio
         pass
     db.commit()
     db.refresh(scenario)
-    return _scenario_dict(scenario)
+    return _masked_scenario(_mask_for(db, principal, scenario.project_id), _scenario_dict(scenario))
 
 
 @router.get("/decision/scenarios/{scenario_id}")
@@ -1791,7 +1858,7 @@ def get_decision_scenario(scenario_id: str, principal: production_auth.Principal
     if not scenario:
         raise HTTPException(status_code=404, detail=f"DecisionScenario '{scenario_id}' not found")
     tenancy.assert_project_permission(db, principal, scenario.project_id, "view")
-    return _scenario_dict(scenario)
+    return _masked_scenario(_mask_for(db, principal, scenario.project_id), _scenario_dict(scenario))
 
 
 @router.post("/decision/scenarios/{scenario_id}/run")
@@ -1830,4 +1897,4 @@ def run_decision_scenario(scenario_id: str, principal: production_auth.Principal
         pass
     db.commit()
     db.refresh(scenario)
-    return _scenario_dict(scenario)
+    return _masked_scenario(_mask_for(db, principal, scenario.project_id), _scenario_dict(scenario))

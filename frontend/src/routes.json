@@ -4,12 +4,13 @@
     "ops": { "params": ["tab"], "defaults": { "tab": "command" } },
     "data-media": { "params": ["dataset"] },
     "pipeline": { "params": ["graph"] },
-    "workshop": { "params": ["artifact"] },
+    "workshop": { "params": ["artifact", "published"] },
     "aip": { "params": ["artifact"] },
     "investigations": { "params": ["artifact"] },
     "entity-resolution": { "params": ["artifact"] },
     "object-explorer": { "params": ["type", "q", "object"], "filters": ["q"] },
-    "ontology": { "params": ["type", "section", "page"], "defaults": { "section": "overview" } }
+    "ontology": { "params": ["type", "section", "page"], "defaults": { "section": "overview" } },
+    "search": { "params": ["q", "kind"], "filters": ["kind"] }
   },
   "kinds": {
     "dataset": { "view": "data-media", "param": "dataset" },

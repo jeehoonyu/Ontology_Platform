@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { openApp } from "./shell";
 
 /**
  * What the app must not claim, and what must not take it down.
@@ -66,12 +67,49 @@ test.describe("GOAL_FOUNDATIONS A2", () => {
     await shellStands(page, "Platform Graph");
   });
 
-  for (const stored of ["{bad", "null", "\"x\""]) {
-    test(`A corrupt recents list is ignored: ${stored}`, async ({ page }) => {
-      await page.addInitScript((value) => window.localStorage.setItem("ontology.recentViews", value), stored);
+  // Home (GOAL_HOME H4) stands too, and lists a file this page opened though storage throws.
+  test("A blocked store leaves Home standing, and Home lists what this page opened", async ({ page }) => {
+    await blockStorage(page);
+    const s = `${Date.now()}${Math.floor(Math.random() * 1000)}`;
+    const dataset = { id: `trust_dataset_${s}`, name: `Trust dataset ${s}` };
+    const created = await page.request.post("/data-assets", { data: {
+      id: dataset.id, project_id: "default", display_name: dataset.name, kind: "dataset",
+      asset_schema: { name: "string" }, records: [{ name: "one" }],
+    } });
+    expect(created.ok(), await created.text()).toBeTruthy();
+    await page.goto("/workspace");
+    await shellStands(page, "Welcome back, Local Administrator");
+    const recent = page.locator("main.workspace section.panel")
+      .filter({ has: page.getByRole("heading", { level: 2, name: "Recently opened", exact: true }) });
+    await expect(recent).toContainText("No files opened yet");
+    await page.keyboard.press("Control+j");
+    const quicksearch = page.getByRole("dialog", { name: "Quicksearch" });
+    await quicksearch.getByRole("textbox", { name: "Search", exact: true }).fill(dataset.name);
+    await expect(quicksearch.locator("a.quicksearch-row").first()).toContainText(dataset.name);
+    await page.keyboard.press("Enter");
+    await expect(page).toHaveURL(new RegExp(`dataset=${dataset.id}`));
+    await expect(page.locator(".recent-links > a").first()).toContainText(dataset.name);
+    await page.goBack();
+    await expect(recent.locator(".home-recent a").first(), "with storage throwing, Home does not list what this page opened")
+      .toContainText(dataset.name);
+  });
+
+  // The recents (GOAL_HOME H5), and the list of views before them, alone, which is carried over
+  // when there are no recents yet: a corrupt value is no entries, and the one recent is the app
+  // just opened.
+  const corrupt = ["{bad", "null", "\"x\"", "[{\"kind\":\"app\",\"id\":\"x\",\"label\":\"Off site\",\"href\":\"https://example.com\"}]",
+                   "[{\"kind\":\"app\",\"id\":\"not-an-app\",\"label\":\"Not an app\",\"href\":\"/workspace/not-an-app\"}]"];
+  for (const [keys, stored] of [...corrupt.map((value) => [["ontology.recents", "ontology.recentViews"], value] as const),
+                                ...corrupt.map((value) => [["ontology.recentViews"], value] as const)]) {
+    test(`A corrupt recents list is ignored: ${keys.join(" and ")} = ${stored}`, async ({ page }) => {
+      await page.addInitScript(([names, value]) => {
+        for (const name of names) window.localStorage.setItem(name, value);
+      }, [keys, stored] as const);
       await page.goto("/workspace/command-center");
       await shellStands(page, "Asset Reliability Command Center");
-      await expect(page.locator(".recent-links"), "no recents from a corrupt list").toHaveCount(0);
+      const recents = page.locator(".recent-links > a");
+      await expect(recents, "a recent came from a corrupt list").toHaveCount(1);
+      await expect(recents).toContainText("Command Center");
     });
   }
 
@@ -84,7 +122,39 @@ test.describe("GOAL_FOUNDATIONS A2", () => {
     await page.goto("/workspace/graph");
     await expect(page.getByRole("alert").filter({ hasText: "Platform Graph failed." }), "the screen's failure").toBeVisible();
     await expect(page.locator(".sidebar"), "the sidebar").toBeVisible();
-    await page.locator(".sidebar").getByRole("button", { name: /^Command Center/ }).click();
+    await openApp(page, "Command Center");
+    await shellStands(page, "Asset Reliability Command Center");
+  });
+
+  // GOAL_HOME H12: the walkthrough stands outside every screen's boundary, in one of its own. A step
+  // whose label is not text makes it throw; the panel says so, and the sidebar and the screen stand.
+  test("A walkthrough that throws stays in its own boundary", async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== "desktop-1280", "Once, at one width.");
+    await page.route((url) => url.pathname === "/ui-state/walkthrough", (route) => route.fulfill({ json: {
+      title: "Bad", current_step: null, steps: [{ id: "x", label: { not: "text" }, status: "available", href: null, run: null, reason: null }] } }));
+    await page.setViewportSize({ width: 1920, height: 1080 });
+    await page.goto("/workspace/command-center");
+    await shellStands(page, "Asset Reliability Command Center");
+    await page.locator(".shell-walkthrough-row").click();
+    const walkthrough = page.getByRole("complementary", { name: "Walkthrough" });
+    await expect(walkthrough.getByRole("alert").filter({ hasText: "Walkthrough failed." }), "a bad walkthrough answer took the shell down").toBeVisible();
+    await expect(page.locator(".sidebar"), "the sidebar").toBeVisible();
+    await shellStands(page, "Asset Reliability Command Center");
+  });
+
+  test("An AIP Assist answer that throws stays in its own boundary", async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== "desktop-1280", "Once, at one width.");
+    await page.route((url) => url.pathname === "/search", (route) => route.fulfill({ json: {
+      count: 1, total: 1, counts: {}, results: [{ kind: "dataset", id: "x", title: { not: "text" }, app_url: "/workspace/data-media?dataset=x", project_id: "p" }] } }));
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto("/workspace/command-center");
+    await shellStands(page, "Asset Reliability Command Center");
+    await page.locator(".shell-assist-row").click();
+    const assist = page.getByRole("dialog", { name: "AIP Assist" });
+    await assist.getByRole("textbox", { name: "AIP Assist keywords" }).fill("pump");
+    await assist.getByRole("textbox", { name: "AIP Assist keywords" }).press("Enter");
+    await expect(assist.getByRole("alert").filter({ hasText: "AIP Assist failed." }), "a bad AIP Assist answer took the shell down").toBeVisible();
+    await expect(page.locator(".sidebar"), "the sidebar").toBeVisible();
     await shellStands(page, "Asset Reliability Command Center");
   });
 });

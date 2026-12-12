@@ -1,4 +1,5 @@
-import { useRef, useState, type MutableRefObject } from "react";
+import { useEffect, useRef, useState, type MutableRefObject } from "react";
+import { dropPointOf } from "../dnd/DragKit";
 import { Tabs } from "../layout/Tabs";
 import { Tooltip } from "../layout/Tooltip";
 import { useDndMonitor, useDraggable, useDroppable } from "@dnd-kit/core";
@@ -15,7 +16,7 @@ import type {
 
 export const ZOOM_MIN = 0.55;
 export const ZOOM_MAX = 1.35;
-export const ZOOM_FIT = 0.86;
+
 export const ZOOM_STEP = 0.08;
 
 /** The drag id of the selection rectangle. The builder stops at it before a drop
@@ -62,6 +63,9 @@ export function PipelineCanvas({
   onContextInsert,
   onDeleteNode,
   onZoom,
+  onFit,
+  offset,
+  onOffset,
   onLasso,
   hiddenNodes = new Set<string>(),
   onShowAll
@@ -80,6 +84,9 @@ export function PipelineCanvas({
   onContextInsert: (nodeType: string) => void;
   onDeleteNode: (nodeId: string) => void;
   /** Absolute, already clamped by the caller that owns the zoom state. */
+  onFit: () => void;
+  offset: { x: number; y: number };
+  onOffset: (point: { x: number; y: number }) => void;
   onZoom: (next: number) => void;
   /** The nodes a selection rectangle closed over, and whether Shift was held when it began. */
   onLasso: (nodeIds: string[], additive: boolean) => void;
@@ -87,6 +94,34 @@ export function PipelineCanvas({
   hiddenNodes?: Set<string>;
   onShowAll?: () => void;
 }) {
+  const [ghost, setGhost] = useState<{ x: number; y: number; label: string } | null>(null);
+  const [selectMode, setSelectMode] = useState(false);
+  const [space, setSpace] = useState(false);
+  const pan = useRef<{ x: number; y: number; origin: typeof offset } | null>(null);
+  const selecting = selectMode && !space;
+  useEffect(() => {
+    function key(event: KeyboardEvent) {
+      if (event.key === "Escape" && pan.current) {
+        onOffset(pan.current.origin);
+        pan.current = null;
+      }
+      if (event.code !== "Space") return;
+      if (event.type === "keyup") return setSpace(false);
+      if ((event.target as Element)?.closest("input,textarea,select,button,[contenteditable=true],[role=dialog]")) return;
+      if (!containerRef.current?.matches(":hover")) return;
+      event.preventDefault();
+      setSpace(true);
+    }
+    const reset = () => setSpace(false);
+    window.addEventListener("keydown", key);
+    window.addEventListener("keyup", key);
+    window.addEventListener("blur", reset);
+    return () => {
+      window.removeEventListener("keydown", key);
+      window.removeEventListener("keyup", key);
+      window.removeEventListener("blur", reset);
+    };
+  }, [containerRef, onOffset]);
   const droppable = useDroppable({ id: "pipeline-canvas" });
   // The live delta of a node drag, so the other selected nodes move with the one
   // being dragged instead of jumping when it drops. dnd-kit transforms only the
@@ -130,6 +165,15 @@ export function PipelineCanvas({
     },
     onDragMove(event) {
       const id = String(event.active.id);
+      if (id.startsWith("palette:")) {
+        const point = dropPointOf(event);
+        const stage = stageRef.current?.getBoundingClientRect();
+        setGhost(point && stage && event.over?.id === "pipeline-canvas" ? {
+          x: Math.max(0, (point.x - stage.left) / zoom - NODE_WIDTH / 2),
+          y: Math.max(0, (point.y - stage.top) / zoom - 28),
+          label: id.slice(8).replaceAll("_", " ")
+        } : null);
+      }
       if (id.startsWith("node:")) setCarry({ id: id.slice(5), x: event.delta.x, y: event.delta.y });
       else if (id === LASSO_ID && lassoStart.current) setLasso(regionFrom(lassoStart.current, event.delta, zoom));
       else if (id.startsWith("port-out:")) {
@@ -139,6 +183,7 @@ export function PipelineCanvas({
       }
     },
     onDragEnd(event) {
+      setGhost(null);
       setCarry(null);
       setWire(null);
       const start = lassoStart.current;
@@ -150,6 +195,7 @@ export function PipelineCanvas({
     },
     // Escape, or a pointer the system takes back: nothing is selected by it.
     onDragCancel() {
+      setGhost(null);
       setCarry(null);
       setWire(null);
       endLasso();
@@ -176,6 +222,19 @@ export function PipelineCanvas({
 
   return (
     <div
+      onPointerDown={(event) => {
+        if (event.button !== 0 || selecting || !event.isPrimary ||
+            !(event.target as Element).matches(".canvas-lasso-surface,.pipeline-canvas-drop,.canvas-stage")) return;
+        event.currentTarget.setPointerCapture(event.pointerId);
+        pan.current = { x: event.clientX, y: event.clientY, origin: offset };
+      }}
+      onPointerMove={(event) => {
+        const start = pan.current;
+        if (start && event.currentTarget.hasPointerCapture(event.pointerId)) {
+          onOffset({ x: start.origin.x + event.clientX - start.x, y: start.origin.y + event.clientY - start.y });
+        }
+      }}
+      onLostPointerCapture={() => { pan.current = null; }}
       ref={(element) => {
         containerRef.current = element;
       }}
@@ -202,11 +261,13 @@ export function PipelineCanvas({
           so the obvious place to zoom was the dead one. Zoom is a viewport
           control; it belongs on the viewport. */}
       <div className="canvas-controls">
+        <button aria-label="Pan canvas" aria-pressed={!selecting} onClick={() => setSelectMode(false)}>Pan</button>
+        <button aria-label="Select region" aria-pressed={selecting} onClick={() => setSelectMode(true)}>Select</button>
         {/* Right of a vertical stack at the canvas's left edge, where above or below would
             cover the next button. */}
         <Tooltip content="Zoom in" placement="right"><button aria-label="Zoom in" onClick={() => onZoom(zoom + ZOOM_STEP)}>+</button></Tooltip>
         <Tooltip content="Zoom out" placement="right"><button aria-label="Zoom out" onClick={() => onZoom(zoom - ZOOM_STEP)}>-</button></Tooltip>
-        <Tooltip content="Fit to view" placement="right"><button aria-label="Fit to view" onClick={() => onZoom(ZOOM_FIT)}>Fit</button></Tooltip>
+        <Tooltip content="Fit to view" placement="right"><button aria-label="Fit to view" onClick={onFit}>Fit</button></Tooltip>
       </div>
       <div className="canvas-legend">
         {(canvas?.legend || []).map((item) => (
@@ -223,8 +284,10 @@ export function PipelineCanvas({
         </p>
       ) : null}
       {!allNodes.length && <div className="empty canvas-empty">Generate an ontology draft or create a pipeline graph to start.</div>}
-      <div className="canvas-stage" ref={stageRef} style={{ transform: `scale(${zoom})` }}>
-        <LassoSurface />
+      <div className="canvas-stage" ref={stageRef} style={{ transform: `translate(${offset.x}px, ${offset.y}px) scale(${zoom})` }}>
+        <LassoSurface selecting={selecting} />
+        {ghost && <div aria-hidden="true" className="canvas-drop-ghost"
+          style={{ left: ghost.x, top: ghost.y, width: NODE_WIDTH, height: NODE_HEIGHT }}>{ghost.label}</div>}
         {lasso ? (
           <div className="canvas-lasso" style={{ left: lasso.x, top: lasso.y, width: lasso.width, height: lasso.height }} />
         ) : null}
@@ -330,13 +393,13 @@ export function PipelineCanvas({
  * a press on bare canvas reaches it; a click stays a click below 8px of travel.
  * The listeners are spread and the attributes are not: it is not a control, so it
  * takes no role and no tab stop, and a key pressed on a button never starts it.
- * Touch is not claimed: without `touch-action: none` a finger here scrolls.
+ * The canvas owns touch movement so a gesture does not also scroll the page.
  */
-function LassoSurface() {
+function LassoSurface({ selecting }: { selecting: boolean }) {
   // Written out rather than `LASSO_ID`: the drag census reads the id literal, and
   // a constant here left the lasso missing from what this file registers.
   const draggable = useDraggable({ id: "lasso:canvas" });
-  return <div ref={draggable.setNodeRef} className="canvas-lasso-surface" {...draggable.listeners} />;
+  return <div ref={draggable.setNodeRef} className="canvas-lasso-surface" style={{ cursor: selecting ? "crosshair" : "grab", touchAction: "none" }} {...(selecting ? draggable.listeners : {})} />;
 }
 
 /**

@@ -25,7 +25,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import Integer, JSON, String, UniqueConstraint
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
-from . import models, semantic_scope, tenancy
+from . import models, property_masking, semantic_scope, tenancy
 from .database import Base, get_db
 from .production_auth import Principal, require_permission
 from .runtime import create_audit_log
@@ -279,19 +279,31 @@ def _policy(provider: ModelGatewayProvider, request: GatewayInferenceRequest) ->
     }
 
 
-def _ontology_context(db: Session, principal: Principal, project_id: str, refs: List[OntologyObjectReference]) -> tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+def _ontology_context(db: Session, principal: Principal, project_id: str, refs: List[OntologyObjectReference],
+                      mask: property_masking.PropertyMask) -> tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """The objects a request names, as `mask` lets its caller read them. R16 of GOAL_REPAIR.
+
+    A field the request names outright is refused rather than masked: the caller asked for the
+    value, and a context of `***` would answer a different question without saying so.
+    """
     context = []
     evidence = []
     for ref in refs:
         obj = semantic_scope.object_for(db, principal, ref.object_id, "view")
         if obj.project_id != project_id or obj.object_type_id != ref.object_type_id:
             raise HTTPException(status_code=409, detail=f"Ontology context object '{ref.object_id}' has incompatible scope")
+        mask.refuse(obj.object_type_id, {"context": ref.fields})
         properties = dict(obj.properties or {})
         if ref.fields:
             properties = {field: properties.get(field) for field in ref.fields}
-        context.append({"object_type_id": obj.object_type_id, "object_id": obj.id, "properties": properties})
+        context.append({"object_type_id": obj.object_type_id, "object_id": obj.id,
+                        "properties": mask.properties(obj.object_type_id, properties)})
         evidence.append({"type": "ontology_object", "id": obj.id, "object_type_id": obj.object_type_id, "updated_at": obj.updated_at})
     return context, evidence
+
+
+def _readable(mask: property_masking.PropertyMask, context: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    return [{**item, "properties": mask.properties(item["object_type_id"], item["properties"])} for item in context]
 
 
 def _request_hash(request: GatewayInferenceRequest, actor: str) -> str:
@@ -384,8 +396,16 @@ def infer(body: GatewayInferenceRequest, principal: Principal = Depends(require_
             if previous.status == "SUCCEEDED":
                 return {**_run_dict(previous), "cached": True}
             raise HTTPException(status_code=409, detail={"message": "Idempotent inference already has a terminal or active run", "run_id": previous.id, "status": previous.status})
-    context, evidence = _ontology_context(db, principal, body.project_id, body.ontology_objects)
+    # `sensitive` is what anyone may read, and the caller's mask unless they are cleared. Whether a
+    # cleared caller's raw values may go to an external provider is the owner's (D2b); until then
+    # they go, and the run says so.
+    sensitive = property_masking.uncleared(db, project_ids=[body.project_id],
+                                           object_type_ids=sorted({ref.object_type_id for ref in body.ontology_objects}))
+    cleared = property_masking.can_view_sensitive(principal)
+    context, evidence = _ontology_context(db, principal, body.project_id, body.ontology_objects,
+                                          property_masking.CLEARED if cleared else sensitive)
     decision = _policy(provider, body)
+    decision["sensitive_context"] = "none" if sensitive.empty else ("raw" if cleared else "masked")
     now = int(time.time())
     run = ModelGatewayRun(
         id=f"model_run_{uuid.uuid4().hex}", project_id=body.project_id, provider_id=provider.id,
@@ -405,7 +425,10 @@ def infer(body: GatewayInferenceRequest, principal: Principal = Depends(require_
         db.commit()
         raise HTTPException(status_code=403, detail={"message": "Model gateway policy denied inference", "run_id": run.id, "policy_decision": decision})
     try:
-        result = _adapter(provider).infer(provider, body, context)
+        # The deterministic adapter sends nothing out, but its digest is stored where any viewer of
+        # the project reads it; a digest over a raw salary is an offline oracle for it.
+        result = _adapter(provider).infer(provider, body, _readable(sensitive, context)
+                                          if provider.provider_type == "deterministic" else context)
         action_proposal = None
         if body.proposed_action_type_id:
             action_proposal = {"action_type_id": body.proposed_action_type_id, "status": "PROPOSED", "execution_allowed": False, "next_step": "Submit through governed action approval workflow"}

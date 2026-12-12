@@ -73,10 +73,9 @@ assert "evaluateAlerts" in ops_source and "createIncident" in ops_source and "ex
 passed += 1
 
 for selector in [
-    ".backend-connection-main",
+    ".backend-offline",
     ".property-panel",
     ".section-card-grid",
-    ".platform-flow",
     ".table-wrap",
     ".explorer-layout",
     ".map-workbench",
