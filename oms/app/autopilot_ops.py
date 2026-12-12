@@ -22,7 +22,8 @@ from sqlalchemy.orm import Mapped, mapped_column, Session
 from pydantic import BaseModel, ConfigDict, Field
 
 from .database import Base, get_db
-from . import models
+from . import models, production_auth, semantic_scope
+from .production_auth import Principal
 
 router = APIRouter(tags=["autopilot"])
 
@@ -120,9 +121,22 @@ class StepCreate(BaseModel):
 # Helpers
 # ---------------------------------------------------------------------------
 
-def _board(db: Session, board_id: str) -> ApBoard:
+# A board has no project column of its own: it belongs to the project of the object
+# type it tracks. A caller sees and changes only boards over types in projects they
+# can view, and a board over any other type answers like one that does not exist.
+
+def _type_project(db: Session, object_type_id: str) -> Optional[str]:
+    ot = db.get(models.ObjectType, object_type_id)
+    return semantic_scope.object_type_project(ot) if ot is not None else None
+
+
+def _visible(project_id: Optional[str], projects: Optional[set]) -> bool:
+    return project_id is not None and (projects is None or project_id in projects)
+
+
+def _board(db: Session, board_id: str, principal: Principal) -> ApBoard:
     b = db.query(ApBoard).filter(ApBoard.id == board_id).first()
-    if not b:
+    if not b or not _visible(_type_project(db, b.object_type_id), semantic_scope.visible_projects(db, principal)):
         raise HTTPException(status_code=404, detail=f"ApBoard '{board_id}' not found")
     return b
 
@@ -165,8 +179,9 @@ def _infer_state(board: ApBoard, rules: List[ApStateRule], props: Dict[str, Any]
 # ---------------------------------------------------------------------------
 
 @router.post("/autopilot/boards", response_model=BoardRead, status_code=201)
-def create_board(body: BoardCreate, db: Session = Depends(get_db)):
-    if not db.query(models.ObjectType).filter(models.ObjectType.id == body.object_type_id).first():
+def create_board(body: BoardCreate, db: Session = Depends(get_db),
+                 principal: Principal = Depends(production_auth.current_principal)):
+    if not _visible(_type_project(db, body.object_type_id), semantic_scope.visible_projects(db, principal)):
         raise HTTPException(status_code=404, detail=f"ObjectType '{body.object_type_id}' not found")
     if not body.state_property and not body.columns:
         raise HTTPException(status_code=422, detail="provide state_property and/or columns")
@@ -180,18 +195,22 @@ def create_board(body: BoardCreate, db: Session = Depends(get_db)):
 
 
 @router.get("/autopilot/boards", response_model=List[BoardRead])
-def list_boards(db: Session = Depends(get_db)):
-    return db.query(ApBoard).all()
+def list_boards(db: Session = Depends(get_db),
+                principal: Principal = Depends(production_auth.current_principal)):
+    projects = semantic_scope.visible_projects(db, principal)
+    return [b for b in db.query(ApBoard).all() if _visible(_type_project(db, b.object_type_id), projects)]
 
 
 @router.get("/autopilot/boards/{board_id}", response_model=BoardRead)
-def get_board(board_id: str, db: Session = Depends(get_db)):
-    return _board(db, board_id)
+def get_board(board_id: str, db: Session = Depends(get_db),
+              principal: Principal = Depends(production_auth.current_principal)):
+    return _board(db, board_id, principal)
 
 
 @router.post("/autopilot/boards/{board_id}/state-rules", status_code=201)
-def add_state_rule(board_id: str, body: StateRuleCreate, db: Session = Depends(get_db)):
-    _board(db, board_id)
+def add_state_rule(board_id: str, body: StateRuleCreate, db: Session = Depends(get_db),
+                   principal: Principal = Depends(production_auth.current_principal)):
+    _board(db, board_id, principal)
     rid = uuid.uuid4().hex
     db.add(ApStateRule(id=rid, board_id=board_id, state=body.state, prop=body.prop,
                        op=body.op, value=body.value, rule_order=body.rule_order))
@@ -200,20 +219,24 @@ def add_state_rule(board_id: str, body: StateRuleCreate, db: Session = Depends(g
 
 
 @router.get("/autopilot/boards/{board_id}/state-rules")
-def list_state_rules(board_id: str, db: Session = Depends(get_db)):
-    _board(db, board_id)
+def list_state_rules(board_id: str, db: Session = Depends(get_db),
+                     principal: Principal = Depends(production_auth.current_principal)):
+    _board(db, board_id, principal)
     rules = db.query(ApStateRule).filter(ApStateRule.board_id == board_id).all()
     return [{"id": r.id, "state": r.state, "prop": r.prop, "op": r.op, "value": r.value,
              "rule_order": r.rule_order} for r in rules]
 
 
 @router.get("/autopilot/boards/{board_id}/kanban")
-def board_kanban(board_id: str, db: Session = Depends(get_db)):
-    """Group the board's objects into state columns (inferred via rules or a state property)."""
-    board = _board(db, board_id)
+def board_kanban(board_id: str, db: Session = Depends(get_db),
+                 principal: Principal = Depends(production_auth.current_principal)):
+    """Group the board's objects into state columns (inferred via rules or a state property).
+    Only objects that live in the tracked type's own project are placed."""
+    board = _board(db, board_id, principal)
     rules = db.query(ApStateRule).filter(ApStateRule.board_id == board_id).all()
     objs = db.query(models.ObjectInstance).filter(
-        models.ObjectInstance.object_type_id == board.object_type_id).all()
+        models.ObjectInstance.object_type_id == board.object_type_id,
+        models.ObjectInstance.project_id == _type_project(db, board.object_type_id)).all()
 
     columns = list(board.columns or [])
     # if no explicit columns, derive them from the rule states (in order)

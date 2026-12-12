@@ -320,12 +320,27 @@ def cron_matches(cron: str, timestamp: int) -> Dict[str, Any]:
             "utc": time.strftime("%Y-%m-%d %H:%M UTC", tm)}
 
 
-def _matching_objects(db: Session, config: Dict[str, Any]) -> List[models.ObjectInstance]:
-    """Return ObjectInstances of config.object_type_id matching config.filters (equality)."""
+def _matching_objects(db: Session, config: Dict[str, Any],
+                      projects: Optional[set] = None) -> List[models.ObjectInstance]:
+    """Return ObjectInstances of config.object_type_id matching config.filters (equality).
+
+    Only objects in `projects` are read (None: every project), so a condition evaluated
+    for a principal sees what that principal can view. A named object type outside those
+    projects reads like a type with no objects; with a type named, only objects in the
+    type's own project count."""
     ot_id = config.get("object_type_id")
     q = db.query(models.ObjectInstance)
     if ot_id:
         q = q.filter(models.ObjectInstance.object_type_id == ot_id)
+        ot = db.get(models.ObjectType, ot_id)
+        owner = semantic_scope.object_type_project(ot) if ot is not None else None
+        if owner is None or (projects is not None and owner not in projects):
+            return []
+        q = q.filter(models.ObjectInstance.project_id == owner)
+    elif projects is not None:
+        if not projects:
+            return []
+        q = q.filter(models.ObjectInstance.project_id.in_(projects))
     rows = q.all()
     filters = config.get("filters") or {}
     if filters:
@@ -362,15 +377,17 @@ def _apply_operator(left: Any, op: str, right: Any) -> bool:
         return False
 
 
-def evaluate_condition(db: Session, cond: AtmCondition, now: Optional[int]) -> Dict[str, Any]:
+def evaluate_condition(db: Session, cond: AtmCondition, now: Optional[int],
+                       projects: Optional[set] = None) -> Dict[str, Any]:
     """Dispatch condition evaluation by type. Returns
     {triggered: bool, triggered_object_ids: [...], detail: {...}, mutated: bool}.
-    `mutated` indicates snapshot/state was changed and should be committed."""
+    `mutated` indicates snapshot/state was changed and should be committed.
+    Object conditions read only objects in `projects` (None: every project)."""
     ct = cond.condition_type
     cfg = cond.config or {}
 
     if ct == "object_count":
-        rows = _matching_objects(db, cfg)
+        rows = _matching_objects(db, cfg, projects)
         count = len(rows)
         op = cfg.get("operator", ">=")
         threshold = cfg.get("threshold", 0)
@@ -380,25 +397,42 @@ def evaluate_condition(db: Session, cond: AtmCondition, now: Optional[int]) -> D
                 "detail": {"count": count, "operator": op, "threshold": threshold}, "mutated": False}
 
     if ct in ("object_added", "object_removed", "object_modified"):
-        rows = _matching_objects(db, cfg)
+        rows = _matching_objects(db, cfg, projects)
         if ct == "object_modified":
             current = {r.id: _prop_hash(r.properties) for r in rows}
         else:
             current = {r.id: True for r in rows}
-        prev = (cond.last_snapshot or {}).get("set", {})
+        snapshot = cond.last_snapshot or {}
+        prev = dict(snapshot.get("set", {}))
+        prev_projects = dict(snapshot.get("projects", {}))
+        current_projects = {r.id: r.project_id for r in rows}
+        hidden: Dict[str, Any] = {}
+        if projects is not None:
+            # Entries another project owns stay in the snapshot untouched and
+            # are never reported to this caller, or they would read as removed.
+            for oid in list(prev):
+                if oid in current:
+                    continue
+                owner = prev_projects.get(oid)
+                if owner is None:
+                    row = db.get(models.ObjectInstance, oid)
+                    owner = row.project_id if row is not None else None
+                if owner is not None and owner not in projects:
+                    hidden[oid] = prev.pop(oid)
+                    current_projects[oid] = owner
         if ct == "object_added":
             changed = [oid for oid in current if oid not in prev]
         elif ct == "object_removed":
             changed = [oid for oid in prev if oid not in current]
         else:  # object_modified: same id, different hash
             changed = [oid for oid in current if oid in prev and current[oid] != prev[oid]]
-        cond.last_snapshot = {"set": current}
+        cond.last_snapshot = {"set": {**hidden, **current}, "projects": current_projects}
         triggered = len(changed) > 0
         return {"triggered": triggered, "triggered_object_ids": sorted(changed),
                 "detail": {"changed_count": len(changed), "kind": ct}, "mutated": True}
 
     if ct == "run_on_all":
-        rows = _matching_objects(db, cfg)
+        rows = _matching_objects(db, cfg, projects)
         ids = [r.id for r in rows]
         return {"triggered": True, "triggered_object_ids": ids,
                 "detail": {"count": len(ids)}, "mutated": False}
@@ -409,7 +443,7 @@ def evaluate_condition(db: Session, cond: AtmCondition, now: Optional[int]) -> D
         op = cfg.get("operator", ">=")
         value = cfg.get("value")
         agg = cfg.get("aggregate")  # "count" | None (single value via config.current_value)
-        rows = _matching_objects(db, cfg)
+        rows = _matching_objects(db, cfg, projects)
         if agg == "count":
             left = len(rows)
         elif "current_value" in cfg:
@@ -719,10 +753,18 @@ def get_automation(automation_id: str, db: Session = Depends(get_db)):
 # --- Conditions -------------------------------------------------------------
 
 @router.post("/automations/{automation_id}/conditions", response_model=ConditionRead)
-def add_condition(automation_id: str, body: ConditionCreate, db: Session = Depends(get_db)):
+def add_condition(automation_id: str, body: ConditionCreate, db: Session = Depends(get_db),
+                  principal: production_auth.Principal = Depends(production_auth.current_principal)):
     _get_automation(db, automation_id)
     if body.condition_type not in CONDITION_TYPES:
         raise HTTPException(status_code=422, detail=f"condition_type must be one of {sorted(CONDITION_TYPES)}")
+    ot_id = (body.config or {}).get("object_type_id")
+    if ot_id:
+        # A condition may only watch a type the author can view; any other reads as missing.
+        ot = db.get(models.ObjectType, str(ot_id))
+        projects = semantic_scope.visible_projects(db, principal)
+        if ot is None or (projects is not None and semantic_scope.object_type_project(ot) not in projects):
+            raise HTTPException(status_code=404, detail=f"ObjectType '{ot_id}' not found")
     cid = body.id or uuid.uuid4().hex
     if db.query(AtmCondition).filter(AtmCondition.id == cid).first():
         raise HTTPException(status_code=400, detail="Condition already exists")
@@ -948,9 +990,11 @@ def _run_once(db: Session, automation: AtmAutomation, now: Optional[int], manual
     all_triggered = True
     triggered_ids: List[str] = []
     details: List[Dict[str, Any]] = []
+    # Conditions read objects as the principal running the automation.
+    projects = semantic_scope.visible_projects(db, principal)
     try:
         for cond in conditions:
-            res = evaluate_condition(db, cond, now)
+            res = evaluate_condition(db, cond, now, projects)
             details.append({"condition_id": cond.id, "type": cond.condition_type, **res})
             if res["triggered"]:
                 triggered_ids.extend(res["triggered_object_ids"])
@@ -961,7 +1005,7 @@ def _run_once(db: Session, automation: AtmAutomation, now: Optional[int], manual
             tmp = AtmCondition(id="tmp", automation_id=automation.id,
                                condition_type=extra_condition.get("condition_type", "run_on_all"),
                                config=extra_condition.get("config", {}), last_snapshot={}, last_state={})
-            extra_res = evaluate_condition(db, tmp, now)
+            extra_res = evaluate_condition(db, tmp, now, projects)
             details.append({"condition_id": "additional", "type": tmp.condition_type, **extra_res})
             if not extra_res["triggered"]:
                 all_triggered = False
@@ -1073,7 +1117,11 @@ def retry_failed_batches(automation_id: str, db: Session = Depends(get_db),
     effects = db.query(AtmEffect).filter(AtmEffect.automation_id == automation_id).all()
     retry = db.query(AtmRetryConfig).filter(AtmRetryConfig.automation_id == automation_id).first()
     batch_size = _batch_size_for(db, automation_id)
-    batches = _chunk(last_run.triggered_object_ids or [], batch_size)
+    # The same batching as the run: a run with no triggered objects (a time condition, or
+    # a condition whose objects the caller cannot view) still ran its effects once, as
+    # batch 0, so that batch has to exist here too or a failure in it can never be retried.
+    ids = last_run.triggered_object_ids or []
+    batches = _chunk(ids, batch_size) if ids else [[]]
     retried = []
     for bi in failed_batches:
         if bi is None or bi >= len(batches):
