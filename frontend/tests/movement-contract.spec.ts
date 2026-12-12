@@ -1442,3 +1442,43 @@ test.describe("a node picked up on a scrolled canvas stays where it was", () => 
       .toBeGreaterThan(10);
   });
 });
+
+test("dashboard drags cancel on Escape and Undo restores the applied layout", async ({ page }, info) => {
+  test.skip(info.project.name !== "desktop-1280");
+  const draft = await page.request.post("/artifacts", { data: {
+    artifact_type: "workshop", display_name: "Layout history", layout: {},
+    state: { nodes: [{ id: "metric", position: { x: 0, y: 0 }, data: { label: "Metric", nodeType: "metric" } }], edges: [], widgets: [] }
+  } });
+  expect(draft.ok()).toBeTruthy();
+  await page.goto("/workspace/workshop?artifact=" + (await draft.json()).id);
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  await button("Dashboard").click();
+  await button("Add section").click();
+  const width = page.getByLabel("Section 2 width");
+  const target = page.locator(".ws-section").nth(1);
+  for (const name of ["Move Metric", "Resize Section 2"]) {
+    const grip = button(name);
+    await grip.scrollIntoViewIfNeeded();
+    const box = (await grip.boundingBox())!;
+    const dest = (await target.boundingBox())!;
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(dest.x + dest.width / 2, dest.y + dest.height / 2, { steps: 10 });
+    await expect(grip).toHaveAttribute("aria-pressed", "true");
+    await page.keyboard.press("Escape");
+    await page.mouse.up();
+    await expect(width).toHaveValue("6");
+    await expect(page.locator(".ws-section").first().getByLabel("Metric section")).toBeVisible();
+  }
+  await page.getByLabel("Metric section").selectOption({ label: "Section 2" });
+  await width.press("ArrowRight");
+  await button("Apply layout").click();
+  await button("Dashboard").click();
+  await expect(width).toHaveValue("7");
+  await expect(target.getByLabel("Metric section")).toBeVisible();
+  await button("Cancel").click();
+  await button("Undo").click();
+  await button("Dashboard").click();
+  await expect(page.locator(".ws-section")).toHaveCount(1);
+  await expect(page.getByLabel("Metric section")).toBeVisible();
+});
