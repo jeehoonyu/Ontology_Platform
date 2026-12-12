@@ -14,7 +14,7 @@ import json
 import os
 import time
 import uuid
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Set
 
 from fastapi import APIRouter, Depends, Header, HTTPException
 from kafka import KafkaProducer
@@ -424,13 +424,25 @@ def _capture_evidence_events(session: Session, _flush_context, _instances) -> No
         existing_pairs.add((project_id, key))
 
 
-def _claim(db: Session, body: OutboxWorkerRequest) -> Optional[EventOutbox]:
+def _claimable_projects(db: Session, principal: Principal) -> Optional[Set[str]]:
+    """The projects a worker may claim from: those it may execute in, None for every project.
+
+    A dispatcher used to claim the oldest event in any project and only then ask whether it
+    could execute there. A worker limited to one project took another project's event, failed
+    with a 403, and did so again on every poll, so its own project's events never went out.
+    """
+    return tenancy.accessible_project_ids(db, principal, "execute")
+
+
+def _claim(db: Session, body: OutboxWorkerRequest, projects: Optional[Set[str]] = None) -> Optional[EventOutbox]:
     now = _now()
     query = db.query(EventOutbox).filter(
         EventOutbox.status.in_(["PENDING", "RETRY", "IN_FLIGHT"]),
         EventOutbox.available_at <= now,
         or_(EventOutbox.lease_expires_at.is_(None), EventOutbox.lease_expires_at <= now),
     )
+    if projects is not None:
+        query = query.filter(EventOutbox.project_id.in_(sorted(projects)))
     if body.event_id:
         query = query.filter(EventOutbox.id == body.event_id)
     query = query.order_by(EventOutbox.available_at, EventOutbox.created_at, EventOutbox.id)
@@ -575,7 +587,8 @@ def _ensure_transport_receipt(db: Session, row: EventOutbox, transport: str, des
     return receipt
 
 
-def _claim_transport_receipt(db: Session, body: TransportWorkerRequest, transport: str, destination_for) -> Optional[EventTransportReceipt]:
+def _claim_transport_receipt(db: Session, body: TransportWorkerRequest, transport: str, destination_for,
+                             projects: Optional[Set[str]] = None) -> Optional[EventTransportReceipt]:
     now = _now()
     query = db.query(EventTransportReceipt).join(
         EventOutbox, EventOutbox.id == EventTransportReceipt.outbox_event_id
@@ -586,6 +599,8 @@ def _claim_transport_receipt(db: Session, body: TransportWorkerRequest, transpor
         EventTransportReceipt.available_at <= now,
         or_(EventTransportReceipt.lease_expires_at.is_(None), EventTransportReceipt.lease_expires_at <= now),
     )
+    if projects is not None:
+        query = query.filter(EventOutbox.project_id.in_(sorted(projects)))
     if body.event_id:
         query = query.filter(EventTransportReceipt.outbox_event_id == body.event_id)
     query = query.order_by(EventTransportReceipt.available_at, EventTransportReceipt.created_at, EventTransportReceipt.id)
@@ -594,6 +609,8 @@ def _claim_transport_receipt(db: Session, body: TransportWorkerRequest, transpor
     receipt = query.first()
     if receipt is None:
         source = db.query(EventOutbox).filter(EventOutbox.status == "PUBLISHED")
+        if projects is not None:
+            source = source.filter(EventOutbox.project_id.in_(sorted(projects)))
         if body.event_id:
             source = source.filter(EventOutbox.id == body.event_id)
         source = source.filter(~db.query(EventTransportReceipt).filter(
@@ -982,7 +999,7 @@ def stream_event_log(
 
 @router.post("/outbox/workers/run-next")
 def run_next_outbox_event(body: OutboxWorkerRequest, principal: Principal = Depends(require_permission("execute")), db: Session = Depends(get_db)):
-    row = _claim(db, body)
+    row = _claim(db, body, _claimable_projects(db, principal))
     if row is None:
         db.commit()
         return {"claimed": False}
@@ -1035,7 +1052,7 @@ def run_next_kafka_delivery(
     db: Session = Depends(get_db),
 ):
     settings = _kafka_settings()
-    receipt = _claim_transport_receipt(db, body, "kafka", _kafka_destination)
+    receipt = _claim_transport_receipt(db, body, "kafka", _kafka_destination, _claimable_projects(db, principal))
     if receipt is None:
         db.commit()
         return {"claimed": False}
