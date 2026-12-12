@@ -23,13 +23,8 @@ jobs:
   backend:
     name: Backend, conformance, and SQLite migrations
     runs-on: ubuntu-latest
-    # Sized from a run, not a guess. 20 was written before any run existed to
-    # measure -- the first run that reached this job was cancelled at 20m13s. Given
-    # 45 to let one finish, it completed in 22m58s: 243 suite scripts, the frontend
-    # build, the pipeline benchmark and the latency-injected MinIO benchmark. 35
-    # leaves half again on top of the observed time, which is headroom for a slow
-    # runner without hiding a suite that has started to crawl.
-    timeout-minutes: 35
+    # 302 test scripts took 32 minutes before the audits and storage benchmark.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
         with:
@@ -371,7 +366,11 @@ jobs:
         working-directory: frontend
         run: |
           npm ci
-          npx playwright install --with-deps chrome
+          if command -v google-chrome >/dev/null; then
+            google-chrome --version
+          else
+            npx playwright install --with-deps chrome
+          fi
       # Built through the harness, not with `npm run build` directly. The bundle
       # has to carry build-provenance.json or served-shell.spec.ts cannot say what
       # source the served bundle came from -- which is the whole point of that
