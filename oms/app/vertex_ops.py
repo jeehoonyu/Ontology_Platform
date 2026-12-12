@@ -18,7 +18,7 @@ collisions on the shared SQLAlchemy Base.
 """
 
 from .database import Base, get_db
-from . import models, models_action, production_auth, property_masking, semantic_scope
+from . import models, models_action, production_auth, property_masking, semantic_scope, tenancy
 from .production_auth import Principal
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import String, Integer, JSON, Boolean, Float, ForeignKey
@@ -47,6 +47,9 @@ class VtxGraph(Base):
     owner: Mapped[Optional[str]] = mapped_column(String, nullable=True)
     created_at: Mapped[int] = mapped_column(Integer)
     updated_at: Mapped[int] = mapped_column(Integer)
+    # The project the graph lives in: its seeds are there and exploring stays there.
+    # Migration 0067 fills it for older graphs whose objects all share one project.
+    project_id: Mapped[Optional[str]] = mapped_column(String, nullable=True, index=True)
 
 
 class VtxTemplate(Base):
@@ -119,6 +122,12 @@ class GraphCreate(BaseModel):
     seed_object_ids: List[str] = Field(default_factory=list)
     layout_type: str = "auto"
     owner: Optional[str] = None
+    # Omitted, the graph takes its seeds' project, or `default` when it has none.
+    project_id: Optional[str] = Field(default=None, pattern=r"^[A-Za-z][A-Za-z0-9_.-]*$")
+
+
+class GraphProjectAssign(BaseModel):
+    project_id: str = Field(pattern=r"^[A-Za-z][A-Za-z0-9_.-]*$")
 
 
 class GraphRead(BaseModel):
@@ -133,6 +142,7 @@ class GraphRead(BaseModel):
     layout_type: str
     styles: Dict[str, Any]
     owner: Optional[str] = None
+    project_id: Optional[str] = None
     created_at: int
     updated_at: int
 
@@ -209,6 +219,8 @@ class TemplateExecuteRequest(BaseModel):
     object_param_values: Dict[str, str] = Field(default_factory=dict)
     scalar_overrides: Dict[str, Any] = Field(default_factory=dict)
     display_name: Optional[str] = None
+    # The new graph's project; omitted, it takes its seeds' project.
+    project_id: Optional[str] = Field(default=None, pattern=r"^[A-Za-z][A-Za-z0-9_.-]*$")
 
 
 class EventConfigRequest(BaseModel):
@@ -332,11 +344,41 @@ def _graph_visible(db: Session, g: VtxGraph, projects: Optional[set]) -> bool:
     return True
 
 
-def _get_graph(db: Session, graph_id: str, principal: Optional[Principal] = None) -> VtxGraph:
-    g = db.query(VtxGraph).filter(VtxGraph.id == graph_id).first()
-    if not g or (principal is not None and not _graph_visible(db, g, _projects(db, principal))):
+def _get_graph(db: Session, graph_id: str, principal: Principal, permission: str = "view") -> VtxGraph:
+    """A graph in a project the caller holds `permission` on, whose objects they can all see.
+
+    The project bounds the read itself; the object check stays, because a graph made before
+    projects, or by a principal who holds every project, can hold objects the caller cannot
+    see. A graph with no project (migration 0067 could not tell which one it belonged to)
+    is reachable only by a principal who holds every project, until it is assigned.
+    """
+    projects = tenancy.accessible_project_ids(db, semantic_scope.effective_principal(principal), permission)
+    query = db.query(VtxGraph).filter(VtxGraph.id == graph_id)
+    if projects is not None:
+        query = query.filter(VtxGraph.project_id.in_(projects))
+    g = query.first()
+    if not g or not _graph_visible(db, g, _projects(db, principal)):
         raise HTTPException(status_code=404, detail=f"VtxGraph '{graph_id}' not found")
     return g
+
+
+def _graph_scope(g: "VtxGraph", projects: Optional[set]) -> Optional[set]:
+    """The projects exploring a graph may reach: its own, or the caller's for one with none."""
+    if g.project_id is None:
+        return projects
+    return {g.project_id} if projects is None or g.project_id in projects else set()
+
+
+def _seed_project(seed_objs: List[models.ObjectInstance], requested: Optional[str]) -> str:
+    """The project a graph over these seeds lives in."""
+    found = {obj.project_id for obj in seed_objs}
+    if requested is not None:
+        if found - {requested}:
+            raise HTTPException(status_code=409, detail="Every seed object must be in the graph's project")
+        return requested
+    if len(found) > 1:
+        raise HTTPException(status_code=422, detail="The seed objects span projects; name the graph's project_id")
+    return next(iter(found)) if found else "default"
 
 
 def _graph_mask(db: Session, principal: Optional[Principal], nodes: Any) -> property_masking.PropertyMask:
@@ -348,7 +390,7 @@ def _graph_mask(db: Session, principal: Optional[Principal], nodes: Any) -> prop
 def _graph_out(db: Session, principal: Optional[Principal], g: "VtxGraph") -> "GraphRead":
     """A graph as the caller may read it: sensitive node properties read as `***`.
 
-    A graph has no project of its own and is shared, so its stored nodes keep the real
+    A graph is shared within its project, so its stored nodes keep the real
     values and every response masks them for the reader.
     """
     out = GraphRead.model_validate(g)
@@ -611,6 +653,8 @@ def create_graph(body: GraphCreate, db: Session = Depends(get_db),
         if not obj:
             raise HTTPException(status_code=404, detail=f"Seed object '{sid}' not found")
         seed_objs.append(obj)
+    project_id = _seed_project(seed_objs, body.project_id)
+    semantic_scope.assert_project(db, principal, project_id, "edit")
 
     nodes = []
     seed_set = set(seed_ids)
@@ -622,8 +666,11 @@ def create_graph(body: GraphCreate, db: Session = Depends(get_db),
     _apply_layout(nodes, edges, body.layout_type)
 
     gid = body.id or uuid.uuid4().hex
-    if db.query(VtxGraph).filter(VtxGraph.id == gid).first():
-        raise HTTPException(status_code=400, detail="VtxGraph already exists")
+    # Ids are global, so one held in another project is refused without saying whose it is.
+    existing = db.query(VtxGraph.project_id).filter(VtxGraph.id == gid).first()
+    if existing:
+        raise HTTPException(status_code=400, detail="VtxGraph already exists" if existing.project_id == project_id
+                            else f"VtxGraph id '{gid}' is taken")
     now = _now()
     g = VtxGraph(
         id=gid,
@@ -635,12 +682,13 @@ def create_graph(body: GraphCreate, db: Session = Depends(get_db),
         layout_type=body.layout_type,
         styles={},
         owner=body.owner,
+        project_id=project_id,
         created_at=now,
         updated_at=now,
     )
     db.add(g)
     _audit(db, "vertex.graph.created", "vtx_graph", gid,
-           {"seed_count": len(seed_ids), "layout": body.layout_type},
+           {"seed_count": len(seed_ids), "layout": body.layout_type, "project_id": project_id},
            actor=semantic_scope.principal_id(principal))
     db.commit()
     db.refresh(g)
@@ -651,14 +699,33 @@ def create_graph(body: GraphCreate, db: Session = Depends(get_db),
 def list_graphs(db: Session = Depends(get_db),
                 principal: Principal = Depends(production_auth.current_principal)):
     projects = _projects(db, principal)
-    return [_graph_out(db, principal, g) for g in db.query(VtxGraph).order_by(VtxGraph.created_at).all()
-            if _graph_visible(db, g, projects)]
+    rows = semantic_scope.accessible_query(db, principal, VtxGraph).order_by(VtxGraph.created_at).all()
+    return [_graph_out(db, principal, g) for g in rows if _graph_visible(db, g, projects)]
 
 
 @router.get("/vertex/graphs/{graph_id}", response_model=GraphRead)
 def get_graph(graph_id: str, db: Session = Depends(get_db),
               principal: Principal = Depends(production_auth.current_principal)):
     return _graph_out(db, principal, _get_graph(db, graph_id, principal))
+
+
+@router.post("/vertex/graphs/{graph_id}/project", response_model=GraphRead)
+def assign_graph_project(graph_id: str, body: GraphProjectAssign, db: Session = Depends(get_db),
+                         principal: Principal = Depends(production_auth.current_principal)):
+    """Move a graph, or give an unassigned one a project: `edit` on it and on the target, and
+    every object and link it holds must already be in the target project."""
+    g = _get_graph(db, graph_id, principal, "edit")
+    semantic_scope.assert_project(db, principal, body.project_id, "edit")
+    if not _graph_visible(db, g, {body.project_id}):
+        raise HTTPException(status_code=409, detail="The graph holds objects or links outside that project")
+    previous = g.project_id
+    g.project_id = body.project_id
+    _audit(db, "vertex.graph.project_assigned", "vtx_graph", graph_id,
+           {"from": previous, "to": body.project_id, "project_id": body.project_id},
+           actor=semantic_scope.principal_id(principal))
+    db.commit()
+    db.refresh(g)
+    return _graph_out(db, principal, g)
 
 
 # ---------------------------------------------------------------------------
@@ -669,8 +736,9 @@ def get_graph(graph_id: str, db: Session = Depends(get_db),
 @router.post("/vertex/graphs/{graph_id}/explore", response_model=ExploreResponse)
 def explore_graph(graph_id: str, body: ExploreRequest, db: Session = Depends(get_db),
                   principal: Principal = Depends(production_auth.current_principal)):
-    g = _get_graph(db, graph_id, principal)
-    projects = _projects(db, principal)
+    g = _get_graph(db, graph_id, principal, "edit")
+    # Exploring stays in the graph's project, so the graph never takes in another's objects.
+    projects = _graph_scope(g, _projects(db, principal))
     existing_nodes = _load_nodes(g)
     existing_edges = _load_edges(g)
     prev_node_ids = {n["id"] for n in existing_nodes}
@@ -774,7 +842,7 @@ def merge_links(graph_id: str, body: LinkMergeRequest, db: Session = Depends(get
     projects = _projects(db, principal)
     _check_link_type(db, body.link_type_id, projects)
 
-    g = _get_graph(db, graph_id, principal)
+    g = _get_graph(db, graph_id, principal, "edit")
     edges = _load_edges(g)
     before_edge_count = len(edges)
 
@@ -889,7 +957,7 @@ def relayout_graph(graph_id: str, body: LayoutRequest, db: Session = Depends(get
         principal: Principal = Depends(production_auth.current_principal)):
     if body.layout_type not in LAYOUT_TYPES:
         raise HTTPException(status_code=422, detail=f"layout_type must be one of {sorted(LAYOUT_TYPES)}")
-    g = _get_graph(db, graph_id, principal)
+    g = _get_graph(db, graph_id, principal, "edit")
     nodes = _load_nodes(g)
     edges = _load_edges(g)
     _apply_layout(nodes, edges, body.layout_type)
@@ -909,7 +977,7 @@ def relayout_graph(graph_id: str, body: LayoutRequest, db: Session = Depends(get
 @router.post("/vertex/graphs/{graph_id}/filter", response_model=FilterResponse)
 def filter_graph(graph_id: str, body: FilterRequest, db: Session = Depends(get_db),
         principal: Principal = Depends(production_auth.current_principal)):
-    g = _get_graph(db, graph_id, principal)
+    g = _get_graph(db, graph_id, principal, "edit")
     nodes = _load_nodes(g)
     mask = _graph_mask(db, principal, nodes)
     for type_id in sorted({str(n.get("object_type_id")) for n in nodes if n.get("object_type_id")}):
@@ -939,7 +1007,7 @@ def filter_graph(graph_id: str, body: FilterRequest, db: Session = Depends(get_d
 @router.post("/vertex/graphs/{graph_id}/style", response_model=GraphRead)
 def style_graph(graph_id: str, body: StyleRequest, db: Session = Depends(get_db),
         principal: Principal = Depends(production_auth.current_principal)):
-    g = _get_graph(db, graph_id, principal)
+    g = _get_graph(db, graph_id, principal, "edit")
     styles = dict(g.styles or {})
     if body.node_styling:
         styles["node_styling"] = body.node_styling
@@ -1005,6 +1073,7 @@ def execute_template(template_id: str, body: TemplateExecuteRequest, db: Session
     # Resolve seeds from object_param_values, validating against the template's declared params.
     declared = {p["name"]: p["object_type_id"] for p in (t.object_params or [])}
     seed_ids: List[str] = []
+    seed_objs: List[models.ObjectInstance] = []
     for name, object_type_id in declared.items():
         if name not in body.object_param_values:
             raise HTTPException(status_code=422, detail=f"Missing object param value for '{name}'")
@@ -1019,6 +1088,11 @@ def execute_template(template_id: str, body: TemplateExecuteRequest, db: Session
             )
         if oid not in seed_ids:
             seed_ids.append(oid)
+            seed_objs.append(obj)
+    project_id = _seed_project(seed_objs, body.project_id)
+    semantic_scope.assert_project(db, principal, project_id, "edit")
+    # The search-arounds stay in the new graph's project, as exploring one does.
+    projects = {project_id}
 
     # Build base graph from mapped seeds.
     seed_set = set(seed_ids)
@@ -1057,12 +1131,13 @@ def execute_template(template_id: str, body: TemplateExecuteRequest, db: Session
         layout_type=layout,
         styles={},
         owner=None,
+        project_id=project_id,
         created_at=now,
         updated_at=now,
     )
     db.add(g)
     _audit(db, "vertex.template.executed", "vtx_template", template_id,
-           {"graph_id": gid, "node_count": len(nodes), "edge_count": len(edges)},
+           {"graph_id": gid, "node_count": len(nodes), "edge_count": len(edges), "project_id": project_id},
            actor=semantic_scope.principal_id(principal))
     db.commit()
     db.refresh(g)
@@ -1077,7 +1152,7 @@ def execute_template(template_id: str, body: TemplateExecuteRequest, db: Session
 @router.post("/vertex/graphs/{graph_id}/events")
 def configure_events(graph_id: str, body: EventConfigRequest, db: Session = Depends(get_db),
         principal: Principal = Depends(production_auth.current_principal)):
-    g = _get_graph(db, graph_id, principal)
+    g = _get_graph(db, graph_id, principal, "edit")
     cfg = VtxEventConfig(
         id=uuid.uuid4().hex,
         graph_id=g.id,
@@ -1143,7 +1218,7 @@ def get_timeline(graph_id: str, db: Session = Depends(get_db),
 @router.post("/vertex/graphs/{graph_id}/timeline/filter", response_model=FilterResponse)
 def timeline_filter(graph_id: str, body: TimelineFilterRequest, db: Session = Depends(get_db),
         principal: Principal = Depends(production_auth.current_principal)):
-    g = _get_graph(db, graph_id, principal)
+    g = _get_graph(db, graph_id, principal, "edit")
     configs = _graph_event_configs(db, graph_id)
     nodes = _load_nodes(g)
     shown = {n.get("id"): n for n in _graph_mask(db, principal, nodes).objects(nodes)}
@@ -1181,7 +1256,7 @@ def create_scenario(graph_id: str, body: ScenarioRequest, db: Session = Depends(
 
     This is a fully deterministic what-if simulation: there is NO model / ML invocation.
     """
-    g = _get_graph(db, graph_id, principal)
+    g = _get_graph(db, graph_id, principal, "edit")
     baseline: Dict[str, Dict[str, Any]] = {}
     scenario_output: Dict[str, Dict[str, Any]] = {}
     diff: Dict[str, Dict[str, Any]] = {}
