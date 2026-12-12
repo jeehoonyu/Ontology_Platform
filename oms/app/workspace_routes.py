@@ -18,7 +18,7 @@ VIEWS: Dict[str, Dict[str, Any]] = {
     "ops": {"params": ["tab"], "defaults": {"tab": "command"}},
     "data-media": {"params": ["dataset"]},
     "pipeline": {"params": ["graph"]},
-    "workshop": {"params": ["artifact"]},
+    "workshop": {"params": ["artifact", "published"]},
     "aip": {"params": ["artifact"]},
     "investigations": {"params": ["artifact"]},
     "entity-resolution": {"params": ["artifact"]},
