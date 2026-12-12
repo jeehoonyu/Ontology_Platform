@@ -106,10 +106,15 @@ _ID = re.compile(r'use(?:Draggable|Droppable)\(\{\s*id:\s*[`"]([^`"$]*)')
 # spec still contains the title, so renaming a test away from its claim fails
 # here rather than quietly stopping proving it.
 SENSOR_BACKED: Dict[str, Dict[str, str]] = {
+    "workspaces/DashboardEditor.tsx": {
+        "moves": "widgets within and between dashboard sections and section resize handles",
+        "reachable": "Up and Down buttons reorder widgets, a section select moves them, and range inputs resize sections",
+        "proven_by": "drag-affordances.spec.ts::dashboard widgets move and resize without dragging",
+    },
     "components/canvas/PipelineCanvas.tsx": {
-        "moves": "a node around the pipeline canvas, a selection rectangle over it, an edge from "
+        "moves": "the viewport, a node around the pipeline canvas, a selection rectangle over it, an edge from "
                  "one node's output port to another's input, and receives palette drops",
-        "reachable": "the node's position had no non-drag control at all and now moves "
+        "reachable": "arrow keys pan the focused canvas; the node's position had no non-drag control at all and now moves "
                      "from the keyboard; the canvas offers `Add <type>` when it is empty; "
                      "what a lasso selects, Shift+click and `Select all` select without a drag; "
                      "`Connect` joins two selected nodes without a port drag",

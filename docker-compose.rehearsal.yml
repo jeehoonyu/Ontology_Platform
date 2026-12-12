@@ -142,7 +142,10 @@ services:
 
   minio:
     profiles: ["pipeline-workers"]
-    image: minio/minio@sha256:a1ea29fa28355559ef137d71fc570e508a214ec84ff8083e39bc5428980b015e
+    image: bitnamilegacy/minio@sha256:451fe6858cb770cc9d0e77ba811ce287420f781c7c1b806a386f6896471a349c
+    # Preserve write access to existing root-owned /data volumes.
+    user: "0:0"
+    entrypoint: ["/opt/bitnami/minio/bin/minio"]
     command: ["server", "/data"]
     environment:
       MINIO_ROOT_USER: ontology
@@ -152,7 +155,7 @@ services:
     volumes:
       - rehearsal_minio:/data
     healthcheck:
-      test: ["CMD", "mc", "ready", "local"]
+      test: ["CMD", "curl", "-fsS", "http://localhost:9000/minio/health/ready"]
       interval: 3s
       timeout: 3s
       retries: 30

@@ -11,8 +11,9 @@ a census reported three mechanisms. Everything below runs through
 
 | File | Drags | Reachable without a mouse | Proven by |
 | --- | --- | --- | --- |
-| `components/canvas/PipelineCanvas.tsx` | a node around the pipeline canvas, a selection rectangle over it, an edge from one node's output port to another's input, and receives palette drops | the node's position had no non-drag control at all and now moves from the keyboard; the canvas offers `Add <type>` when it is empty; what a lasso selects, Shift+click and `Select all` select without a drag; `Connect` joins two selected nodes without a port drag | a pipeline node moves with the keyboard |
+| `components/canvas/PipelineCanvas.tsx` | the viewport, a node around the pipeline canvas, a selection rectangle over it, an edge from one node's output port to another's input, and receives palette drops | arrow keys pan the focused canvas; the node's position had no non-drag control at all and now moves from the keyboard; the canvas offers `Add <type>` when it is empty; what a lasso selects, Shift+click and `Select all` select without a drag; `Connect` joins two selected nodes without a port drag | a pipeline node moves with the keyboard |
 | `components/layout/Pane.tsx` | a pane between the left, centre, right and bottom slots of a screen | the `Move <pane> to` select in every pane header, the `Hide` button, and the `Panes` menu that lists what is hidden; the grip is the drag and is never the only way | a pane moves to another slot without a drag |
+| `workspaces/DashboardEditor.tsx` | widgets within and between dashboard sections and section resize handles | Up and Down buttons reorder widgets, a section select moves them, and range inputs resize sections | dashboard widgets move and resize without dragging |
 | `workspaces/OntologyManager.tsx` | a source dataset field onto a property, and a property row up or down | the `Map <property>` select beside every target, and `Up` and `Down` on every row; both grips are keyboard-operable buttons | a property row reorders without a drag |
 | `workspaces/PipelineBuilder.tsx` | a node type from the palette onto the canvas | tapping the palette entry arms the type, and the empty canvas offers `Add <type>`; once nodes exist the edge insert control does it | a touch user can add the first node to a pipeline |
 | `workspaces/VisualBuilder.tsx` | a node type from the library onto the artifact canvas, and a configuration field up or down in the inspector | the library entry is a button that places the node on tap; the field grip is reachable by touch and by keyboard | a library node reaches the canvas without a drag |
@@ -23,6 +24,7 @@ a census reported three mechanisms. Everything below runs through
 | --- | --- |
 | `components/canvas/PipelineCanvas.tsx` | `lasso:canvas`, `node:`, `pipeline-canvas`, `port-in:`, `port-out:` |
 | `components/layout/Pane.tsx` | `` |
+| `workspaces/DashboardEditor.tsx` | `resize:` |
 | `workspaces/OntologyManager.tsx` | `field:`, `property:` |
 | `workspaces/PipelineBuilder.tsx` | `palette:` |
 | `workspaces/VisualBuilder.tsx` | `library:`, `visual-canvas` |
@@ -33,7 +35,7 @@ a census reported three mechanisms. Everything below runs through
 | --- | --- | --- | --- |
 | native HTML5 | **0** | never | never |
 | hand-rolled pointer | **1** | never | yes |
-| `@dnd-kit` via `DragKit` | 5 | yes | grips only, by design |
+| `@dnd-kit` via `DragKit` | 6 | yes | grips only, by design |
 | `@xyflow/react` | 3 | pane only | yes |
 
 A finger on a palette or a long list is scrolling. The shared sensors take no

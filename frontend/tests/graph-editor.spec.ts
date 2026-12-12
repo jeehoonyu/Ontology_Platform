@@ -863,6 +863,8 @@ test("Pan moves the viewport and Fit frames a wide graph", async ({ page }, info
   await page.mouse.down();
   await page.mouse.move(start.x + 32, start.y + 20, { steps: 5 });
   await page.mouse.up();
+  // dnd-kit suppresses the synthetic click for 50ms after a pointer drop.
+  await page.waitForTimeout(150);
   const end = await stageToScreen(page, 190, 210);
   expect(end.x - start.x).toBeCloseTo(32, 0);
   expect(end.y - start.y).toBeCloseTo(20, 0);
