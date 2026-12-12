@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 from pydantic import BaseModel, Field
 
 from .database import get_db
-from . import aip_extras as _ce
+from . import aip_extras as _ce, production_auth
 
 router = APIRouter(tags=["compute_ops"])
 
@@ -47,10 +47,10 @@ def _apply(records: List[Dict[str, Any]], op: Dict[str, Any]) -> Any:
 
 
 @router.post("/compute-modules/{module_id}/run")
-def run_module(module_id: str, body: RunRequest, db: Session = Depends(get_db)):
-    module = db.get(_ce.ComputeModule, module_id)
-    if not module:
-        raise HTTPException(status_code=404, detail=f"Compute module '{module_id}' not found")
+def run_module(module_id: str, body: RunRequest, db: Session = Depends(get_db),
+               principal: production_auth.Principal = Depends(production_auth.current_principal)):
+    """Run a module's transform spec; needs `execute` on the module's project."""
+    module = _ce.compute_module_for(db, principal, module_id, "execute")
     result: Any = list(body.records)
     trace = []
     for op in body.spec:

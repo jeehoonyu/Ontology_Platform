@@ -1,8 +1,7 @@
 """Event subscriptions gain a project; existing ones keep none (migration 0062).
 
 `platform_event_subscriptions` gains a nullable, indexed `project_id`, and a subscription made
-before it stays
-unassigned (NULL) until someone assigns it. The downgrade drops the index and the column.
+before it stays unassigned (NULL) until someone assigns it. The downgrade drops the index and the column.
 """
 
 import os
