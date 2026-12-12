@@ -844,7 +844,8 @@ def execute_runbook_inline(
                 from . import reliability_ops
                 contract_id = _resolve(step.get("contract_id"), context)
                 asset_id = _resolve(step.get("asset_id"), context) if step.get("asset_id") else None
-                result = reliability_ops.run_data_contract_inline(db, contract_id=contract_id, asset_id=asset_id)
+                result = reliability_ops.run_data_contract_inline(db, contract_id=contract_id, asset_id=asset_id,
+                                                                  project_id=runbook.project_id)
             elif step_type == "evaluate_alert_rules":
                 result = evaluate_alert_rules_inline(db, limit=int(step.get("limit") or 500), project_id=runbook.project_id)
             elif step_type == "propose_action":

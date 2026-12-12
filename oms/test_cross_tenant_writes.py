@@ -149,12 +149,12 @@ with SessionLocal() as db:
 # Creating a plan over it reads as "not found" rather than 403, so the route cannot be used
 # to probe which pipeline ids exist elsewhere.
 ok(client.post("/reliability/backfills",
-               json={"id": "xt_plan", "display_name": "Crossing", "pipeline_ids": ["beta_pipe"]}),
+               json={"id": "xt_plan", "display_name": "Crossing", "project_id": "alpha", "pipeline_ids": ["beta_pipe"]}),
    "a plan cannot name another project's pipeline", 404)
 
 # A plan seeded directly, as an already-stored one would be, still must not run it.
 with SessionLocal() as db:
-    db.add(reliability_ops.BackfillPlan(id="seeded_plan", display_name="Seeded", description=None,
+    db.add(reliability_ops.BackfillPlan(id="seeded_plan", project_id="alpha", display_name="Seeded", description=None,
                                         pipeline_ids=["beta_pipe"], asset_ids=[], parameters={},
                                         status="PENDING", run_results=[], created_at=1, updated_at=1))
     db.commit()

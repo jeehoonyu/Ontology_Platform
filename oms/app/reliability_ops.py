@@ -15,10 +15,10 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
-from sqlalchemy import Boolean, Integer, JSON, String
+from sqlalchemy import Boolean, Integer, JSON, String, false
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
-from . import models, models_action, production_auth, semantic_scope
+from . import models, models_action, production_auth, semantic_scope, tenancy
 from .database import Base, get_db
 from .runtime import execute_pipeline_steps
 
@@ -37,6 +37,7 @@ class DataQualityContract(Base):
     __tablename__ = "data_quality_contracts"
 
     id: Mapped[str] = mapped_column(String, primary_key=True)
+    project_id: Mapped[Optional[str]] = mapped_column(String, nullable=True, index=True)
     display_name: Mapped[str] = mapped_column(String)
     description: Mapped[Optional[str]] = mapped_column(String, nullable=True)
     asset_id: Mapped[str] = mapped_column(String, index=True)
@@ -51,6 +52,7 @@ class DataQualityRun(Base):
     __tablename__ = "data_quality_runs"
 
     id: Mapped[str] = mapped_column(String, primary_key=True)
+    project_id: Mapped[Optional[str]] = mapped_column(String, nullable=True, index=True)
     contract_id: Mapped[str] = mapped_column(String, index=True)
     asset_id: Mapped[str] = mapped_column(String, index=True)
     status: Mapped[str] = mapped_column(String, default="PASS", index=True)
@@ -64,6 +66,7 @@ class LineageImpactRun(Base):
     __tablename__ = "lineage_impact_runs"
 
     id: Mapped[str] = mapped_column(String, primary_key=True)
+    project_id: Mapped[Optional[str]] = mapped_column(String, nullable=True, index=True)
     resource_kind: Mapped[str] = mapped_column(String, index=True)
     resource_id: Mapped[str] = mapped_column(String, index=True)
     direction: Mapped[str] = mapped_column(String, default="downstream")
@@ -77,6 +80,7 @@ class BackfillPlan(Base):
     __tablename__ = "backfill_plans"
 
     id: Mapped[str] = mapped_column(String, primary_key=True)
+    project_id: Mapped[Optional[str]] = mapped_column(String, nullable=True, index=True)
     display_name: Mapped[str] = mapped_column(String)
     description: Mapped[Optional[str]] = mapped_column(String, nullable=True)
     pipeline_ids: Mapped[list] = mapped_column(JSON, default=list)
@@ -119,8 +123,12 @@ class LineageImpactRequest(BaseModel):
     max_depth: int = 8
 
 
+_PROJECT_PATTERN = r"^[A-Za-z][A-Za-z0-9_.-]*$"
+
+
 class BackfillPlanCreate(BaseModel):
     id: Optional[str] = None
+    project_id: str = Field(default="default", pattern=_PROJECT_PATTERN)
     display_name: str
     description: Optional[str] = None
     pipeline_ids: List[str] = Field(default_factory=list)
@@ -129,6 +137,7 @@ class BackfillPlanCreate(BaseModel):
 
 
 class BackfillRunRequest(BaseModel):
+    # Kept so existing clients still validate; the audit records the caller, not this.
     actor: str = "reliability"
 
 
@@ -145,10 +154,11 @@ def _ensure_tables(db: Session) -> None:
         table.create(bind=db.get_bind(), checkfirst=True)
 
 
-def _audit(db: Session, event_type: str, subject_type: str, subject_id: str, payload: Dict[str, Any]) -> None:
+def _audit(db: Session, event_type: str, subject_type: str, subject_id: str, payload: Dict[str, Any],
+           actor: str = "reliability") -> None:
     db.add(models_action.AuditLog(
         id=uuid.uuid4().hex,
-        actor="reliability",
+        actor=actor,
         event_type=event_type,
         subject_type=subject_type,
         subject_id=subject_id,
@@ -156,9 +166,51 @@ def _audit(db: Session, event_type: str, subject_type: str, subject_id: str, pay
     ))
 
 
+def _reachable(db: Session, principal, project_id: Optional[str], permission: str, label: str) -> None:
+    """A contract, plan or impact run belongs to its project. One stored before migration 0060
+    that could not be given one has none, and is reachable only by a principal who holds
+    every project."""
+    principal = semantic_scope.effective_principal(principal)
+    if project_id is None:
+        if tenancy.accessible_project_ids(db, principal, permission) is not None:
+            raise HTTPException(status_code=403, detail=f"This {label} is not assigned to a project")
+        return
+    tenancy.assert_project_permission(db, principal, project_id, permission)
+
+
+def _in_projects(query, column, projects: Optional[set]):
+    """`query` limited to rows whose project `column` is one of `projects` (None: every one)."""
+    if projects is None:
+        return query
+    return query.filter(column.in_(projects)) if projects else query.filter(false())
+
+
+def _viewable(db: Session, principal) -> Optional[set]:
+    return tenancy.accessible_project_ids(db, semantic_scope.effective_principal(principal), "view")
+
+
+def contract_for(db: Session, principal, contract_id: str, permission: str = "view") -> "DataQualityContract":
+    _ensure_tables(db)
+    contract = db.get(DataQualityContract, contract_id)
+    if not contract:
+        raise HTTPException(status_code=404, detail=f"DataQualityContract '{contract_id}' not found")
+    _reachable(db, principal, contract.project_id, permission, "data contract")
+    return contract
+
+
+def backfill_for(db: Session, principal, backfill_id: str, permission: str = "view") -> "BackfillPlan":
+    _ensure_tables(db)
+    plan = db.get(BackfillPlan, backfill_id)
+    if not plan:
+        raise HTTPException(status_code=404, detail=f"BackfillPlan '{backfill_id}' not found")
+    _reachable(db, principal, plan.project_id, permission, "backfill plan")
+    return plan
+
+
 def _contract_dict(contract: DataQualityContract) -> Dict[str, Any]:
     return {
         "id": contract.id,
+        "project_id": contract.project_id,
         "display_name": contract.display_name,
         "description": contract.description,
         "asset_id": contract.asset_id,
@@ -173,6 +225,7 @@ def _contract_dict(contract: DataQualityContract) -> Dict[str, Any]:
 def _run_dict(run: DataQualityRun) -> Dict[str, Any]:
     return {
         "id": run.id,
+        "project_id": run.project_id,
         "contract_id": run.contract_id,
         "asset_id": run.asset_id,
         "status": run.status,
@@ -186,6 +239,7 @@ def _run_dict(run: DataQualityRun) -> Dict[str, Any]:
 def _impact_dict(run: LineageImpactRun) -> Dict[str, Any]:
     return {
         "id": run.id,
+        "project_id": run.project_id,
         "resource_kind": run.resource_kind,
         "resource_id": run.resource_id,
         "direction": run.direction,
@@ -199,6 +253,7 @@ def _impact_dict(run: LineageImpactRun) -> Dict[str, Any]:
 def _backfill_dict(plan: BackfillPlan) -> Dict[str, Any]:
     return {
         "id": plan.id,
+        "project_id": plan.project_id,
         "display_name": plan.display_name,
         "description": plan.description,
         "pipeline_ids": plan.pipeline_ids or [],
@@ -322,16 +377,24 @@ def _evaluate_check(check: Dict[str, Any], records: List[Dict[str, Any]]) -> Dic
     return _check_result(check, "WARN", f"unsupported check type '{check_type}'", {})
 
 
-def run_data_contract_inline(db: Session, *, contract_id: str, asset_id: Optional[str] = None) -> Dict[str, Any]:
+def run_data_contract_inline(db: Session, *, contract_id: str, asset_id: Optional[str] = None,
+                             project_id: Optional[str] = None, actor: str = "reliability") -> Dict[str, Any]:
+    """Run a contract over its asset, or over `asset_id` when given.
+
+    `project_id` is the project of whoever asks: a logic function or a runbook passes its own,
+    and a contract in another project then reads as missing. The asset a run reads must be in
+    the contract's project, so an override cannot point a contract at another tenant's rows.
+    The HTTP route has already authorized the caller on the contract.
+    """
     _ensure_tables(db)
     contract = db.get(DataQualityContract, contract_id)
-    if not contract:
+    if not contract or (project_id is not None and contract.project_id != project_id):
         raise HTTPException(status_code=404, detail=f"DataQualityContract '{contract_id}' not found")
     if not contract.enabled:
         raise HTTPException(status_code=409, detail="DataQualityContract is disabled")
     target_asset_id = asset_id or contract.asset_id
     asset = db.get(models.DataAsset, target_asset_id)
-    if not asset:
+    if not asset or (contract.project_id is not None and asset.project_id != contract.project_id):
         raise HTTPException(status_code=404, detail=f"DataAsset '{target_asset_id}' not found")
     records = [dict(row) for row in (asset.records or []) if isinstance(row, dict)]
     results = [_evaluate_check(check, records) for check in contract.checks or []]
@@ -344,6 +407,7 @@ def run_data_contract_inline(db: Session, *, contract_id: str, asset_id: Optiona
     }
     run = DataQualityRun(
         id=_new_id("dq_run"),
+        project_id=contract.project_id,
         contract_id=contract.id,
         asset_id=asset.id,
         status=status,
@@ -353,7 +417,8 @@ def run_data_contract_inline(db: Session, *, contract_id: str, asset_id: Optiona
         created_at=_now(),
     )
     db.add(run)
-    _audit(db, "reliability.data_contract.run", "data_quality_contract", contract.id, {"run_id": run.id, "status": status, "asset_id": asset.id})
+    _audit(db, "reliability.data_contract.run", "data_quality_contract", contract.id,
+           {"run_id": run.id, "status": status, "asset_id": asset.id, "project_id": contract.project_id}, actor=actor)
     try:
         from . import ops_control
         ops_control.record_ops_event(
@@ -378,11 +443,22 @@ def analyze_lineage_impact_inline(
     resource_id: str,
     direction: str = "downstream",
     max_depth: int = 8,
+    project_id: Optional[str] = None,
+    projects: Optional[set] = None,
+    actor: str = "reliability",
 ) -> Dict[str, Any]:
+    """Walk the lineage graph from one resource.
+
+    The graph is limited to `projects` (None means every one), or to `project_id` alone when a
+    logic function passes its own: a resource outside it reads as missing, and the walk never
+    reaches a node outside it, so an impact run cannot list another tenant's datasets.
+    """
     _ensure_tables(db)
     from .lineage import _assemble_graph
 
-    graph = _assemble_graph(db)
+    if project_id is not None:
+        projects = {project_id}
+    graph = _assemble_graph(db, projects)
     nodes = {node.id: node.model_dump() for node in graph.nodes}
     if resource_id not in nodes:
         raise HTTPException(status_code=404, detail=f"{resource_kind} '{resource_id}' not found in lineage graph")
@@ -411,6 +487,7 @@ def analyze_lineage_impact_inline(
     summary = {"node_count": len(impacted_nodes), "edge_count": len(impacted_edges), "by_kind": dict(by_kind)}
     run = LineageImpactRun(
         id=_new_id("impact"),
+        project_id=_resource_project(db, nodes[resource_id]["kind"], resource_id),
         resource_kind=resource_kind,
         resource_id=resource_id,
         direction=direction,
@@ -420,8 +497,16 @@ def analyze_lineage_impact_inline(
         created_at=_now(),
     )
     db.add(run)
-    _audit(db, "reliability.lineage_impact.analyzed", "lineage_impact_run", run.id, summary)
+    _audit(db, "reliability.lineage_impact.analyzed", "lineage_impact_run", run.id,
+           {**summary, "project_id": run.project_id}, actor=actor)
     return _impact_dict(run)
+
+
+def _resource_project(db: Session, kind: str, resource_id: str) -> Optional[str]:
+    model = {"dataset": models.DataAsset, "pipeline": models.PipelineDefinition,
+             "object_type": models.ObjectType}.get(kind)
+    row = db.get(model, resource_id) if model is not None else None
+    return getattr(row, "project_id", None) if row is not None else None
 
 
 def _runnable_pipeline(db: Session, principal, pipeline_id: str):
@@ -490,72 +575,96 @@ def _run_pipeline_backfill(db: Session, pipeline: models.PipelineDefinition, act
         run.lineage = lineage
         run.metrics = metrics
         run.completed_at = _now()
-        _audit(db, "reliability.backfill.pipeline.completed", "pipeline_run", run.id, {"pipeline_id": pipeline.id, "records_out": len(output_records), "actor": actor})
+        _audit(db, "reliability.backfill.pipeline.completed", "pipeline_run", run.id, {"pipeline_id": pipeline.id, "records_out": len(output_records), "actor": actor}, actor=actor)
         return {"pipeline_id": pipeline.id, "run_id": run.id, "status": "SUCCESS", "records_out": len(output_records), "output_asset_id": output_asset.id}
     except Exception as exc:
         run.status = "FAILED"
         run.error = str(exc)
         run.completed_at = _now()
-        _audit(db, "reliability.backfill.pipeline.failed", "pipeline_run", run.id, {"pipeline_id": pipeline.id, "error": str(exc), "actor": actor})
+        _audit(db, "reliability.backfill.pipeline.failed", "pipeline_run", run.id, {"pipeline_id": pipeline.id, "error": str(exc), "actor": actor}, actor=actor)
         return {"pipeline_id": pipeline.id, "run_id": run.id, "status": "FAILED", "error": str(exc)}
 
 
+def _caller():
+    return Depends(production_auth.require_permission("execute"))
+
+
 @router.post("/reliability/data-contracts")
-def create_data_contract(body: DataQualityContractCreate, db: Session = Depends(get_db)):
+def create_data_contract(body: DataQualityContractCreate, db: Session = Depends(get_db),
+                         principal: production_auth.Principal = _caller()):
+    """A contract belongs to its asset's project, and writing one needs `edit` there."""
     _ensure_tables(db)
-    if not db.get(models.DataAsset, body.asset_id):
-        raise HTTPException(status_code=404, detail=f"DataAsset '{body.asset_id}' not found")
+    asset = semantic_scope.asset_for(db, principal, body.asset_id, "edit")
     contract_id = body.id or _new_id("dq_contract")
     if db.get(DataQualityContract, contract_id):
         raise HTTPException(status_code=400, detail="DataQualityContract already exists")
     now = _now()
-    contract = DataQualityContract(id=contract_id, created_at=now, updated_at=now, **body.model_dump(exclude={"id"}))
+    contract = DataQualityContract(id=contract_id, project_id=asset.project_id, created_at=now, updated_at=now,
+                                   **body.model_dump(exclude={"id"}))
     db.add(contract)
-    _audit(db, "reliability.data_contract.created", "data_quality_contract", contract.id, _contract_dict(contract))
+    _audit(db, "reliability.data_contract.created", "data_quality_contract", contract.id, _contract_dict(contract),
+           actor=semantic_scope.principal_id(principal))
     db.commit()
     db.refresh(contract)
     return _contract_dict(contract)
 
 
 @router.get("/reliability/data-contracts")
-def list_data_contracts(db: Session = Depends(get_db)):
+def list_data_contracts(db: Session = Depends(get_db), principal: production_auth.Principal = _caller()):
     _ensure_tables(db)
+    projects = _viewable(db, principal)
+    contracts = (_in_projects(db.query(DataQualityContract), DataQualityContract.project_id, projects)
+                 .order_by(DataQualityContract.updated_at.desc()).all())
+    ids = [contract.id for contract in contracts]
+    # Only the listed contracts' runs: every run in the database was loaded before.
     latest = {
         run.contract_id: run
-        for run in db.query(DataQualityRun).order_by(DataQualityRun.created_at.asc()).all()
+        for run in (_in_projects(db.query(DataQualityRun), DataQualityRun.project_id, projects)
+                    .filter(DataQualityRun.contract_id.in_(ids))
+                    .order_by(DataQualityRun.created_at.asc()).all() if ids else [])
     }
     return [
         {**_contract_dict(contract), "latest_run": _run_dict(latest[contract.id]) if contract.id in latest else None}
-        for contract in db.query(DataQualityContract).order_by(DataQualityContract.updated_at.desc()).all()
+        for contract in contracts
     ]
 
 
 @router.post("/reliability/data-contracts/{contract_id}/run")
-def run_data_contract(contract_id: str, body: DataQualityRunRequest = DataQualityRunRequest(), db: Session = Depends(get_db)):
-    result = run_data_contract_inline(db, contract_id=contract_id, asset_id=body.asset_id)
+def run_data_contract(contract_id: str, body: DataQualityRunRequest = DataQualityRunRequest(),
+                      db: Session = Depends(get_db), principal: production_auth.Principal = _caller()):
+    contract = contract_for(db, principal, contract_id, "edit")
+    result = run_data_contract_inline(db, contract_id=contract.id, asset_id=body.asset_id,
+                                      project_id=contract.project_id,
+                                      actor=semantic_scope.principal_id(principal))
     db.commit()
     return result
 
 
 @router.get("/reliability/data-contracts/{contract_id}/runs")
-def list_data_contract_runs(contract_id: str, db: Session = Depends(get_db)):
-    _ensure_tables(db)
-    if not db.get(DataQualityContract, contract_id):
-        raise HTTPException(status_code=404, detail=f"DataQualityContract '{contract_id}' not found")
+def list_data_contract_runs(contract_id: str, db: Session = Depends(get_db),
+                            principal: production_auth.Principal = _caller()):
+    contract = contract_for(db, principal, contract_id, "view")
     return [
         _run_dict(run)
-        for run in db.query(DataQualityRun).filter(DataQualityRun.contract_id == contract_id).order_by(DataQualityRun.created_at.desc()).all()
+        for run in (db.query(DataQualityRun)
+                    .filter(DataQualityRun.contract_id == contract.id,
+                            DataQualityRun.project_id.is_(None) if contract.project_id is None
+                            else DataQualityRun.project_id == contract.project_id)
+                    .order_by(DataQualityRun.created_at.desc()).all())
     ]
 
 
 @router.post("/reliability/lineage-impact")
-def analyze_lineage_impact(body: LineageImpactRequest, db: Session = Depends(get_db)):
+def analyze_lineage_impact(body: LineageImpactRequest, db: Session = Depends(get_db),
+                           principal: production_auth.Principal = _caller()):
     result = analyze_lineage_impact_inline(
         db,
         resource_kind=body.resource_kind,
         resource_id=body.resource_id,
         direction=body.direction,
         max_depth=body.max_depth,
+        projects=_viewable(db, principal),
+        actor=semantic_scope.principal_id(principal),
     )
     db.commit()
     return result
@@ -563,51 +672,60 @@ def analyze_lineage_impact(body: LineageImpactRequest, db: Session = Depends(get
 
 @router.post("/reliability/backfills")
 def create_backfill(body: BackfillPlanCreate, db: Session = Depends(get_db),
-                    principal: production_auth.Principal = Depends(
-                        production_auth.require_permission("execute"))):
+                    principal: production_auth.Principal = _caller()):
+    """A plan belongs to one project, needs `edit` there, and names only that project's
+    pipelines (which the caller must be able to execute) and assets."""
     _ensure_tables(db)
+    semantic_scope.assert_project(db, principal, body.project_id, "edit")
     plan_id = body.id or _new_id("backfill")
     if db.get(BackfillPlan, plan_id):
         raise HTTPException(status_code=400, detail="BackfillPlan already exists")
-    # Same reason as `_runnable_pipeline`: a pipeline the caller cannot execute reads as
-    # absent, so creating a plan cannot be used to probe for ids in other projects.
+    # Same reason as `_runnable_pipeline`: a pipeline the caller cannot execute, or one in
+    # another project, reads as absent, so a plan cannot be used to probe for ids elsewhere.
     for pipeline_id in body.pipeline_ids:
-        if not _runnable_pipeline(db, principal, pipeline_id):
+        pipeline = _runnable_pipeline(db, principal, pipeline_id)
+        if not pipeline or pipeline.project_id != body.project_id:
             raise HTTPException(status_code=404, detail=f"PipelineDefinition '{pipeline_id}' not found")
+    for asset_id in body.asset_ids:
+        asset = db.get(models.DataAsset, asset_id)
+        if not asset or asset.project_id != body.project_id:
+            raise HTTPException(status_code=404, detail=f"DataAsset '{asset_id}' not found")
     now = _now()
     plan = BackfillPlan(id=plan_id, status="DRAFT", run_results=[], created_at=now, updated_at=now, **body.model_dump(exclude={"id"}))
     db.add(plan)
-    _audit(db, "reliability.backfill.created", "backfill_plan", plan.id, _backfill_dict(plan))
+    _audit(db, "reliability.backfill.created", "backfill_plan", plan.id, _backfill_dict(plan),
+           actor=semantic_scope.principal_id(principal))
     db.commit()
     db.refresh(plan)
     return _backfill_dict(plan)
 
 
 @router.get("/reliability/backfills")
-def list_backfills(db: Session = Depends(get_db)):
+def list_backfills(db: Session = Depends(get_db), principal: production_auth.Principal = _caller()):
     _ensure_tables(db)
-    return [_backfill_dict(plan) for plan in db.query(BackfillPlan).order_by(BackfillPlan.updated_at.desc()).all()]
+    return [_backfill_dict(plan) for plan in
+            _in_projects(db.query(BackfillPlan), BackfillPlan.project_id, _viewable(db, principal))
+            .order_by(BackfillPlan.updated_at.desc()).all()]
 
 
 @router.post("/reliability/backfills/{backfill_id}/run")
 def run_backfill(backfill_id: str, body: BackfillRunRequest = BackfillRunRequest(),
                  db: Session = Depends(get_db),
-                 principal: production_auth.Principal = Depends(
-                     production_auth.require_permission("execute"))):
-    plan = db.get(BackfillPlan, backfill_id)
-    if not plan:
-        raise HTTPException(status_code=404, detail=f"BackfillPlan '{backfill_id}' not found")
+                 principal: production_auth.Principal = _caller()):
+    plan = backfill_for(db, principal, backfill_id, "edit")
+    actor = semantic_scope.principal_id(principal)
     results = []
     for pipeline_id in plan.pipeline_ids or []:
         pipeline = _runnable_pipeline(db, principal, pipeline_id)
-        if pipeline:
-            results.append(_run_pipeline_backfill(db, pipeline, body.actor))
+        if pipeline and (plan.project_id is None or pipeline.project_id == plan.project_id):
+            results.append(_run_pipeline_backfill(db, pipeline, actor))
         else:
             results.append({"pipeline_id": pipeline_id, "status": "FAILED", "error": "pipeline missing"})
     plan.run_results = results
     plan.status = "FAILED" if any(result.get("status") == "FAILED" for result in results) else "SUCCESS"
     plan.updated_at = _now()
-    _audit(db, "reliability.backfill.ran", "backfill_plan", plan.id, {"status": plan.status, "results": results})
+    _audit(db, "reliability.backfill.ran", "backfill_plan", plan.id, {"status": plan.status, "results": results},
+           actor=actor)
     try:
         from . import ops_control
         ops_control.record_ops_event(
@@ -628,21 +746,27 @@ def run_backfill(backfill_id: str, body: BackfillRunRequest = BackfillRunRequest
 
 
 @router.get("/reliability/summary")
-def reliability_summary(db: Session = Depends(get_db)):
+def reliability_summary(db: Session = Depends(get_db), principal: production_auth.Principal = _caller()):
+    """Counts and recent runs from the projects the caller views, not every tenant's."""
     _ensure_tables(db)
-    latest_contract_runs = db.query(DataQualityRun).order_by(DataQualityRun.created_at.desc()).limit(25).all()
+    projects = _viewable(db, principal)
+
+    def scoped(model):
+        return _in_projects(db.query(model), model.project_id, projects)
+
+    latest_contract_runs = scoped(DataQualityRun).order_by(DataQualityRun.created_at.desc()).limit(25).all()
     status_counts = Counter(run.status for run in latest_contract_runs)
-    latest_backfills = db.query(BackfillPlan).order_by(BackfillPlan.updated_at.desc()).limit(10).all()
-    latest_impacts = db.query(LineageImpactRun).order_by(LineageImpactRun.created_at.desc()).limit(10).all()
+    latest_backfills = scoped(BackfillPlan).order_by(BackfillPlan.updated_at.desc()).limit(10).all()
+    latest_impacts = scoped(LineageImpactRun).order_by(LineageImpactRun.created_at.desc()).limit(10).all()
     snapshot = ReliabilitySnapshot(
         id=_new_id("rel_snap"),
         snapshot_type="summary",
         status="FAIL" if status_counts.get("FAIL") else "WARN" if status_counts.get("WARN") else "PASS",
         metrics={
-            "data_contracts": db.query(DataQualityContract).count(),
+            "data_contracts": scoped(DataQualityContract).count(),
             "latest_contract_status": dict(status_counts),
-            "backfills": db.query(BackfillPlan).count(),
-            "lineage_impact_runs": db.query(LineageImpactRun).count(),
+            "backfills": scoped(BackfillPlan).count(),
+            "lineage_impact_runs": scoped(LineageImpactRun).count(),
         },
         created_at=_now(),
     )
@@ -660,7 +784,7 @@ def reliability_summary(db: Session = Depends(get_db)):
         # carried 8 of them; nothing said either. Every run the counts came from is
         # listed now, with how many runs exist. Response only: the snapshot row keeps
         # its shape.
-        "contract_runs": db.query(DataQualityRun).count(),
+        "contract_runs": scoped(DataQualityRun).count(),
         "contract_run_window": len(latest_contract_runs),
         "latest_contract_runs": contract_runs,
         "latest_backfills": backfills,

@@ -500,7 +500,12 @@ def _upsert_data_contract(db: Session) -> Dict[str, str]:
         ],
         "enabled": True,
     }
+    sensor = db.get(models.DataAsset, SENSOR_ASSET_ID)
+    payload["project_id"] = sensor.project_id if sensor else "default"
     row = db.get(reliability_ops.DataQualityContract, DATA_CONTRACT_ID)
+    if row and row.project_id not in (None, payload["project_id"]):
+        # The scenario's fixed id taken in another project: never adopt that tenant's row.
+        raise HTTPException(status_code=409, detail="The scenario's data contract id is used in another project")
     now = _now()
     if row:
         for key, value in payload.items():
