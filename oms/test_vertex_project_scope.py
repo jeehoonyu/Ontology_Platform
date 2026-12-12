@@ -179,6 +179,34 @@ with SessionLocal() as db:
         models_action.AuditLog.subject_id.in_(["mine", "alpha_tpl"])).all()}
 check(actors == {"alpha-analyst"}, "the audit log names the caller, not 'system'", actors)
 
+# Templates carry the project of the types they name; one naming none lands in `default`
+# instead of being every tenant's.
+bare = ok(client.post("/vertex/templates", json={"id": "bare_tpl", "display_name": "Bare",
+                                                 "search_arounds": [{"direction": "both", "depth": 1}]}),
+          "admin makes a template that names no type")
+check(bare["project_id"] == "default", "it lands in the default project", bare)
+check(ok(client.get("/vertex/templates"), "admin lists templates")[0]["project_id"] == "beta",
+      "beta's template records beta")
+ok(client.post("/vertex/templates", json={"display_name": "Both",
+                                         "object_params": [{"name": "a", "object_type_id": "alpha_person"},
+                                                           {"name": "b", "object_type_id": "beta_person"}]}),
+   "a template naming two projects' types needs its project named", 422)
+ok(client.post("/vertex/templates", json={"display_name": "Both", "project_id": "alpha",
+                                         "object_params": [{"name": "b", "object_type_id": "beta_person"}]}),
+   "and every type must be in it", 409)
+app.dependency_overrides[production_auth.current_principal] = lambda: ALPHA
+try:
+    check("bare_tpl" not in {t["id"] for t in ok(client.get("/vertex/templates"), "alpha lists templates")},
+          "the default project's bare template is not listed to alpha")
+    ok(client.post("/vertex/templates/bare_tpl/execute", json={}), "nor can alpha run it", 404)
+    ok(client.post("/vertex/templates/bare_tpl/project", json={"project_id": "alpha"}), "nor claim it", 404)
+finally:
+    app.dependency_overrides.pop(production_auth.current_principal, None)
+moved = ok(client.post("/vertex/templates/bare_tpl/project", json={"project_id": "alpha"}), "the administrator moves it")
+check(moved["project_id"] == "alpha", "it now belongs to alpha", moved)
+ok(client.post("/vertex/templates/beta_tpl/project", json={"project_id": "alpha"}),
+   "a template over beta's type cannot move to alpha", 409)
+
 # A caller who only views alpha reads its graphs but cannot change them.
 ok(client.put("/tenancy/projects/alpha/members/alpha-viewer", json={"principal_id": "alpha-viewer", "role": "viewer"}),
    "alpha-viewer views alpha")
@@ -194,6 +222,13 @@ try:
         ok(client.post(path, json=body), f"a viewer cannot change alpha's graph through {path}", 404)
     ok(client.post("/vertex/graphs", json={"display_name": "x", "seed_object_ids": ["a1"]}),
        "nor build one over alpha's objects", 403)
+    check({t["id"] for t in ok(client.get("/vertex/templates"), "a viewer lists templates")} >= {"alpha_tpl"},
+          "a viewer sees alpha's templates")
+    ok(client.post("/vertex/templates/alpha_tpl/execute", json={"object_param_values": {"root": "a1"}}),
+       "but running one builds a graph in alpha, which needs edit", 403)
+    ok(client.post("/vertex/templates", json={"display_name": "x",
+                                             "object_params": [{"name": "r", "object_type_id": "alpha_person"}]}),
+       "nor make a template over alpha's type", 403)
 finally:
     app.dependency_overrides.pop(production_auth.current_principal, None)
 

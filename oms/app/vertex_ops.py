@@ -62,6 +62,8 @@ class VtxTemplate(Base):
     scalar_params: Mapped[list] = mapped_column(JSON, default=list)   # [{name, default}]
     search_arounds: Mapped[list] = mapped_column(JSON, default=list)  # [{link_type_id, direction, depth}]
     created_at: Mapped[int] = mapped_column(Integer)
+    # The project whose object types and link types the template uses (migration 0068).
+    project_id: Mapped[Optional[str]] = mapped_column(String, nullable=True, index=True)
 
 
 class VtxScenario(Base):
@@ -202,6 +204,12 @@ class TemplateCreate(BaseModel):
     object_params: List[TemplateObjectParam] = Field(default_factory=list)
     scalar_params: List[TemplateScalarParam] = Field(default_factory=list)
     search_arounds: List[TemplateSearchAround] = Field(default_factory=list)
+    # Omitted, the template takes the project of the types it names, or `default`.
+    project_id: Optional[str] = Field(default=None, pattern=r"^[A-Za-z][A-Za-z0-9_.-]*$")
+
+
+class TemplateProjectAssign(BaseModel):
+    project_id: str = Field(pattern=r"^[A-Za-z][A-Za-z0-9_.-]*$")
 
 
 class TemplateRead(BaseModel):
@@ -213,6 +221,7 @@ class TemplateRead(BaseModel):
     scalar_params: List[Dict[str, Any]]
     search_arounds: List[Dict[str, Any]]
     created_at: int
+    project_id: Optional[str] = None
 
 
 class TemplateExecuteRequest(BaseModel):
@@ -412,6 +421,34 @@ def _mask_scenario(mask: property_masking.PropertyMask, types: Dict[str, Any], o
             shown = {**shown, **{key: props[key] for key in own if key in props}}
         shown_output[nid] = shown
     return shown_baseline, shown_output
+
+
+def _template_projects(db: Session, object_params: List[Dict[str, Any]], search_arounds: List[Dict[str, Any]]) -> set:
+    """The projects of the object types and link types a template names."""
+    found = set()
+    for param in object_params or []:
+        ot = db.get(models.ObjectType, param.get("object_type_id"))
+        if ot is not None:
+            found.add(semantic_scope.object_type_project(ot))
+    for sa in search_arounds or []:
+        lt = db.get(models.LinkType, sa.get("link_type_id")) if sa.get("link_type_id") else None
+        if lt is not None:
+            found.add(lt.project_id)
+    return found
+
+
+def _get_template(db: Session, template_id: str, principal: Principal, permission: str = "view") -> "VtxTemplate":
+    """A template in a project the caller holds `permission` on, whose types they can all see.
+    One with no project (migration 0068 could not place it) is reachable only by a principal
+    who holds every project, until it is assigned."""
+    projects = tenancy.accessible_project_ids(db, semantic_scope.effective_principal(principal), permission)
+    query = db.query(VtxTemplate).filter(VtxTemplate.id == template_id)
+    if projects is not None:
+        query = query.filter(VtxTemplate.project_id.in_(projects))
+    t = query.first()
+    if not t or not _template_visible(db, t, _projects(db, principal)):
+        raise HTTPException(status_code=404, detail=f"VtxTemplate '{template_id}' not found")
+    return t
 
 
 def _template_visible(db: Session, t: "VtxTemplate", projects: Optional[set]) -> bool:
@@ -1035,19 +1072,34 @@ def create_template(body: TemplateCreate, db: Session = Depends(get_db),
             raise HTTPException(status_code=404, detail=f"ObjectType '{param.object_type_id}' not found")
     for sa in body.search_arounds:
         _check_link_type(db, sa.link_type_id, projects)
+    found = _template_projects(db, [p.model_dump() for p in body.object_params],
+                               [s.model_dump() for s in body.search_arounds])
+    if body.project_id is not None:
+        if found - {body.project_id}:
+            raise HTTPException(status_code=409, detail="Every object type and link type must be in the template's project")
+        project_id = body.project_id
+    elif len(found) > 1:
+        raise HTTPException(status_code=422, detail="The template's types span projects; name its project_id")
+    else:
+        project_id = next(iter(found)) if found else "default"
+    semantic_scope.assert_project(db, principal, project_id, "edit")
     tid = body.id or uuid.uuid4().hex
-    if db.query(VtxTemplate).filter(VtxTemplate.id == tid).first():
-        raise HTTPException(status_code=400, detail="VtxTemplate already exists")
+    # Ids are global, so one held in another project is refused without saying whose it is.
+    existing = db.query(VtxTemplate.project_id).filter(VtxTemplate.id == tid).first()
+    if existing:
+        raise HTTPException(status_code=400, detail="VtxTemplate already exists" if existing.project_id == project_id
+                            else f"VtxTemplate id '{tid}' is taken")
     t = VtxTemplate(
         id=tid,
         display_name=body.display_name,
         object_params=[p.model_dump() for p in body.object_params],
         scalar_params=[p.model_dump() for p in body.scalar_params],
         search_arounds=[s.model_dump() for s in body.search_arounds],
+        project_id=project_id,
         created_at=_now(),
     )
     db.add(t)
-    _audit(db, "vertex.template.created", "vtx_template", tid, {"display_name": body.display_name},
+    _audit(db, "vertex.template.created", "vtx_template", tid, {"display_name": body.display_name, "project_id": project_id},
            actor=semantic_scope.principal_id(principal))
     db.commit()
     db.refresh(t)
@@ -1058,17 +1110,34 @@ def create_template(body: TemplateCreate, db: Session = Depends(get_db),
 def list_templates(db: Session = Depends(get_db),
                    principal: Principal = Depends(production_auth.current_principal)):
     projects = _projects(db, principal)
-    return [t for t in db.query(VtxTemplate).order_by(VtxTemplate.created_at).all()
-            if _template_visible(db, t, projects)]
+    rows = semantic_scope.accessible_query(db, principal, VtxTemplate).order_by(VtxTemplate.created_at).all()
+    return [t for t in rows if _template_visible(db, t, projects)]
+
+
+@router.post("/vertex/templates/{template_id}/project", response_model=TemplateRead)
+def assign_template_project(template_id: str, body: TemplateProjectAssign, db: Session = Depends(get_db),
+                            principal: Principal = Depends(production_auth.current_principal)):
+    """Move a template, or give an unassigned one a project: `edit` on it and on the target,
+    and every type it names must already be in the target project."""
+    t = _get_template(db, template_id, principal, "edit")
+    semantic_scope.assert_project(db, principal, body.project_id, "edit")
+    if _template_projects(db, t.object_params, t.search_arounds) - {body.project_id}:
+        raise HTTPException(status_code=409, detail="The template names types outside that project")
+    previous = t.project_id
+    t.project_id = body.project_id
+    _audit(db, "vertex.template.project_assigned", "vtx_template", template_id,
+           {"from": previous, "to": body.project_id, "project_id": body.project_id},
+           actor=semantic_scope.principal_id(principal))
+    db.commit()
+    db.refresh(t)
+    return t
 
 
 @router.post("/vertex/templates/{template_id}/execute", response_model=GraphRead)
 def execute_template(template_id: str, body: TemplateExecuteRequest, db: Session = Depends(get_db),
                      principal: Principal = Depends(production_auth.current_principal)):
     projects = _projects(db, principal)
-    t = db.query(VtxTemplate).filter(VtxTemplate.id == template_id).first()
-    if not t or not _template_visible(db, t, projects):
-        raise HTTPException(status_code=404, detail=f"VtxTemplate '{template_id}' not found")
+    t = _get_template(db, template_id, principal)
 
     # Resolve seeds from object_param_values, validating against the template's declared params.
     declared = {p["name"]: p["object_type_id"] for p in (t.object_params or [])}
@@ -1089,7 +1158,7 @@ def execute_template(template_id: str, body: TemplateExecuteRequest, db: Session
         if oid not in seed_ids:
             seed_ids.append(oid)
             seed_objs.append(obj)
-    project_id = _seed_project(seed_objs, body.project_id)
+    project_id = _seed_project(seed_objs, body.project_id or t.project_id)
     semantic_scope.assert_project(db, principal, project_id, "edit")
     # The search-arounds stay in the new graph's project, as exploring one does.
     projects = {project_id}
