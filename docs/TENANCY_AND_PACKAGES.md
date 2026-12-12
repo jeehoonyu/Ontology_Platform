@@ -22,6 +22,8 @@ Contour, Quiver and Fusion analyses have no project column of their own, so each
 
 Tests: `python oms/test_analytics_project_scope.py`.
 
+The Quiver time-series library follows the same rule. `POST /quiver/timeseries/from-objects` and `POST /quiver/object-sets/aggregate-to-chart` answer 404 for an object type in a project the caller can't view, read rows only from the type's own project, and refuse (403, naming the fields) a request whose time, value, group-by, metric or filter field is masked for a caller without `view_sensitive`. Tests: `python oms/test_quiver_library_project_scope.py`.
+
 Fusion sheets (`/fusion/...`) are not owned by a project yet, but the ontology data they read and write is. An object-set reference, a `LOOKUP()` formula and the `/fusion/lookup*` endpoints read only object types and datasets in projects the caller can view; anything else answers like something that does not exist (404, or `#N/A` inside a formula). Write-back needs view access to the target type's project (else 404) and edit access (else 403), even to stage a preview, and only matches objects that live in that type's own project. Reference and write-back events in the audit log record the caller.
 
 Tests: `python oms/test_fusion_project_scope.py`.

@@ -18,7 +18,7 @@ from sqlalchemy.orm import Session
 from pydantic import BaseModel, Field
 
 from .database import get_db
-from . import models, runtime
+from . import models, production_auth, property_masking, runtime, semantic_scope
 
 router = APIRouter(tags=["quiver_runtime"])
 
@@ -117,9 +117,34 @@ def _agg_scalar(vals: List[float], agg: str) -> float:
     raise HTTPException(status_code=422, detail=f"Unknown agg '{agg}'")
 
 
+# ---------------------------------------------------------------------------
+# Project boundaries and property masking
+# ---------------------------------------------------------------------------
+def _scoped_rows(db: Session, principal: production_auth.Principal, object_type_id: str,
+                 filters: Dict[str, Any], uses: Dict[str, List[Any]]):
+    """Rows of a type the caller may view, read from that type's own project.
+
+    A type in a project the caller cannot view answers 404, as a missing one does, the same
+    rule `/analytics/quiver` applies. A request that computes over a property masked for the
+    caller is refused (403) before any row is read.
+    """
+    object_type = db.get(models.ObjectType, object_type_id)
+    readable = semantic_scope.visible_projects(db, principal)
+    project = semantic_scope.object_type_project(object_type) if object_type is not None else None
+    if object_type is None or (readable is not None and project not in readable):
+        raise HTTPException(status_code=404, detail=f"ObjectType '{object_type_id}' not found")
+    mask = property_masking.for_principal(db, principal, project_ids=[project], object_type_ids=[object_type.id])
+    mask.refuse(object_type.id, {**uses, "filter": property_masking.filter_fields(filters or {})})
+    rows, _ = runtime._logic_object_rows(db, object_type_id, filters, limit=10 ** 9,
+                                         project_id=semantic_scope.instance_projects(object_type, project))
+    return rows
+
+
 @router.post("/quiver/timeseries/from-objects")
-def series_from_objects(body: FromObjectsRequest, db: Session = Depends(get_db)):
-    rows, _ = runtime._logic_object_rows(db, body.object_type_id, body.filters, limit=10 ** 9)
+def series_from_objects(body: FromObjectsRequest, db: Session = Depends(get_db),
+                        principal: production_auth.Principal = Depends(production_auth.current_principal)):
+    rows = _scoped_rows(db, principal, body.object_type_id, body.filters,
+                        {"time": [body.time_field], "value": [body.value_field]})
     series = []
     for r in rows:
         props = r.properties or {}
@@ -355,7 +380,8 @@ _CHART_AGGS = {"count", "sum", "mean", "min", "max"}
 
 
 @router.post("/quiver/object-sets/aggregate-to-chart")
-def aggregate_to_chart(body: AggregateToChartRequest, db: Session = Depends(get_db)):
+def aggregate_to_chart(body: AggregateToChartRequest, db: Session = Depends(get_db),
+                       principal: production_auth.Principal = Depends(production_auth.current_principal)):
     """
     Group ObjectInstances of an object type by ``group_by`` and reduce ``metric``
     with ``agg`` into a deterministic chart series. Reuses runtime._logic_object_rows
@@ -367,7 +393,8 @@ def aggregate_to_chart(body: AggregateToChartRequest, db: Session = Depends(get_
     if body.agg != "count" and not body.metric:
         raise HTTPException(status_code=422, detail=f"metric required for agg '{body.agg}'")
 
-    rows, _ = runtime._logic_object_rows(db, body.object_type_id, body.filters, limit=10 ** 9)
+    rows = _scoped_rows(db, principal, body.object_type_id, body.filters,
+                        {"group_by": [body.group_by], "aggregate": [body.metric] if body.metric else []})
     grouped: Dict[str, List[float]] = {}
     counts: Dict[str, int] = {}
     for r in rows:
