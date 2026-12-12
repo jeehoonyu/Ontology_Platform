@@ -26,6 +26,8 @@ Fusion sheets (`/fusion/...`) are not owned by a project yet, but the ontology d
 
 Tests: `python oms/test_fusion_project_scope.py`.
 
+Saved Quiver and Fusion analyses respect sensitive-property masking. For a caller without `view_sensitive`, `POST /analytics/quiver/{id}/compute` refuses (403, naming the fields) an analysis whose time or value field is masked, and in `POST /analytics/fusion/{id}/evaluate` a `SUM`, `AVG`, `MIN` or `MAX` over a masked property evaluates to nothing, while `COUNT` and unmasked aggregates evaluate as before. Tests: `python oms/test_analytics_property_masking.py`.
+
 The AIP OSDK generator (`POST /osdk/generate`) describes only object types in projects the caller can view; a requested type outside them is reported as not found. Its class and field names are valid TypeScript and Python even when a display name or property name has spaces, punctuation, a leading digit or a Python keyword. An agent's function tool must name a function that exists and, when the function is bound to an object type, that type must be in the agent's project; the check runs when tools are configured and again on every invocation.
 
 Tests: `python oms/test_aip_osdk_function_scope.py`.
