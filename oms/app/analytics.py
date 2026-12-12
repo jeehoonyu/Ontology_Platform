@@ -21,7 +21,7 @@ from sqlalchemy.orm import Mapped, mapped_column, Session
 from .database import Base, get_db
 from . import models, models_action
 from . import contour_ops
-from . import production_auth, semantic_scope
+from . import production_auth, property_masking, semantic_scope
 from .production_auth import Principal
 
 router = APIRouter(tags=["analytics"])
@@ -392,11 +392,18 @@ _MIN_RE = re.compile(r"^=MIN\((\w+)\.(\w+)\)$", re.IGNORECASE)
 _MAX_RE = re.compile(r"^=MAX\((\w+)\.(\w+)\)$", re.IGNORECASE)
 
 
-def _eval_formula(formula: str, db: Session, projects: Optional[set] = None) -> Any:
+def _type_mask(db: Session, principal: Any, object_type: models.ObjectType) -> property_masking.PropertyMask:
+    """The caller's mask over one type. Without a principal every sensitive field is masked."""
+    return property_masking.for_principal(db, principal, project_ids=[semantic_scope.object_type_project(object_type)],
+                                          object_type_ids=[object_type.id])
+
+
+def _eval_formula(formula: str, db: Session, projects: Optional[set] = None, principal: Any = None) -> Any:
     """Evaluate a single cell formula deterministically.
 
     A formula naming an object type outside ``projects`` evaluates as if the type had
-    no objects, which is also what a type that does not exist evaluates to."""
+    no objects, which is also what a type that does not exist evaluates to. A SUM, AVG,
+    MIN or MAX over a property masked for the caller evaluates to nothing."""
     formula = formula.strip()
 
     m = _COUNT_RE.match(formula)
@@ -409,6 +416,9 @@ def _eval_formula(formula: str, db: Session, projects: Optional[set] = None) -> 
         if m:
             ot_id, field = m.group(1), m.group(2)
             object_type = _object_type_visible(db, ot_id, projects)
+            if object_type is not None and _type_mask(db, principal, object_type).masked_uses(
+                    object_type.id, {"aggregate": [field]}):
+                return None
             instances = _instances(db, object_type) if object_type else []
             nums = [_to_num((inst.properties or {}).get(field)) for inst in instances]
             nums = [n for n in nums if n is not None]
@@ -533,6 +543,10 @@ def compute_quiver(analysis_id: str, db: Session = Depends(get_db),
     object_type = _object_type_visible(db, analysis.object_type_id, _projects(db, principal))
     if object_type is None:
         raise HTTPException(status_code=404, detail=f"QuiverAnalysis '{analysis_id}' not found")
+    # The series orders by its time field and charts its value field, so a caller without
+    # view_sensitive cannot run an analysis over either one if it is masked.
+    _type_mask(db, principal, object_type).refuse(object_type.id, {
+        "time": [analysis.time_field], "value": [analysis.value_field]})
     instances = _instances(db, object_type)
 
     series = []
@@ -623,7 +637,7 @@ def evaluate_fusion(workbook_id: str, db: Session = Depends(get_db),
         raise HTTPException(status_code=404, detail=f"FusionWorkbook '{workbook_id}' not found")
     results: Dict[str, Any] = {}
     for ref, formula in (workbook.cells or {}).items():
-        results[ref] = _eval_formula(str(formula), db, projects)
+        results[ref] = _eval_formula(str(formula), db, projects, principal)
 
     _audit(db, semantic_scope.principal_id(principal), "analytics.fusion.evaluated", "fusion_workbook", workbook_id,
            {"cell_count": len(results)})
