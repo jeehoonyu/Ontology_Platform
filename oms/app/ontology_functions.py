@@ -245,6 +245,7 @@ def run_ontology_function(
     db: Session = Depends(get_db),
     principal: production_auth.Principal = Depends(production_auth.require_permission("execute")),
 ):
+    body = body.model_copy(update={"actor": production_auth.acting_as(principal, body.actor)})
     fn = db.query(OntologyFunction).filter(OntologyFunction.id == function_id).first()
     if not fn:
         raise HTTPException(status_code=404, detail=f"OntologyFunction '{function_id}' not found")

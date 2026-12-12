@@ -67,6 +67,11 @@ DECLARED: Dict[str, Dict[str, str]] = {
                    "can be written to fix it",
         "runs_in": "suite",
     },
+    "audit_caller_actor": {
+        "purpose": "a name the caller typed, recorded as the one who acted, attributes a "
+                   "grant, a review or a checkpoint pass to whoever the caller chose to name",
+        "runs_in": "suite",
+    },
     "audit_ratchet_motion": {
         "purpose": "a ceiling that has never fallen is a measurement nobody acted on, and "
                    "recording one is cheap enough to pass for progress by itself",

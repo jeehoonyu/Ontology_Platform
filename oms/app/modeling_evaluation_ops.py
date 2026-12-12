@@ -22,7 +22,7 @@ read-only from app.modeling.
 """
 
 from .database import Base, get_db
-from . import models, models_action, tenancy
+from . import models, models_action, production_auth, tenancy
 from .modeling import ModelingObjective, ModelSubmission, ModelDeployment
 from .production_auth import Principal, require_permission
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -507,6 +507,7 @@ def list_check_results(submission_id: str, principal: Principal = Depends(requir
              response_model=MevCheckResultRead)
 def decide_check_result(submission_id: str, body: MevCheckDecision,
                         principal: Principal = Depends(require_permission("approve")), db: Session = Depends(get_db)):
+    body = body.model_copy(update={"reviewer": production_auth.acting_as(principal, body.reviewer)})
     sub = _get_submission(db, submission_id, principal, "approve")
     if body.status not in {"approved", "rejected"}:
         raise HTTPException(status_code=422, detail="status must be 'approved' or 'rejected'")

@@ -1429,6 +1429,7 @@ def list_pipelines(db: Session = Depends(get_db), principal: production_auth.Pri
 @app.post("/pipelines/{pipeline_id}/run", response_model=schemas.PipelineRun)
 def run_pipeline(pipeline_id: str, actor: str = "system", db: Session = Depends(get_db),
                  principal: production_auth.Principal = Depends(production_auth.require_permission("execute"))):
+    actor = production_auth.acting_as(principal, actor)
     pipeline = semantic_scope.pipeline_for(db, principal, pipeline_id, "execute")
     input_asset = semantic_scope.asset_for(db, principal, pipeline.input_asset_id, "view")
 
@@ -2101,7 +2102,9 @@ def generate_scheduler_cron(request: schemas.SchedulerRequest):
 def bootstrap_maintenance_domain(
     request: schemas.DomainBootstrapRequest,
     db: Session = Depends(get_db),
+    principal: production_auth.Principal = Depends(production_auth.current_principal),
 ):
+    request = request.model_copy(update={"actor": production_auth.acting_as(principal, request.actor)})
     result = bootstrap_maintenance_copilot(db, actor=request.actor)
     pipeline_runs = []
     if request.run_pipelines:
@@ -2139,7 +2142,9 @@ def get_maintenance_summary(db: Session = Depends(get_db),
 def bootstrap_sentinel_domain(
     request: schemas.SentinelBootstrapRequest,
     db: Session = Depends(get_db),
+    principal: production_auth.Principal = Depends(production_auth.current_principal),
 ):
+    request = request.model_copy(update={"actor": production_auth.acting_as(principal, request.actor)})
     return bootstrap_sentinel_operations_graph(db, actor=request.actor)
 
 
@@ -2171,7 +2176,9 @@ def get_sentinel_summary(db: Session = Depends(get_db),
 
 
 @app.post("/cases", dependencies=[Depends(production_auth.require_permission("edit"))])
-def create_sentinel_case(request: schemas.SentinelCaseCreate, db: Session = Depends(get_db)):
+def create_sentinel_case(request: schemas.SentinelCaseCreate, db: Session = Depends(get_db),
+                         principal: production_auth.Principal = Depends(production_auth.current_principal)):
+    request = request.model_copy(update={"actor": production_auth.acting_as(principal, request.actor)})
     return create_case(
         db,
         case_id=request.id,
@@ -2211,7 +2218,9 @@ def ingest_sentinel_evidence(
     case_id: str,
     request: schemas.SentinelEvidenceIngestRequest,
     db: Session = Depends(get_db),
+    principal: production_auth.Principal = Depends(production_auth.current_principal),
 ):
+    request = request.model_copy(update={"actor": production_auth.acting_as(principal, request.actor)})
     try:
         return ingest_evidence(
             db,
@@ -2234,7 +2243,9 @@ def create_sentinel_task(
     case_id: str,
     request: schemas.SentinelTaskCreate,
     db: Session = Depends(get_db),
+    principal: production_auth.Principal = Depends(production_auth.current_principal),
 ):
+    request = request.model_copy(update={"actor": production_auth.acting_as(principal, request.actor)})
     return create_case_task(
         db,
         case_id=case_id,
@@ -2253,7 +2264,9 @@ def create_sentinel_finding(
     case_id: str,
     request: schemas.SentinelFindingCreate,
     db: Session = Depends(get_db),
+    principal: production_auth.Principal = Depends(production_auth.current_principal),
 ):
+    request = request.model_copy(update={"actor": production_auth.acting_as(principal, request.actor)})
     return create_case_finding(
         db,
         case_id=case_id,
@@ -2294,6 +2307,7 @@ def summarize_sentinel_case(
     db: Session = Depends(get_db),
     principal: production_auth.Principal = Depends(production_auth.require_permission("view")),
 ):
+    request = request.model_copy(update={"actor": production_auth.acting_as(principal, request.actor)})
     projects, mask = _sentinel_case_scope(db, principal, case_id)
     try:
         result = summarize_case(db, case_id=case_id, projects=projects, mask=mask)
@@ -2318,6 +2332,7 @@ def get_missing_sentinel_evidence(
     db: Session = Depends(get_db),
     principal: production_auth.Principal = Depends(production_auth.require_permission("view")),
 ):
+    request = request.model_copy(update={"actor": production_auth.acting_as(principal, request.actor)})
     projects, mask = _sentinel_case_scope(db, principal, case_id)
     result = missing_evidence(db, case_id=case_id, projects=projects)
     create_audit_log(
@@ -2339,6 +2354,7 @@ def suggest_sentinel_next_steps(
     db: Session = Depends(get_db),
     principal: production_auth.Principal = Depends(production_auth.require_permission("view")),
 ):
+    request = request.model_copy(update={"actor": production_auth.acting_as(principal, request.actor)})
     projects, mask = _sentinel_case_scope(db, principal, case_id)
     result = suggest_next_steps(db, case_id=case_id, projects=projects)
     create_audit_log(
@@ -2360,6 +2376,7 @@ def draft_sentinel_report(
     db: Session = Depends(get_db),
     principal: production_auth.Principal = Depends(production_auth.require_permission("view")),
 ):
+    request = request.model_copy(update={"actor": production_auth.acting_as(principal, request.actor)})
     projects, mask = _sentinel_case_scope(db, principal, case_id)
     try:
         return draft_case_report(db, case_id=case_id, actor=request.actor, projects=projects, mask=mask)
@@ -2642,7 +2659,9 @@ def list_automations(db: Session = Depends(get_db)):
     response_model=schemas.AutomationRun,
     include_in_schema=False,
 )
-def run_automation(automation_id: str, actor: str = "automation", db: Session = Depends(get_db)):
+def run_automation(automation_id: str, actor: str = "automation", db: Session = Depends(get_db),
+                   principal: production_auth.Principal = Depends(production_auth.current_principal)):
+    actor = production_auth.acting_as(principal, actor)
     automation = db.query(models.AutomationDefinition).filter(models.AutomationDefinition.id == automation_id).first()
     if not automation:
         _not_found("AutomationDefinition", automation_id)

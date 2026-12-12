@@ -187,5 +187,28 @@ with SessionLocal() as db:
 use(alpha)
 check(client.get("/automations/legacy"), "alpha reads it once it is in alpha")
 
+# --- a schedule that names an automation ---------------------------------------------------
+# The schedule target looked in the legacy AutomationDefinition table, found nothing, and let a
+# schedule name any tenant's automation unchecked. It now resolves Automate's own automation.
+SCHEDULE = {"display_name": "Nightly", "target_type": "automation", "trigger_type": "cron", "cron": "0 2 * * *"}
+made = check(client.post("/schedules", json={"id": "sched_alpha", "project_id": "alpha", "target_id": "alpha-auto",
+                                             **SCHEDULE}), "alpha schedules its own automation", 201)
+truth(made["target_id"] == "alpha-auto", "the schedule names it", made)
+check(client.post("/schedules", json={"id": "sched_cross", "project_id": "alpha", "target_id": "beta-auto", **SCHEDULE}),
+      "alpha cannot schedule beta's automation", 403)
+use(beta)
+check(client.post("/schedules", json={"id": "sched_mismatch", "project_id": "beta", "target_id": "beta-auto",
+                                      **SCHEDULE}), "beta schedules its own automation", 201)
+use(admin)
+with SessionLocal() as db:
+    db.add(automate_ops.AtmAutomation(id="legacy2", display_name="Legacy two", scope_mode="user_scoped", enabled=True,
+                                      muted=False, owner="system", created_at=1, updated_at=1, project_id=None))
+    db.commit()
+use(alpha)
+check(client.post("/schedules", json={"id": "sched_legacy", "project_id": "alpha", "target_id": "legacy2", **SCHEDULE}),
+      "alpha cannot schedule an unassigned automation", 403)
+check(client.post("/schedules", json={"id": "sched_missing", "project_id": "alpha", "target_id": "no-such-auto",
+                                      **SCHEDULE}), "a schedule cannot name an automation that does not exist", 404)
+
 app.dependency_overrides.clear()
 print(f"Automation project scope verified: {passed} checks.")

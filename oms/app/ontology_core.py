@@ -1097,6 +1097,7 @@ def preview_ontology_mapping(body: OntologyMappingPreviewRequest, db: Session = 
 @router.post("/ontology/object-types/{object_type_id}/datasource-mappings")
 def save_ontology_datasource_mapping(object_type_id: str, body: OntologyDatasourceMappingRequest, db: Session = Depends(get_db),
                                      principal: production_auth.Principal = Depends(production_auth.require_permission("edit"))):
+    body = body.model_copy(update={"actor": production_auth.acting_as(principal, body.actor)})
     obj_type = semantic_scope.object_type_for(db, principal, object_type_id, "edit")
     asset = semantic_scope.asset_for(db, principal, body.asset_id, "view")
     if asset.project_id != obj_type.project_id:
@@ -1160,6 +1161,7 @@ def update_object_type_metadata(object_type_id: str, body: ObjectTypeManagerMeta
 @router.post("/ontology/object-types/{object_type_id}/index")
 def index_object_type(object_type_id: str, body: ObjectTypeIndexRequest = ObjectTypeIndexRequest(), db: Session = Depends(get_db),
                       principal: production_auth.Principal = Depends(production_auth.require_permission("edit"))):
+    body = body.model_copy(update={"actor": production_auth.acting_as(principal, body.actor)})
     obj_type = semantic_scope.object_type_for(db, principal, object_type_id, "edit")
     properties = dict(obj_type.properties or {})
     manager = dict(properties.get("__manager") or {})
@@ -1176,6 +1178,7 @@ def index_object_type(object_type_id: str, body: ObjectTypeIndexRequest = Object
 @router.post("/ontology/object-types/{object_type_id}/open-from-pipeline")
 def open_object_type_from_pipeline(object_type_id: str, body: ObjectTypeOpenFromPipelineRequest, db: Session = Depends(get_db),
                                    principal: production_auth.Principal = Depends(production_auth.require_permission("edit"))):
+    body = body.model_copy(update={"actor": production_auth.acting_as(principal, body.actor)})
     obj_type = semantic_scope.object_type_for(db, principal, object_type_id, "edit")
     from . import pipeline_builder_ops
     graph = pipeline_builder_ops._get_graph(db, body.graph_id)
@@ -1197,6 +1200,7 @@ def open_object_type_from_pipeline(object_type_id: str, body: ObjectTypeOpenFrom
 @router.post("/ontology/object-types/{object_type_id}/properties")
 def add_object_type_property(object_type_id: str, body: ObjectTypePropertyCreate, db: Session = Depends(get_db),
                              principal: production_auth.Principal = Depends(production_auth.require_permission("edit"))):
+    body = body.model_copy(update={"actor": production_auth.acting_as(principal, body.actor)})
     obj_type = semantic_scope.object_type_for(db, principal, object_type_id, "edit")
     profile = db.get(ObjectTypeProfile, object_type_id)
     properties, profile_backed = _property_store(obj_type, profile)
@@ -1234,6 +1238,7 @@ def add_object_type_property(object_type_id: str, body: ObjectTypePropertyCreate
 @router.patch("/ontology/object-types/{object_type_id}/properties/order")
 def reorder_object_type_properties(object_type_id: str, body: ObjectTypePropertyOrderRequest, db: Session = Depends(get_db),
                                    principal: production_auth.Principal = Depends(production_auth.require_permission("edit"))):
+    body = body.model_copy(update={"actor": production_auth.acting_as(principal, body.actor)})
     obj_type = semantic_scope.object_type_for(db, principal, object_type_id, "edit")
     profile = db.get(ObjectTypeProfile, object_type_id)
     properties, profile_backed = _property_store(obj_type, profile)
@@ -1256,6 +1261,7 @@ def reorder_object_type_properties(object_type_id: str, body: ObjectTypeProperty
 @router.patch("/ontology/object-types/{object_type_id}/properties/{property_name}")
 def update_object_type_property(object_type_id: str, property_name: str, body: ObjectTypePropertyPatch, db: Session = Depends(get_db),
                                 principal: production_auth.Principal = Depends(production_auth.require_permission("edit"))):
+    body = body.model_copy(update={"actor": production_auth.acting_as(principal, body.actor)})
     obj_type = semantic_scope.object_type_for(db, principal, object_type_id, "edit")
     profile = db.get(ObjectTypeProfile, object_type_id)
     properties, profile_backed = _property_store(obj_type, profile)
@@ -1628,7 +1634,7 @@ def execute_action_faithful(
             if object_type.project_id != project_id:
                 raise HTTPException(status_code=409, detail="Action mutation crosses a project boundary")
     params = body.parameters
-    actor = principal.id if production_auth.auth_mode() == "oidc" else (body.actor or principal.id)
+    actor = production_auth.acting_as(principal, body.actor)
 
     # 1) typed parameter validation
     perrors = _validate_params(action, params, db)
@@ -1748,6 +1754,7 @@ def _reversal_row(db: Session, model, row_id, project_id):
 @router.post("/ontology/action-log/{log_id}/undo")
 def undo_action_log(log_id: str, actor: str = "system", db: Session = Depends(get_db),
                     principal: production_auth.Principal = Depends(production_auth.require_permission("execute"))):
+    actor = production_auth.acting_as(principal, actor)
     row = semantic_scope.owned_row(db, principal, ActionLog, log_id, "execute", "ActionLog")
     if row.undone:
         raise HTTPException(status_code=409, detail=f"ActionLog '{log_id}' has already been undone")

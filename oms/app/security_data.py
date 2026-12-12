@@ -851,6 +851,7 @@ def pass_checkpoint(
     checkpoint_id: str,
     body: CheckpointPassRequest,
     db: Session = Depends(get_db),
+    principal: production_auth.Principal = Depends(production_auth.current_principal),
 ):
     """Pass a checkpoint.
 
@@ -860,6 +861,7 @@ def pass_checkpoint(
     ``resource`` (resource_type + resource_id). Passing writes an append-only
     AuditLog row capturing the checkpoint record.
     """
+    body = body.model_copy(update={"actor": production_auth.acting_as(principal, body.actor)})
     checkpoint = db.query(Checkpoint).filter(Checkpoint.id == checkpoint_id).first()
     if not checkpoint:
         raise HTTPException(status_code=404, detail=f"Checkpoint '{checkpoint_id}' not found")

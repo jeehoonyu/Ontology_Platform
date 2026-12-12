@@ -1173,6 +1173,7 @@ def list_runbooks(db: Session = Depends(get_db), principal: production_auth.Prin
 
 @router.post("/ops/runbooks/{runbook_id}/execute")
 def execute_runbook(runbook_id: str, body: RunbookExecutionRequest = RunbookExecutionRequest(), db: Session = Depends(get_db), principal: production_auth.Principal = Depends(production_auth.require_permission("execute"))):
+    body = body.model_copy(update={"actor": production_auth.acting_as(principal, body.actor)})
     runbook = semantic_scope.owned_row(db, principal, Runbook, runbook_id, "execute", "Runbook")
     result = execute_runbook_inline(db, runbook_id=runbook_id, incident_id=body.incident_id, inputs=body.inputs, actor=body.actor, project_id=runbook.project_id)
     db.commit()

@@ -53,6 +53,21 @@ def auth_mode() -> str:
     return os.getenv("AUTH_MODE", "local").strip().lower()
 
 
+def acting_as(principal: "Principal", requested: Optional[str] = None) -> str:
+    """The name an audit entry, a decision or a record of who did something carries.
+
+    Under AUTH_MODE=oidc that is always the authenticated caller: a name in the request is
+    something anyone can type, and an audit trail that records it attributes a grant, a
+    checkpoint pass or a review to whoever the caller chose to name. In local mode there is
+    one principal, and a demo or a script may name who it is acting for, so the request's
+    name is kept when it gives one. `audit_caller_actor` counts the routes that write a
+    caller-supplied name without passing it through here.
+    """
+    if auth_mode() == "oidc":
+        return principal.id
+    return requested or principal.id
+
+
 def is_production() -> bool:
     return os.getenv("APP_ENV", "development").strip().lower() in {"production", "prod"}
 

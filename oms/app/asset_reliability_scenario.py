@@ -787,10 +787,6 @@ def _action_evidence_dict(row: Optional[models_action.OutboxEvent]) -> Optional[
     }
 
 
-def _request_actor(principal: production_auth.Principal, requested: str) -> str:
-    return principal.id if production_auth.auth_mode() == "oidc" else requested
-
-
 def _scenario_report_markdown(payload: Dict[str, Any]) -> str:
     summary = payload.get("summary") or {}
     kpis = summary.get("kpis") or {}
@@ -1473,7 +1469,7 @@ def bootstrap_asset_reliability(
     principal: production_auth.Principal = Depends(production_auth.require_permission("edit")),
 ):
     tenancy.assert_project_permission(db, principal, "default", "edit")
-    body = body.model_copy(update={"actor": _request_actor(principal, body.actor)})
+    body = body.model_copy(update={"actor": production_auth.acting_as(principal, body.actor)})
     resources: List[Dict[str, str]] = []
     maintenance = bootstrap_maintenance_copilot(db, actor=body.actor)
     resources.extend(maintenance.get("resources", []))
@@ -1573,7 +1569,7 @@ def walkthrough_ui_state(db: Session = Depends(get_db), principal: production_au
 @router.post("/project/demo/bootstrap")
 def bootstrap_project_demo(body: ProjectDemoRequest = ProjectDemoRequest(), db: Session = Depends(get_db), principal: production_auth.Principal = Depends(production_auth.require_permission("edit"))):
     tenancy.assert_project_permission(db, principal, "default", "edit")
-    body = body.model_copy(update={"actor": _request_actor(principal, body.actor)})
+    body = body.model_copy(update={"actor": production_auth.acting_as(principal, body.actor)})
     result = bootstrap_asset_reliability(
         ScenarioBootstrapRequest(actor=body.actor, run_pipelines=body.run_pipelines, run_checks=body.run_checks),
         db,
@@ -1591,7 +1587,7 @@ def bootstrap_project_demo(body: ProjectDemoRequest = ProjectDemoRequest(), db: 
 @router.post("/project/demo/reset")
 def reset_project_demo(body: ProjectDemoRequest = ProjectDemoRequest(), db: Session = Depends(get_db), principal: production_auth.Principal = Depends(production_auth.require_permission("edit"))):
     tenancy.assert_project_permission(db, principal, "default", "edit")
-    body = body.model_copy(update={"actor": _request_actor(principal, body.actor)})
+    body = body.model_copy(update={"actor": production_auth.acting_as(principal, body.actor)})
     result = bootstrap_asset_reliability(
         ScenarioBootstrapRequest(actor=body.actor, run_pipelines=body.run_pipelines, run_checks=body.run_checks),
         db,
@@ -1610,7 +1606,7 @@ def reset_project_demo(body: ProjectDemoRequest = ProjectDemoRequest(), db: Sess
 @router.post("/scenarios/asset-reliability/run-triage")
 def run_asset_reliability_triage(body: ScenarioTriageRequest = ScenarioTriageRequest(), db: Session = Depends(get_db), principal: production_auth.Principal = Depends(production_auth.require_permission("execute"))):
     tenancy.assert_project_permission(db, principal, "default", "execute")
-    body = body.model_copy(update={"actor": _request_actor(principal, body.actor)})
+    body = body.model_copy(update={"actor": production_auth.acting_as(principal, body.actor)})
     asset = db.get(models.ObjectInstance, body.asset_id)
     if not asset:
         raise HTTPException(status_code=404, detail=f"Asset '{body.asset_id}' not found. Run /scenarios/asset-reliability/bootstrap first.")
@@ -1700,7 +1696,7 @@ def asset_reliability_report(
     principal: production_auth.Principal = Depends(production_auth.require_permission("export")),
 ):
     tenancy.assert_project_permission(db, principal, "default", "export")
-    actor = _request_actor(principal, actor)
+    actor = production_auth.acting_as(principal, actor)
     payload = _scenario_report_payload(db, principal, asset_id=asset_id)
     create_audit_log(
         db,

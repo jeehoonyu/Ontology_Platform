@@ -13,7 +13,7 @@ from sqlalchemy.orm import Mapped, mapped_column, Session, relationship
 from pydantic import BaseModel, ConfigDict, Field
 
 from .database import Base, get_db
-from . import models, models_action
+from . import models, models_action, production_auth
 
 
 # ---------------------------------------------------------------------------
@@ -220,7 +220,9 @@ def create_grant(
     body: GrantCreate,
     actor: str = "system",
     db: Session = Depends(get_db),
+    principal: production_auth.Principal = Depends(production_auth.current_principal),
 ):
+    actor = production_auth.acting_as(principal, actor)
     project = db.query(Project).filter(Project.id == project_id).first()
     if not project:
         _not_found("Project", project_id)

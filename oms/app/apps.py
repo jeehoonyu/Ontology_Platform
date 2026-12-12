@@ -14,7 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import JSON, Integer, String
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
-from . import models, models_action, semantic_scope, tenancy
+from . import models, models_action, production_auth, semantic_scope, tenancy
 from .database import Base, get_db
 from .production_auth import Principal, require_permission
 
@@ -899,6 +899,7 @@ def delete_slate_app(
     db: Session = Depends(get_db),
 ) -> Dict[str, Any]:
     """Delete a Slate app and all of its published versions."""
+    actor = production_auth.acting_as(principal, actor)
     obj = slate_app_for(db, principal, app_id, "edit")
     actor = principal.id
     version_count = (

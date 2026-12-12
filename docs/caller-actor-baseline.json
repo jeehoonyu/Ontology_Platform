@@ -1,0 +1,9 @@
+{
+  "provenance": {
+    "recorded_at": "2026-12-12T22:57:47Z",
+    "stale_after": "recomputed each run"
+  },
+  "caller_named_actor_ceiling": 0,
+  "handlers_reference": 83,
+  "note": "Ratchet. Mutating handlers that write a caller-supplied name (actor, reviewer, requester...) as the one who acted, without resolving it through production_auth.acting_as. Under AUTH_MODE=oidc that name is whatever the caller typed."
+}
