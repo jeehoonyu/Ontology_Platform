@@ -268,8 +268,32 @@ def route(body: RouteRequest, db: Session = Depends(get_db),
 # ---------------------------------------------------------------------------
 # Per-layer DISPLAYS (symbol + style rules)
 # ---------------------------------------------------------------------------
+def _layer_projects(db: Session, layer_ids: List[str]) -> Dict[str, str]:
+    """The project of each named layer that is a map layer definition."""
+    if not layer_ids:
+        return {}
+    rows = db.query(models.MapLayerDefinition.id, models.MapLayerDefinition.project_id).filter(
+        models.MapLayerDefinition.id.in_(sorted(set(layer_ids)))
+    ).all()
+    return {layer_id: project_id for layer_id, project_id in rows}
+
+
+def _visible_displays(db: Session, principal: Principal, rows: List[GisDisplay]) -> List[GisDisplay]:
+    """Displays on a map layer follow that layer's project; a display on a layer id that names
+    no map layer definition belongs to no project and stays visible, as before."""
+    readable = semantic_scope.visible_projects(db, principal)
+    if readable is None:
+        return list(rows)
+    owners = _layer_projects(db, [row.layer_id for row in rows])
+    return [row for row in rows if row.layer_id not in owners or owners[row.layer_id] in readable]
+
+
 @router.post("/gis/displays", response_model=GisDisplayRead)
-def create_gis_display(body: GisDisplayCreate, db: Session = Depends(get_db)):
+def create_gis_display(body: GisDisplayCreate, db: Session = Depends(get_db),
+                       principal: Principal = Depends(production_auth.current_principal)):
+    layer_project = _layer_projects(db, [body.layer_id]).get(body.layer_id)
+    if layer_project is not None:
+        semantic_scope.assert_project(db, principal, layer_project, "edit")
     display_id = body.id or uuid.uuid4().hex
     if db.query(GisDisplay).filter(GisDisplay.id == display_id).first():
         raise HTTPException(status_code=400, detail="GisDisplay already exists")
@@ -291,16 +315,20 @@ def create_gis_display(body: GisDisplayCreate, db: Session = Depends(get_db)):
 def list_gis_displays(
     layer_id: Optional[str] = None,
     db: Session = Depends(get_db),
+    principal: Principal = Depends(production_auth.current_principal),
 ):
     query = db.query(GisDisplay)
     if layer_id is not None:
         query = query.filter(GisDisplay.layer_id == layer_id)
-    return query.order_by(GisDisplay.created_at).all()
+    return _visible_displays(db, principal, query.order_by(GisDisplay.created_at).all())
 
 
 @router.get("/gis/displays/{display_id}", response_model=GisDisplayRead)
-def get_gis_display(display_id: str, db: Session = Depends(get_db)):
+def get_gis_display(display_id: str, db: Session = Depends(get_db),
+                    principal: Principal = Depends(production_auth.current_principal)):
     row = db.query(GisDisplay).filter(GisDisplay.id == display_id).first()
+    if row and not _visible_displays(db, principal, [row]):
+        row = None
     if not row:
         raise HTTPException(status_code=404, detail=f"GisDisplay '{display_id}' not found")
     return row
