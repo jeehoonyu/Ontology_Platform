@@ -1221,9 +1221,14 @@ def ontology_change_impact(body: OntologyImpactRequest, principal: Principal = D
     project_id = semantic_scope.object_type_project(object_type)
     tenancy.assert_project_permission(db, principal, project_id, "view")
     objects = db.query(models.ObjectInstance).filter(models.ObjectInstance.object_type_id == body.object_type_id).count()
-    links = db.query(models.LinkType).filter(
+    # A link type in a project the caller cannot see still depends on this type, so it counts
+    # toward the impact, but its id and name stay in its own project.
+    all_links = db.query(models.LinkType).filter(
         (models.LinkType.source_object_type_id == body.object_type_id) | (models.LinkType.target_object_type_id == body.object_type_id)
     ).all()
+    readable = semantic_scope.visible_projects(db, principal)
+    links = [row for row in all_links if readable is None or row.project_id in readable]
+    hidden_links = len(all_links) - len(links)
     search_tokens = {body.object_type_id}
     destructive = [change for change in body.changes if str(change.get("operation") or change.get("type") or "").lower() in {"delete", "remove", "archive", "archive_property", "change_type", "change_primary_key"}]
     affected_property_names = [str(change.get("property_name") or change.get("field") or "") for change in destructive]
@@ -1292,14 +1297,17 @@ def ontology_change_impact(body: OntologyImpactRequest, principal: Principal = D
         warnings.append({"code": "POPULATED_VALUES", "message": f"{populated_values} existing property values would become schema-orphaned; archive is recommended."})
     if pipelines:
         warnings.append({"code": "PIPELINE_DEPENDENCY", "message": f"{len(pipelines)} pipeline graph(s) reference this object type."})
-    report_count = db.query(investigations.InvestigationReport).count()
+    report_count = db.query(investigations.InvestigationReport).filter(
+        investigations.InvestigationReport.project_id == project_id,
+    ).count()
     return {
         "object_type": {"id": object_type.id, "display_name": object_type.display_name, "project_id": project_id},
         "severity": severity,
         "safe_to_publish": severity != "HIGH",
         "destructive_changes": destructive,
         "summary": {
-            "objects": objects, "populated_values": populated_values, "link_types": len(links),
+            "objects": objects, "populated_values": populated_values, "link_types": len(all_links),
+            "link_types_in_other_projects": hidden_links,
             "pipelines": len(pipelines), "workshops": len(workshops), "artifacts": len(dependent_artifacts),
             "contract_bindings": len(bindings), "other_contract_consumers": len(other_consumers), "reports_reviewed": report_count,
         },

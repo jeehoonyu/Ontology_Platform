@@ -44,6 +44,8 @@ Workshop's live variables and widgets keep to the module's project and the calle
 
 Outbox dispatchers claim only events in projects the caller may execute in. `POST /api/v1/outbox/workers/run-next` and `POST /api/v1/outbox/kafka/workers/run-next` skip other projects' events, so a worker limited to one project is no longer stuck behind an older event it may not send, and naming another project's event answers `{"claimed": false}` without leasing it. Tests: `python oms/test_outbox_worker_project_scope.py`.
 
+The schema change preview keeps to what the caller can see. `POST /ontology/changes/impact` lists only link types in projects the caller may view; a dependent link type in another project still counts toward `summary.link_types` and is reported as a number in `summary.link_types_in_other_projects`, so the preview never understates the impact, but its id and name stay hidden. `summary.reports_reviewed` counts investigation reports in the object type's own project only. Tests: `python oms/test_ontology_impact_project_scope.py`.
+
 ## Governed Ontology Packages
 
 An ontology package has an owning organization and project. Each version is immutable and contains:
