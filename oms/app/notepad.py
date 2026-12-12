@@ -190,7 +190,8 @@ def _actor(principal: Principal) -> str:
     return semantic_scope.principal_id(principal)
 
 
-def _authorize(db: Session, principal: Principal, project_id: Optional[str], permission: str, label: str) -> None:
+def _authorize_notepad_row(db: Session, principal: Principal, project_id: Optional[str], permission: str,
+                           label: str) -> None:
     """A document's or template's project decides who reaches it.
 
     Notepad rows had no project, so any caller listed, read, rewrote and exported every
@@ -209,7 +210,7 @@ def document_for(db: Session, principal: Principal, document_id: str, permission
     doc = db.get(NotepadDocument, document_id)
     if not doc:
         raise HTTPException(status_code=404, detail="NotepadDocument not found")
-    _authorize(db, principal, doc.project_id, permission, "document")
+    _authorize_notepad_row(db, principal, doc.project_id, permission, "document")
     return doc
 
 
@@ -217,16 +218,16 @@ def template_for(db: Session, principal: Principal, template_id: str, permission
     tpl = db.get(NptTemplate, template_id)
     if not tpl:
         raise HTTPException(status_code=404, detail="NptTemplate not found")
-    _authorize(db, principal, tpl.project_id, permission, "template")
+    _authorize_notepad_row(db, principal, tpl.project_id, permission, "template")
     return tpl
 
 
-def _in_visible_projects(db: Session, principal: Principal, query, model):
+def _in_visible_projects(db: Session, principal: Principal, query, project_column, id_column):
     projects = tenancy.accessible_project_ids(db, semantic_scope.effective_principal(principal), "view")
     if projects is None:
         return query
     # A row with no project is in no project, so it falls out here.
-    return query.filter(model.project_id.in_(projects)) if projects else query.filter(model.id == "__none__")
+    return query.filter(project_column.in_(projects)) if projects else query.filter(id_column == "__none__")
 
 
 def _assign_project(db: Session, principal: Principal, row, body: "ProjectAssign", event_type: str, subject_type: str):
@@ -265,7 +266,8 @@ def create_document(body: DocumentCreate, db: Session = Depends(get_db),
 @router.get("/notepad/documents", response_model=List[DocumentRead])
 def list_documents(kind: Optional[str] = Query(default=None), db: Session = Depends(get_db),
                    principal: Principal = Depends(production_auth.current_principal)):
-    q = _in_visible_projects(db, principal, db.query(NotepadDocument), NotepadDocument)
+    q = _in_visible_projects(db, principal, db.query(NotepadDocument),
+                             NotepadDocument.project_id, NotepadDocument.id)
     if kind:
         q = q.filter(NotepadDocument.kind == kind)
     return q.all()
@@ -445,7 +447,8 @@ def create_template(body: TemplateCreate, db: Session = Depends(get_db),
 @router.get("/notepad/templates", response_model=List[TemplateRead])
 def list_templates(db: Session = Depends(get_db),
                    principal: Principal = Depends(production_auth.current_principal)):
-    return _in_visible_projects(db, principal, db.query(NptTemplate), NptTemplate).all()
+    return _in_visible_projects(db, principal, db.query(NptTemplate),
+                                NptTemplate.project_id, NptTemplate.id).all()
 
 
 @router.get("/notepad/templates/{template_id}", response_model=TemplateRead)
