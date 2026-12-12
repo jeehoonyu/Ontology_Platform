@@ -38,6 +38,9 @@ class ContourAnalysis(Base):
     display_name: Mapped[str] = mapped_column(String)
     input_asset_id: Mapped[str] = mapped_column(String, index=True)
     boards: Mapped[list] = mapped_column(JSON, default=list)
+    # The dataset's project, recorded when the analysis is built (migration 0064 fills it
+    # for older rows from their dataset). It decides who lists, runs and builds one.
+    project_id: Mapped[Optional[str]] = mapped_column(String, nullable=True, index=True)
     created_at: Mapped[int] = mapped_column(Integer)
     updated_at: Mapped[int] = mapped_column(Integer)
 
@@ -93,6 +96,7 @@ class ContourRead(BaseModel):
     display_name: str
     input_asset_id: str
     boards: List[Any]
+    project_id: Optional[str] = None
     created_at: int
     updated_at: int
 
@@ -368,6 +372,20 @@ def _asset_visible(db: Session, asset_id: str, projects: Optional[set]) -> Optio
     return asset
 
 
+def _contour_asset(db: Session, analysis: "ContourAnalysis", projects: Optional[set]) -> Optional[models.DataAsset]:
+    """The dataset a contour runs over, if the caller sees the analysis's project and the
+    dataset is still in it. A row with no project predates migration 0064 and names a
+    dataset that no longer exists; only a principal who holds every project reaches it."""
+    if analysis.project_id is None:
+        return _asset_visible(db, analysis.input_asset_id, projects) if projects is None else None
+    if not _visible(analysis.project_id, projects):
+        return None
+    asset = _asset_visible(db, analysis.input_asset_id, projects)
+    if asset is None or asset.project_id != analysis.project_id:
+        return None
+    return asset
+
+
 def _asset_or_404(db: Session, principal: Principal, asset_id: str) -> models.DataAsset:
     asset = _asset_visible(db, asset_id, _projects(db, principal))
     if asset is None:
@@ -445,17 +463,23 @@ def _eval_formula(formula: str, db: Session, projects: Optional[set] = None, pri
 def create_contour(body: ContourCreate, db: Session = Depends(get_db),
                    principal: Principal = Depends(production_auth.current_principal)) -> ContourRead:
     analysis_id = body.id or uuid.uuid4().hex
-    existing = db.query(ContourAnalysis).filter(ContourAnalysis.id == analysis_id).first()
+    asset = _asset_or_404(db, principal, body.input_asset_id)
+    # Ids are global, so one held in another project is refused without saying whose it is.
+    existing = db.query(ContourAnalysis.project_id).filter(ContourAnalysis.id == analysis_id).first()
     if existing:
-        raise HTTPException(status_code=400, detail="ContourAnalysis already exists")
-
-    _asset_or_404(db, principal, body.input_asset_id)
+        detail = ("ContourAnalysis already exists" if existing.project_id == asset.project_id
+                  else f"ContourAnalysis id '{analysis_id}' is taken")
+        raise HTTPException(status_code=400, detail=detail)
+    # Seeing a dataset is not leave to build on it: an analysis is new work in the dataset's
+    # project, so it takes `edit` there, as any other new row in a project does.
+    semantic_scope.assert_project(db, principal, asset.project_id, "edit")
 
     now = _now()
     row = ContourAnalysis(
         id=analysis_id,
         display_name=body.display_name,
         input_asset_id=body.input_asset_id,
+        project_id=asset.project_id,
         boards=[s.model_dump() for s in body.boards],
         created_at=now,
         updated_at=now,
@@ -472,20 +496,29 @@ def create_contour(body: ContourCreate, db: Session = Depends(get_db),
 def list_contour(db: Session = Depends(get_db),
                  principal: Principal = Depends(production_auth.current_principal)) -> List[ContourRead]:
     projects = _projects(db, principal)
-    rows = db.query(ContourAnalysis).order_by(ContourAnalysis.updated_at.desc()).all()
-    return [row for row in rows if _asset_visible(db, row.input_asset_id, projects)]
+    rows = semantic_scope.accessible_query(db, principal, ContourAnalysis) \
+        .order_by(ContourAnalysis.updated_at.desc()).all()
+    # The dataset must still be in the analysis's project: one moved away since is not shown.
+    return [row for row in rows if _contour_asset(db, row, projects) is not None]
 
 
 @router.post("/analytics/contour/{analysis_id}/run", response_model=ContourRunResponse)
 def run_contour(analysis_id: str, db: Session = Depends(get_db),
                 principal: Principal = Depends(production_auth.current_principal)) -> ContourRunResponse:
-    analysis = db.query(ContourAnalysis).filter(ContourAnalysis.id == analysis_id).first()
+    projects = _projects(db, principal)
+    query = db.query(ContourAnalysis).filter(ContourAnalysis.id == analysis_id)
+    if projects is not None:
+        # The caller's projects bound the read itself, so another project's analysis is
+        # never loaded, only not found.
+        query = query.filter(ContourAnalysis.project_id.in_(projects))
+    analysis = query.first()
     if not analysis:
         raise HTTPException(status_code=404, detail=f"ContourAnalysis '{analysis_id}' not found")
 
-    asset = _asset_visible(db, analysis.input_asset_id, _projects(db, principal))
+    asset = _contour_asset(db, analysis, projects)
     if asset is None:
-        # The analysis is as visible as its dataset: one over another project's data is not found.
+        # The analysis is as visible as its project and its dataset: one over another
+        # project's data is not found.
         raise HTTPException(status_code=404, detail=f"ContourAnalysis '{analysis_id}' not found")
 
     rows = _execute_boards(asset.records or [], analysis.boards or [])
@@ -506,7 +539,8 @@ def create_quiver(body: QuiverCreate, db: Session = Depends(get_db),
     existing = db.query(QuiverAnalysis).filter(QuiverAnalysis.id == analysis_id).first()
     if existing:
         raise HTTPException(status_code=400, detail="QuiverAnalysis already exists")
-    _object_type_or_404(db, principal, body.object_type_id)
+    object_type = _object_type_or_404(db, principal, body.object_type_id)
+    semantic_scope.assert_project(db, principal, semantic_scope.object_type_project(object_type), "edit")
 
     now = _now()
     row = QuiverAnalysis(
@@ -598,7 +632,8 @@ def create_fusion(body: FusionCreate, db: Session = Depends(get_db),
     existing = db.query(FusionWorkbook).filter(FusionWorkbook.id == workbook_id).first()
     if existing:
         raise HTTPException(status_code=400, detail="FusionWorkbook already exists")
-    _object_type_or_404(db, principal, body.object_type_id)
+    object_type = _object_type_or_404(db, principal, body.object_type_id)
+    semantic_scope.assert_project(db, principal, semantic_scope.object_type_project(object_type), "edit")
 
     now = _now()
     row = FusionWorkbook(

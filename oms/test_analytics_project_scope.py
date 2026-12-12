@@ -82,6 +82,11 @@ try:
                                                 "input_asset_id": "alpha_rates", "boards": []}), "a contour over alpha's dataset")
     check(ok(client.post("/analytics/contour/alpha_contour/run"), "run alpha's contour")["row_count"] == 1, "alpha's rows")
     ok(client.post("/analytics/contour/beta_contour/run"), "running beta's contour", 404)
+    taken = ok(client.post("/analytics/contour", json={"id": "beta_contour", "display_name": "x",
+                                                        "input_asset_id": "alpha_rates", "boards": []}),
+               "reusing beta's contour id in alpha", 400)
+    check("taken" in taken["detail"] and "beta" not in taken["detail"].replace("beta_contour", ""),
+          "the refusal does not say whose id it is", taken)
     check([c["id"] for c in ok(client.get("/analytics/contour"), "list contours")] == ["alpha_contour"],
           "the contour list hides beta's")
 
@@ -128,10 +133,54 @@ try:
 finally:
     app.dependency_overrides.pop(production_auth.current_principal, None)
 
+# A caller who only views alpha (they edit beta, their home project, and are a viewer in
+# alpha) reads and runs alpha's analyses but cannot build one there: an analysis is new work
+# in the dataset's project, so it takes `edit` there.
+ok(client.put("/tenancy/projects/alpha/members/alpha-viewer", json={"principal_id": "alpha-viewer", "role": "viewer"}),
+   "alpha-viewer views alpha")
+VIEWER = production_auth.Principal("alpha-viewer", "Alpha viewer", None, ["operator"], ["view", "edit", "execute"],
+                                   organization_id="scope-org", project_ids=["beta"])
+app.dependency_overrides[production_auth.current_principal] = lambda: VIEWER
+try:
+    ok(client.post("/analytics/contour", json={"id": "viewer_contour", "display_name": "x", "input_asset_id": "alpha_rates",
+                                                "boards": []}), "a viewer cannot build a contour in alpha", 403)
+    ok(client.post("/analytics/quiver", json={"id": "viewer_quiver", "display_name": "x", "object_type_id": "alpha_bond",
+                                               "time_field": "day", "value_field": "coupon"}),
+       "a viewer cannot build a quiver in alpha", 403)
+    ok(client.post("/analytics/fusion", json={"id": "viewer_fusion", "display_name": "x", "object_type_id": "alpha_bond",
+                                               "cells": {}}), "a viewer cannot build a workbook in alpha", 403)
+    check(ok(client.post("/analytics/contour/alpha_contour/run"), "a viewer runs alpha's contour")["row_count"] == 1,
+          "the viewer reads alpha's rows")
+    listed = {c["id"] for c in ok(client.get("/analytics/contour"), "the viewer lists contours")}
+    check(listed == {"alpha_contour", "beta_contour"}, "the viewer sees alpha's and their own project's contours", listed)
+    ok(client.post("/analytics/contour", json={"id": "viewer_beta", "display_name": "x", "input_asset_id": "beta_rates",
+                                                "boards": []}), "they still build in their own project")
+finally:
+    app.dependency_overrides.pop(production_auth.current_principal, None)
+
+with SessionLocal() as db:
+    from app.analytics import ContourAnalysis  # noqa: E402
+    recorded = {row.id: row.project_id for row in db.query(ContourAnalysis).all()}
+check(recorded == {"beta_contour": "beta", "alpha_contour": "alpha", "viewer_beta": "beta"},
+      "each contour records its dataset's project", recorded)
+
+# A contour whose dataset left its project is not shown to that project's callers, and one
+# with no project (its dataset gone before migration 0064) only to a principal who holds every project.
+with SessionLocal() as db:
+    db.add(ContourAnalysis(id="stale", display_name="Stale", input_asset_id="beta_rates", boards=[], project_id="alpha",
+                           created_at=2, updated_at=2))
+    db.commit()
+app.dependency_overrides[production_auth.current_principal] = lambda: ALPHA
+try:
+    ok(client.post("/analytics/contour/stale/run"), "a contour whose dataset is in another project", 404)
+    check("stale" not in {c["id"] for c in ok(client.get("/analytics/contour"), "list")}, "the stale contour is hidden")
+finally:
+    app.dependency_overrides.pop(production_auth.current_principal, None)
+
 with SessionLocal() as db:
     actors = {row.actor for row in db.query(models_action.AuditLog)
               .filter(models_action.AuditLog.subject_id.in_(["alpha_contour", "alpha_quiver", "alpha_fusion"])).all()}
-check(actors == {"alpha-analyst"}, "the audit log records who ran the analysis, not 'system'", actors)
+check(actors == {"alpha-analyst", "alpha-viewer"}, "the audit log records who ran the analysis, not 'system'", actors)
 
 full = ok(client.post("/osdk/generate-client", json={}), "the administrator's client")
 check({"alpha_bond", "beta_bond"} <= {o["object_type_id"] for o in full["sdk"]}, "an unscoped caller still sees every project")
