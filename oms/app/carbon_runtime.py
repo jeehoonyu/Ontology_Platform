@@ -89,7 +89,7 @@ def _module_outputs(db: Session, module_id: str, state: Dict[str, Any], principa
     wm = db.get(apps.WorkshopModule, module_id)
     if wm:
         apps._get_workshop_module_or_404(db, module_id, principal, "view")
-        outputs = workshop_runtime._resolve_variables(db, wm.variables or {}, state, wm.project_id)
+        outputs = workshop_runtime._resolve_variables(db, wm.variables or {}, state, wm.project_id, principal)
         return "workshop", outputs
     sa = db.get(apps.SlateApp, module_id)
     if sa:
@@ -146,8 +146,8 @@ def open_module(workspace_id: str, module_id: str, body: StateRequest, principal
     info = _resolve_module(db, module_id, principal)
     if info["kind"] == "workshop":
         mod = db.get(apps.WorkshopModule, module_id)
-        resolved = workshop_runtime._resolve_variables(db, mod.variables or {}, body.state, mod.project_id)
-        widgets = [workshop_runtime._render_widget(db, w, resolved, mod.project_id) for w in (mod.widgets or [])]
+        resolved = workshop_runtime._resolve_variables(db, mod.variables or {}, body.state, mod.project_id, principal)
+        widgets = [workshop_runtime._render_widget(db, w, resolved, mod.project_id, principal) for w in (mod.widgets or [])]
         return {**info, "rendered": {"variables": resolved, "widgets": widgets}}
     if info["kind"] == "slate":
         app_ = db.get(apps.SlateApp, module_id)

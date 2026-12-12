@@ -3883,8 +3883,17 @@ def _logic_cmp(op: str, left: Any, right: Any) -> bool:
     return False
 
 
+def _project_condition(project_id: Any) -> List[Any]:
+    """No condition for None, one project for a string, any of them for a tuple, list or set."""
+    if project_id is None:
+        return []
+    if isinstance(project_id, (tuple, list, set, frozenset)):
+        return [models.ObjectInstance.project_id.in_(sorted(project_id))]
+    return [models.ObjectInstance.project_id == project_id]
+
+
 def _logic_object_rows(db: Session, object_type_id: str, filters: Dict[str, Any], limit: int = 1000,
-                       project_id: Optional[str] = None):
+                       project_id: Any = None):
     """Query an object set with simple equality filters (AIP Logic 'Query Objects').
 
     Returns ``(rows, total_matching)``.
@@ -3904,7 +3913,7 @@ def _logic_object_rows(db: Session, object_type_id: str, filters: Dict[str, Any]
     bounded = max(0, int(limit))
     query = db.query(models.ObjectInstance).filter(
         models.ObjectInstance.object_type_id == object_type_id,
-        *([models.ObjectInstance.project_id == project_id] if project_id is not None else []),
+        *_project_condition(project_id),
     )
 
     normalized = [{"field": key, "op": "equals", "value": value} for key, value in filters.items()]

@@ -1,7 +1,7 @@
 """Project boundaries for the core ontology and dataset data plane."""
 from __future__ import annotations
 
-from typing import Optional, Set, Type, TypeVar
+from typing import Optional, Set, Tuple, Type, TypeVar
 
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
@@ -79,6 +79,20 @@ def object_type_project(object_type) -> str:
     if column and column != "default":
         return column
     return named or column or "default"
+
+
+def instance_projects(object_type, project_id: str) -> Tuple[str, ...]:
+    """The `ObjectInstance.project_id` values that put a row of this type in `project_id`.
+
+    An instance's own column wins, as `object_type_project` lets a type's column win. The one
+    exception is the same as there: a column left at "default" was never set, so a row of a
+    type that a real project owns belongs to that project. Without it, confining a Workshop
+    console's reads to its project rendered none of a legacy type's rows (T11 of
+    GOAL_TENANCY_2026-08-27); with it, a row recorded in another real project stays out.
+    """
+    if object_type is not None and project_id != "default" and object_type_project(object_type) == project_id:
+        return (project_id, "default")
+    return (project_id,)
 
 
 def object_type_for(db: Session, principal: Principal, object_type_id: str, permission: str = "view") -> models.ObjectType:

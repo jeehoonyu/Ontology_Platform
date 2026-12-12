@@ -24,7 +24,7 @@ from sqlalchemy.orm import Session
 from pydantic import BaseModel, Field
 
 from .database import get_db
-from . import apps, models, models_action, ops_control, runtime, semantic_scope
+from . import apps, models, models_action, ops_control, property_masking, runtime, semantic_scope
 from .production_auth import Principal, require_permission
 
 router = APIRouter(tags=["workshop_runtime"])
@@ -39,6 +39,16 @@ def _object_type_project_id(db: Session, object_type_id: str) -> str:
     if not object_type:
         raise HTTPException(status_code=422, detail=f"Object type '{object_type_id}' not found")
     return semantic_scope.object_type_project(object_type)
+
+
+def _row_projects(db: Session, object_type_id: Optional[str], project_id: str):
+    """The instance project values a module's read of this type may match (see semantic_scope)."""
+    object_type = db.get(models.ObjectType, object_type_id) if object_type_id else None
+    return semantic_scope.instance_projects(object_type, project_id)
+
+
+def _in_module_project(db: Session, obj: models.ObjectInstance, project_id: str) -> bool:
+    return obj.project_id in _row_projects(db, obj.object_type_id, project_id)
 
 
 def _assert_object_type_project(db: Session, object_type_id: Optional[str], project_id: str) -> None:
@@ -112,45 +122,83 @@ def _transform(spec: Dict[str, Any], resolved: Dict[str, Any], state: Dict[str, 
     return vals
 
 
-def _resolve_one(db: Session, spec: Dict[str, Any], state: Dict[str, Any], resolved: Dict[str, Any], project_id: str) -> Any:
+def _mask_for(db: Session, principal: Any, project_id: str) -> property_masking.PropertyMask:
+    """The caller's property mask over the module's project. No principal masks every sensitive field."""
+    return property_masking.for_principal(db, principal, project_ids=[project_id])
+
+
+def _masked_value(mask: property_masking.PropertyMask, object_type_id: Any, op: str, field: Any, filters: Any = None) -> List[str]:
+    """Masked properties a computed variable would read: its filters, and its field unless it only counts."""
+    uses: Dict[str, Any] = {"filter": property_masking.filter_fields(filters or {})}
+    if op != "count" and field:
+        uses["aggregate"] = [field]
+    found = mask.masked_uses(object_type_id, uses)
+    return sorted({name for names in found.values() for name in names})
+
+
+def _resolve_one(db: Session, spec: Dict[str, Any], state: Dict[str, Any], resolved: Dict[str, Any], project_id: str,
+                 mask: Optional[property_masking.PropertyMask] = None) -> Any:
+    # Every live read below stays inside the module's project, and a masked property is either
+    # returned as the mask value or, where the variable computes over it, resolves to None.
+    mask = mask if mask is not None else _mask_for(db, None, project_id)
     dt = spec.get("definition_type", "static")
     if dt == "static":
         return spec.get("value")
     if dt == "state":
         return state.get(spec.get("key"), spec.get("default"))
     if dt == "object_set":
-        _assert_object_type_project(db, spec.get("object_type_id"), project_id)
-        rows, count = runtime._logic_object_rows(db, spec.get("object_type_id"), spec.get("filters", {}), int(spec.get("limit", 1000)))
-        return {"object_type_id": spec.get("object_type_id"), "count": count,
-                "objects": [{"id": r.id, "properties": r.properties} for r in rows]}
+        type_id = spec.get("object_type_id")
+        _assert_object_type_project(db, type_id, project_id)
+        filters = spec.get("filters", {})
+        hidden = _masked_value(mask, type_id, "count", None, filters)
+        if hidden:
+            return {"object_type_id": type_id, "count": None, "objects": [], "masked_fields": hidden}
+        rows, count = runtime._logic_object_rows(db, type_id, filters, int(spec.get("limit", 1000)),
+                                                 project_id=_row_projects(db, type_id, project_id))
+        return {"object_type_id": type_id, "count": count,
+                "objects": [{"id": r.id, "properties": mask.properties(type_id, r.properties)} for r in rows]}
     if dt == "object_set_aggregation":
-        _assert_object_type_project(db, spec.get("object_type_id"), project_id)
-        rows, _ = runtime._logic_object_rows(db, spec.get("object_type_id"), spec.get("filters", {}), limit=10 ** 9)
-        return _aggregate(rows, spec.get("op", "count"), spec.get("field"))
+        type_id = spec.get("object_type_id")
+        _assert_object_type_project(db, type_id, project_id)
+        op = spec.get("op", "count")
+        if _masked_value(mask, type_id, op, spec.get("field"), spec.get("filters", {})):
+            return None
+        rows, _ = runtime._logic_object_rows(db, type_id, spec.get("filters", {}), limit=10 ** 9,
+                                            project_id=_row_projects(db, type_id, project_id))
+        return _aggregate(rows, op, spec.get("field"))
     if dt == "object_property":
         oid = None
         if spec.get("object_id_var"):
             oid = _val(spec["object_id_var"], resolved, state)
         oid = oid or spec.get("object_id")
-        obj = db.get(models.ObjectInstance, oid) if oid else None
-        if obj:
-            _assert_object_type_project(db, obj.object_type_id, project_id)
-        return (obj.properties or {}).get(spec.get("property")) if obj else None
+        obj = db.get(models.ObjectInstance, oid) if isinstance(oid, str) else None
+        if obj is None or not _in_module_project(db, obj, project_id):
+            return None  # an object in another project reads as missing
+        _assert_object_type_project(db, obj.object_type_id, project_id)
+        return mask.properties(obj.object_type_id, obj.properties or {}).get(spec.get("property"))
     if dt == "function":
         from . import ontology_functions as _of
         fn = db.get(_of.OntologyFunction, spec.get("function_id"))
         if not fn:
             return None
         _assert_object_type_project(db, fn.object_type_id, project_id)
-        insts = db.query(models.ObjectInstance).filter(models.ObjectInstance.object_type_id == fn.object_type_id).all() if fn.object_type_id else []
         expr = fn.expression or {}
-        return _aggregate(insts, expr.get("op", "count"), expr.get("field"))
+        op = expr.get("op", "count")
+        if fn.object_type_id and _masked_value(mask, fn.object_type_id, op, expr.get("field")):
+            return None
+        insts = db.query(models.ObjectInstance).filter(
+            models.ObjectInstance.object_type_id == fn.object_type_id,
+            models.ObjectInstance.project_id.in_(_row_projects(db, fn.object_type_id, project_id)),
+        ).all() if fn.object_type_id else []
+        return _aggregate(insts, op, expr.get("field"))
     if dt == "variable_transformation":
         return _transform(spec, resolved, state)
     return spec.get("value")
 
 
-def _resolve_variables(db: Session, variables: Dict[str, Any], state: Dict[str, Any], project_id: str = "default") -> Dict[str, Any]:
+def _resolve_variables(db: Session, variables: Dict[str, Any], state: Dict[str, Any], project_id: str = "default",
+                       principal: Any = None) -> Dict[str, Any]:
+    mask = _mask_for(db, principal, project_id)
     resolved: Dict[str, Any] = {}
     pending = {k: v for k, v in (variables or {}).items() if isinstance(v, dict)}
     # plain (non-dict) variables are treated as static literals
@@ -165,7 +213,7 @@ def _resolve_variables(db: Session, variables: Dict[str, Any], state: Dict[str, 
             deps = _deps(spec)
             if any(d not in resolved and d not in state for d in deps):
                 continue
-            resolved[name] = _resolve_one(db, spec, state, resolved, project_id)
+            resolved[name] = _resolve_one(db, spec, state, resolved, project_id, mask)
             del pending[name]
             progressed = True
         if not progressed:
@@ -178,7 +226,8 @@ def _resolve_variables(db: Session, variables: Dict[str, Any], state: Dict[str, 
 # ---------------------------------------------------------------------------
 # Widget rendering
 # ---------------------------------------------------------------------------
-def _render_widget(db: Session, widget: Dict[str, Any], resolved: Dict[str, Any], project_id: str) -> Dict[str, Any]:
+def _render_widget(db: Session, widget: Dict[str, Any], resolved: Dict[str, Any], project_id: str,
+                   principal: Any = None) -> Dict[str, Any]:
     wtype = widget.get("type")
     out: Dict[str, Any] = {"type": wtype, "title": widget.get("title")}
     var = widget.get("variable") or (widget.get("config") or {}).get("variable")
@@ -189,9 +238,17 @@ def _render_widget(db: Session, widget: Dict[str, Any], resolved: Dict[str, Any]
             out["sample_ids"] = [o["id"] for o in bound["objects"][:5]]
         elif widget.get("object_type_id"):
             _assert_object_type_project(db, widget["object_type_id"], project_id)
-            rows, count = runtime._logic_object_rows(db, widget["object_type_id"], widget.get("filters", {}), 5)
-            out["row_count"] = count
-            out["sample_ids"] = [r.id for r in rows]
+            hidden = _masked_value(_mask_for(db, principal, project_id), widget["object_type_id"], "count", None,
+                                   widget.get("filters", {}))
+            if hidden:
+                out["row_count"] = None
+                out["sample_ids"] = []
+                out["masked_fields"] = hidden
+            else:
+                rows, count = runtime._logic_object_rows(db, widget["object_type_id"], widget.get("filters", {}), 5,
+                                                         project_id=_row_projects(db, widget["object_type_id"], project_id))
+                out["row_count"] = count
+                out["sample_ids"] = [r.id for r in rows]
         else:
             out["row_count"] = 0
             out["sample_ids"] = []
@@ -365,15 +422,15 @@ def workshop_dependencies(module_id: str, principal: Principal = Depends(require
 @router.post("/apps/workshop/{module_id}/resolve")
 def resolve_variables(module_id: str, body: StateRequest, principal: Principal = Depends(require_permission("view")), db: Session = Depends(get_db)):
     mod = _get_module(db, module_id, principal, "view")
-    resolved = _resolve_variables(db, mod.variables or {}, body.state, mod.project_id)
+    resolved = _resolve_variables(db, mod.variables or {}, body.state, mod.project_id, principal)
     return {"module_id": module_id, "state": body.state, "variables": resolved}
 
 
 @router.post("/apps/workshop/{module_id}/render-live")
 def render_live(module_id: str, body: StateRequest, principal: Principal = Depends(require_permission("view")), db: Session = Depends(get_db)):
     mod = _get_module(db, module_id, principal, "view")
-    resolved = _resolve_variables(db, mod.variables or {}, body.state, mod.project_id)
-    widgets = [_render_widget(db, w, resolved, mod.project_id) for w in (mod.widgets or [])]
+    resolved = _resolve_variables(db, mod.variables or {}, body.state, mod.project_id, principal)
+    widgets = [_render_widget(db, w, resolved, mod.project_id, principal) for w in (mod.widgets or [])]
     return {"module_id": module_id, "page": body.state.get("_page"),
             "variables": resolved, "widgets": widgets}
 
@@ -391,6 +448,6 @@ def fire_events(module_id: str, body: EventRequest, principal: Principal = Depen
             proposed_actions.append({"action_type_id": effect["action_type_id"],
                                      "mutated_object_ids": effect["mutated_object_ids"]})
     db.commit()
-    resolved = _resolve_variables(db, mod.variables or {}, state, mod.project_id)
+    resolved = _resolve_variables(db, mod.variables or {}, state, mod.project_id, principal)
     return {"module_id": module_id, "state": state, "effects": effects,
             "applied_actions": proposed_actions, "variables": resolved}
