@@ -45,6 +45,28 @@ export function listDataAssets(): Promise<DataAsset[]> {
   return api<DataAsset[]>("/data-assets");
 }
 
+export type DatasetInfo = Pick<DataAsset, "id" | "display_name"> & { columns: string[]; count: number };
+export interface MapResult {
+  mapped: number;
+  inside: number;
+  points: { lat: number; lng: number; count: number; label: string }[];
+}
+export interface ChartResult { column: string; size: number; points: [string, number][] }
+export interface DashboardResult {
+  display_name: string;
+  columns: string[];
+  total: number;
+  matched: number;
+  rows: TableRow[];
+  choices: Record<string, string[]>;
+  maps: Record<string, MapResult>;
+  charts: Record<string, ChartResult>;
+}
+
+export function listProjectDatasets(project: string): Promise<DatasetInfo[]> {
+  return api<DatasetInfo[]>(`/workshop-data/catalog?project_id=${encodeURIComponent(project)}`);
+}
+
 export function getDataAsset(id: string): Promise<DataAsset> {
   return api<DataAsset>(`/data-assets/${encodeURIComponent(id)}`);
 }

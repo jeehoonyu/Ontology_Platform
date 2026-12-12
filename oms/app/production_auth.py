@@ -216,9 +216,8 @@ def current_principal(request: Request, db: Session = Depends(get_db)) -> Princi
 # tuple would let the audit and the gate drift apart while both looked right.
 PUBLIC_PREFIXES = ("/auth/", "/health/", "/workspace", "/react/", "/ui/",
                    "/docs", "/redoc", "/openapi.json")
-# Writes a viewer may make: their own favorites, which change nothing anyone else sees (GOAL_HOME
-# H13a, decision FI). Exact paths, never prefixes.
-VIEW_WRITES = frozenset({"/ui-state/favorites"})
+# Viewer POSTs for personal favorites and read-only dashboard queries. Exact paths only.
+VIEW_WRITES = frozenset({"/ui-state/favorites", "/workshop-data/query"})
 
 
 def require_permission(permission: str):

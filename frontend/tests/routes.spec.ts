@@ -498,7 +498,7 @@ for (const [kind, view, title] of BUILDERS) {
     await expect(onCanvas(other.node)).toBeVisible();
     await expectSameDocument(page, "choosing an artifact");
     // Work on this one: a preview, and a node added, which Undo could take back.
-    await page.getByRole("button", { name: "Preview", exact: true }).click();
+    await page.getByRole("button", { name: kind === "workshop" ? "Validate graph" : "Preview", exact: true }).click();
     await expect(page.locator(".preview-metrics"), "the preview did not run, so its absence below proves nothing").toBeVisible();
     await page.locator(".node-library-list button").first().click();
     await expect(undo, "adding a node left nothing to undo, so its absence below proves nothing").toBeEnabled();

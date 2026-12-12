@@ -174,6 +174,7 @@ async function stageToScreen(page: Page, x: number, y: number) {
 
 /** Presses on bare canvas at one stage point and drags to another, live, not released. */
 async function startLasso(page: Page, from: [number, number], to: [number, number], shift = false) {
+  await page.getByRole("button", { name: "Select region" }).click();
   const start = await stageToScreen(page, ...from);
   const end = await stageToScreen(page, ...to);
   await page.mouse.move(start.x, start.y);
@@ -852,4 +853,27 @@ test.describe("the strip says whether there is unsaved work", () => {
     await expect(strip.locator(".saved-state"), "saving the configuration left it counted as unsaved")
       .toHaveText("Saved");
   });
+});
+
+test("Pan moves the viewport and Fit frames a wide graph", async ({ page }, info) => {
+  test.skip(info.project.name !== "desktop-1280");
+  const { canvas } = await openFixture(page, [{ id: "a", x: 80, y: 90 }, { id: "b", x: 1300, y: 520 }], [["a", "b"]]);
+  const start = await stageToScreen(page, 190, 210);
+  await page.mouse.move(start.x, start.y);
+  await page.mouse.down();
+  await page.mouse.move(start.x + 32, start.y + 20, { steps: 5 });
+  await page.mouse.up();
+  const end = await stageToScreen(page, 190, 210);
+  expect(end.x - start.x).toBeCloseTo(32, 0);
+  expect(end.y - start.y).toBeCloseTo(20, 0);
+  await expect(page.getByRole("button", { name: "Undo move" })).toBeDisabled();
+  await page.getByRole("button", { name: "Fit to view" }).click();
+  const view = (await canvas.boundingBox())!;
+  for (const id of ["a", "b"]) {
+    const card = (await node(page, id).boundingBox())!;
+    expect(card.x).toBeGreaterThanOrEqual(view.x);
+    expect(card.y).toBeGreaterThanOrEqual(view.y);
+    expect(card.x + card.width).toBeLessThanOrEqual(view.x + view.width);
+    expect(card.y + card.height).toBeLessThanOrEqual(view.y + view.height);
+  }
 });

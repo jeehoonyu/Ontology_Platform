@@ -36,7 +36,7 @@ import {
   suggestPipelineNode,
   updatePipelineNode
 } from "../api/workspaceState";
-import { BottomDrawer, LASSO_ID, PipelineCanvas, ZOOM_FIT, ZOOM_MAX, ZOOM_MIN } from "../components/canvas/PipelineCanvas";
+import { BottomDrawer, LASSO_ID, PipelineCanvas, ZOOM_MAX, ZOOM_MIN } from "../components/canvas/PipelineCanvas";
 import { DataTable, EmptyState, KeyValueGrid, Panel, StatusBadge, UnknownResource } from "../components/data/DataDisplay";
 import { ACTION_RESULT, CHECK_RESULT, JOB_STATUS, NODE_STATUS, intentOf } from "../components/data/intents";
 import { Toolbar } from "../components/workbench/Workbench";
@@ -124,7 +124,12 @@ export function PipelineBuilder() {
   const outputs = loadedOutputs?.graph_id === selectedGraphId ? loadedOutputs : null;
   const [loadedContracts, setContracts] = useState<{ id: string; value: PipelineOntologyContractState } | null>(null);
   const contracts = loadedContracts?.id === selectedGraphId ? loadedContracts.value : null;
+  const [offset, setOffset] = useState({ x: 0, y: 0 });
   const [zoom, setZoom] = useState(0.86);
+  useEffect(() => {
+    setOffset({ x: 0, y: 0 });
+    setZoom(0.86);
+  }, [selectedGraphId]);
   // Committed node moves, newest last, each with every position before it. V6 of
   // GOAL_MOVEMENT_2026-09-12: a drop saved positions to the server and nothing
   // could take a move back. A move belongs to the graph it was made on, so a
@@ -486,12 +491,33 @@ export function PipelineBuilder() {
   // renders it, so the reference cannot disagree with the wiring, and every row names the
   // button that does the same thing. Each row is joined to its handler here, and a row with
   // no handler does not compile. X4 of GOAL_GRAPH_2026-09-23.
+  function fitCanvas() {
+    const view = canvasRef.current;
+    if (!view) return;
+    view.scrollTo(0, 0);
+    const cards = Array.from(view.querySelectorAll<HTMLElement>(".pipeline-node"));
+    if (!cards.length) {
+      setZoom(0.86);
+      setOffset({ x: 0, y: 0 });
+      return;
+    }
+    const left = Math.min(...cards.map(card => card.offsetLeft));
+    const top = Math.min(...cards.map(card => card.offsetTop));
+    const right = Math.max(...cards.map(card => card.offsetLeft + card.offsetWidth));
+    const bottom = Math.max(...cards.map(card => card.offsetTop + card.offsetHeight));
+    const scale = Math.min(ZOOM_MAX, Math.max(1, view.clientWidth - 88) / (right - left),
+      Math.max(1, view.clientHeight - 96) / (bottom - top));
+    setZoom(scale);
+    setOffset({ x: (view.clientWidth + 44 - (left + right) * scale) / 2,
+      y: (view.clientHeight + 48 - (top + bottom) * scale) / 2 });
+  }
+
   const runs: Record<PipelineHotkeyId, () => void> = {
     selectAll,
     selectParents: () => selectAlongEdges("parents"),
     selectChildren: () => selectAlongEdges("children"),
     search: openSearch,
-    fit: () => setZoom(ZOOM_FIT),
+    fit: fitCanvas,
     copy: () => void copySelection(),
     paste: () => void pasteNodes(),
     deleteSelected: () => void deleteSelected(),
@@ -768,8 +794,8 @@ export function PipelineBuilder() {
     if (!point || !container) return;
     const rect = container.getBoundingClientRect();
     void addNodeAtDrop({
-      x: Math.max(0, (point.x - rect.left + container.scrollLeft) / zoom - 86),
-      y: Math.max(0, (point.y - rect.top + container.scrollTop) / zoom - 28)
+      x: Math.max(0, (point.x - rect.left + container.scrollLeft - offset.x) / zoom - 86),
+      y: Math.max(0, (point.y - rect.top + container.scrollTop - offset.y) / zoom - 28)
     }, id.replace("palette:", ""));
   }
 
@@ -972,6 +998,7 @@ export function PipelineBuilder() {
             {graphMissing ? <UnknownResource noun="pipeline" id={route.graph} /> : <PipelineCanvas
               canvas={canvas}
               zoom={zoom}
+              offset={offset} onOffset={setOffset} onFit={fitCanvas}
               onZoom={(next) => setZoom(Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, next)))}
               selectedNodeId={selectedNodeId}
               selection={selection}

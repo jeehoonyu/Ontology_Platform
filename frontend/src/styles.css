@@ -3152,8 +3152,6 @@ pre {
   transform-origin: 0 0;
 }
 
-/* Bare canvas, under everything else on the stage, which a drag turns into a
-   selection rectangle. No `touch-action`: a finger here scrolls. X2 of GOAL_GRAPH. */
 /* How many nodes this view hides, and the control that shows them. X6 of GOAL_GRAPH. */
 .canvas-hidden-note {
   position: absolute;
@@ -8781,3 +8779,100 @@ pre {
 .grid-table [data-pinned-edge] {
   box-shadow: inset -2px 0 0 #cfd8dc;
 }
+
+.canvas-controls button[aria-pressed] { width: 48px; font-size: 12px; }
+.canvas-controls button[aria-pressed=true],
+.visual-builder-actions button[aria-pressed=true] { color: white; background: #17658e; }
+.dialog.workshop-preview { width: min(1080px, 94vw); max-height: 90vh; overflow: auto; padding: 24px; background: #f4f7fa; }
+.workshop-preview header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.workshop-preview h2, .workshop-preview h3 { margin: 6px 0; }
+.workshop-preview h3 { font-size: 15px; margin-bottom: 14px; }
+.workshop-widgets { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.workshop-widgets > section { min-width: 0; padding: 18px; border: 1px solid #ccd8df; border-radius: 6px; background: white; }
+.workshop-widgets .wide { grid-column: 1 / -1; overflow: auto; }
+.workshop-widgets output { display: block; color: #146082; font-size: 36px; font-weight: 600; }
+.workshop-filter { display: flex; gap: 8px; flex-wrap: wrap; }
+.workshop-filter select { flex: 1; min-width: 0; }
+
+@media (min-width: 1101px) {
+  .pipeline-workbench-page .pane-host > .pane-host-row {
+    height: clamp(410px, calc(100vh - 275px), 100vh);
+    min-height: 0;
+  }
+  .pipeline-workbench-page .pane:has(> #pane-body-canvas):not(.pane-collapsed) { flex: 1 1 0; }
+  .pipeline-workbench-page #pane-body-canvas > .pipeline-body {
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+  }
+  .pipeline-body > .pipeline-canvas { flex: 1 1 auto; min-height: 200px; }
+  .pipeline-body > :not(.pipeline-canvas) { flex: none; }
+}
+.visual-builder-actions select[aria-label="Bind data"] { width: min(170px, 32vw); }
+
+@media (max-width: 700px) {
+  .workshop-widgets { grid-template-columns: minmax(0, 1fr); }
+}
+
+.canvas-legend { pointer-events: none; }
+.canvas-drop-ghost {
+  position: absolute;
+  pointer-events: none;
+  z-index: 8;
+  display: grid;
+  place-items: center;
+  border: 2px dashed #12689b;
+  border-radius: 5px;
+  background: rgb(224 242 255 / 90%);
+  color: #10577e;
+  font-weight: 600;
+}
+.visual-flow-canvas { position: relative; }
+.ws-open { color: #11618e; font-weight: 600; padding: 6px; }
+.ws-published { padding: clamp(10px, 3vw, 36px); background: #f4f7fa; min-height: 100%; }
+.ws-published h2, .ws-section h3, .ws-section h4 { margin: 4px 0 12px; }
+.ws-grid { display: grid; grid-template-columns: repeat(12,minmax(0,1fr)); gap: 14px; align-items: start; }
+.ws-section { background: #edf2f6; border: 1px solid #d4e0e7; border-radius: 8px; padding: 12px; min-width: 0; overflow-wrap: anywhere; container-type: inline-size; }
+.ws-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.ws-row label { display: grid; gap: 4px; color: #425766; font-size: 12px; min-width: 0; flex: 1 1 110px; margin: 4px 0; }
+.ws-row input, .ws-row select { max-width: 100%; min-width: 0; border: 1px solid #c2d0d9; border-radius: 4px; padding: 5px; }
+.ws-row input[type=range] { width: 100%; padding: 0; accent-color: #17658e; }
+.ws-target, .ws-drag { margin-top: 8px; border: 1px solid #c9d7e1; border-radius: 5px; padding: 9px; background: white; }
+.ws-target.over { box-shadow: inset 0 4px #0b83c4; background: #e2f4ff; }
+.ws-drag { color: #095d8b; box-shadow: 0 5px 20px #183f5533; }
+.ws-end { text-align: center; border: 1px dashed #8daac0; color: #486377; padding: 16px 4px; }
+.ws-row .ws-grip { cursor: grab; touch-action: none; margin-right: auto; color: #134968; font-weight: 600; }
+.ws-map.leaflet-container { height: 300px; background: #dceef6; margin: 10px 0; z-index: 0; }
+.ws-chart { margin: 10px 0; }
+.ws-chart figcaption { color: #516778; margin-bottom: 12px; }
+.ws-values > div { display: grid; grid-template-columns: minmax(45px, 25%) 1fr auto; align-items: center; gap: 10px; margin: 7px 0; }
+.ws-chart span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ws-chart i { display: block; height: 18px; background: #117d94; border-radius: 3px; }
+@container (max-width: 475px) { .workshop-widgets { grid-template-columns: minmax(0,1fr); } }
+@media (max-width: 760px) {
+  .ws-grid > .ws-section { grid-column: 1 / -1 !important; }
+  .workshop-preview header { flex-wrap: wrap; }
+}
+
+.ws-source { display: block; color: #567185; margin-bottom: 10px; overflow-wrap: anywhere; }
+.ws-published > p, .workshop-preview > p { margin: 6px 0 12px; overflow-wrap: anywhere; }
+.ws-published header h2 { font-size: 22px; color: #17374a; }
+.ws-section:has(.ws-resize) { position: relative; padding-bottom: 36px; }
+.ws-section .ws-resize { position: absolute; bottom: 3px; right: 4px; min-width: 30px; padding: 2px; color: #285f80; background: transparent; border: 0; font-size: 18px; touch-action: none; cursor: nwse-resize; }
+.ws-section:has(.ws-resize[aria-pressed=true]) { z-index: 3; outline: 2px dashed #12749c; }
+@media (max-width: 760px) { .ws-resize { display: none; } }
+
+.ws-chart svg { display: block; width: 100%; max-height: 280px; color: #456377; }
+.ws-chart svg text { font-size: 13px; fill: currentColor; }
+.ws-chart .ws-values { max-height: 240px; overflow: auto; }
+.ws-donut { margin: 12px auto; width: min(200px,90%); aspect-ratio: 1; border-radius: 50%; display: grid; place-items: center; }
+.ws-donut span { width: 66%; aspect-ratio: 1; background: white; border-radius: 50%; display: grid; place-items: center; font-size: 18px; font-weight: 600; }
+.ws-map-tools { margin: 10px 0; }
+.ws-map-tools button[aria-pressed=true] { background: #126781; color: white; }
+.ws-locations { max-height: 160px; overflow: auto; display: grid; gap: 5px; }
+.ws-locations button { text-align: left; }
+
+.ws-map .ws-cluster-count { background: transparent; color: white; box-shadow: none; border: 0; font-size: 11px; font-weight: 700; pointer-events: none; }
+.ws-chart[data-chart=donut] .ws-values { max-width: 420px; margin: auto; }
+.ws-chart[data-chart=donut] .ws-values > div { grid-template-columns: 16px minmax(0, 1fr) auto; }
+.ws-chart[data-chart=donut] .ws-values > div > div { grid-area: 1 / 1; }

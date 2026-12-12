@@ -14,10 +14,11 @@ const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]), selec
  * The opener is read during the first render, before a child's autoFocus moves focus
  * into the dialog.
  */
-export function Dialog({ label, labelledBy, onClose, className, backdropClassName, children }: {
+export function Dialog({ label, labelledBy, onClose, escapeHandledByChild, className, backdropClassName, children }: {
   label?: string;
   labelledBy?: string;
   onClose: () => void;
+  escapeHandledByChild?: boolean;
   className?: string;
   backdropClassName?: string;
   children: ReactNode;
@@ -29,6 +30,8 @@ export function Dialog({ label, labelledBy, onClose, className, backdropClassNam
   const trigger = useRef(triggerOf(opener.current));
   const close = useRef(onClose);
   close.current = onClose;
+  const childEscape = useRef(escapeHandledByChild);
+  childEscape.current = escapeHandledByChild;
 
   useEffect(() => {
     const node = panel.current;
@@ -43,6 +46,7 @@ export function Dialog({ label, labelledBy, onClose, className, backdropClassNam
       // An Escape that ends an IME composition is the composition's, not the dialog's.
       if (event.isComposing || event.keyCode === 229) return;
       if (event.key === "Escape") {
+        if (childEscape.current) return;
         event.preventDefault();
         event.stopPropagation();
         close.current();
