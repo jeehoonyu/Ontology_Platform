@@ -172,13 +172,25 @@ def _upsert_eval_suite(
 DEFAULT_PROJECT_ID = "default"
 
 
-def _object_payload(obj: models.ObjectInstance) -> Dict[str, Any]:
-    return {
+def _object_payload(obj: models.ObjectInstance, mask: Any = None) -> Dict[str, Any]:
+    payload = {
         "id": obj.id,
         "object_type_id": obj.object_type_id,
         "properties": obj.properties or {},
         "lineage": obj.lineage or {},
     }
+    return payload if mask is None else mask.object(payload)
+
+
+MASKED = "***"
+
+
+def _shown(*values: Any) -> Any:
+    """The first value that is set and not masked: a hidden title must not become a label or a time."""
+    for value in values:
+        if value not in (None, "", MASKED):
+            return value
+    return None
 
 
 def _link_payload(link: models.LinkInstance) -> Dict[str, Any]:
@@ -726,8 +738,11 @@ def create_case_finding(
     return _object_payload(finding)
 
 
-def draft_case_report(db: Session, *, case_id: str, actor: str = "analyst") -> Dict[str, Any]:
-    summary = summarize_case(db, case_id=case_id)
+def draft_case_report(db: Session, *, case_id: str, actor: str = "analyst",
+                      projects: Optional[Set[str]] = None, mask: Any = None) -> Dict[str, Any]:
+    # The summary a caller drafts from is the one they may read, so a report never carries a
+    # value the drafter could not see: a hidden case title becomes the case id.
+    summary = summarize_case(db, case_id=case_id, projects=projects, mask=mask)
     report_id = _stable_id("report", f"{case_id}:{summary['summary']}")
     report = _upsert_object_instance(
         db,
@@ -735,7 +750,7 @@ def draft_case_report(db: Session, *, case_id: str, actor: str = "analyst") -> D
         object_type_id="sentinel_report",
         actor=actor,
         properties={
-            "title": f"Report for {summary['case'].get('title', case_id)}",
+            "title": f"Report for {_shown(summary['case'].get('title')) or case_id}",
             "case_id": case_id,
             "summary": summary["summary"],
             "status": "DRAFT",
@@ -753,11 +768,37 @@ def draft_case_report(db: Session, *, case_id: str, actor: str = "analyst") -> D
     )
     create_audit_log(db, actor=actor, event_type="sentinel.report.drafted", subject_type="sentinel_report", subject_id=report_id, payload={"case_id": case_id})
     db.commit()
-    return _object_payload(report)
+    return _object_payload(report, mask)
 
 
-def _all_links(db: Session) -> List[models.LinkInstance]:
-    return db.query(models.LinkInstance).all()
+def _all_links(db: Session, projects: Optional[Set[str]] = None) -> List[models.LinkInstance]:
+    """Every link a traversal may follow. With `projects`, only links recorded in one of them whose
+    two ends are too, so a walk never passes through, or reveals, an object of another project."""
+    query = db.query(models.LinkInstance)
+    if projects is None:
+        return query.all()
+    links = query.filter(models.LinkInstance.project_id.in_(projects)).all()
+    ends = {item for link in links for item in (link.source_object_id, link.target_object_id)}
+    visible = {
+        object_id for (object_id,) in db.query(models.ObjectInstance.id).filter(
+            models.ObjectInstance.id.in_(ends), models.ObjectInstance.project_id.in_(projects)).all()
+    } if ends else set()
+    return [link for link in links if link.source_object_id in visible and link.target_object_id in visible]
+
+
+def _nodes(db: Session, object_ids: Iterable[str], projects: Optional[Set[str]]) -> List[models.ObjectInstance]:
+    ids = list(object_ids)
+    if not ids:
+        return []
+    query = db.query(models.ObjectInstance).filter(models.ObjectInstance.id.in_(ids))
+    if projects is not None:
+        query = query.filter(models.ObjectInstance.project_id.in_(projects))
+    return query.all()
+
+
+def visible_object(db: Session, object_id: str, projects: Optional[Set[str]]) -> Optional[models.ObjectInstance]:
+    found = _nodes(db, [object_id], projects)
+    return found[0] if found else None
 
 
 def _adjacency(links: Iterable[models.LinkInstance]) -> Dict[str, List[Tuple[str, models.LinkInstance]]]:
@@ -768,9 +809,12 @@ def _adjacency(links: Iterable[models.LinkInstance]) -> Dict[str, List[Tuple[str
     return adjacency
 
 
-def graph_neighbors(db: Session, *, object_id: str, depth: int = 1) -> Dict[str, Any]:
+def graph_neighbors(db: Session, *, object_id: str, depth: int = 1,
+                    projects: Optional[Set[str]] = None, mask: Any = None) -> Dict[str, Any]:
     depth = max(0, min(depth, 5))
-    links = _all_links(db)
+    if projects is not None and visible_object(db, object_id, projects) is None:
+        return {"nodes": [], "edges": []}
+    links = _all_links(db, projects)
     adjacency = _adjacency(links)
     seen: Set[str] = {object_id}
     queue = deque([(object_id, 0)])
@@ -786,17 +830,22 @@ def graph_neighbors(db: Session, *, object_id: str, depth: int = 1) -> Dict[str,
                 seen.add(neighbor)
                 queue.append((neighbor, current_depth + 1))
 
-    nodes = db.query(models.ObjectInstance).filter(models.ObjectInstance.id.in_(seen)).all() if seen else []
+    nodes = _nodes(db, seen, projects)
     selected_links = [link for link in links if link.id in edge_ids]
-    return {"nodes": [_object_payload(node) for node in nodes], "edges": [_link_payload(link) for link in selected_links]}
+    return {"nodes": [_object_payload(node, mask) for node in nodes], "edges": [_link_payload(link) for link in selected_links]}
 
 
-def case_subgraph(db: Session, *, case_id: str, depth: int = 2) -> Dict[str, Any]:
-    return graph_neighbors(db, object_id=case_id, depth=depth)
+def case_subgraph(db: Session, *, case_id: str, depth: int = 2,
+                  projects: Optional[Set[str]] = None, mask: Any = None) -> Dict[str, Any]:
+    return graph_neighbors(db, object_id=case_id, depth=depth, projects=projects, mask=mask)
 
 
-def shortest_path(db: Session, *, source_id: str, target_id: str, max_depth: int = 6) -> Dict[str, Any]:
-    links = _all_links(db)
+def shortest_path(db: Session, *, source_id: str, target_id: str, max_depth: int = 6,
+                  projects: Optional[Set[str]] = None, mask: Any = None) -> Dict[str, Any]:
+    if projects is not None and (visible_object(db, source_id, projects) is None
+                                 or visible_object(db, target_id, projects) is None):
+        return {"found": False, "object_ids": [], "nodes": [], "edges": []}
+    links = _all_links(db, projects)
     adjacency = _adjacency(links)
     queue = deque([(source_id, [source_id], [])])
     seen = {source_id}
@@ -805,8 +854,8 @@ def shortest_path(db: Session, *, source_id: str, target_id: str, max_depth: int
     while queue:
         current, path, edge_path = queue.popleft()
         if current == target_id:
-            nodes = db.query(models.ObjectInstance).filter(models.ObjectInstance.id.in_(path)).all()
-            node_map = {node.id: _object_payload(node) for node in nodes}
+            nodes = _nodes(db, path, projects)
+            node_map = {node.id: _object_payload(node, mask) for node in nodes}
             return {
                 "found": True,
                 "object_ids": path,
@@ -824,26 +873,27 @@ def shortest_path(db: Session, *, source_id: str, target_id: str, max_depth: int
     return {"found": False, "object_ids": [], "nodes": [], "edges": []}
 
 
-def case_timeline(db: Session, *, case_id: str) -> Dict[str, Any]:
-    subgraph = case_subgraph(db, case_id=case_id, depth=2)
+def case_timeline(db: Session, *, case_id: str,
+                  projects: Optional[Set[str]] = None, mask: Any = None) -> Dict[str, Any]:
+    subgraph = case_subgraph(db, case_id=case_id, depth=2, projects=projects, mask=mask)
     items = []
     for node in subgraph["nodes"]:
         props = node["properties"]
-        timestamp = props.get("event_time") or props.get("observed_at") or props.get("captured_at")
+        timestamp = _shown(props.get("event_time"), props.get("observed_at"), props.get("captured_at"))
         if not timestamp:
             continue
         items.append({
             "timestamp": timestamp,
             "object_id": node["id"],
             "object_type_id": node["object_type_id"],
-            "title": props.get("title") or props.get("name") or node["id"],
-            "summary": props.get("summary") or props.get("text") or props.get("description"),
+            "title": _shown(props.get("title"), props.get("name")) or node["id"],
+            "summary": _shown(props.get("summary"), props.get("text"), props.get("description")),
         })
     return {"case_id": case_id, "timeline": sorted(items, key=lambda item: item["timestamp"])}
 
 
-def case_provenance(db: Session, *, case_id: str) -> Dict[str, Any]:
-    subgraph = case_subgraph(db, case_id=case_id, depth=2)
+def case_provenance(db: Session, *, case_id: str, projects: Optional[Set[str]] = None) -> Dict[str, Any]:
+    subgraph = case_subgraph(db, case_id=case_id, depth=2, projects=projects)
     provenance = []
     for edge in subgraph["edges"]:
         props = edge["properties"]
@@ -861,32 +911,34 @@ def case_provenance(db: Session, *, case_id: str) -> Dict[str, Any]:
     return {"case_id": case_id, "provenance": provenance}
 
 
-def summarize_case(db: Session, *, case_id: str) -> Dict[str, Any]:
-    case = db.query(models.ObjectInstance).filter(models.ObjectInstance.id == case_id).first()
+def summarize_case(db: Session, *, case_id: str,
+                   projects: Optional[Set[str]] = None, mask: Any = None) -> Dict[str, Any]:
+    case = visible_object(db, case_id, projects)
     if not case:
         raise ValueError(f"Case '{case_id}' not found")
-    subgraph = case_subgraph(db, case_id=case_id, depth=2)
+    case_properties = _object_payload(case, mask)["properties"]
+    subgraph = case_subgraph(db, case_id=case_id, depth=2, projects=projects, mask=mask)
     counts: Dict[str, int] = {}
     for node in subgraph["nodes"]:
         counts[node["object_type_id"]] = counts.get(node["object_type_id"], 0) + 1
     evidence_titles = [
-        node["properties"].get("title")
+        _shown(node["properties"].get("title"))
         for node in subgraph["nodes"]
         if node["object_type_id"] == "sentinel_evidence_document"
     ]
     entity_names = [
-        node["properties"].get("name")
+        _shown(node["properties"].get("name"))
         for node in subgraph["nodes"]
         if node["object_type_id"] == "sentinel_entity"
     ]
-    title = (case.properties or {}).get("title", case_id)
+    title = _shown(case_properties.get("title")) or case_id
     summary = (
         f"Case '{title}' contains {counts.get('sentinel_evidence_document', 0)} evidence item(s), "
         f"{counts.get('sentinel_entity', 0)} extracted entity/entities, and "
         f"{counts.get('sentinel_task', 0)} task(s)."
     )
     return {
-        "case": case.properties or {},
+        "case": case_properties,
         "summary": summary,
         "evidence_titles": [item for item in evidence_titles if item],
         "entity_names": [item for item in entity_names if item],
@@ -894,8 +946,8 @@ def summarize_case(db: Session, *, case_id: str) -> Dict[str, Any]:
     }
 
 
-def missing_evidence(db: Session, *, case_id: str) -> Dict[str, Any]:
-    subgraph = case_subgraph(db, case_id=case_id, depth=2)
+def missing_evidence(db: Session, *, case_id: str, projects: Optional[Set[str]] = None) -> Dict[str, Any]:
+    subgraph = case_subgraph(db, case_id=case_id, depth=2, projects=projects)
     object_types = {node["object_type_id"] for node in subgraph["nodes"]}
     missing = []
     if "sentinel_evidence_document" not in object_types:
@@ -909,8 +961,8 @@ def missing_evidence(db: Session, *, case_id: str) -> Dict[str, Any]:
     return {"case_id": case_id, "missing": missing, "complete": not missing}
 
 
-def suggest_next_steps(db: Session, *, case_id: str) -> Dict[str, Any]:
-    gaps = missing_evidence(db, case_id=case_id)["missing"]
+def suggest_next_steps(db: Session, *, case_id: str, projects: Optional[Set[str]] = None) -> Dict[str, Any]:
+    gaps = missing_evidence(db, case_id=case_id, projects=projects)["missing"]
     suggestions = [
         {"title": gap, "priority": "high" if "finding" in gap.lower() else "normal"}
         for gap in gaps
@@ -920,25 +972,24 @@ def suggest_next_steps(db: Session, *, case_id: str) -> Dict[str, Any]:
     return {"case_id": case_id, "suggestions": suggestions}
 
 
-def sentinel_summary(db: Session) -> Dict[str, Any]:
-    counts = {
-        object_type_id: db.query(models.ObjectInstance).filter(
-            models.ObjectInstance.object_type_id == object_type_id
-        ).count()
-        for object_type_id in SENTINEL_OBJECT_TYPES
-    }
-    open_cases = [
-        {
+def sentinel_summary(db: Session, *, projects: Optional[Set[str]] = None, mask: Any = None) -> Dict[str, Any]:
+    def of_type(object_type_id: str):
+        query = db.query(models.ObjectInstance).filter(models.ObjectInstance.object_type_id == object_type_id)
+        return query if projects is None else query.filter(models.ObjectInstance.project_id.in_(projects))
+
+    counts = {object_type_id: of_type(object_type_id).count() for object_type_id in SENTINEL_OBJECT_TYPES}
+    open_cases = []
+    for item in of_type("sentinel_case").all():
+        props = _object_payload(item, mask)["properties"]
+        # A masked status is not known to be CLOSED, so the case stays listed, as it is unhidden.
+        if (item.properties or {}).get("status") == "CLOSED" and props.get("status") != MASKED:
+            continue
+        open_cases.append({
             "id": item.id,
-            "title": (item.properties or {}).get("title"),
-            "status": (item.properties or {}).get("status"),
-            "sensitivity": (item.properties or {}).get("sensitivity"),
-        }
-        for item in db.query(models.ObjectInstance).filter(
-            models.ObjectInstance.object_type_id == "sentinel_case"
-        ).all()
-        if (item.properties or {}).get("status") != "CLOSED"
-    ]
+            "title": props.get("title"),
+            "status": props.get("status"),
+            "sensitivity": props.get("sensitivity"),
+        })
     return {
         "domain": "sentinel_operations_graph",
         "object_counts": counts,

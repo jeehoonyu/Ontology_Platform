@@ -5,7 +5,7 @@ import uuid
 tmpdir = tempfile.TemporaryDirectory()
 os.environ["DATABASE_URL"] = f"sqlite:///{os.path.join(tmpdir.name, 'sentinel_graph.db')}"
 
-from app import models, models_action, schemas  # noqa: E402
+from app import models, models_action, production_auth, schemas  # noqa: E402
 from app.database import SessionLocal, engine  # noqa: E402
 from app.main import (  # noqa: E402
     bootstrap_sentinel_domain,
@@ -29,6 +29,7 @@ from app.main import (  # noqa: E402
 )
 
 
+LOCAL = production_auth._local_principal()
 models.Base.metadata.create_all(bind=engine)
 models_action.Base.metadata.create_all(bind=engine)
 
@@ -98,24 +99,25 @@ def main():
         )
         assert finding["properties"]["confidence"] == 0.82
 
-        graph = get_case_graph("case_line4_pump", db=db)
+        graph = get_case_graph("case_line4_pump", db=db, principal=LOCAL)
         assert len(graph["nodes"]) >= 5
         assert any(edge["link_type_id"] == "evidence_mentions_entity" for edge in graph["edges"])
 
-        timeline = get_case_timeline("case_line4_pump", db)
+        timeline = get_case_timeline("case_line4_pump", db, principal=LOCAL)
         assert len(timeline["timeline"]) >= 2
 
-        provenance = get_case_provenance("case_line4_pump", db)
+        provenance = get_case_provenance("case_line4_pump", db, principal=LOCAL)
         assert provenance["provenance"]
         assert all("confidence" in item for item in provenance["provenance"])
         assert any(item["source_id"] == "evidence_vendor_email" for item in provenance["provenance"])
 
-        neighbors = get_graph_neighbors(schemas.SentinelGraphQuery(object_id="case_line4_pump", depth=2), db)
+        neighbors = get_graph_neighbors(schemas.SentinelGraphQuery(object_id="case_line4_pump", depth=2), db, principal=LOCAL)
         assert any(node["id"] == entity_id for node in neighbors["nodes"])
 
         path = get_graph_shortest_path(
             schemas.SentinelPathQuery(source_id="case_line4_pump", target_id=entity_id),
             db,
+            principal=LOCAL,
         )
         assert path["found"] is True
         assert path["object_ids"][0] == "case_line4_pump"
@@ -125,6 +127,7 @@ def main():
             "case_line4_pump",
             schemas.SentinelCopilotRequest(actor="ops_analyst"),
             db,
+            principal=LOCAL,
         )
         assert "evidence item" in summary["summary"]
 
@@ -132,6 +135,7 @@ def main():
             "case_line4_pump",
             schemas.SentinelCopilotRequest(actor="ops_analyst"),
             db,
+            principal=LOCAL,
         )
         assert missing["complete"] is True
 
@@ -139,6 +143,7 @@ def main():
             "case_line4_pump",
             schemas.SentinelCopilotRequest(actor="ops_analyst"),
             db,
+            principal=LOCAL,
         )
         assert suggestions["suggestions"][0]["title"] == "Draft case report for review"
 
@@ -146,6 +151,7 @@ def main():
             "case_line4_pump",
             schemas.SentinelCopilotRequest(actor="ops_analyst"),
             db,
+            principal=LOCAL,
         )
         assert report["object_type_id"] == "sentinel_report"
         assert report["properties"]["status"] == "DRAFT"
@@ -183,7 +189,7 @@ def main():
         assert eval_run.status == "SUCCESS"
         assert eval_run.score == 100
 
-        sentinel_summary = get_sentinel_summary(db)
+        sentinel_summary = get_sentinel_summary(db, principal=LOCAL)
         assert sentinel_summary["object_counts"]["sentinel_case"] == 1
         assert db.query(models_action.AuditLog).count() >= 12
 
