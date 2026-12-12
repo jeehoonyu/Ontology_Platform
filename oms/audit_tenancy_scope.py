@@ -133,7 +133,8 @@ AUTHORIZING = re.compile(r"\b(semantic_scope\.(?:assert_project|accessible_query
                          r"|owned_row|assert_project|accessible_query"
                          r"|_artifact_for|_locked_artifact_for|_project_for|require_project"
                          r"|media_set_for|media_item_for"
-                         r"|_authorize_workbook|_workbook_for|_authorize_notepad_row|document_for|template_for)\s*\(")
+                         r"|_authorize_workbook|_workbook_for|_authorize_notepad_row|document_for|template_for"
+                         r"|automation_for|_authorize_automation|_caller_may)\s*\(")
 
 
 def _reachable_from_routes() -> set:

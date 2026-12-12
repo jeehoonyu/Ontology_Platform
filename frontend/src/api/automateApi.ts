@@ -15,6 +15,7 @@ export interface Automation {
   created_at: number;
   updated_at: number;
   last_evaluated_at?: number | null;
+  project_id?: string | null;
 }
 
 export interface AutomationCondition {
@@ -69,6 +70,7 @@ export interface AutomationRunResult {
   effect_results: JsonObject[];
   batch_count: number;
   dependent_run_ids: string[];
+  skipped_dependent_ids?: string[];
 }
 
 export interface CreateAutomationInput {
@@ -76,6 +78,7 @@ export interface CreateAutomationInput {
   scope_mode: string;
   enabled: boolean;
   description?: string;
+  project_id?: string;
 }
 
 export interface AutomationDetail {
