@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 from pydantic import BaseModel, Field
 
 from .database import get_db
-from . import production_auth, runtime, notepad as _notepad
+from . import production_auth, runtime, templating, notepad as _notepad
 from .production_auth import Principal
 
 router = APIRouter(tags=["notepad_ops"])
@@ -69,7 +69,7 @@ def render_full(document_id: str, body: RenderFullRequest, db: Session = Depends
         elif bt in ("text", "template"):
             template = str(block.get("content") or block.get("template") or "")
             try:
-                text = template.format(**ctx)
+                text = templating.fill(template, ctx)
             except Exception:
                 text = template
             resolved.append({"type": bt, "content": text})

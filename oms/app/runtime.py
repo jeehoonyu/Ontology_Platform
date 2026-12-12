@@ -14,7 +14,7 @@ from sqlalchemy import (Float, and_, case, cast, func, literal, null, or_, type_
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Session
 
-from . import models, models_action
+from . import models, models_action, templating
 from .geo_bounds import bounds_of
 
 
@@ -2076,7 +2076,7 @@ def resolve_value(expression: Any, source: Dict[str, Any]) -> Any:
         if "value" in expression:
             return expression["value"]
         if "template" in expression:
-            return str(expression["template"]).format(**source)
+            return templating.fill(expression["template"], source)
     return expression
 
 
@@ -4018,7 +4018,7 @@ def _deterministic_llm(block: Dict[str, Any], scope: Dict[str, Any]) -> Dict[str
     prompt = str(resolve_value(block.get("prompt", "$prompt"), scope) or "")
     if mode == "template":
         try:
-            response: Any = str(block.get("template", "")).format(**scope)
+            response: Any = templating.fill(block.get("template", ""), scope)
         except Exception:
             response = block.get("template", "")
     elif mode == "summarize":

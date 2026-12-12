@@ -33,7 +33,7 @@ from sqlalchemy.orm import Mapped, mapped_column, Session
 from pydantic import BaseModel, ConfigDict, Field
 
 from .database import Base, get_db
-from . import models, models_action, property_masking, runtime, tenancy
+from . import models, models_action, property_masking, runtime, templating, tenancy
 from .production_auth import Principal, require_permission
 
 router = APIRouter(tags=["aip_evals"])
@@ -388,7 +388,7 @@ def _format_actual(actual: Any, params: Dict[str, Any]) -> Any:
     """If `actual` is a template string, substitute {param} placeholders; else passthrough."""
     if isinstance(actual, str):
         try:
-            return actual.format(**params)
+            return templating.fill(actual, params)
         except (KeyError, IndexError, ValueError):
             return actual
     return actual

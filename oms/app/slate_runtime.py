@@ -19,7 +19,7 @@ from sqlalchemy.orm import Session
 from pydantic import BaseModel, Field
 
 from .database import get_db
-from . import models, models_action, production_auth, property_masking, runtime, apps, semantic_scope
+from . import models, models_action, production_auth, property_masking, runtime, apps, semantic_scope, templating
 
 router = APIRouter(tags=["slate_runtime"])
 
@@ -163,7 +163,7 @@ def _eval_function(spec: Dict[str, Any], ctx: Dict[str, Any]) -> Any:
     if op == "format":
         inputs = {k: _ref(v, ctx) for k, v in spec.get("inputs", {}).items()}
         try:
-            return str(spec.get("template", "")).format(**inputs)
+            return templating.fill(spec.get("template", ""), inputs)
         except Exception:
             return spec.get("template", "")
     if op == "concat":

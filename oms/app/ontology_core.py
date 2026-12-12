@@ -30,7 +30,7 @@ from sqlalchemy.orm import Mapped, mapped_column, Session
 from pydantic import BaseModel, ConfigDict, Field
 
 from .database import Base, get_db
-from . import models, models_action, object_writes
+from . import models, models_action, object_writes, templating
 from . import production_auth, runtime, semantic_scope, tenancy, workspace_routes
 
 router = APIRouter(tags=["ontology_core"])
@@ -1363,7 +1363,7 @@ def _resolve(expr: Any, parameters: Dict[str, Any]) -> Any:
             return expr["value"]
         if "template" in expr:
             try:
-                return str(expr["template"]).format(**parameters)
+                return templating.fill(expr["template"], parameters)
             except Exception:
                 return expr["template"]
     return expr
