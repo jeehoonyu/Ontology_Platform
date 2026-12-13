@@ -8,7 +8,7 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
-from sqlalchemy import Float, Integer, JSON, String, UniqueConstraint
+from sqlalchemy import Float, Integer, JSON, String, UniqueConstraint, func
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
@@ -135,6 +135,22 @@ def _slo_dict(row: RuntimeSloPolicy) -> Dict[str, Any]:
 
 def _evaluation_dict(row: RuntimeSloEvaluation) -> Dict[str, Any]:
     return {name: getattr(row, name) for name in ("id", "project_id", "policy_id", "status", "observed_value", "threshold", "sample_count", "details", "created_at")}
+
+
+def _latest_evaluations(db: Session, policy_ids: List[str]) -> Dict[str, RuntimeSloEvaluation]:
+    """Each policy's newest evaluation, read in batches of 500 policies in place of one query
+    per policy; of two evaluations made in the same second the one with the larger id wins."""
+    E = RuntimeSloEvaluation
+    out: Dict[str, RuntimeSloEvaluation] = {}
+    for start in range(0, len(policy_ids), 500):
+        batch = policy_ids[start:start + 500]
+        newest = db.query(E.policy_id.label("policy_id"), func.max(E.created_at).label("created_at")).filter(
+            E.policy_id.in_(batch)).group_by(E.policy_id).subquery()
+        for row in db.query(E).join(newest, (E.policy_id == newest.c.policy_id) & (E.created_at == newest.c.created_at)):
+            current = out.get(row.policy_id)
+            if current is None or row.id > current.id:
+                out[row.policy_id] = row
+    return out
 
 
 def _metric_value(row: RuntimeJobObservation, metric: str) -> float:
@@ -454,8 +470,9 @@ def runtime_summary(project_id: str = "default", principal: Principal = Depends(
                 worker_ids.add(str(worker))
     policies = db.query(RuntimeSloPolicy).filter(RuntimeSloPolicy.project_id == project_id, RuntimeSloPolicy.enabled == True).all()  # noqa: E712
     latest_evaluations = []
+    newest = _latest_evaluations(db, [policy.id for policy in policies])
     for policy in policies:
-        latest = db.query(RuntimeSloEvaluation).filter(RuntimeSloEvaluation.policy_id == policy.id).order_by(RuntimeSloEvaluation.created_at.desc()).first()
+        latest = newest.get(policy.id)
         if latest:
             latest_evaluations.append({**_evaluation_dict(latest), "display_name": policy.display_name, "metric": policy.metric, "severity": policy.severity})
     return {
