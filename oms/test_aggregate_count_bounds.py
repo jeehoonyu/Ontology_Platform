@@ -4,7 +4,7 @@ Workshop's object-set aggregations and function variables, Slate's object aggreg
 AIP agent's function tool, and an AIP Logic function's `object_count` condition and count
 `object_aggregate` block each fetched every matching object and took the length of the
 list, so a count over a large type held the whole table in memory. A count is now answered
-by SQL; sum, avg, min and max still read the values. Measured as the high-water mark of the
+by SQL; sum, avg, min and max read the values from a stream of batches, not one list. Measured as the high-water mark of the
 session's identity map plus the rows the object-set query handed back, neither of which
 varies with the host, and checked for the same answers.
 
@@ -122,18 +122,20 @@ bounded("a Slate count with a filter",
         NORTH)
 bounded("an agent's count function", agent("pump_count"), CORPUS)
 
-# Value aggregations still read the values and give the same answers as before.
+# Value aggregations still read the values, now as a stream rather than one list.
+bounded("a Workshop sum", workshop({"definition_type": "object_set_aggregation", "object_type_id": "pump", "op": "sum",
+                                    "field": "rank", "filters": {"site": "north"}}), sum(range(0, CORPUS, 3)))
+bounded("a Workshop max function", workshop({"definition_type": "function", "function_id": "rank_max"}), CORPUS - 1)
+bounded("a Slate average", slate({"type": "object_aggregation", "object_type_id": "pump", "op": "avg", "field": "rank"}),
+        sum(range(CORPUS)) / CORPUS)
+bounded("an agent's max function", agent("rank_max"), CORPUS - 1)
+bounded("a count that matches nothing", workshop({"definition_type": "object_set_aggregation", "object_type_id": "pump",
+                                                  "op": "count", "filters": {"site": "east"}}), 0)
 with SessionLocal() as db:
-    check(workshop({"definition_type": "object_set_aggregation", "object_type_id": "pump", "op": "sum",
-                    "field": "rank", "filters": {"site": "north"}})(db) == sum(range(0, CORPUS, 3)),
-          "a Workshop sum still adds the values")
-    check(workshop({"definition_type": "function", "function_id": "rank_max"})(db) == CORPUS - 1,
-          "a Workshop max function still reads the values")
-    check(slate({"type": "object_aggregation", "object_type_id": "pump", "op": "avg", "field": "rank"})(db)
-          == sum(range(CORPUS)) / CORPUS, "a Slate average still reads the values")
-    check(agent("rank_max")(db) == CORPUS - 1, "an agent's max function still reads the values")
-    check(workshop({"definition_type": "object_set_aggregation", "object_type_id": "pump", "op": "count",
-                    "filters": {"site": "east"}})(db) == 0, "a count that matches nothing is 0")
+    check(workshop({"definition_type": "object_set_aggregation", "object_type_id": "pump", "op": "min",
+                    "field": "rank", "filters": {"site": "east"}})(db) is None, "a min over nothing is None")
+    check(slate({"type": "object_aggregation", "object_type_id": "pump", "op": "sum", "field": "site"})(db) == 0,
+          "a sum over text is 0")
 
 # AIP Logic: a condition on an object count, and a count block, read only the total.
 from fastapi.testclient import TestClient  # noqa: E402

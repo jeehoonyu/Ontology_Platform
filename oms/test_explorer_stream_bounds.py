@@ -1,7 +1,7 @@
 """Object Explorer charts stream the object set instead of holding it as one list.
 
 The histogram, property stats, listogram, statistics table, single statistic and grid plot,
-and the MCP `aggregate_foundry_objects` tool, each asked `_logic_object_rows` for a billion rows and kept every row, with its whole
+the MCP `aggregate_foundry_objects` tool and Quiver's charts over objects, each asked `_logic_object_rows` for a billion rows and kept every row, with its whole
 property map, until the chart was drawn. They now fold `_logic_object_stream`, which reads
 the same rows in batches. Checked as: no chart reads the object set as a list, each chart
 gives the answer worked out here from the corpus, and the stream matches the list for
@@ -77,7 +77,7 @@ def chart(path, body):
     listed.clear()
     response = client.post(f"/object-explorer/{path}", json={"object_type_id": "pump", **body})
     check(response.status_code == 200, f"{path} answers", response.text[:300])
-    check(max(listed, default=0) <= 1_000, f"{path} read no list of {CORPUS} rows", listed)
+    check(max(listed, default=0) < 1_000, f"{path} read no list of {CORPUS} rows", listed)
     return response.json()
 
 
@@ -119,8 +119,18 @@ listed.clear()
 response = client.post("/mcp/tools/aggregate_foundry_objects/call", json={"arguments": {
     "object_type_id": "pump", "group_by": "site", "metric": "rank", "agg": "max"}})
 check(response.status_code == 200, "the MCP aggregate answers", response.text[:300])
-check(max(listed, default=0) <= 1_000, f"the MCP aggregate read no list of {CORPUS} rows", listed)
+check(max(listed, default=0) < 1_000, f"the MCP aggregate read no list of {CORPUS} rows", listed)
 groups = {g["group"]: g for g in response.json()["result"]["groups"]}
 check(groups["north"] == {"group": "north", "count": 1000, "value": max(north)}, "the MCP groups", groups)
+
+# Quiver's series and group charts fold the same stream.
+listed.clear()
+response = client.post("/quiver/timeseries/from-objects", json={
+    "object_type_id": "pump", "time_field": "rank", "value_field": "rank"})
+check(response.status_code == 200, "the Quiver series answers", response.text[:300])
+check(max(listed, default=0) < 1_000, f"the Quiver series read no list of {CORPUS} rows", listed)
+series = response.json()
+check(series["count"] == CORPUS and series["series"][0] == {"t": 0, "v": 0}
+      and series["series"][-1] == {"t": CORPUS - 1, "v": CORPUS - 1}, "the Quiver series", series["count"])
 
 print(f"explorer stream bounds: {passed} checks passed")

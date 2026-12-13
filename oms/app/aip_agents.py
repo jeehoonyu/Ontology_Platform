@@ -218,13 +218,15 @@ def get_agent_tools(agent_id: str, principal: Principal = Depends(require_permis
 # Tool execution helpers
 # ---------------------------------------------------------------------------
 def _aggregate(instances, op: str, field: Optional[str]) -> Any:
-    nums = [
-        (i.properties or {}).get(field)
-        for i in instances
-        if isinstance((i.properties or {}).get(field), (int, float)) and not isinstance((i.properties or {}).get(field), bool)
-    ]
+    # One pass, so a stream of rows works as well as a list.
+    count, nums = 0, []
+    for instance in instances:
+        count += 1
+        value = (instance.properties or {}).get(field)
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            nums.append(value)
     if op == "count":
-        return len(instances)
+        return count
     if op == "sum":
         return sum(nums)
     if op == "avg":
@@ -233,7 +235,7 @@ def _aggregate(instances, op: str, field: Optional[str]) -> Any:
         return min(nums) if nums else None
     if op == "max":
         return max(nums) if nums else None
-    return len(instances)
+    return count
 
 
 # The function ops that read their field's values; any other counts rows.
@@ -284,7 +286,7 @@ def _run_tool(db: Session, tool: Dict[str, Any], prompt: str, parameters: Dict[s
         if query is None:
             output = _aggregate([], op, field)
         elif op in _VALUE_OPS:
-            output = _aggregate(query.all(), op, field)
+            output = _aggregate(query.with_entities(models.ObjectInstance.properties).yield_per(1000), op, field)
         else:
             # A count is answered by the database, without loading the type.
             output = query.count()
