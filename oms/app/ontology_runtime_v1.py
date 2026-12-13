@@ -26,6 +26,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.schema import CreateIndex
 from sqlalchemy.sql.expression import Grouping
 from sqlalchemy.orm import Mapped, Session, mapped_column
+from sqlalchemy.orm.attributes import flag_modified
 from sqlalchemy import event
 
 from . import models, ontology_core, ontology_versioning, property_masking, semantic_scope, tenancy
@@ -911,6 +912,10 @@ def bind_ontology_contract(
         if row.resource_id not in active_ids and row.status == "ACTIVE":
             row.status = "ARCHIVED"
             row.updated_at = now
+            # The clock counts whole seconds, so a row written earlier in the same second already
+            # holds `now`. Marking the column keeps it in every row's UPDATE, so all archived rows
+            # share one column set and go out as one batch, not one statement per run of rows.
+            flag_modified(row, "updated_at")
             row.version += 1
     result["binding_count"] = len(active_ids)
     create_audit_log(

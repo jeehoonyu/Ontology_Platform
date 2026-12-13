@@ -8,6 +8,7 @@ and checked against the issues and bindings worked out here.
 
 Run from the repository root:  python oms/test_ontology_contract_bounds.py
 """
+import hashlib
 import os
 import tempfile
 
@@ -145,9 +146,27 @@ check(bindings() == rows, "a repeat bind leaves the bindings as they were")
 smaller = {"widgets": [{"object_type_id": "type_00000", "properties": ["name"]}]}
 ok(client.post("/api/v1/ontology/contracts/bind", json=request("1", smaller)), "changing a bound version is refused", 409)
 
-# A new version binds its own references and archives the old version's.
-with StatementCount() as counted:
-    ok(client.post("/api/v1/ontology/contracts/bind", json=request("2", smaller)), "bind a new version")
+# A new version binds its own references and archives the old version's. The runtime's clock
+# counts whole seconds, so on a fast machine some old bindings were last written in the same
+# second as the new bind and already hold its timestamp. Half of them are set to that second here
+# and the clock is held there, so the archive meets rows whose timestamp changes beside rows
+# whose timestamp stays, scattered through the table as they were in CI.
+import app.ontology_runtime_v1 as runtime_v1  # noqa: E402
+same_second = 5_000_000_000
+with SessionLocal() as db:
+    half = [row.id for row in db.query(OntologyResourceDefinition).filter(
+        OntologyResourceDefinition.resource_kind == "contract_binding") if hashlib.sha256(row.id.encode()).digest()[0] % 2 == 0]
+    db.query(OntologyResourceDefinition).filter(OntologyResourceDefinition.id.in_(half)).update(
+        {"updated_at": same_second}, synchronize_session=False)
+    db.commit()
+check(0 < len(half) < 2 * CORPUS, "some old bindings share the new bind's second", len(half))
+real_now = runtime_v1._now
+runtime_v1._now = lambda: same_second
+try:
+    with StatementCount() as counted:
+        ok(client.post("/api/v1/ontology/contracts/bind", json=request("2", smaller)), "bind a new version")
+finally:
+    runtime_v1._now = real_now
 check(counted.count <= STATEMENT_CEILING, "new version bind statements stay bounded", counted.count)
 rows = bindings()
 check(rows["test:bulk_consumer:2:object_type:type_00000"] == ("ACTIVE", 1, "2"), "the new version's binding is active", rows.get("test:bulk_consumer:2:object_type:type_00000"))
