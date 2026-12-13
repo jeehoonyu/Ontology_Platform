@@ -577,29 +577,52 @@ def rollback_package_installation(installation_id: str, principal: Principal = D
     tenancy.assert_project_permission(db, principal, installation.target_project_id, "restore")
     if installation.status != "ACTIVE":
         raise HTTPException(status_code=409, detail="Only an active installation can be rolled back")
-    for item in installation.prior_state or []:
+    prior_items = installation.prior_state or []
+    # The live objects of every type the install created, counted in one grouped read per 500
+    # types in place of a count per type; the first such type in install order is named.
+    created_types = [item["resource_id"] for item in prior_items
+                     if item["resource_type"] == "object_type" and item.get("state") is None]
+    live_counts: Dict[str, int] = {}
+    ordered_types = sorted(set(created_types))
+    for start in range(0, len(ordered_types), 500):
+        for type_id, count in db.query(models.ObjectInstance.object_type_id, func.count(models.ObjectInstance.id)).filter(
+                models.ObjectInstance.object_type_id.in_(ordered_types[start:start + 500])).group_by(
+                models.ObjectInstance.object_type_id):
+            live_counts[type_id] = count
+    for item in prior_items:
         if item["resource_type"] == "object_type" and item.get("state") is None:
-            count = db.query(models.ObjectInstance).filter(models.ObjectInstance.object_type_id == item["resource_id"]).count()
+            count = live_counts.get(item["resource_id"], 0)
             if count:
                 raise HTTPException(status_code=409, detail={"message": "Rollback would remove an object type with live objects", "resource_id": item["resource_id"], "object_count": count})
-    for item in reversed(installation.prior_state or []):
+    # The rows the rollback restores or removes, read in batches of 500 per kind in place of
+    # two or three reads per resource.
+    models_by_type = {"object_type": models.ObjectType, "link_type": models.LinkType, "action_type": models.ActionType}
+    ids_by_type: Dict[str, List[str]] = {name: [] for name in models_by_type}
+    for item in prior_items:
+        ids_by_type[item["resource_type"]].append(item["resource_id"])
+    current_rows = {name: _rows_by_key(db, model.id, ids_by_type[name]) for name, model in models_by_type.items()}
+    current_profiles = _rows_by_key(db, ontology_core.ObjectTypeProfile.object_type_id, ids_by_type["object_type"])
+    owned_rows = {name: _owned_resources(db, installation.target_project_id, name, ids_by_type[name]) for name in models_by_type}
+    for item in reversed(prior_items):
         resource_type, resource_id, state = item["resource_type"], item["resource_id"], item.get("state")
-        model = {"object_type": models.ObjectType, "link_type": models.LinkType, "action_type": models.ActionType}[resource_type]
-        current = db.get(model, resource_id)
+        current = current_rows[resource_type].get(resource_id)
         if resource_type == "object_type":
-            current_profile = db.get(ontology_core.ObjectTypeProfile, resource_id)
+            current_profile = current_profiles.get(resource_id)
             profile_state = item.get("profile_state")
             if profile_state is None and current_profile:
                 db.delete(current_profile)
+                current_profiles.pop(resource_id, None)
             elif profile_state:
                 if current_profile:
                     for key, value in profile_state.items(): setattr(current_profile, key, value)
                 else:
-                    db.add(ontology_core.ObjectTypeProfile(object_type_id=resource_id, **profile_state))
+                    current_profiles[resource_id] = ontology_core.ObjectTypeProfile(object_type_id=resource_id, **profile_state)
+                    db.add(current_profiles[resource_id])
         if state is None:
             if current:
                 db.delete(current)
-            ownership = _owned_resource(db, installation.target_project_id, resource_type, resource_id)
+                current_rows[resource_type].pop(resource_id, None)
+            ownership = owned_rows[resource_type].pop(resource_id, None)
             if ownership:
                 db.delete(ownership)
         elif current:
@@ -609,8 +632,13 @@ def rollback_package_installation(installation_id: str, principal: Principal = D
     previous = db.get(OntologyPackageInstallation, installation.previous_installation_id) if installation.previous_installation_id else None
     if previous:
         previous.status = "ACTIVE"
+        previous_ids: Dict[str, List[str]] = {}
         for resource in previous.installed_resources or []:
-            ownership = _owned_resource(db, previous.target_project_id, resource["resource_type"], resource["resource_id"])
+            previous_ids.setdefault(resource["resource_type"], []).append(resource["resource_id"])
+        previous_owned = {name: _owned_resources(db, previous.target_project_id, name, ids)
+                          for name, ids in previous_ids.items()}
+        for resource in previous.installed_resources or []:
+            ownership = previous_owned[resource["resource_type"]].get(resource["resource_id"])
             if ownership:
                 ownership.installation_id = previous.id
                 ownership.updated_at = _now()

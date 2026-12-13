@@ -1,11 +1,13 @@
-"""Installing an ontology package reads the rows it may touch in batches.
+"""Installing or rolling back an ontology package reads the rows it may touch in batches.
 
 `POST /ontology-packages/{package_id}/versions/{version}/install` looked up, for every object
 type in the manifest, the type, its profile and its ownership record, and for every link and
-action type the type and its ownership record: three or four statements per resource. It
-now reads each kind in batches of 500 before it writes. Measured as the number of statements
-for a first install, an upgrade over it and an install refused for a type the package does
-not own, and checked against the rows worked out here.
+action type the type and its ownership record: three or four statements per resource. Rolling
+an installation back did the same, and counted the live objects of each type it would remove
+one type at a time. Both now read each kind in batches of 500 before they write. Measured as
+the number of statements for a first install, an upgrade over it, an install refused for a type
+the package does not own, a rollback and a refused rollback, and checked against the rows
+worked out here.
 
 Run from the repository root:  python oms/test_package_install_bounds.py
 """
@@ -187,4 +189,41 @@ with SessionLocal() as db:
     check(db.query(models.ObjectType).filter(models.ObjectType.id.like("other__%")).count() == 1, "refused install wrote nothing")
     check(db.get(models.ObjectType, "other__type_0399").display_name == "Theirs", "their type untouched")
 
-print(f"PACKAGE INSTALL BOUNDS verified: {passed} checks; statements {first_count}, {second_count}, {refused_count}.")
+
+
+def rollback(installation_id, expect=200):
+    with StatementCount() as statements, IdentityMapWatch() as watch:
+        result = ok(client.post(f"/ontology-package-installations/{installation_id}/rollback", json={}),
+                    f"roll back {installation_id}", expect)
+    check(statements.count <= STATEMENT_CEILING, "statements to roll back", statements.count)
+    check(watch.peak <= 2 * CEILING, "identity map peak to roll back", watch.peak)
+    return result, statements.count
+
+
+# Rolling the upgrade back restores the first install: its names, its profiles, its ownership,
+# and the twenty types the upgrade added are gone.
+undone, rollback_count = rollback(second["id"])
+check(undone["status"] == "ROLLED_BACK" and undone["restored_installation_id"] == first["id"], "upgrade rolled back", undone)
+check_installed(v1, "1.0.0", first["id"])
+with SessionLocal() as db:
+    check(db.query(models.ObjectType).filter(models.ObjectType.id.in_([f"ns__type_{i:04d}" for i in range(OBJECTS, OBJECTS + 20)])).count() == 0,
+          "types the upgrade added are removed")
+    check(db.query(ontology_core.ObjectTypeProfile).filter(ontology_core.ObjectTypeProfile.object_type_id == "ns__type_0400").count() == 0,
+          "profiles the upgrade added are removed")
+    check(db.get(OntologyPackageInstallation, first["id"]).status == "ACTIVE", "first install active again")
+
+# A rollback that would remove a type with live objects is refused and names the first such type.
+fresh, _ = install("1.0.0", "ns2")
+with SessionLocal() as db:
+    for n, type_id in enumerate(("ns2__type_0005", "ns2__type_0003", "ns2__type_0003")):
+        db.add(models.ObjectInstance(id=f"live_{n}", project_id="target",
+                                     object_type_id=type_id, properties={}, created_at=1, updated_at=1))
+    db.commit()
+blocked, blocked_count = rollback(fresh["id"], expect=409)
+check(blocked["detail"]["resource_id"] == "ns2__type_0003" and blocked["detail"]["object_count"] == 2,
+      "refusal names the first type with live objects", blocked)
+with SessionLocal() as db:
+    check(db.get(OntologyPackageInstallation, fresh["id"]).status == "ACTIVE", "refused rollback changed nothing")
+
+print(f"PACKAGE INSTALL BOUNDS verified: {passed} checks; statements {first_count}, {second_count}, {refused_count}, "
+      f"rollback {rollback_count}, refused rollback {blocked_count}.")
