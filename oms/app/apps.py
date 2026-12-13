@@ -351,11 +351,11 @@ def _assert_workshop_object_type_references(
         for widget in (widgets or [])
         if isinstance(widget, dict) and widget.get("object_type_id")
     )
+    owning_projects = semantic_scope.object_type_projects(db, referenced)
     for object_type_id in sorted(referenced):
-        object_type = db.get(models.ObjectType, object_type_id)
-        if not object_type:
+        if object_type_id not in owning_projects:
             raise HTTPException(status_code=422, detail=f"Object type '{object_type_id}' not found")
-        owning_project = semantic_scope.object_type_project(object_type)
+        owning_project = owning_projects[object_type_id]
         if owning_project != project_id:
             raise HTTPException(status_code=403, detail={
                 "message": "Workshop cannot reference an object type owned by another project",
@@ -367,8 +367,9 @@ def _assert_workshop_object_type_references(
         for widget in (widgets or [])
         if isinstance(widget, dict) and widget.get("action_type_id")
     }
+    actions = semantic_scope.rows_by_id(db, models.ActionType, action_ids)
     for action_type_id in sorted(action_ids):
-        action = db.get(models.ActionType, action_type_id)
+        action = actions.get(action_type_id)
         if not action:
             raise HTTPException(status_code=422, detail=f"Action type '{action_type_id}' not found")
         if action.project_id != project_id:

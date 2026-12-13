@@ -667,6 +667,16 @@ def record_ops_event(
     return event
 
 
+def _rows_by_id(db: Session, model, ids) -> Dict[str, Any]:
+    """Read the ``model`` rows whose id is in ``ids``, 500 ids a query."""
+    keys = sorted({str(value) for value in ids if value})
+    found: Dict[str, Any] = {}
+    for start in range(0, len(keys), 500):
+        for row in db.query(model).filter(model.id.in_(keys[start:start + 500])).all():
+            found[str(row.id)] = row
+    return found
+
+
 def create_incident_inline(
     db: Session,
     *,
@@ -683,17 +693,20 @@ def create_incident_inline(
     project_id: str = "default",
 ) -> Incident:
     _ensure_tables(db)
-    for ref in linked_objects or []:
-        object_id = ref.get("object_id") or ref.get("id")
-        obj = db.get(models.ObjectInstance, object_id) if object_id else None
+    object_ids = [ref.get("object_id") or ref.get("id") for ref in linked_objects or []]
+    objects = _rows_by_id(db, models.ObjectInstance, object_ids)
+    for object_id in object_ids:
+        obj = objects.get(str(object_id)) if object_id else None
         if not obj or obj.project_id != project_id:
             raise HTTPException(status_code=422, detail=f"Linked object '{object_id}' is not in project '{project_id}'")
+    alerts = _rows_by_id(db, AlertEvent, alert_ids or [])
     for alert_id in alert_ids or []:
-        alert = db.get(AlertEvent, alert_id)
+        alert = alerts.get(str(alert_id)) if alert_id else None
         if not alert or alert.project_id != project_id:
             raise HTTPException(status_code=422, detail=f"Alert '{alert_id}' is not in project '{project_id}'")
+    approvals = _rows_by_id(db, models_action.ApprovalRequest, approval_ids or [])
     for approval_id in approval_ids or []:
-        approval = db.get(models_action.ApprovalRequest, approval_id)
+        approval = approvals.get(str(approval_id)) if approval_id else None
         if not approval or approval.project_id != project_id:
             raise HTTPException(status_code=422, detail=f"Approval '{approval_id}' is not in project '{project_id}'")
     now = _now()

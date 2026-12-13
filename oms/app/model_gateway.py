@@ -288,8 +288,22 @@ def _ontology_context(db: Session, principal: Principal, project_id: str, refs: 
     """
     context = []
     evidence = []
+    # Read the named objects and their types in batches, where each ref was one object read, one
+    # type read and one permission check. The checks still run ref by ref, in `object_for`'s
+    # order, so the first bad ref refuses the request with the answer it always had.
+    objects = semantic_scope.rows_by_id(db, models.ObjectInstance, [ref.object_id for ref in refs])
+    types = semantic_scope.rows_by_id(db, models.ObjectType, [row.object_type_id for row in objects.values()])
+    permitted: set = set()
     for ref in refs:
-        obj = semantic_scope.object_for(db, principal, ref.object_id, "view")
+        obj = objects.get(str(ref.object_id))
+        if obj is None:
+            raise HTTPException(status_code=404, detail=f"ObjectInstance '{ref.object_id}' not found")
+        if obj.project_id not in permitted:
+            semantic_scope.assert_project(db, principal, obj.project_id, "view")
+            permitted.add(obj.project_id)
+        object_type = types.get(str(obj.object_type_id))
+        if not object_type or object_type.project_id != obj.project_id:
+            raise HTTPException(status_code=409, detail="Object instance has an invalid cross-project type reference")
         if obj.project_id != project_id or obj.object_type_id != ref.object_type_id:
             raise HTTPException(status_code=409, detail=f"Ontology context object '{ref.object_id}' has incompatible scope")
         mask.refuse(obj.object_type_id, {"context": ref.fields})

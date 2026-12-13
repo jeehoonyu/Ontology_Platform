@@ -298,10 +298,19 @@ def _execute_replay(db: Session, run: IngestionRun, payload: Dict[str, Any]) -> 
     start_ts = payload.get("start_ts") if payload.get("start_ts") is not None else _now()
     interval = int(payload.get("interval_seconds", 1))
     timestamp_field = payload.get("timestamp_field")
+    # A retried run skips the records an earlier attempt already wrote; their ids are known,
+    # so which exist is read in batches of 500 rather than one read per record.
+    record_ids = [f"streamrec_{run.id}_{index}" for index in range(len(records))]
+    written = set()
+    for start in range(0, len(record_ids), 500):
+        written.update(
+            record_id for (record_id,) in db.query(streaming.StreamRecord.id)
+            .filter(streaming.StreamRecord.id.in_(record_ids[start:start + 500]))
+        )
     pending_records = [
-        (index, record, f"streamrec_{run.id}_{index}")
+        (index, record, record_ids[index])
         for index, record in enumerate(records)
-        if not db.get(streaming.StreamRecord, f"streamrec_{run.id}_{index}")
+        if record_ids[index] not in written
     ]
     sequences = iter(streaming.allocate_sequences(db, stream.id, len(pending_records)))
     for index, record, record_id in pending_records:

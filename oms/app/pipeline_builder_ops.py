@@ -1542,6 +1542,27 @@ def _execute_ontology_contract(
     violations: List[Dict[str, Any]] = []
     quarantine_records: List[Dict[str, Any]] = []
     created_count = updated_count = unchanged_count = 0
+    # The objects that already hold the rows' ids, read 500 ids a query in place of one read
+    # per row. Objects this node creates are not added, so a row repeating an id is checked
+    # exactly as it was when each row asked alone. Object ids are global, so an id held in
+    # another project is a conflict: for those only the owner is read, and such a row is
+    # always rejected before anything would write to it.
+    row_object_ids = sorted({
+        str(value) for value in (_value(row, primary_key) for row in rows) if value not in (None, "")
+    })
+    existing_by_id: Dict[str, Any] = {}
+    for start in range(0, len(row_object_ids), 500):
+        chunk = row_object_ids[start:start + 500]
+        for instance in db.query(models.ObjectInstance).filter(
+                models.ObjectInstance.project_id == graph.project_id,
+                models.ObjectInstance.id.in_(chunk)).all():
+            existing_by_id[instance.id] = instance
+        for foreign in db.query(models.ObjectInstance.id, models.ObjectInstance.project_id,
+                                models.ObjectInstance.object_type_id).filter(
+                models.ObjectInstance.project_id != graph.project_id,
+                models.ObjectInstance.id.in_(chunk)):
+            existing_by_id[foreign.id] = SimpleNamespace(
+                project_id=foreign.project_id, object_type_id=foreign.object_type_id)
     for row_index, row in enumerate(rows):
         row_errors: List[Dict[str, Any]] = []
         object_id_value = _value(row, primary_key)
@@ -1561,7 +1582,7 @@ def _execute_ontology_contract(
             if not _ontology_value_matches(value, base_type):
                 row_errors.append({"code": "PROPERTY_TYPE_MISMATCH", "field": target, "message": f"Value is not compatible with {base_type}"})
         object_id = str(object_id_value) if object_id_value not in (None, "") else ""
-        existing = db.get(models.ObjectInstance, object_id) if object_id else None
+        existing = existing_by_id.get(object_id) if object_id else None
         if existing and (existing.project_id != graph.project_id or existing.object_type_id != object_type_id):
             row_errors.append({"code": "OBJECT_ID_CONFLICT", "field": primary_key, "message": "Object ID belongs to another type or project"})
         if write_mode == "insert_only" and existing:
@@ -1584,6 +1605,17 @@ def _execute_ontology_contract(
     if write_ontology:
         from . import decision_intelligence, ontology_runtime_v1
         materialization_id = config.get("materialization_id")
+        # Each written object's last change version and snapshot seq are read for the whole
+        # batch, and the type's schema once, in place of a read of each per object.
+        accepted_ids = [object_id for _row_index, _row, object_id, _mapped, _existing in accepted]
+        ontology_runtime_v1.prime_change_versions(db, graph.project_id, accepted_ids)
+        try:
+            decision_intelligence.prime_snapshot_seqs(db, graph.project_id, object_type_id, accepted_ids)
+        except Exception:
+            # The snapshot is a read model recorded best-effort per object; priming it must
+            # not fail a write the recorder itself would not have failed.
+            pass
+        live_schema = object_writes.schema_resolver(db)(object_type)
         for _row_index, _row, object_id, mapped_properties, existing in accepted:
             if existing:
                 before = dict(existing.properties or {})
@@ -1639,7 +1671,7 @@ def _execute_ontology_contract(
                     event_type="pipeline_builder.object.created",
                     source_type="pipeline_builder_graph", source_id=graph.id,
                     evidence={"node_id": node_id, "field_lineage": field_lineage, "materialization_id": materialization_id},
-                    now=_now(),
+                    now=_now(), object_type=object_type, schema=live_schema,
                 )
                 created_count += 1
     else:

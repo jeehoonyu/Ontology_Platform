@@ -256,22 +256,36 @@ def _get_workspace(db: Session, investigation_id: str, principal: Optional[produ
     return semantic_scope.owned_row(db, principal, InvestigationWorkspace, investigation_id, permission, "InvestigationWorkspace")
 
 
+def _rows_by_id(db: Session, model, ids) -> Dict[str, Any]:
+    """Read the ``model`` rows whose id is in ``ids``, 500 ids a query."""
+    keys = sorted({str(value) for value in ids if value})
+    found: Dict[str, Any] = {}
+    for start in range(0, len(keys), 500):
+        for row in db.query(model).filter(model.id.in_(keys[start:start + 500])).all():
+            found[str(row.id)] = row
+    return found
+
+
 def _validate_refs(db: Session, project_id: str, refs: List[Dict[str, Any]]) -> None:
-    for ref in refs or []:
+    refs = refs or []
+    objects = _rows_by_id(db, models.ObjectInstance, [ref.get("object_id") for ref in refs])
+    for ref in refs:
         object_id = ref.get("object_id")
-        obj = db.get(models.ObjectInstance, object_id) if object_id else None
+        obj = objects.get(str(object_id)) if object_id else None
         if not obj or obj.project_id != project_id or obj.object_type_id != ref.get("object_type_id"):
             raise HTTPException(status_code=422, detail=f"Object reference '{object_id}' is not valid for project '{project_id}'")
 
 
 def _validate_case_links(db: Session, project_id: str, alert_ids: List[str], incident_ids: List[str]) -> None:
     from . import ops_control
+    alerts = _rows_by_id(db, ops_control.AlertEvent, alert_ids or [])
     for alert_id in alert_ids or []:
-        alert = db.get(ops_control.AlertEvent, alert_id)
+        alert = alerts.get(str(alert_id)) if alert_id else None
         if not alert or alert.project_id != project_id:
             raise HTTPException(status_code=422, detail=f"Alert '{alert_id}' is not valid for project '{project_id}'")
+    incidents = _rows_by_id(db, ops_control.Incident, incident_ids or [])
     for incident_id in incident_ids or []:
-        incident = db.get(ops_control.Incident, incident_id)
+        incident = incidents.get(str(incident_id)) if incident_id else None
         if not incident or incident.project_id != project_id:
             raise HTTPException(status_code=422, detail=f"Incident '{incident_id}' is not valid for project '{project_id}'")
 
@@ -296,12 +310,45 @@ def _object_label(props: Dict[str, Any], fallback: str) -> Any:
     return fallback
 
 
+class _RefReader:
+    """The objects an investigation references, read 500 ids a query, and the decision rules
+    and scorecards each (type, project) scores them with, read once a pair.
+
+    `_object_payload` and `_risk_for_ref` read each reference's object on its own, twice, and
+    scoring read the object a third time with its rules and scorecards: five queries a reference
+    before any rule ran. Built once for a request's references and passed to both, which then
+    answer as they did; a reference outside the batch falls back to its own read.
+    """
+
+    def __init__(self, db: Session, refs: List[Dict[str, Any]]):
+        self.objects = semantic_scope.rows_by_id(db, models.ObjectInstance, [ref.get("object_id") for ref in refs])
+        self.catalogs: Dict[tuple, tuple] = {}
+
+    def object(self, db: Session, object_id: Any) -> Optional[models.ObjectInstance]:
+        if not object_id:
+            return None
+        if not isinstance(object_id, str):
+            return db.get(models.ObjectInstance, object_id)
+        return self.objects.get(object_id)
+
+    def catalog(self, db: Session, obj: models.ObjectInstance) -> tuple:
+        from . import decision_intelligence
+        key = (obj.object_type_id, obj.project_id)
+        if key not in self.catalogs:
+            self.catalogs[key] = (
+                decision_intelligence._rules_for_object(db, obj.object_type_id, None, obj.project_id),
+                decision_intelligence._scorecards_for_object(db, obj.object_type_id, None, obj.project_id),
+            )
+        return self.catalogs[key]
+
+
 def _object_payload(db: Session, ref: Dict[str, Any], project_id: Optional[str] = None,
-                    mask: Optional[property_masking.PropertyMask] = None) -> Optional[Dict[str, Any]]:
+                    mask: Optional[property_masking.PropertyMask] = None,
+                    reader: Optional[_RefReader] = None) -> Optional[Dict[str, Any]]:
     object_id = ref.get("object_id")
     if not object_id:
         return None
-    obj = db.get(models.ObjectInstance, object_id)
+    obj = reader.object(db, object_id) if reader is not None else db.get(models.ObjectInstance, object_id)
     if not obj or (project_id and obj.project_id != project_id):
         return None
     payload = {
@@ -316,8 +363,20 @@ def _object_payload(db: Session, ref: Dict[str, Any], project_id: Optional[str] 
     return mask.object(payload) if mask is not None else payload
 
 
-def _risk_for_ref(db: Session, ref: Dict[str, Any], project_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
+def _risk_for_ref(db: Session, ref: Dict[str, Any], project_id: Optional[str] = None,
+                  reader: Optional[_RefReader] = None) -> Optional[Dict[str, Any]]:
     try:
+        if reader is not None:
+            obj = reader.object(db, ref.get("object_id"))
+            if not obj or (project_id and obj.project_id != project_id):
+                return None
+            # `score_object_by_id` read the object again by id and the reference's type, and a
+            # type that did not match was a 404, answered here as no risk.
+            if obj.object_type_id != str(ref.get("object_type_id")):
+                return None
+            from . import decision_intelligence
+            rules, scorecards = reader.catalog(db, obj)
+            return decision_intelligence.score_object(db, obj, rule_catalog=rules, scorecard_catalog=scorecards)
         obj = db.get(models.ObjectInstance, ref.get("object_id"))
         if not obj or (project_id and obj.project_id != project_id):
             return None
@@ -393,7 +452,8 @@ def get_investigation(investigation_id: str, db: Session = Depends(get_db), prin
     reports = db.query(InvestigationReport).filter(InvestigationReport.project_id == workspace.project_id, InvestigationReport.investigation_id == investigation_id).order_by(InvestigationReport.created_at.desc()).all()
     object_refs = _all_object_refs(workspace, evidence)
     mask = _refs_mask(db, principal, object_refs)
-    objects = [_object_payload(db, ref, workspace.project_id, mask) for ref in object_refs]
+    reader = _RefReader(db, object_refs)
+    objects = [_object_payload(db, ref, workspace.project_id, mask, reader) for ref in object_refs]
     return {
         **_workspace_dict(workspace),
         "evidence": [_evidence_dict(row) for row in evidence],
@@ -401,7 +461,7 @@ def get_investigation(investigation_id: str, db: Session = Depends(get_db), prin
         "findings": [_finding_dict(row) for row in findings],
         "reports": [_report_dict(row) for row in reports],
         "objects": [obj for obj in objects if obj],
-        "risk": {_object_ref_key(ref): _risk_for_ref(db, ref, workspace.project_id) for ref in object_refs},
+        "risk": {_object_ref_key(ref): _risk_for_ref(db, ref, workspace.project_id, reader) for ref in object_refs},
     }
 
 
@@ -505,18 +565,19 @@ def investigation_graph(investigation_id: str, db: Session = Depends(get_db), pr
     hypotheses = db.query(InvestigationHypothesis).filter(InvestigationHypothesis.project_id == workspace.project_id, InvestigationHypothesis.investigation_id == investigation_id).all()
     refs = _all_object_refs(workspace, evidence)
     mask = _refs_mask(db, principal, refs)
+    reader = _RefReader(db, refs)
     nodes: Dict[str, Dict[str, Any]] = {
         f"investigation:{workspace.id}": {"id": f"investigation:{workspace.id}", "kind": "investigation", "label": workspace.display_name, "status": workspace.status}
     }
     edges: List[Dict[str, Any]] = []
 
     for ref in refs:
-        obj = _object_payload(db, ref, workspace.project_id, mask)
+        obj = _object_payload(db, ref, workspace.project_id, mask, reader)
         if not obj:
             continue
         node_id = f"object:{obj['id']}"
         props = obj.get("properties") or {}
-        risk = _risk_for_ref(db, ref, workspace.project_id)
+        risk = _risk_for_ref(db, ref, workspace.project_id, reader)
         nodes[node_id] = {
             "id": node_id,
             "kind": "object",
@@ -597,7 +658,8 @@ def create_report(investigation_id: str, body: ReportRequest = ReportRequest(), 
     evidence = db.query(EvidenceItem).filter(EvidenceItem.project_id == workspace.project_id, EvidenceItem.investigation_id == investigation_id).order_by(EvidenceItem.created_at.asc()).all()
     hypotheses = db.query(InvestigationHypothesis).filter(InvestigationHypothesis.project_id == workspace.project_id, InvestigationHypothesis.investigation_id == investigation_id).order_by(InvestigationHypothesis.updated_at.desc()).all()
     refs = _all_object_refs(workspace, evidence)
-    risks = {ref.get("object_id"): _risk_for_ref(db, ref, workspace.project_id) for ref in refs}
+    reader = _RefReader(db, refs)
+    risks = {ref.get("object_id"): _risk_for_ref(db, ref, workspace.project_id, reader) for ref in refs}
     high_risk = [
         {"object_id": object_id, "band": risk.get("band"), "score": risk.get("score")}
         for object_id, risk in risks.items()
