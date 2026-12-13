@@ -3,6 +3,7 @@ import re
 from collections import deque
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
+from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
 from . import models, object_writes
@@ -214,7 +215,13 @@ def _upsert_object_instance(
 ) -> models.ObjectInstance:
     existing = db.query(models.ObjectInstance).filter(models.ObjectInstance.id == id).first()
     if existing:
-        existing.object_type_id = object_type_id
+        # Every id here can come from the caller (`POST /cases` and the evidence, task and
+        # finding routes take one), and an upsert by id alone rewrote whatever object held
+        # it: another project's object, or an object of another type, which this line then
+        # retyped. Only Sentinel's own object of the same type in its own project is
+        # updated; any other holder of the id is a conflict.
+        if existing.project_id != DEFAULT_PROJECT_ID or existing.object_type_id != object_type_id:
+            raise HTTPException(status_code=409, detail=f"Object id '{id}' is already in use")
         updated, _before = object_writes.update_object(
             db, existing,
             properties=properties,
@@ -268,6 +275,8 @@ def _upsert_link_instance(
     payload = {**provenance, **(properties or {})}
     existing = db.query(models.LinkInstance).filter(models.LinkInstance.id == id).first()
     if existing:
+        if existing.project_id != DEFAULT_PROJECT_ID or existing.link_type_id != link_type_id:
+            raise HTTPException(status_code=409, detail=f"Link id '{id}' is already in use")
         existing.properties = {**(existing.properties or {}), **payload}
         return existing
 

@@ -125,6 +125,7 @@ from .domain_sentinel import (
     suggest_next_steps,
     summarize_case,
     visible_object as sentinel_visible_object,
+    DEFAULT_PROJECT_ID as SENTINEL_PROJECT_ID,
 )
 from .runtime import (
     _object_to_dict,
@@ -2179,9 +2180,22 @@ def get_sentinel_summary(db: Session = Depends(get_db),
     return sentinel_summary(db, projects=projects, mask=mask)
 
 
+def _sentinel_write_scope(db: Session, principal: production_auth.Principal, case_id: Optional[str] = None) -> None:
+    """Sentinel writes land in the default project, so they need `edit` there.
+
+    The write routes asked only for `edit` somewhere, so a caller who could not read the
+    default project created cases and attached evidence, tasks and findings to its cases.
+    A case they cannot see reads as missing, as it does for the read routes.
+    """
+    tenancy.assert_project_permission(db, principal, SENTINEL_PROJECT_ID, "edit")
+    if case_id is not None:
+        _sentinel_case_scope(db, principal, case_id)
+
+
 @app.post("/cases", dependencies=[Depends(production_auth.require_permission("edit"))])
 def create_sentinel_case(request: schemas.SentinelCaseCreate, db: Session = Depends(get_db),
                          principal: production_auth.Principal = Depends(production_auth.current_principal)):
+    _sentinel_write_scope(db, principal)
     request = request.model_copy(update={"actor": production_auth.acting_as(principal, request.actor)})
     return create_case(
         db,
@@ -2224,6 +2238,7 @@ def ingest_sentinel_evidence(
     db: Session = Depends(get_db),
     principal: production_auth.Principal = Depends(production_auth.current_principal),
 ):
+    _sentinel_write_scope(db, principal, case_id)
     request = request.model_copy(update={"actor": production_auth.acting_as(principal, request.actor)})
     try:
         return ingest_evidence(
@@ -2249,6 +2264,7 @@ def create_sentinel_task(
     db: Session = Depends(get_db),
     principal: production_auth.Principal = Depends(production_auth.current_principal),
 ):
+    _sentinel_write_scope(db, principal, case_id)
     request = request.model_copy(update={"actor": production_auth.acting_as(principal, request.actor)})
     return create_case_task(
         db,
@@ -2270,6 +2286,7 @@ def create_sentinel_finding(
     db: Session = Depends(get_db),
     principal: production_auth.Principal = Depends(production_auth.current_principal),
 ):
+    _sentinel_write_scope(db, principal, case_id)
     request = request.model_copy(update={"actor": production_auth.acting_as(principal, request.actor)})
     return create_case_finding(
         db,

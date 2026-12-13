@@ -51,6 +51,7 @@ def main():
                 actor="ops_analyst",
             ),
             db,
+            principal=LOCAL,
         )
         assert case["id"] == "case_line4_pump"
 
@@ -68,6 +69,7 @@ def main():
                 actor="ops_analyst",
             ),
             db,
+            principal=LOCAL,
         )
         assert evidence["evidence"]["id"] == "evidence_vendor_email"
         assert any(entity["properties"]["name"] == "ops@example.com" for entity in evidence["entities"])
@@ -83,6 +85,7 @@ def main():
                 actor="ops_analyst",
             ),
             db,
+            principal=LOCAL,
         )
         assert task["properties"]["status"] == "OPEN"
 
@@ -96,6 +99,7 @@ def main():
                 actor="ops_analyst",
             ),
             db,
+            principal=LOCAL,
         )
         assert finding["properties"]["confidence"] == 0.82
 
