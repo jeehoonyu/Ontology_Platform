@@ -4169,9 +4169,7 @@ def _exec_logic_block_list(
             outputs[block.get("output", "text")] = result
         elif block_type == "propose_action":
             action_id = block["action_type_id"]
-            action = db.query(models.ActionType).filter(models.ActionType.id == action_id).first()
-            if not action:
-                raise ValueError(f"ActionType '{action_id}' not found")
+            action = _logic_action(db, logic_function, action_id)
             parameters = {
                 key: resolve_value(value, scope)
                 for key, value in (block.get("parameters") or {}).items()
@@ -4299,8 +4297,11 @@ def _exec_logic_block_list(
             outputs[block.get("output", "incident")] = result
         elif block_type == "evaluate_alert_rules":
             from . import ops_control
+            # Only this function's project's events: unscoped, a logic run evaluated and
+            # raised alerts over every project's events.
             result = ops_control.evaluate_alert_rules_inline(
                 db,
+                project_id=logic_function.project_id or "default",
                 limit=int(block.get("limit", 500)),
                 source=block.get("source"),
                 event_type=block.get("event_type"),
@@ -4323,6 +4324,8 @@ def _exec_logic_block_list(
                 incident_id=incident_id,
                 inputs=inputs,
                 actor=block.get("actor", "logic"),
+                # A runbook in another project reads as missing to this function.
+                project_id=logic_function.project_id or "default",
             )
             outputs[block.get("output", "runbook")] = result
         elif block_type == "run_data_contract":
@@ -4351,9 +4354,7 @@ def _exec_logic_block_list(
             outputs[block.get("output", "lineage_impact")] = result
         elif block_type == "apply_action":
             action_id = block["action_type_id"]
-            action = db.query(models.ActionType).filter(models.ActionType.id == action_id).first()
-            if not action:
-                raise ValueError(f"ActionType '{action_id}' not found")
+            action = _logic_action(db, logic_function, action_id)
             parameters = {
                 key: resolve_value(value, scope)
                 for key, value in (block.get("parameters") or {}).items()
@@ -4424,6 +4425,20 @@ def action_requires_approval(action: models.ActionType) -> bool:
         or rules.get("approval_required")
         or str(rules.get("risk_level", "")).lower() in {"high", "critical"}
     )
+
+
+def _logic_action(db: Session, logic_function: models.LogicFunction, action_id: str) -> models.ActionType:
+    """An action a logic block names, from the function's own project only.
+
+    `apply_action` applied whatever action the block named, so a function in one project
+    changed another project's objects through that project's action, and `propose_action`
+    put another project's action into this project's proposals. An action outside the
+    function's project reads as missing, the same as an id that does not exist.
+    """
+    action = db.query(models.ActionType).filter(models.ActionType.id == action_id).first()
+    if not action or (action.project_id or "default") != (logic_function.project_id or "default"):
+        raise ValueError(f"ActionType '{action_id}' not found")
+    return action
 
 
 def execute_logic_blocks(

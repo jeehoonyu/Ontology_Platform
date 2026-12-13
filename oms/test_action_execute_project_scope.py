@@ -127,9 +127,11 @@ check("submission_criteria_failed" not in str(body), "no criterion verdict about
 # proposed action in another project is refused, and nothing of beta's changes.
 grown = execute("alpha-via-own", "alpha-1", 200, "own function creates own object")
 check("grown" in grown["mutated_object_ids"], "own create applied")
-for action_id, label in (("alpha-via-beta-fn", "foreign function"), ("alpha-via-beta-action", "foreign proposed action")):
-    body = execute(action_id, "alpha-1", 409, f"{label} refused")
-    check("another project" in str(body.get("detail")), f"{label} says why")
+body = execute("alpha-via-beta-fn", "alpha-1", 409, "foreign function refused")
+check("another project" in str(body.get("detail")), "foreign function says why")
+# The function's own propose_action block already treats beta's action as missing.
+body = execute("alpha-via-beta-action", "alpha-1", 422, "foreign proposed action refused")
+check("not found" in str(body.get("detail")), "foreign proposed action reads as missing")
 
 # 4) A create-object arriving through a proposed action cannot use another project's
 # type, whether the type records its project in the column or in __manager.
