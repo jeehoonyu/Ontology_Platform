@@ -616,8 +616,27 @@ def _scoped_rows(db: Session, body: DecisionEvaluateRequest) -> Tuple[List[model
     limit = max(0, min(int(body.limit or 100), EVALUATE_SCAN_CEILING))
     if not body.filters:
         return query.order_by(models.ObjectInstance.id.asc()).limit(limit).all(), query.count(), limit
-    rows = [row for row in query.order_by(models.ObjectInstance.id.asc()).all() if _matching_filters(db, row, body.filters)]
-    return rows[:limit], len(rows), limit
+    # Filtered in batches by id, keeping only the first `limit` matches and counting the rest,
+    # rather than loading every object of the type, and every match, at once.
+    kept: List[models.ObjectInstance] = []
+    total = 0
+    last_id: Optional[str] = None
+    while True:
+        page = query if last_id is None else query.filter(models.ObjectInstance.id > last_id)
+        batch = page.order_by(models.ObjectInstance.id.asc()).limit(EVALUATE_BATCH_SIZE).all()
+        if not batch:
+            break
+        last_id, size = batch[-1].id, len(batch)
+        for row in batch:
+            if _matching_filters(db, row, body.filters):
+                total += 1
+                if len(kept) < limit:
+                    kept.append(row)
+        # Let go of this batch before reading the next, so one batch is held at a time.
+        del batch, row
+        if size < EVALUATE_BATCH_SIZE:
+            break
+    return kept, total, limit
 
 
 def _rules_for_object(db: Session, object_type_id: str, rule_ids: Optional[List[str]] = None, project_id: Optional[str] = None) -> List[DecisionRule]:
