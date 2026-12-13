@@ -1556,6 +1556,13 @@ def aggregate_object_set(
     }
 
 
+def _id_chunks(ids: Iterable[str], size: int = 500) -> Iterable[List[str]]:
+    """Ids in sorted batches small enough for one IN list on any backend."""
+    ordered = sorted(ids)
+    for start in range(0, len(ordered), size):
+        yield ordered[start:start + size]
+
+
 def search_around_objects(
     db: Session,
     *,
@@ -1587,36 +1594,51 @@ def search_around_objects(
     node_ids: Set[str] = set(seed_ids)
     edge_ids: Set[str] = set()
 
+    # Each hop reads only the links that touch the frontier, as three columns, and looks
+    # its neighbours up in one batch. It used to read every link of the project per hop
+    # and then look each neighbour up with a query of its own.
     for _ in range(bounded_depth):
         if not frontier:
             break
         next_frontier: Set[str] = set()
-        query = db.query(models.LinkInstance)
-        if project_id is not None:
-            query = query.filter(models.LinkInstance.project_id == project_id)
-        if link_type_id:
-            query = query.filter(models.LinkInstance.link_type_id == link_type_id)
-        links = query.all()
-        for link in links:
-            candidates: List[Tuple[str, str]] = []
-            if direction in {"outgoing", "both"} and link.source_object_id in frontier:
-                candidates.append((link.source_object_id, link.target_object_id))
-            if direction in {"incoming", "both"} and link.target_object_id in frontier:
-                candidates.append((link.target_object_id, link.source_object_id))
-            for _, neighbor_id in candidates:
-                neighbor_query = db.query(models.ObjectInstance).filter(models.ObjectInstance.id == neighbor_id)
-                if project_id is not None:
-                    neighbor_query = neighbor_query.filter(models.ObjectInstance.project_id == project_id)
-                neighbor = neighbor_query.first()
-                if not neighbor:
-                    continue
-                if target_object_type_id and neighbor.object_type_id != target_object_type_id:
-                    continue
-                edge_ids.add(link.id)
-                node_ids.add(link.source_object_id)
-                node_ids.add(link.target_object_id)
-                if neighbor_id not in visited:
-                    next_frontier.add(neighbor_id)
+        links: Dict[str, Tuple[str, str]] = {}
+        for chunk in _id_chunks(frontier):
+            ends = []
+            if direction in {"outgoing", "both"}:
+                ends.append(models.LinkInstance.source_object_id.in_(chunk))
+            if direction in {"incoming", "both"}:
+                ends.append(models.LinkInstance.target_object_id.in_(chunk))
+            query = db.query(models.LinkInstance.id, models.LinkInstance.source_object_id,
+                             models.LinkInstance.target_object_id).filter(or_(*ends))
+            if project_id is not None:
+                query = query.filter(models.LinkInstance.project_id == project_id)
+            if link_type_id:
+                query = query.filter(models.LinkInstance.link_type_id == link_type_id)
+            for link_id, source_id, target_id in query:
+                links[link_id] = (source_id, target_id)
+        hops: List[Tuple[str, str, str, str]] = []
+        for link_id, (source_id, target_id) in links.items():
+            if direction in {"outgoing", "both"} and source_id in frontier:
+                hops.append((link_id, source_id, target_id, target_id))
+            if direction in {"incoming", "both"} and target_id in frontier:
+                hops.append((link_id, source_id, target_id, source_id))
+        neighbour_types: Dict[str, str] = {}
+        for chunk in _id_chunks({neighbor_id for *_, neighbor_id in hops}):
+            query = db.query(models.ObjectInstance.id, models.ObjectInstance.object_type_id).filter(
+                models.ObjectInstance.id.in_(chunk))
+            if project_id is not None:
+                query = query.filter(models.ObjectInstance.project_id == project_id)
+            neighbour_types.update(dict(query.all()))
+        for link_id, source_id, target_id, neighbor_id in hops:
+            if neighbor_id not in neighbour_types:
+                continue
+            if target_object_type_id and neighbour_types[neighbor_id] != target_object_type_id:
+                continue
+            edge_ids.add(link_id)
+            node_ids.add(source_id)
+            node_ids.add(target_id)
+            if neighbor_id not in visited:
+                next_frontier.add(neighbor_id)
         visited.update(next_frontier)
         frontier = next_frontier
 
@@ -2049,20 +2071,22 @@ def validate_link_instance_candidate(
         )
 
     cardinality = (link_type.cardinality or "MANY_TO_MANY").upper()
-    query = db.query(models.LinkInstance).filter(
-        models.LinkInstance.link_type_id == link_type.id,
-        models.LinkInstance.project_id == link_type.project_id,
-    )
-    if exclude_link_id:
-        query = query.filter(models.LinkInstance.id != exclude_link_id)
-    existing_links = query.all()
-    if cardinality in {"ONE_TO_ONE", "MANY_TO_ONE"} and any(
-        item.source_object_id == source.id for item in existing_links
-    ):
+
+    def _taken(end_column, object_id: str) -> bool:
+        # Ask SQL whether one link of this type already holds this end, rather than loading
+        # every link of the type on each create.
+        query = db.query(models.LinkInstance.id).filter(
+            models.LinkInstance.link_type_id == link_type.id,
+            models.LinkInstance.project_id == link_type.project_id,
+            end_column == object_id,
+        )
+        if exclude_link_id:
+            query = query.filter(models.LinkInstance.id != exclude_link_id)
+        return query.first() is not None
+
+    if cardinality in {"ONE_TO_ONE", "MANY_TO_ONE"} and _taken(models.LinkInstance.source_object_id, source.id):
         errors.append(f"Cardinality {cardinality} allows at most one target for source '{source.id}'")
-    if cardinality in {"ONE_TO_ONE", "ONE_TO_MANY"} and any(
-        item.target_object_id == target.id for item in existing_links
-    ):
+    if cardinality in {"ONE_TO_ONE", "ONE_TO_MANY"} and _taken(models.LinkInstance.target_object_id, target.id):
         errors.append(f"Cardinality {cardinality} allows at most one source for target '{target.id}'")
     return errors
 

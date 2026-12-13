@@ -280,10 +280,14 @@ def _percentile(values: List[float], percentile: float) -> float:
 
 def _evaluate_policy(db: Session, policy: RuntimeSloPolicy) -> RuntimeSloEvaluation:
     cutoff = _now() - policy.window_seconds
-    query = db.query(RuntimeJobObservation).filter(RuntimeJobObservation.project_id == policy.project_id, RuntimeJobObservation.created_at >= cutoff)
+    O = RuntimeJobObservation
+    # The four columns an evaluation reads, in batches, rather than each observation in the
+    # window as an entity.
+    query = db.query(O).with_entities(O.status, O.duration_ms, O.queue_latency_ms, O.estimated_cost_usd).filter(
+        O.project_id == policy.project_id, O.created_at >= cutoff)
     if policy.job_type:
-        query = query.filter(RuntimeJobObservation.job_type == policy.job_type)
-    rows = query.all()
+        query = query.filter(O.job_type == policy.job_type)
+    rows = list(query.yield_per(1000))
     terminal = [row for row in rows if row.status in {"SUCCEEDED", "FAILED", "CANCELLED"}]
     successes = [row for row in terminal if row.status == "SUCCEEDED"]
     if policy.metric == "availability":
@@ -316,9 +320,16 @@ def _evaluate_policy(db: Session, policy: RuntimeSloPolicy) -> RuntimeSloEvaluat
 
 def backfill_observations(db: Session, project_id: str) -> int:
     from . import platform_runtime
-    known = {row.job_id for row in db.query(RuntimeJobObservation).filter(RuntimeJobObservation.project_id == project_id).all()}
+    # Only the project's jobs with no observation yet are read. Every summary backfills, and
+    # reading every job and every observation as entities each time grew with the history.
+    observed = db.query(RuntimeJobObservation.job_id).filter(RuntimeJobObservation.project_id == project_id)
+    missing = db.query(platform_runtime.PlatformJob).filter(
+        platform_runtime.PlatformJob.project_id == project_id,
+        ~platform_runtime.PlatformJob.id.in_(observed.scalar_subquery()),
+    ).order_by(platform_runtime.PlatformJob.id).all()
+    known: set = set()
     created = 0
-    for job in db.query(platform_runtime.PlatformJob).filter(platform_runtime.PlatformJob.project_id == project_id).all():
+    for job in missing:
         if job.id in known:
             continue
         try:
@@ -414,17 +425,33 @@ def runtime_summary(project_id: str = "default", principal: Principal = Depends(
     tenancy.assert_project_permission(db, principal, project_id, "view")
     backfill_observations(db, project_id)
     db.commit()
-    rows = db.query(RuntimeJobObservation).filter(RuntimeJobObservation.project_id == project_id).all()
-    terminal = [row for row in rows if row.status in {"SUCCEEDED", "FAILED", "CANCELLED"}]
-    successes = [row for row in terminal if row.status == "SUCCEEDED"]
+    # The observations are read as the columns the summary needs, in batches, rather than as
+    # entities all at once: a project's job history only grows.
+    O = RuntimeJobObservation
+    total_jobs = 0
+    terminal_durations: List[float] = []
+    queue_latencies: List[float] = []
+    successes = 0
     status_counts: Dict[str, int] = {}
-    for row in rows:
-        status_counts[row.status] = status_counts.get(row.status, 0) + 1
-    worker_ids = {
-        str((span.get("metrics") or {}).get("worker_id"))
-        for row in rows for span in (row.spans or [])
-        if (span.get("metrics") or {}).get("worker_id")
-    }
+    worker_ids: set = set()
+    compute_seconds = token_units = record_units = estimated_cost_usd = 0
+    for (status, duration_ms, queue_latency_ms, compute, tokens, records, cost, spans) in db.query(O).with_entities(
+            O.status, O.duration_ms, O.queue_latency_ms, O.compute_seconds, O.token_units, O.record_units,
+            O.estimated_cost_usd, O.spans).filter(O.project_id == project_id).yield_per(1000):
+        total_jobs += 1
+        status_counts[status] = status_counts.get(status, 0) + 1
+        if status in {"SUCCEEDED", "FAILED", "CANCELLED"}:
+            terminal_durations.append(duration_ms)
+            successes += status == "SUCCEEDED"
+        queue_latencies.append(queue_latency_ms)
+        compute_seconds += compute
+        token_units += tokens
+        record_units += records
+        estimated_cost_usd += cost
+        for span in spans or []:
+            worker = (span.get("metrics") or {}).get("worker_id")
+            if worker:
+                worker_ids.add(str(worker))
     policies = db.query(RuntimeSloPolicy).filter(RuntimeSloPolicy.project_id == project_id, RuntimeSloPolicy.enabled == True).all()  # noqa: E712
     latest_evaluations = []
     for policy in policies:
@@ -432,14 +459,14 @@ def runtime_summary(project_id: str = "default", principal: Principal = Depends(
         if latest:
             latest_evaluations.append({**_evaluation_dict(latest), "display_name": policy.display_name, "metric": policy.metric, "severity": policy.severity})
     return {
-        "project_id": project_id, "total_jobs": len(rows), "status_counts": status_counts,
-        "availability": round(len(successes) / len(terminal), 6) if terminal else 0.0,
-        "latency_p95_ms": _percentile([row.duration_ms for row in terminal], 0.95),
-        "queue_p95_ms": _percentile([row.queue_latency_ms for row in rows], 0.95),
-        "compute_seconds": round(sum(row.compute_seconds for row in rows), 6),
-        "token_units": round(sum(row.token_units for row in rows), 6),
-        "record_units": round(sum(row.record_units for row in rows), 6),
-        "estimated_cost_usd": round(sum(row.estimated_cost_usd for row in rows), 8),
+        "project_id": project_id, "total_jobs": total_jobs, "status_counts": status_counts,
+        "availability": round(successes / len(terminal_durations), 6) if terminal_durations else 0.0,
+        "latency_p95_ms": _percentile(terminal_durations, 0.95),
+        "queue_p95_ms": _percentile(queue_latencies, 0.95),
+        "compute_seconds": round(compute_seconds, 6),
+        "token_units": round(token_units, 6),
+        "record_units": round(record_units, 6),
+        "estimated_cost_usd": round(estimated_cost_usd, 8),
         "active_workers": len(worker_ids),
         "slo_evaluations": latest_evaluations,
         "warnings": [f"{row['display_name']} is breaching" for row in latest_evaluations if row["status"] == "FAIL"],
