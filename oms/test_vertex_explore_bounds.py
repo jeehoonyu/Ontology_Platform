@@ -3,8 +3,9 @@
 `POST /vertex/graphs/{id}/explore`, and a template's search-arounds, loaded every link the
 caller could see as a full entity, then looked each neighbour up with a query of its own
 on every hop. Each hop now asks SQL for the links that touch the frontier, as columns, and
-checks its neighbours in one batch. Measured as the high-water mark of the session's
-identity map, and checked against the old walk worked out here.
+checks its neighbours in one batch; the graph's nodes are read in batches too, not one
+query each. Measured as the high-water mark of the session's identity map and the
+number of statements, and checked against the old walk worked out here.
 
 Run from the repository root:  python oms/test_vertex_explore_bounds.py
 """
@@ -141,12 +142,15 @@ for seeds, body in CASES:
     created = client.post("/vertex/graphs", json={"display_name": "walk", "seed_object_ids": seeds, "layout_type": "grid"})
     check(created.status_code == 200, f"{seeds}: the graph is created", created.text[:300])
     graph_id = created.json()["id"]
-    with IdentityMapWatch() as watch:
+    with IdentityMapWatch() as watch, StatementCount() as statements:
         response = client.post(f"/vertex/graphs/{graph_id}/explore", json=body)
     label = f"{seeds} {body}"
     check(response.status_code == 200, f"{label}: answers", response.text[:300])
     check(watch.peak <= CEILING, f"{label}: held at most {CEILING} rows, not the link table", watch.peak)
     graph = response.json()["graph"]
+    check(statements.count <= STATEMENT_CEILING,
+          f"{label}: {len(graph['nodes'])} nodes in at most {STATEMENT_CEILING} statements, not one per node",
+          statements.count)
     nodes, edges = walk(seeds, VERTEX[body["direction"]], body["depth"], body.get("link_type_id"))
     check({node["id"] for node in graph["nodes"]} == nodes, f"{label}: the same nodes as the old walk",
           sorted({node["id"] for node in graph["nodes"]} ^ nodes)[:6])

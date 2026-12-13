@@ -652,12 +652,19 @@ def _materialize_nodes(db: Session, node_ids, existing: List[Dict[str, Any]], se
     """Build node dicts for the given ids, preserving existing faded flags.
     Objects outside `projects` are left out."""
     faded_by_id = {n["id"]: n.get("faded", False) for n in existing}
+    found: Dict[str, Dict[str, Any]] = {}
+    O = models.ObjectInstance
+    for chunk in runtime._id_chunks(node_ids):
+        rows = db.query(O).with_entities(O.id, O.object_type_id, O.properties, O.project_id).filter(O.id.in_(chunk))
+        for oid, object_type_id, properties, project_id in rows:
+            if _in(project_id, projects):
+                found[oid] = {"id": oid, "object_type_id": object_type_id,
+                              "properties": dict(properties or {}), "faded": False}
     result: List[Dict[str, Any]] = []
     for nid in sorted(node_ids):
-        obj = _visible_object(db, nid, projects)
-        if not obj:
+        node = found.get(nid)
+        if node is None:
             continue
-        node = _node_from_object(obj)
         node["faded"] = faded_by_id.get(nid, False)
         node["is_seed"] = nid in seed_ids
         result.append(node)
