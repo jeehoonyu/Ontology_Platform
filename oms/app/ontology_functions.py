@@ -6,7 +6,7 @@ functions that operate directly on ObjectInstance rows for a given object_type_i
 """
 
 from .database import Base, get_db
-from . import models, models_action, production_auth, property_masking
+from . import models, models_action, production_auth, property_masking, semantic_scope, tenancy
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import String, Integer, JSON
 from sqlalchemy.orm import Mapped, mapped_column, Session
@@ -171,6 +171,38 @@ def _apply_expression(
 
 
 # ---------------------------------------------------------------------------
+# Project scope
+# ---------------------------------------------------------------------------
+#
+# A function records no project of its own. One bound to an object type lives in that
+# type's project, and an unbound one is shared; the agent tool configuration, Workshop
+# and the OSDK generator already read it that way. These routes did not: anyone holding
+# `execute` anywhere could list every project's functions, bind a new one to another
+# project's object type, and run it over that project's objects.
+
+def _bound_type(db: Session, principal: production_auth.Principal, fn_or_type_id: Any,
+                permission: str) -> Optional[models.ObjectType]:
+    """The object type a function is bound to, after checking the caller may use it."""
+    object_type_id = getattr(fn_or_type_id, "object_type_id", fn_or_type_id)
+    if not object_type_id:
+        return None
+    object_type = db.get(models.ObjectType, str(object_type_id))
+    if object_type is None:
+        return None
+    semantic_scope.assert_project(db, principal, semantic_scope.object_type_project(object_type), permission)
+    return object_type
+
+
+def _function_for(db: Session, principal: production_auth.Principal, function_id: str,
+                  permission: str) -> "OntologyFunction":
+    fn = db.get(OntologyFunction, function_id)
+    if not fn:
+        raise HTTPException(status_code=404, detail=f"OntologyFunction '{function_id}' not found")
+    _bound_type(db, principal, fn, permission)
+    return fn
+
+
+# ---------------------------------------------------------------------------
 # Endpoints
 # ---------------------------------------------------------------------------
 
@@ -178,16 +210,17 @@ def _apply_expression(
 def create_ontology_function(
     body: OntologyFunctionCreate,
     db: Session = Depends(get_db),
+    principal: production_auth.Principal = Depends(production_auth.require_permission("edit")),
 ):
     fn_id = body.id or uuid.uuid4().hex
     existing = db.query(OntologyFunction).filter(OntologyFunction.id == fn_id).first()
     if existing:
         raise HTTPException(status_code=400, detail="OntologyFunction already exists")
 
-    # Validate object_type_id if provided
+    # Binding a function to an object type puts it in that type's project, so the caller
+    # must be able to edit there.
     if body.object_type_id:
-        ot = db.query(models.ObjectType).filter(models.ObjectType.id == body.object_type_id).first()
-        if not ot:
+        if _bound_type(db, principal, body.object_type_id, "edit") is None:
             raise HTTPException(status_code=404, detail=f"ObjectType '{body.object_type_id}' not found")
 
     now = int(time.time())
@@ -205,7 +238,7 @@ def create_ontology_function(
     db.add(db_fn)
     db.add(models_action.AuditLog(
         id=uuid.uuid4().hex,
-        actor="system",
+        actor=semantic_scope.principal_id(principal),
         event_type="ontology_function.created",
         subject_type="ontology_function",
         subject_id=fn_id,
@@ -221,21 +254,30 @@ def list_ontology_functions(
     kind: Optional[str] = None,
     object_type_id: Optional[str] = None,
     db: Session = Depends(get_db),
+    principal: production_auth.Principal = Depends(production_auth.require_permission("view")),
 ):
     query = db.query(OntologyFunction)
     if kind:
         query = query.filter(OntologyFunction.kind == kind)
     if object_type_id:
+        _bound_type(db, principal, object_type_id, "view")
         query = query.filter(OntologyFunction.object_type_id == object_type_id)
-    return query.order_by(OntologyFunction.created_at.desc()).all()
+    rows = query.order_by(OntologyFunction.created_at.desc()).all()
+    projects = tenancy.accessible_project_ids(db, semantic_scope.effective_principal(principal), "view")
+    if projects is None:
+        return rows
+    bound = {row.object_type_id for row in rows if row.object_type_id}
+    readable = {object_type.id for object_type in
+                db.query(models.ObjectType).filter(models.ObjectType.id.in_(bound)).all()
+                if semantic_scope.object_type_project(object_type) in projects} if bound else set()
+    # Unbound functions are shared; a bound one shows only where its type can be read.
+    return [row for row in rows if not row.object_type_id or row.object_type_id in readable]
 
 
 @router.get("/ontology-functions/{function_id}", response_model=OntologyFunctionRead)
-def get_ontology_function(function_id: str, db: Session = Depends(get_db)):
-    fn = db.query(OntologyFunction).filter(OntologyFunction.id == function_id).first()
-    if not fn:
-        raise HTTPException(status_code=404, detail=f"OntologyFunction '{function_id}' not found")
-    return fn
+def get_ontology_function(function_id: str, db: Session = Depends(get_db),
+                          principal: production_auth.Principal = Depends(production_auth.require_permission("view"))):
+    return _function_for(db, principal, function_id, "view")
 
 
 @router.post("/ontology-functions/{function_id}/run", response_model=OntologyFunctionRunRead, status_code=201)
@@ -246,9 +288,8 @@ def run_ontology_function(
     principal: production_auth.Principal = Depends(production_auth.require_permission("execute")),
 ):
     body = body.model_copy(update={"actor": production_auth.acting_as(principal, body.actor)})
-    fn = db.query(OntologyFunction).filter(OntologyFunction.id == function_id).first()
-    if not fn:
-        raise HTTPException(status_code=404, detail=f"OntologyFunction '{function_id}' not found")
+    fn = _function_for(db, principal, function_id, "execute")
+    object_type = _bound_type(db, principal, fn, "execute")
     # A query's rows are masked; an aggregate that reads a masked field's values is refused,
     # since its one number is the value, or bounds it. A count reads no value. R16.
     mask = property_masking.for_principal(db, principal, object_type_ids=[fn.object_type_id]) if fn.object_type_id else property_masking.CLEARED
@@ -257,11 +298,15 @@ def run_ontology_function(
         mask.refuse(fn.object_type_id, {"aggregate": [expression.get("field")]})
 
     # Load matching ObjectInstance rows when object_type_id is set
+    # Only the rows that belong to the type's project. A function whose type has been
+    # deleted reads nothing, rather than every row still naming that type id.
     instances: List[models.ObjectInstance] = []
-    if fn.object_type_id:
+    if object_type is not None:
+        owner = semantic_scope.object_type_project(object_type)
         instances = (
             db.query(models.ObjectInstance)
-            .filter(models.ObjectInstance.object_type_id == fn.object_type_id)
+            .filter(models.ObjectInstance.object_type_id == object_type.id,
+                    models.ObjectInstance.project_id.in_(semantic_scope.instance_projects(object_type, owner)))
             .all()
         )
 
