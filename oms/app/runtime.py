@@ -2071,20 +2071,22 @@ def validate_link_instance_candidate(
         )
 
     cardinality = (link_type.cardinality or "MANY_TO_MANY").upper()
-    query = db.query(models.LinkInstance).filter(
-        models.LinkInstance.link_type_id == link_type.id,
-        models.LinkInstance.project_id == link_type.project_id,
-    )
-    if exclude_link_id:
-        query = query.filter(models.LinkInstance.id != exclude_link_id)
-    existing_links = query.all()
-    if cardinality in {"ONE_TO_ONE", "MANY_TO_ONE"} and any(
-        item.source_object_id == source.id for item in existing_links
-    ):
+
+    def _taken(end_column, object_id: str) -> bool:
+        # Ask SQL whether one link of this type already holds this end, rather than loading
+        # every link of the type on each create.
+        query = db.query(models.LinkInstance.id).filter(
+            models.LinkInstance.link_type_id == link_type.id,
+            models.LinkInstance.project_id == link_type.project_id,
+            end_column == object_id,
+        )
+        if exclude_link_id:
+            query = query.filter(models.LinkInstance.id != exclude_link_id)
+        return query.first() is not None
+
+    if cardinality in {"ONE_TO_ONE", "MANY_TO_ONE"} and _taken(models.LinkInstance.source_object_id, source.id):
         errors.append(f"Cardinality {cardinality} allows at most one target for source '{source.id}'")
-    if cardinality in {"ONE_TO_ONE", "ONE_TO_MANY"} and any(
-        item.target_object_id == target.id for item in existing_links
-    ):
+    if cardinality in {"ONE_TO_ONE", "ONE_TO_MANY"} and _taken(models.LinkInstance.target_object_id, target.id):
         errors.append(f"Cardinality {cardinality} allows at most one source for target '{target.id}'")
     return errors
 
