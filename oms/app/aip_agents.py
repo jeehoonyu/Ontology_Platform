@@ -45,6 +45,22 @@ def _agent_for(db: Session, agent_id: str, principal: Principal, permission: str
     return agent
 
 
+def _tool_config(db: Session, agent) -> Optional["AgentToolConfig"]:
+    """The agent's tool configuration, if one was written in the agent's own project."""
+    return db.query(AgentToolConfig).filter(
+        AgentToolConfig.agent_id == agent.id,
+        AgentToolConfig.project_id == agent.project_id,
+    ).first()
+
+
+def _prior_run(db: Session, execution_job_id: str, project_id: Optional[str]) -> Optional["AgentToolRun"]:
+    """The run a job already committed, in the job's project; a replay never crosses one."""
+    query = db.query(AgentToolRun).filter(AgentToolRun.execution_job_id == execution_job_id)
+    if project_id is not None:
+        query = query.filter(AgentToolRun.project_id == project_id)
+    return query.first()
+
+
 def _object_type_project_id(db: Session, object_type_id: str) -> str:
     object_type = db.get(models.ObjectType, object_type_id)
     if not object_type:
@@ -84,6 +100,9 @@ def _assert_tool_resources(db: Session, project_id: str, tools: List[Dict[str, A
 class AgentToolConfig(Base):
     __tablename__ = "agent_tool_configs"
     agent_id: Mapped[str] = mapped_column(String, primary_key=True)
+    # The agent's project when the configuration was written. A configuration whose project
+    # is no longer its agent's is not that agent's configuration (migration 0069).
+    project_id: Mapped[Optional[str]] = mapped_column(String, nullable=True, index=True)
     # tools: [{name, type: object_query|action|function|command, ...config, trigger?, always?}]
     tools: Mapped[list] = mapped_column(JSON, default=list)
     # retrieval: {ontology: [object_type_ids], documents: [strings]}
@@ -96,6 +115,8 @@ class AgentToolRun(Base):
     __tablename__ = "agent_tool_runs"
     id: Mapped[str] = mapped_column(String, primary_key=True)
     agent_id: Mapped[str] = mapped_column(String, index=True)
+    # The project the run was made in: its prompt and answer are that project's (0069).
+    project_id: Mapped[Optional[str]] = mapped_column(String, nullable=True, index=True)
     prompt: Mapped[str] = mapped_column(String)
     tool_calls: Mapped[list] = mapped_column(JSON, default=list)
     proposed_actions: Mapped[list] = mapped_column(JSON, default=list)
@@ -170,11 +191,13 @@ def configure_agent_tools(agent_id: str, body: ToolConfigUpsert, principal: Prin
     _assert_tool_resources(db, agent.project_id, tools, body.retrieval)
     cfg = db.get(AgentToolConfig, agent_id)
     if cfg:
+        cfg.project_id = agent.project_id
         cfg.tools = tools
         cfg.retrieval = body.retrieval
         cfg.updated_at = now
     else:
-        cfg = AgentToolConfig(agent_id=agent_id, tools=tools, retrieval=body.retrieval, created_at=now, updated_at=now)
+        cfg = AgentToolConfig(agent_id=agent_id, project_id=agent.project_id, tools=tools,
+                              retrieval=body.retrieval, created_at=now, updated_at=now)
         db.add(cfg)
     db.add(models_action.AuditLog(id=uuid.uuid4().hex, actor=principal.id, event_type="aip.agent.tools_configured",
                                   subject_type="agent", subject_id=agent_id, payload={"project_id": agent.project_id, "tools": len(tools)}))
@@ -184,8 +207,8 @@ def configure_agent_tools(agent_id: str, body: ToolConfigUpsert, principal: Prin
 
 @router.get("/aip/agents/{agent_id}/tools", response_model=ToolConfigRead)
 def get_agent_tools(agent_id: str, principal: Principal = Depends(require_permission("view")), db: Session = Depends(get_db)):
-    _agent_for(db, agent_id, principal, "view")
-    cfg = db.get(AgentToolConfig, agent_id)
+    agent = _agent_for(db, agent_id, principal, "view")
+    cfg = _tool_config(db, agent)
     if not cfg:
         raise HTTPException(status_code=404, detail="No tool config for this agent")
     return cfg
@@ -316,6 +339,7 @@ def _run_dict(run: AgentToolRun) -> Dict[str, Any]:
         "policy_summary": run.policy_summary or {},
         "answer": run.answer,
         "run_id": run.id,
+        "project_id": run.project_id,
         "execution_job_id": run.execution_job_id,
         "created_at": run.created_at,
     }
@@ -451,7 +475,7 @@ def _invoke_agent(
     """`mask` is the invoker's for a synchronous call, and nobody's for a worker; left out, it is
     nobody's, so a caller that names no one fails closed. R16."""
     if execution_job_id:
-        prior = db.query(AgentToolRun).filter(AgentToolRun.execution_job_id == execution_job_id).first()
+        prior = _prior_run(db, execution_job_id, expected_project_id)
         if prior:
             return {**_run_dict(prior), "idempotent_replay": True}
     agent = db.get(models.AgentDefinition, agent_id)
@@ -461,7 +485,7 @@ def _invoke_agent(
         raise HTTPException(status_code=403, detail="Agent belongs to another project")
     if mask is None:
         mask = property_masking.uncleared(db, project_ids=[agent.project_id])
-    cfg = db.get(AgentToolConfig, agent_id)
+    cfg = _tool_config(db, agent)
     tools = (cfg.tools if cfg else []) or []
     retrieval_cfg = (cfg.retrieval if cfg else {}) or {}
     _assert_tool_resources(db, agent.project_id, tools, retrieval_cfg)
@@ -572,6 +596,7 @@ def _invoke_agent(
     run = AgentToolRun(
         id=uuid.uuid4().hex,
         agent_id=agent_id,
+        project_id=agent.project_id,
         prompt=body.prompt,
         tool_calls=tool_calls,
         proposed_actions=proposed_actions,
@@ -618,7 +643,7 @@ def enqueue_agent_task_graph(
 ):
     """Create a context -> parallel tools -> synthesis durable execution graph."""
     agent = _agent_for(db, agent_id, principal, "execute")
-    cfg = db.get(AgentToolConfig, agent_id)
+    cfg = _tool_config(db, agent)
     tools = (cfg.tools if cfg else []) or []
     retrieval_cfg = (cfg.retrieval if cfg else {}) or {}
     _assert_tool_resources(db, agent.project_id, tools, retrieval_cfg)
@@ -752,7 +777,7 @@ def _synthesize_agent_task_graph(
     execution_lease_token: str,
     project_id: str,
 ) -> Dict[str, Any]:
-    prior = db.query(AgentToolRun).filter(AgentToolRun.execution_job_id == execution_job_id).first()
+    prior = _prior_run(db, execution_job_id, project_id)
     if prior:
         return {**_run_dict(prior), "idempotent_replay": True, "task_graph_id": payload.get("task_graph_id")}
     agent_id = str(payload.get("agent_id") or "")
@@ -865,6 +890,7 @@ def _synthesize_agent_task_graph(
     run = AgentToolRun(
         id=uuid.uuid4().hex,
         agent_id=agent_id,
+        project_id=agent.project_id,
         prompt=str(payload.get("prompt") or ""),
         tool_calls=tool_calls,
         proposed_actions=proposed_actions,
@@ -1113,6 +1139,8 @@ def list_agent_runs(
     db: Session = Depends(get_db),
 ):
     agent = _agent_for(db, agent_id, principal, "view")
-    rows = db.query(AgentToolRun).filter(AgentToolRun.agent_id == agent_id).order_by(AgentToolRun.created_at.desc()).limit(max(1, min(limit, 200))).all()
+    rows = db.query(AgentToolRun).filter(
+        AgentToolRun.agent_id == agent_id, AgentToolRun.project_id == agent.project_id,
+    ).order_by(AgentToolRun.created_at.desc()).limit(max(1, min(limit, 200))).all()
     mask = property_masking.for_principal(db, principal, project_ids=[agent.project_id])
     return [_masked_run(db, mask, _run_dict(row)) for row in rows]
