@@ -3,12 +3,12 @@ from __future__ import annotations
 
 import time
 import uuid
-from collections import Counter, defaultdict
+from collections import Counter
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
-from sqlalchemy import Integer, JSON, String
+from sqlalchemy import Integer, JSON, String, distinct, exists, func, or_
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from . import models, models_action, object_views_ops, ontology_core, ops_control, platform_core, tenancy, workspace_routes
@@ -256,31 +256,45 @@ def _evaluate_health(db: Session, body: OntologyHealthRequest) -> tuple[List[Dic
 
     link_types = db.query(models.LinkType).filter(models.LinkType.project_id == body.project_id).all()
     scoped_links = [link for link in link_types if not body.object_type_id or link.source_object_type_id in type_ids or link.target_object_type_id in type_ids]
-    all_object_ids = {row.id for row in db.query(models.ObjectInstance.id).filter(models.ObjectInstance.project_id == body.project_id).all()}
-    link_instances = db.query(models.LinkInstance).filter(models.LinkInstance.project_id == body.project_id).all()
-    link_instances = [row for row in link_instances if any(link.id == row.link_type_id for link in scoped_links)]
+    # Orphans and cardinality are counted in SQL. The run used to hold every object id
+    # and every link of the project, though each check needs only counts per link type.
+    link_query = db.query(models.LinkInstance).filter(
+        models.LinkInstance.project_id == body.project_id,
+        models.LinkInstance.link_type_id.in_([link.id for link in scoped_links]),
+    )
+    link_count = link_query.count()
     invalid_link_types = [link for link in scoped_links if not db.get(models.ObjectType, link.source_object_type_id) or not db.get(models.ObjectType, link.target_object_type_id)]
     for link in invalid_link_types:
         _finding(findings, code="BROKEN_LINK_TYPE", severity="ERROR", category="relationships", resource_type="link_type", resource_id=link.id,
                  object_type_id=link.source_object_type_id, title="Link type references a missing object type",
                  detail=f"{link.source_object_type_id} -> {link.target_object_type_id}", recommendation="Restore the object type or archive the link definition.")
-    orphan_links = [row for row in link_instances if row.source_object_id not in all_object_ids or row.target_object_id not in all_object_ids]
-    if orphan_links:
-        _finding(findings, code="ORPHAN_LINK_INSTANCE", severity="ERROR", category="relationships", resource_type="link_instance", resource_id=orphan_links[0].id,
-                 title="Link instances reference missing objects", detail=f"{len(orphan_links)} orphan link instances were found.",
-                 recommendation="Rehydrate missing objects or quarantine the invalid links.", count=len(orphan_links))
-    by_link: Dict[str, List[models.LinkInstance]] = defaultdict(list)
-    for row in link_instances:
-        by_link[row.link_type_id].append(row)
+
+    def _present(column):
+        return exists().where(models.ObjectInstance.id == column, models.ObjectInstance.project_id == body.project_id)
+
+    orphan_query = link_query.filter(or_(~_present(models.LinkInstance.source_object_id),
+                                         ~_present(models.LinkInstance.target_object_id)))
+    orphan_count = orphan_query.count()
+    if orphan_count:
+        first_orphan = orphan_query.with_entities(models.LinkInstance.id).first()[0]
+        _finding(findings, code="ORPHAN_LINK_INSTANCE", severity="ERROR", category="relationships", resource_type="link_instance", resource_id=first_orphan,
+                 title="Link instances reference missing objects", detail=f"{orphan_count} orphan link instances were found.",
+                 recommendation="Rehydrate missing objects or quarantine the invalid links.", count=orphan_count)
+
+    # A value seen n times adds n - 1 violations, so each total is rows minus distinct values.
+    per_type = models.LinkInstance.link_type_id
+    totals = dict(link_query.with_entities(per_type, func.count()).group_by(per_type).all())
+    sources = dict(link_query.with_entities(per_type, func.count(distinct(models.LinkInstance.source_object_id))).group_by(per_type).all())
+    targets = dict(link_query.with_entities(per_type, func.count(distinct(models.LinkInstance.target_object_id))).group_by(per_type).all())
+    pair_rows = link_query.with_entities(per_type, models.LinkInstance.source_object_id, models.LinkInstance.target_object_id).distinct().subquery()
+    pairs = dict(db.query(pair_rows.c.link_type_id, func.count()).group_by(pair_rows.c.link_type_id).all())
     for link in scoped_links:
-        rows = by_link.get(link.id, [])
-        duplicate_pairs = len(rows) - len({(row.source_object_id, row.target_object_id) for row in rows})
-        violations = duplicate_pairs
+        total = totals.get(link.id, 0)
+        violations = total - pairs.get(link.id, 0)
         if link.cardinality == "ONE_TO_ONE":
-            violations += sum(value - 1 for value in Counter(row.source_object_id for row in rows).values() if value > 1)
-            violations += sum(value - 1 for value in Counter(row.target_object_id for row in rows).values() if value > 1)
+            violations += (total - sources.get(link.id, 0)) + (total - targets.get(link.id, 0))
         elif link.cardinality == "ONE_TO_MANY":
-            violations += sum(value - 1 for value in Counter(row.target_object_id for row in rows).values() if value > 1)
+            violations += total - targets.get(link.id, 0)
         if violations:
             _finding(findings, code="CARDINALITY_VIOLATION", severity="ERROR", category="relationships", resource_type="link_type", resource_id=link.id,
                      object_type_id=link.source_object_type_id, title="Link cardinality is violated",
@@ -292,7 +306,7 @@ def _evaluate_health(db: Session, body: OntologyHealthRequest) -> tuple[List[Dic
         "properties": total_properties,
         "objects": total_objects,
         "link_types": len(scoped_links),
-        "links": len(link_instances),
+        "links": link_count,
         "schema_coverage": round(sum(1 for row in object_types if _property_schema(db, row)[0]) / len(object_types), 4) if object_types else 0,
         "type_conformance": round(valid_values / checked_values, 4) if checked_values else 1.0,
         "lineage_coverage": round(sourced_objects / total_objects, 4) if total_objects else 0,
