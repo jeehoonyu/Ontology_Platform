@@ -135,8 +135,8 @@ def _estimate_cost(records: int, payload_bytes: int) -> float:
     return round((records * 0.000001) + (payload_bytes / 1_000_000_000), 8)
 
 
-def _budget_value(run: IngestionRun, metric: str) -> float:
-    return {"records": float(run.records_in), "bytes": float(run.bytes_processed), "estimated_cost_usd": float(run.estimated_cost_usd)}[metric]
+def _budget_column(metric: str):
+    return {"records": IngestionRun.records_in, "bytes": IngestionRun.bytes_processed, "estimated_cost_usd": IngestionRun.estimated_cost_usd}[metric]
 
 
 def _budget_check(db: Session, project_id: str, records: int, payload_bytes: int) -> List[Dict[str, Any]]:
@@ -145,11 +145,12 @@ def _budget_check(db: Session, project_id: str, records: int, payload_bytes: int
     checks: List[Dict[str, Any]] = []
     for budget in db.query(IngestionBudget).filter(IngestionBudget.project_id == project_id).all():
         cutoff = now - budget.window_seconds
-        prior = sum(_budget_value(run, budget.metric) for run in db.query(IngestionRun).filter(
+        # The window's usage is summed in SQL, so a budget check holds no run rows.
+        prior = float(db.query(func.sum(_budget_column(budget.metric))).filter(
             IngestionRun.project_id == project_id,
             IngestionRun.created_at >= cutoff,
             IngestionRun.status.in_(["SUCCEEDED", "WARN"]),
-        ).all())
+        ).scalar() or 0.0)
         projected = prior + proposed[budget.metric]
         check = {
             "metric": budget.metric, "usage": round(prior, 8), "proposed": proposed[budget.metric],
