@@ -256,22 +256,36 @@ def _get_workspace(db: Session, investigation_id: str, principal: Optional[produ
     return semantic_scope.owned_row(db, principal, InvestigationWorkspace, investigation_id, permission, "InvestigationWorkspace")
 
 
+def _rows_by_id(db: Session, model, ids) -> Dict[str, Any]:
+    """Read the ``model`` rows whose id is in ``ids``, 500 ids a query."""
+    keys = sorted({str(value) for value in ids if value})
+    found: Dict[str, Any] = {}
+    for start in range(0, len(keys), 500):
+        for row in db.query(model).filter(model.id.in_(keys[start:start + 500])).all():
+            found[str(row.id)] = row
+    return found
+
+
 def _validate_refs(db: Session, project_id: str, refs: List[Dict[str, Any]]) -> None:
-    for ref in refs or []:
+    refs = refs or []
+    objects = _rows_by_id(db, models.ObjectInstance, [ref.get("object_id") for ref in refs])
+    for ref in refs:
         object_id = ref.get("object_id")
-        obj = db.get(models.ObjectInstance, object_id) if object_id else None
+        obj = objects.get(str(object_id)) if object_id else None
         if not obj or obj.project_id != project_id or obj.object_type_id != ref.get("object_type_id"):
             raise HTTPException(status_code=422, detail=f"Object reference '{object_id}' is not valid for project '{project_id}'")
 
 
 def _validate_case_links(db: Session, project_id: str, alert_ids: List[str], incident_ids: List[str]) -> None:
     from . import ops_control
+    alerts = _rows_by_id(db, ops_control.AlertEvent, alert_ids or [])
     for alert_id in alert_ids or []:
-        alert = db.get(ops_control.AlertEvent, alert_id)
+        alert = alerts.get(str(alert_id)) if alert_id else None
         if not alert or alert.project_id != project_id:
             raise HTTPException(status_code=422, detail=f"Alert '{alert_id}' is not valid for project '{project_id}'")
+    incidents = _rows_by_id(db, ops_control.Incident, incident_ids or [])
     for incident_id in incident_ids or []:
-        incident = db.get(ops_control.Incident, incident_id)
+        incident = incidents.get(str(incident_id)) if incident_id else None
         if not incident or incident.project_id != project_id:
             raise HTTPException(status_code=422, detail=f"Incident '{incident_id}' is not valid for project '{project_id}'")
 
