@@ -266,13 +266,15 @@ def _index_dict(row: OntologyIndexDefinition) -> Dict[str, Any]:
     }
 
 
-def _plan_index_definition(db: Session, definition: OntologyPropertyDefinition, actor: str) -> OntologyIndexDefinition:
+def _plan_index_definition(db: Session, definition: OntologyPropertyDefinition, actor: str,
+                           known: Optional[Dict[str, "OntologyIndexDefinition"]] = None) -> OntologyIndexDefinition:
+    """`known` is the project's index definitions by id, read once by the caller."""
     # V3 appends the stable object id so ordered property queries can use the
     # same index for deterministic keyset pagination instead of sorting every
     # matching object. PostgreSQL can scan the pair in either direction.
     strategy = "BTREE_EXPRESSION_V3"
     row_id = _stable_id("index", definition.project_id, definition.object_type_id, definition.property_name, strategy)
-    row = db.get(OntologyIndexDefinition, row_id)
+    row = known.get(row_id) if known is not None else db.get(OntologyIndexDefinition, row_id)
     now = _now()
     if row is None:
         suffix = hashlib.sha256(row_id.encode("utf-8")).hexdigest()[:20]
@@ -290,6 +292,8 @@ def _plan_index_definition(db: Session, definition: OntologyPropertyDefinition, 
             updated_at=now,
         )
         db.add(row)
+        if known is not None:
+            known[row_id] = row
     else:
         if row.base_type != definition.base_type and row.status == "ACTIVE":
             row.status = "STALE"
@@ -1112,15 +1116,20 @@ def materialize_semantic_definitions(
 
     bind = db.get_bind()
     if bind is not None and inspect(bind).has_table(OntologyIndexDefinition.__tablename__):
-        indexed_query = db.query(OntologyPropertyDefinition).filter(
-            OntologyPropertyDefinition.project_id == project_id,
-            OntologyPropertyDefinition.status == "ACTIVE",
-            OntologyPropertyDefinition.indexed.is_(True),
+        # The properties written above are not flushed yet, so a query here saw the table as it
+        # stood before this pass: a property made indexed now was planned only on the next pass,
+        # and one archived now was still planned. The project's property rows, including the new
+        # ones, are already in `known_properties` with this pass's values.
+        indexed = sorted(
+            (row for row in known_properties.values()
+             if row.status == "ACTIVE" and row.indexed and (not selected or row.object_type_id in selected)),
+            key=lambda row: row.id,
         )
-        if selected:
-            indexed_query = indexed_query.filter(OntologyPropertyDefinition.object_type_id.in_(selected))
-        for definition in indexed_query.all():
-            _plan_index_definition(db, definition, actor)
+        if indexed:
+            known_indexes = {row.id: row for row in db.query(OntologyIndexDefinition).filter(
+                OntologyIndexDefinition.project_id == project_id).all()}
+            for definition in indexed:
+                _plan_index_definition(db, definition, actor, known=known_indexes)
 
     for link in db.query(models.LinkType).filter(models.LinkType.project_id == project_id).order_by(models.LinkType.id).all():
         if selected and not ({link.source_object_type_id, link.target_object_type_id} & selected):
