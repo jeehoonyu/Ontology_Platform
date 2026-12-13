@@ -109,6 +109,51 @@ def project_permissions(db: Session, principal: Principal, project_id: str) -> S
     return result
 
 
+def _permissions_in(db: Session, principal: Principal, project_ids: List[str],
+                    organizations: Optional[Dict[str, str]] = None,
+                    memberships: Optional[Dict[str, "ProjectMembership"]] = None) -> Dict[str, Set[str]]:
+    """`project_permissions` for many projects at once, deciding each as it does. The
+    projects' organizations and the caller's memberships in them are read in batches of 500,
+    unless the caller already holds them, in place of a project read and a membership read
+    per project. A project that does not exist is decided without its organization, as there."""
+    if "*" in principal.project_ids:
+        return {project_id: set(principal.permissions) | {"*"} for project_id in project_ids}
+    ids = sorted(set(project_ids))
+    if organizations is None and principal.organization_id:
+        organizations = {}
+        for start in range(0, len(ids), 500):
+            organizations.update(db.query(PlatformProject.id, PlatformProject.organization_id)
+                                 .filter(PlatformProject.id.in_(ids[start:start + 500])).all())
+    if memberships is None:
+        memberships = {}
+        for start in range(0, len(ids), 500):
+            for membership in db.query(ProjectMembership).filter(
+                ProjectMembership.principal_id == principal.id,
+                ProjectMembership.project_id.in_(ids[start:start + 500]),
+            ):
+                memberships.setdefault(membership.project_id, membership)
+    result: Dict[str, Set[str]] = {}
+    for project_id in ids:
+        if principal.organization_id and project_id in organizations and organizations[project_id] != principal.organization_id:
+            result[project_id] = set()
+            continue
+        allowed: Set[str] = set()
+        if project_id in principal.project_ids:
+            allowed.update(principal.permissions)
+        membership = memberships.get(project_id)
+        if membership:
+            allowed.update(PROJECT_ROLE_PERMISSIONS.get(membership.role.lower(), set()))
+            allowed.update(str(value) for value in (membership.permissions or []))
+        result[project_id] = allowed
+    return result
+
+
+def project_permissions_for(db: Session, principal: Principal, projects: List["PlatformProject"]) -> Dict[str, Set[str]]:
+    """`project_permissions` for projects already read."""
+    return _permissions_in(db, principal, [project.id for project in projects],
+                           organizations={project.id: project.organization_id for project in projects})
+
+
 def assert_project_permission(db: Session, principal: Principal, project_id: str, permission: str) -> None:
     permissions = project_permissions(db, principal, project_id)
     if "*" not in permissions and permission not in permissions:
@@ -156,9 +201,14 @@ def project_permission_map(db: Session, principal: Principal) -> Optional[Dict[s
     remembered = db.info.setdefault(_ACCESSIBLE, {})
     if key not in remembered:
         candidates = set(principal.project_ids)
-        candidates.update(row.project_id for row in db.query(ProjectMembership).filter(ProjectMembership.principal_id == principal.id).all())
-        # once per project, not once per permission asked
-        remembered[key] = {project_id: frozenset(project_permissions(db, principal, project_id)) for project_id in candidates}
+        memberships: Dict[str, ProjectMembership] = {}
+        for row in db.query(ProjectMembership).filter(ProjectMembership.principal_id == principal.id).all():
+            candidates.add(row.project_id)
+            memberships.setdefault(row.project_id, row)
+        # once per project, not once per permission asked; the projects' organizations are
+        # read in batches and the memberships just read are reused, not read again per project
+        remembered[key] = {project_id: frozenset(allowed) for project_id, allowed
+                           in _permissions_in(db, principal, sorted(candidates), memberships=memberships).items()}
     return remembered[key]
 
 
@@ -166,8 +216,8 @@ def _organization_dict(row: PlatformOrganization) -> dict:
     return {"id": row.id, "display_name": row.display_name, "status": row.status, "created_at": row.created_at, "updated_at": row.updated_at}
 
 
-def _project_dict(db: Session, row: PlatformProject, principal: Principal) -> dict:
-    permissions = sorted(project_permissions(db, principal, row.id))
+def _project_dict(db: Session, row: PlatformProject, principal: Principal, permissions: Optional[Set[str]] = None) -> dict:
+    permissions = sorted(project_permissions(db, principal, row.id) if permissions is None else permissions)
     return {
         "id": row.id,
         "organization_id": row.organization_id,
@@ -240,7 +290,9 @@ def list_projects(principal: Principal = Depends(require_permission("view")), db
     query = db.query(PlatformProject).filter(PlatformProject.status == "ACTIVE")
     if allowed is not None:
         query = query.filter(PlatformProject.id.in_(allowed)) if allowed else query.filter(PlatformProject.id == "__none__")
-    return [_project_dict(db, row, principal) for row in query.order_by(PlatformProject.display_name).all()]
+    rows = query.order_by(PlatformProject.display_name).all()
+    permissions = project_permissions_for(db, principal, rows)
+    return [_project_dict(db, row, principal, permissions[row.id]) for row in rows]
 
 
 @router.put("/tenancy/projects/{project_id}/members/{principal_id}")
