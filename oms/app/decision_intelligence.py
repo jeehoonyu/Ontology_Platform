@@ -318,7 +318,9 @@ def _snapshot_dict(snapshot: ObjectSnapshot) -> Dict[str, Any]:
     }
 
 
-def _candidate_dict(candidate: EntityCandidate, db: Optional[Session] = None) -> Dict[str, Any]:
+def _candidate_dict(candidate: EntityCandidate, db: Optional[Session] = None,
+                    objects_by_id: Optional[Dict[str, models.ObjectInstance]] = None) -> Dict[str, Any]:
+    """`objects_by_id`, when given, holds the candidate's project's objects already read in a batch."""
     payload = {
         "id": candidate.id,
         "project_id": candidate.project_id,
@@ -332,10 +334,11 @@ def _candidate_dict(candidate: EntityCandidate, db: Optional[Session] = None) ->
         "created_at": candidate.created_at,
         "decided_at": candidate.decided_at,
     }
-    if db:
+    if objects_by_id is not None or db:
         objects = []
         for object_id in candidate.object_ids or []:
-            obj = db.get(models.ObjectInstance, object_id)
+            obj = (objects_by_id.get(object_id) if objects_by_id is not None
+                   else db.get(models.ObjectInstance, object_id))
             if obj and obj.project_id == candidate.project_id:
                 objects.append(_object_dict(obj))
         payload["objects"] = objects
@@ -1692,23 +1695,23 @@ def create_entity_resolution_job(body: EntityResolutionJobRequest, principal: pr
     # The candidates, which the commit expired: one read, before anything reads one, rather than a
     # refresh apiece. `candidates` holds each one, so what this read loads stays on them.
     db.query(EntityCandidate).filter(EntityCandidate.project_id == project_id, EntityCandidate.job_id == job.id).all()
-    # The candidates' objects in one read per 500 ids, held in `loaded` until the response is built.
+    # The candidates' objects in one read per 500 ids, looked up by id when the response is built.
     # The commit expired every object the scan held, and the exact pass read the rest as columns, so
-    # each `db.get` in `_candidate_dict` was a query of its own; and the session holds unmodified
-    # objects weakly, so a read whose result is not kept is gone before `db.get` looks.
+    # a `db.get` per object would be a query of its own, as it would for a missing object.
     candidate_ids = sorted({object_id for candidate in candidates for object_id in (candidate.object_ids or [])})
-    loaded = []
+    objects_by_id: Dict[str, models.ObjectInstance] = {}
     for start in range(0, len(candidate_ids), 500):
-        loaded += db.query(models.ObjectInstance).filter(
+        objects_by_id.update((obj.id, obj) for obj in db.query(models.ObjectInstance).filter(
             models.ObjectInstance.project_id == project_id,
             models.ObjectInstance.id.in_(candidate_ids[start:start + 500]),
-        ).all()
+        ).all())
     mask = _mask_for(db, principal, job.project_id, [job.object_type_id])
     return {
         **_job_dict(job),
         "scan_order": "id",
         "scan_limit": _entity_scan_limit(body.limit),
-        "candidates": [_masked_candidate(mask, _candidate_dict(candidate, db)) for candidate in candidates],
+        "candidates": [_masked_candidate(mask, _candidate_dict(candidate, objects_by_id=objects_by_id))
+                       for candidate in candidates],
     }
 
 
@@ -1728,10 +1731,20 @@ def list_entity_resolution_candidates(job_id: str, principal: production_auth.Pr
         raise HTTPException(status_code=404, detail=f"EntityResolutionJob '{job_id}' not found")
     tenancy.assert_project_permission(db, principal, job.project_id, "view")
     candidates = db.query(EntityCandidate).filter(EntityCandidate.project_id == job.project_id, EntityCandidate.job_id == job_id).order_by(EntityCandidate.score.desc()).all()
+    # The candidates' objects in one read per 500 ids, in place of a `db.get` per object named; an
+    # object filed in another project, or one that no longer exists, is left out as before.
+    candidate_ids = sorted({object_id for candidate in candidates for object_id in (candidate.object_ids or [])})
+    objects_by_id: Dict[str, models.ObjectInstance] = {}
+    for start in range(0, len(candidate_ids), 500):
+        objects_by_id.update((obj.id, obj) for obj in db.query(models.ObjectInstance).filter(
+            models.ObjectInstance.project_id == job.project_id,
+            models.ObjectInstance.id.in_(candidate_ids[start:start + 500]),
+        ).all())
     mask = _mask_for(db, principal, job.project_id, [job.object_type_id])
     return {
         "job": _job_dict(job),
-        "candidates": [_masked_candidate(mask, _candidate_dict(candidate, db)) for candidate in candidates],
+        "candidates": [_masked_candidate(mask, _candidate_dict(candidate, objects_by_id=objects_by_id))
+                       for candidate in candidates],
     }
 
 
