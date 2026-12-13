@@ -61,36 +61,34 @@ def _prior_run(db: Session, execution_job_id: str, project_id: Optional[str]) ->
     return query.first()
 
 
-def _object_type_project_id(db: Session, object_type_id: str) -> str:
-    object_type = db.get(models.ObjectType, object_type_id)
-    if not object_type:
-        raise HTTPException(status_code=404, detail=f"Object type '{object_type_id}' not found")
-    return semantic_scope.object_type_project(object_type)
-
-
 def _assert_tool_resources(db: Session, project_id: str, tools: List[Dict[str, Any]], retrieval: Dict[str, Any]) -> None:
+    from . import ontology_functions as _of
     object_type_ids = {str(value) for value in (retrieval.get("ontology") or []) if value}
+    actions = semantic_scope.rows_by_id(db, models.ActionType, [tool.get("action_type_id") for tool in tools])
+    functions = semantic_scope.rows_by_id(db, _of.OntologyFunction, [tool.get("function_id") for tool in tools])
     for tool in tools:
         if tool.get("object_type_id"):
             object_type_ids.add(str(tool["object_type_id"]))
         action_type_id = tool.get("action_type_id")
         if action_type_id:
-            action = db.get(models.ActionType, str(action_type_id))
+            action = actions.get(str(action_type_id))
             if not action:
                 raise HTTPException(status_code=404, detail=f"Action type '{action_type_id}' not found")
             if action.project_id != project_id:
                 raise HTTPException(status_code=403, detail="Agent tool action belongs to another project")
         function_id = tool.get("function_id")
         if function_id:
-            from . import ontology_functions as _of
-            fn = db.get(_of.OntologyFunction, str(function_id))
+            fn = functions.get(str(function_id))
             if not fn:
                 raise HTTPException(status_code=404, detail=f"Function '{function_id}' not found")
             # A function bound to an object type lives in that type's project; an unbound one is shared.
             if fn.object_type_id:
                 object_type_ids.add(str(fn.object_type_id))
+    owning_projects = semantic_scope.object_type_projects(db, object_type_ids)
     for object_type_id in sorted(object_type_ids):
-        if _object_type_project_id(db, object_type_id) != project_id:
+        if object_type_id not in owning_projects:
+            raise HTTPException(status_code=404, detail=f"Object type '{object_type_id}' not found")
+        if owning_projects[object_type_id] != project_id:
             raise HTTPException(status_code=403, detail="Agent tool object type belongs to another project")
 
 

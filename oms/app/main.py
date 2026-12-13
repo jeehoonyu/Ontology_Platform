@@ -354,13 +354,6 @@ def _not_found(resource: str, resource_id: str):
     raise HTTPException(status_code=404, detail=f"{resource} '{resource_id}' not found")
 
 
-def _object_type_project_id(db: Session, object_type_id: str) -> str:
-    object_type = db.get(models.ObjectType, object_type_id)
-    if not object_type:
-        _not_found("ObjectType", object_type_id)
-    return semantic_scope.object_type_project(object_type)
-
-
 def _resource_references(value, key: str) -> set[str]:
     found: set[str] = set()
     if isinstance(value, dict):
@@ -375,15 +368,21 @@ def _resource_references(value, key: str) -> set[str]:
 
 
 def _assert_automation_references(db: Session, project_id: str, value) -> None:
-    for object_type_id in sorted(_resource_references(value, "object_type_id")):
-        if _object_type_project_id(db, object_type_id) != project_id:
+    object_type_ids = _resource_references(value, "object_type_id")
+    owning_projects = semantic_scope.object_type_projects(db, object_type_ids)
+    for object_type_id in sorted(object_type_ids):
+        if object_type_id not in owning_projects:
+            _not_found("ObjectType", object_type_id)
+        if owning_projects[object_type_id] != project_id:
             raise HTTPException(status_code=403, detail={
                 "message": "Automation cannot reference an object type owned by another project",
                 "project_id": project_id,
                 "object_type_id": object_type_id,
             })
-    for action_type_id in sorted(_resource_references(value, "action_type_id")):
-        action = db.get(models.ActionType, action_type_id)
+    action_type_ids = _resource_references(value, "action_type_id")
+    actions = semantic_scope.rows_by_id(db, models.ActionType, action_type_ids)
+    for action_type_id in sorted(action_type_ids):
+        action = actions.get(action_type_id)
         if not action:
             _not_found("ActionType", action_type_id)
         if action.project_id != project_id:
@@ -1891,11 +1890,15 @@ def create_agent(
         if model_endpoint.project_id != agent.project_id:
             raise HTTPException(status_code=403, detail="Agent model endpoint belongs to another project")
 
+    owning_projects = semantic_scope.object_type_projects(db, agent.allowed_object_types)
     for object_type_id in agent.allowed_object_types:
-        if _object_type_project_id(db, object_type_id) != agent.project_id:
+        if str(object_type_id) not in owning_projects:
+            _not_found("ObjectType", object_type_id)
+        if owning_projects[str(object_type_id)] != agent.project_id:
             raise HTTPException(status_code=403, detail="Agent object type belongs to another project")
+    allowed_actions = semantic_scope.rows_by_id(db, models.ActionType, agent.allowed_actions)
     for action_id in agent.allowed_actions:
-        action = db.get(models.ActionType, action_id)
+        action = allowed_actions.get(str(action_id)) if action_id else None
         if not action:
             _not_found("ActionType", action_id)
         if action.project_id != agent.project_id:

@@ -96,6 +96,17 @@ def object_type_projects(db: Session, object_type_ids) -> Dict[str, str]:
     return projects
 
 
+def rows_by_id(db: Session, model, ids) -> Dict[str, object]:
+    """Read the ``model`` rows whose id is in ``ids``, 500 ids a query, keyed by id. A row that
+    does not exist is absent from the answer. Used where a request checks many references."""
+    keys = sorted({str(value) for value in ids if value})
+    found: Dict[str, object] = {}
+    for start in range(0, len(keys), 500):
+        for row in db.query(model).filter(model.id.in_(keys[start:start + 500])).all():
+            found[str(row.id)] = row
+    return found
+
+
 def instance_projects(object_type, project_id: str) -> Tuple[str, ...]:
     """The `ObjectInstance.project_id` values that put a row of this type in `project_id`.
 
