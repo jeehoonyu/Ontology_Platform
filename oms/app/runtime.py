@@ -2059,7 +2059,9 @@ def validate_link_instance_candidate(
     source: models.ObjectInstance,
     target: models.ObjectInstance,
     exclude_link_id: Optional[str] = None,
+    holders: Optional[Dict[str, Dict[str, set]]] = None,
 ) -> List[str]:
+    """`holders`, when given, is `link_end_holders` for the batch the caller is checking."""
     errors: List[str] = []
     if source.object_type_id != link_type.source_object_type_id:
         errors.append(
@@ -2073,6 +2075,9 @@ def validate_link_instance_candidate(
     cardinality = (link_type.cardinality or "MANY_TO_MANY").upper()
 
     def _taken(end_column, object_id: str) -> bool:
+        if holders is not None:
+            # The caller read, for a batch, which links of this type hold each end.
+            return bool(holders[end_column.key].get(object_id, set()) - {exclude_link_id})
         # Ask SQL whether one link of this type already holds this end, rather than loading
         # every link of the type on each create.
         query = db.query(models.LinkInstance.id).filter(
@@ -2089,6 +2094,30 @@ def validate_link_instance_candidate(
     if cardinality in {"ONE_TO_ONE", "ONE_TO_MANY"} and _taken(models.LinkInstance.target_object_id, target.id):
         errors.append(f"Cardinality {cardinality} allows at most one source for target '{target.id}'")
     return errors
+
+
+def link_end_holders(db: Session, link_type: models.LinkType, source_ids, target_ids) -> Dict[str, Dict[str, set]]:
+    """For a batch of candidate links of one type: which persisted links of that type hold each
+    source and each target end, read 500 ids a query. Only the ends the type's cardinality
+    restricts are read. Answers what `validate_link_instance_candidate` asks per end."""
+    cardinality = (link_type.cardinality or "MANY_TO_MANY").upper()
+    holders: Dict[str, Dict[str, set]] = {"source_object_id": {}, "target_object_id": {}}
+    ends = []
+    if cardinality in {"ONE_TO_ONE", "MANY_TO_ONE"}:
+        ends.append((models.LinkInstance.source_object_id, source_ids))
+    if cardinality in {"ONE_TO_ONE", "ONE_TO_MANY"}:
+        ends.append((models.LinkInstance.target_object_id, target_ids))
+    for end_column, ids in ends:
+        keys = sorted({str(value) for value in ids if value})
+        found = holders[end_column.key]
+        for start in range(0, len(keys), 500):
+            for link_id, end_id in db.query(models.LinkInstance.id, end_column).filter(
+                models.LinkInstance.link_type_id == link_type.id,
+                models.LinkInstance.project_id == link_type.project_id,
+                end_column.in_(keys[start:start + 500]),
+            ):
+                found.setdefault(end_id, set()).add(link_id)
+    return holders
 
 
 def resolve_value(expression: Any, source: Dict[str, Any]) -> Any:
@@ -2385,14 +2414,37 @@ def hydrate_links(
     created = 0
     skipped = 0
 
+    # The records' objects, which of their link ids already exist and which links hold each
+    # restricted end are read for the batch, 500 ids a query, in place of up to five reads per
+    # record. Links this step adds are not added to them, as the per-record reads, which could
+    # not see unflushed rows, never saw them either.
+    pairs = [(record.get(source_field), record.get(target_field)) for record in records]
+    pairs = [(str(source_id), str(target_id)) for source_id, target_id in pairs if source_id and target_id]
+    object_ids = sorted({object_id for pair in pairs for object_id in pair})
+    objects_by_id: Dict[str, models.ObjectInstance] = {}
+    for start in range(0, len(object_ids), 500):
+        for row in db.query(models.ObjectInstance).filter(
+                models.ObjectInstance.id.in_(object_ids[start:start + 500])).all():
+            objects_by_id[row.id] = row
+    candidate_link_ids = sorted({
+        str(step.get("link_id") or f"{link_type_id}:{source_id}:{target_id}") for source_id, target_id in pairs
+    })
+    existing_link_ids: set = set()
+    for start in range(0, len(candidate_link_ids), 500):
+        existing_link_ids.update(link_id for (link_id,) in db.query(models.LinkInstance.id).filter(
+            models.LinkInstance.id.in_(candidate_link_ids[start:start + 500])))
+    holders = link_end_holders(
+        db, link_type, [source_id for source_id, _ in pairs], [target_id for _, target_id in pairs],
+    )
+
     for record in records:
         source_id = record.get(source_field)
         target_id = record.get(target_field)
         if not source_id or not target_id:
             skipped += 1
             continue
-        source = db.query(models.ObjectInstance).filter(models.ObjectInstance.id == str(source_id)).first()
-        target = db.query(models.ObjectInstance).filter(models.ObjectInstance.id == str(target_id)).first()
+        source = objects_by_id.get(str(source_id))
+        target = objects_by_id.get(str(target_id))
         if not source or not target:
             skipped += 1
             continue
@@ -2405,12 +2457,12 @@ def hydrate_links(
             source=source,
             target=target,
             exclude_link_id=link_id,
+            holders=holders,
         )
         if link_errors:
             skipped += 1
             continue
-        existing = db.query(models.LinkInstance).filter(models.LinkInstance.id == link_id).first()
-        if existing:
+        if link_id in existing_link_ids:
             continue
         properties = {
             target_prop: resolve_value(source_expr, record)
