@@ -324,6 +324,13 @@ def _visible_object(db: Session, object_id: str, projects: Optional[set]) -> Opt
     return obj if obj is not None and _in(obj.project_id, projects) else None
 
 
+def _visible_objects(db: Session, object_ids, projects: Optional[set]) -> Dict[str, models.ObjectInstance]:
+    """`_visible_object` for many ids, read 500 ids a query: the visible ones, keyed by id.
+    A graph's seeds were each read with a query of their own, and a graph may have any number."""
+    found = semantic_scope.rows_by_id(db, models.ObjectInstance, object_ids)
+    return {object_id: obj for object_id, obj in found.items() if _in(obj.project_id, projects)}
+
+
 def _check_link_type(db: Session, link_type_id: Optional[str], projects: Optional[set]) -> None:
     if not link_type_id:
         return
@@ -737,8 +744,9 @@ def create_graph(body: GraphCreate, db: Session = Depends(get_db),
     seed_ids = list(dict.fromkeys(body.seed_object_ids))  # dedupe, keep order
     projects = _projects(db, principal)
     seed_objs = []
+    visible = _visible_objects(db, seed_ids, projects)
     for sid in seed_ids:
-        obj = _visible_object(db, sid, projects)
+        obj = visible.get(sid) if isinstance(sid, str) else _visible_object(db, sid, projects)
         if not obj:
             raise HTTPException(status_code=404, detail=f"Seed object '{sid}' not found")
         seed_objs.append(obj)
@@ -1224,11 +1232,13 @@ def execute_template(template_id: str, body: TemplateExecuteRequest, db: Session
     declared = {p["name"]: p["object_type_id"] for p in (t.object_params or [])}
     seed_ids: List[str] = []
     seed_objs: List[models.ObjectInstance] = []
+    visible = _visible_objects(db, [body.object_param_values[name] for name in declared if name in body.object_param_values],
+                               projects)
     for name, object_type_id in declared.items():
         if name not in body.object_param_values:
             raise HTTPException(status_code=422, detail=f"Missing object param value for '{name}'")
         oid = body.object_param_values[name]
-        obj = _visible_object(db, oid, projects)
+        obj = visible.get(oid) if isinstance(oid, str) else _visible_object(db, oid, projects)
         if not obj:
             raise HTTPException(status_code=404, detail=f"Object '{oid}' for param '{name}' not found")
         if obj.object_type_id != object_type_id:
@@ -1247,8 +1257,7 @@ def execute_template(template_id: str, body: TemplateExecuteRequest, db: Session
     # Build base graph from mapped seeds.
     seed_set = set(seed_ids)
     nodes: List[Dict[str, Any]] = []
-    for oid in seed_ids:
-        obj = db.query(models.ObjectInstance).filter(models.ObjectInstance.id == oid).first()
+    for obj in seed_objs:
         node = _node_from_object(obj)
         node["is_seed"] = True
         nodes.append(node)
