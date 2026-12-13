@@ -15,8 +15,9 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import JSON, Boolean, Integer, String
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
-from . import models, models_action
+from . import models, models_action, production_auth, semantic_scope, tenancy
 from .database import Base, get_db
+from .production_auth import Principal
 
 # ---------------------------------------------------------------------------
 # SQLAlchemy ORM Models
@@ -28,6 +29,7 @@ VALID_INSTALL_MODES = {"production", "bootstrap", "singleton"}
 # tracks test+stable, "stable" only takes stable-tagged versions. This mirrors the
 # Foundry Marketplace channel hierarchy (Release >= Test/Pre-Stable >= Stable).
 VALID_RELEASE_CHANNELS = {"release", "test", "stable"}
+_PROJECT_PATTERN = r"^[A-Za-z][A-Za-z0-9_.-]*$"
 # Which release channels a tracking channel accepts (release-tag hierarchy).
 _CHANNEL_ACCEPTS: Dict[str, set] = {
     "stable": {"stable"},
@@ -52,6 +54,10 @@ class DevopsProduct(Base):
     # (production/singleton are opt-in and lock by default).
     mode: Mapped[str] = mapped_column(String, nullable=False, default="bootstrap")
     created_at: Mapped[int] = mapped_column(Integer)
+    # The publishing project. Releases, requirements, ports and snapshots belong to it through
+    # `product_id`; an installation belongs to its `target_project`. NULL for a product
+    # published before migration 0057, reachable only by a principal holding every project.
+    project_id: Mapped[Optional[str]] = mapped_column(String, nullable=True, index=True)
 
 
 class ProductRelease(Base):
@@ -105,6 +111,11 @@ class DevopsProductCreate(BaseModel):
     publisher: Optional[str] = "system"
     mode: Optional[str] = "bootstrap"
     actor: Optional[str] = "system"
+    project_id: str = Field(default="default", pattern=_PROJECT_PATTERN)
+
+
+class ProductProjectAssign(BaseModel):
+    project_id: str = Field(pattern=_PROJECT_PATTERN)
 
 
 class DevopsProductRead(BaseModel):
@@ -117,6 +128,7 @@ class DevopsProductRead(BaseModel):
     publisher: str
     mode: str
     created_at: int
+    project_id: Optional[str] = None
 
 
 class ProductReleaseCreate(BaseModel):
@@ -145,6 +157,7 @@ class MarketplaceEntry(BaseModel):
     publisher: str
     resources: List[Any]
     created_at: int
+    project_id: Optional[str] = None
     latest_release: Optional[ProductReleaseRead] = None
 
 
@@ -246,6 +259,56 @@ def _append_audit(
 
 
 # ---------------------------------------------------------------------------
+# Project boundaries
+# ---------------------------------------------------------------------------
+
+
+def _authorize_product(db: Session, principal: Principal, row: DevopsProduct, permission: str) -> None:
+    """A product belongs to its publishing project; one published before migration 0057 has
+    none and is reachable only by a principal who holds every project."""
+    if row.project_id is None:
+        if tenancy.accessible_project_ids(db, principal, permission) is not None:
+            raise HTTPException(status_code=403, detail="This product is not assigned to a project")
+        return
+    tenancy.assert_project_permission(db, principal, row.project_id, permission)
+
+
+def product_for(db: Session, principal: Principal, product_id: str, permission: str = "view") -> DevopsProduct:
+    principal = semantic_scope.effective_principal(principal)
+    row = db.get(DevopsProduct, product_id)
+    if not row:
+        raise HTTPException(status_code=404, detail=f"DevopsProduct '{product_id}' not found")
+    _authorize_product(db, principal, row, permission)
+    return row
+
+
+def viewable_products(db: Session, principal: Principal):
+    """The products the caller may see: those of the projects they view."""
+    query = db.query(DevopsProduct)
+    projects = tenancy.accessible_project_ids(db, semantic_scope.effective_principal(principal), "view")
+    if projects is not None:
+        query = query.filter(DevopsProduct.project_id.in_(projects)) if projects else query.filter(DevopsProduct.id == "__none__")
+    return query
+
+
+def assert_install_target(db: Session, principal: Principal, target_project: str) -> None:
+    """Installing creates content in the target project, so the caller edits it."""
+    tenancy.assert_project_permission(db, semantic_scope.effective_principal(principal), target_project, "edit")
+
+
+def installation_for(db: Session, principal: Principal, installation_id: str, permission: str = "view") -> ProductInstallation:
+    """An installation belongs to the project it was installed into."""
+    installation = db.get(ProductInstallation, installation_id)
+    if not installation:
+        raise HTTPException(
+            status_code=404, detail=f"ProductInstallation '{installation_id}' not found"
+        )
+    tenancy.assert_project_permission(
+        db, semantic_scope.effective_principal(principal), installation.target_project, permission)
+    return installation
+
+
+# ---------------------------------------------------------------------------
 # DevOps Products Endpoints
 # ---------------------------------------------------------------------------
 
@@ -254,7 +317,10 @@ def _append_audit(
 def create_devops_product(
     body: DevopsProductCreate,
     db: Session = Depends(get_db),
+    principal: Principal = Depends(production_auth.current_principal),
 ) -> DevopsProduct:
+    principal = semantic_scope.effective_principal(principal)
+    tenancy.assert_project_permission(db, principal, body.project_id, "edit")
     product_id = body.id or _gen_id()
     existing = db.query(DevopsProduct).filter(DevopsProduct.id == product_id).first()
     if existing:
@@ -279,27 +345,64 @@ def create_devops_product(
         publisher=body.publisher or "system",
         mode=mode,
         created_at=_now(),
+        project_id=body.project_id,
     )
     db.add(db_obj)
+    _append_audit(
+        db,
+        actor=principal.id,
+        event_type="marketplace.product.created",
+        subject_type="devops_product",
+        subject_id=product_id,
+        payload={"project_id": body.project_id},
+    )
     db.commit()
     db.refresh(db_obj)
     return db_obj
 
 
 @router.get("/devops/products", response_model=List[DevopsProductRead])
-def list_devops_products(db: Session = Depends(get_db)) -> List[DevopsProduct]:
-    return db.query(DevopsProduct).order_by(DevopsProduct.created_at.desc()).all()
+def list_devops_products(
+    db: Session = Depends(get_db),
+    principal: Principal = Depends(production_auth.current_principal),
+) -> List[DevopsProduct]:
+    return viewable_products(db, principal).order_by(DevopsProduct.created_at.desc()).all()
 
 
 @router.get("/devops/products/{product_id}", response_model=DevopsProductRead)
 def get_devops_product(
     product_id: str,
     db: Session = Depends(get_db),
+    principal: Principal = Depends(production_auth.current_principal),
 ) -> DevopsProduct:
-    obj = db.query(DevopsProduct).filter(DevopsProduct.id == product_id).first()
-    if not obj:
-        raise HTTPException(status_code=404, detail=f"DevopsProduct '{product_id}' not found")
-    return obj
+    return product_for(db, principal, product_id, "view")
+
+
+@router.post("/devops/products/{product_id}/project", response_model=DevopsProductRead)
+def assign_product_project(
+    product_id: str,
+    body: ProductProjectAssign,
+    db: Session = Depends(get_db),
+    principal: Principal = Depends(production_auth.current_principal),
+) -> DevopsProduct:
+    """Move a product, with its releases, requirements and ports, to another project. The
+    caller edits both the product and the project it moves to."""
+    principal = semantic_scope.effective_principal(principal)
+    product = product_for(db, principal, product_id, "edit")
+    tenancy.assert_project_permission(db, principal, body.project_id, "edit")
+    previous = product.project_id
+    product.project_id = body.project_id
+    _append_audit(
+        db,
+        actor=principal.id,
+        event_type="marketplace.product.project_assigned",
+        subject_type="devops_product",
+        subject_id=product_id,
+        payload={"from": previous, "to": body.project_id, "project_id": body.project_id},
+    )
+    db.commit()
+    db.refresh(product)
+    return product
 
 
 @router.post("/devops/products/{product_id}/releases", response_model=ProductReleaseRead)
@@ -307,10 +410,10 @@ def create_product_release(
     product_id: str,
     body: ProductReleaseCreate,
     db: Session = Depends(get_db),
+    principal: Principal = Depends(production_auth.current_principal),
 ) -> ProductRelease:
-    product = db.query(DevopsProduct).filter(DevopsProduct.id == product_id).first()
-    if not product:
-        raise HTTPException(status_code=404, detail=f"DevopsProduct '{product_id}' not found")
+    principal = semantic_scope.effective_principal(principal)
+    product_for(db, principal, product_id, "edit")
 
     channel = body.channel or "stable"
     if channel not in ("stable", "beta"):
@@ -332,7 +435,7 @@ def create_product_release(
     db.add(db_obj)
     _append_audit(
         db,
-        actor=body.actor or "system",
+        actor=principal.id,
         event_type="marketplace.release.created",
         subject_type="product_release",
         subject_id=release_id,
@@ -353,9 +456,12 @@ def create_product_release(
 
 
 @router.get("/marketplace", response_model=List[MarketplaceEntry])
-def list_marketplace(db: Session = Depends(get_db)) -> List[Dict[str, Any]]:
-    """List all products with their latest stable (or beta) release."""
-    products = db.query(DevopsProduct).order_by(DevopsProduct.created_at.desc()).all()
+def list_marketplace(
+    db: Session = Depends(get_db),
+    principal: Principal = Depends(production_auth.current_principal),
+) -> List[Dict[str, Any]]:
+    """List the products the caller may see with their latest stable (or beta) release."""
+    products = viewable_products(db, principal).order_by(DevopsProduct.created_at.desc()).all()
     result: List[Dict[str, Any]] = []
     for product in products:
         latest = (
@@ -371,6 +477,7 @@ def list_marketplace(db: Session = Depends(get_db)) -> List[Dict[str, Any]]:
             "publisher": product.publisher,
             "resources": product.resources or [],
             "created_at": product.created_at,
+            "project_id": product.project_id,
             "latest_release": ProductReleaseRead.model_validate(latest) if latest else None,
         }
         result.append(entry)
@@ -395,6 +502,7 @@ def install_product(
     product_id: str,
     body: InstallRequest,
     db: Session = Depends(get_db),
+    principal: Principal = Depends(production_auth.current_principal),
 ) -> ProductInstallation:
     """Install a product into a target project, defaulting to the latest release.
 
@@ -404,16 +512,17 @@ def install_product(
     then records the full installation lifecycle metadata (mode, release_channel,
     auto_upgrade, locked).
     """
-    product = db.query(DevopsProduct).filter(DevopsProduct.id == product_id).first()
-    if not product:
-        raise HTTPException(status_code=404, detail=f"DevopsProduct '{product_id}' not found")
+    principal = semantic_scope.effective_principal(principal)
+    product = product_for(db, principal, product_id, "view")
+    target_project = body.target_project + (body.suffix or "")
+    assert_install_target(db, principal, target_project)
 
     # Reuse marketplace_ops requirement validation (imported lazily to avoid the
     # marketplace_ops -> marketplace circular import at module load time).
     from . import marketplace_ops as _ops
 
     input_mappings = {str(k): str(v) for k, v in (body.input_mappings or {}).items()}
-    missing, unresolved, resolved = _ops._validate(db, product_id, input_mappings)
+    missing, unresolved, resolved = _ops._validate(db, product_id, input_mappings, principal)
     if missing or unresolved:
         raise HTTPException(
             status_code=422,
@@ -468,7 +577,7 @@ def install_product(
             db.query(ProductInstallation)
             .filter(
                 ProductInstallation.product_id == product_id,
-                ProductInstallation.target_project == body.target_project + (body.suffix or ""),
+                ProductInstallation.target_project == target_project,
             )
             .first()
         )
@@ -494,7 +603,7 @@ def install_product(
         id=install_id,
         product_id=product_id,
         release_id=release.id,
-        target_project=body.target_project + (body.suffix or ""),
+        target_project=target_project,
         status="installed",
         input_mappings=input_mappings,
         mode=mode,
@@ -507,7 +616,7 @@ def install_product(
     db.add(db_obj)
     _append_audit(
         db,
-        actor=body.actor or "system",
+        actor=principal.id,
         event_type="marketplace.product.installed",
         subject_type="product_installation",
         subject_id=install_id,
@@ -532,26 +641,17 @@ def install_product(
 # ---------------------------------------------------------------------------
 
 
-def _get_installation(db: Session, installation_id: str) -> ProductInstallation:
-    installation = (
-        db.query(ProductInstallation)
-        .filter(ProductInstallation.id == installation_id)
-        .first()
-    )
-    if not installation:
-        raise HTTPException(
-            status_code=404, detail=f"ProductInstallation '{installation_id}' not found"
-        )
-    return installation
-
-
 @router.get("/installations", response_model=List[ProductInstallationRead])
 def list_installations(
     product_id: Optional[str] = None,
     db: Session = Depends(get_db),
+    principal: Principal = Depends(production_auth.current_principal),
 ) -> List[ProductInstallation]:
-    """List installations, optionally filtered by product."""
+    """List the installations in projects the caller views, optionally filtered by product."""
     q = db.query(ProductInstallation)
+    projects = tenancy.accessible_project_ids(db, semantic_scope.effective_principal(principal), "view")
+    if projects is not None:
+        q = q.filter(ProductInstallation.target_project.in_(projects)) if projects else q.filter(ProductInstallation.id == "__none__")
     if product_id:
         q = q.filter(ProductInstallation.product_id == product_id)
     return q.order_by(ProductInstallation.created_at.desc()).all()
@@ -561,8 +661,9 @@ def list_installations(
 def get_installation(
     installation_id: str,
     db: Session = Depends(get_db),
+    principal: Principal = Depends(production_auth.current_principal),
 ) -> ProductInstallation:
-    return _get_installation(db, installation_id)
+    return installation_for(db, principal, installation_id, "view")
 
 
 @router.post("/installations/{installation_id}/upgrade", response_model=ProductInstallationRead)
@@ -570,9 +671,11 @@ def upgrade_installation(
     installation_id: str,
     body: UpgradeRequest,
     db: Session = Depends(get_db),
+    principal: Principal = Depends(production_auth.current_principal),
 ) -> ProductInstallation:
     """Upgrade an existing installation to a different release."""
-    installation = _get_installation(db, installation_id)
+    principal = semantic_scope.effective_principal(principal)
+    installation = installation_for(db, principal, installation_id, "edit")
     if installation.locked:
         raise HTTPException(
             status_code=409,
@@ -595,7 +698,7 @@ def upgrade_installation(
     installation.updated_at = _now()
     _append_audit(
         db,
-        actor=body.actor or "system",
+        actor=principal.id,
         event_type="marketplace.installation.upgraded",
         subject_type="product_installation",
         subject_id=installation_id,
@@ -617,14 +720,16 @@ def lock_installation(
     installation_id: str,
     body: LockRequest = LockRequest(),
     db: Session = Depends(get_db),
+    principal: Principal = Depends(production_auth.current_principal),
 ) -> ProductInstallation:
     """Lock an installation to prevent edits to downstream content (safe upgrades)."""
-    installation = _get_installation(db, installation_id)
+    principal = semantic_scope.effective_principal(principal)
+    installation = installation_for(db, principal, installation_id, "edit")
     installation.locked = True
     installation.updated_at = _now()
     _append_audit(
         db,
-        actor=body.actor or "system",
+        actor=principal.id,
         event_type="marketplace.installation.locked",
         subject_type="product_installation",
         subject_id=installation_id,
@@ -640,14 +745,16 @@ def unlock_installation(
     installation_id: str,
     body: LockRequest = LockRequest(),
     db: Session = Depends(get_db),
+    principal: Principal = Depends(production_auth.current_principal),
 ) -> ProductInstallation:
     """Unlock an installation so its installed resources may be modified."""
-    installation = _get_installation(db, installation_id)
+    principal = semantic_scope.effective_principal(principal)
+    installation = installation_for(db, principal, installation_id, "edit")
     installation.locked = False
     installation.updated_at = _now()
     _append_audit(
         db,
-        actor=body.actor or "system",
+        actor=principal.id,
         event_type="marketplace.installation.unlocked",
         subject_type="product_installation",
         subject_id=installation_id,
@@ -663,14 +770,16 @@ def set_auto_upgrade(
     installation_id: str,
     body: AutoUpgradeRequest,
     db: Session = Depends(get_db),
+    principal: Principal = Depends(production_auth.current_principal),
 ) -> ProductInstallation:
     """Toggle automatic upgrades for an installation."""
-    installation = _get_installation(db, installation_id)
+    principal = semantic_scope.effective_principal(principal)
+    installation = installation_for(db, principal, installation_id, "edit")
     installation.auto_upgrade = bool(body.auto_upgrade)
     installation.updated_at = _now()
     _append_audit(
         db,
-        actor=body.actor or "system",
+        actor=principal.id,
         event_type="marketplace.installation.auto_upgrade_set",
         subject_type="product_installation",
         subject_id=installation_id,
@@ -686,9 +795,11 @@ def set_release_channel(
     installation_id: str,
     body: ReleaseChannelRequest,
     db: Session = Depends(get_db),
+    principal: Principal = Depends(production_auth.current_principal),
 ) -> ProductInstallation:
     """Set which (hierarchical) release channel an installation tracks for upgrades."""
-    installation = _get_installation(db, installation_id)
+    principal = semantic_scope.effective_principal(principal)
+    installation = installation_for(db, principal, installation_id, "edit")
     channel = (body.release_channel or "").lower()
     if channel not in VALID_RELEASE_CHANNELS:
         raise HTTPException(
@@ -699,7 +810,7 @@ def set_release_channel(
     installation.updated_at = _now()
     _append_audit(
         db,
-        actor=body.actor or "system",
+        actor=principal.id,
         event_type="marketplace.installation.release_channel_set",
         subject_type="product_installation",
         subject_id=installation_id,
@@ -715,6 +826,7 @@ def delete_installation(
     installation_id: str,
     body: UninstallRequest = UninstallRequest(),
     db: Session = Depends(get_db),
+    principal: Principal = Depends(production_auth.current_principal),
 ) -> Dict[str, Any]:
     """Permanently delete (uninstall) an installation.
 
@@ -722,7 +834,8 @@ def delete_installation(
     ``confirm=true`` or the confirmation phrase ``"delete installation"``. Without
     confirmation the request is rejected with 400.
     """
-    installation = _get_installation(db, installation_id)
+    principal = semantic_scope.effective_principal(principal)
+    installation = installation_for(db, principal, installation_id, "edit")
     confirmed = bool(body.confirm) or (
         (body.confirm_text or "").strip().lower() == "delete installation"
     )
@@ -737,7 +850,7 @@ def delete_installation(
     db.delete(installation)
     _append_audit(
         db,
-        actor=body.actor or "system",
+        actor=principal.id,
         event_type="marketplace.installation.deleted",
         subject_type="product_installation",
         subject_id=installation_id,

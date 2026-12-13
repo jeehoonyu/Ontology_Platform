@@ -94,7 +94,7 @@ foreign = ok(client.post("/apps/workshop", json={
 }), "reject foreign ontology reference", 403)
 assert foreign["detail"]["object_type_id"] == "beta-alert"
 
-ok(client.post("/apps/carbon", json={"id": "alpha-hub", "display_name": "Alpha Hub", "module_ids": ["alpha-console"]}), "create Carbon wrapper")
+ok(client.post("/apps/carbon", json={"id": "alpha-hub", "project_id": "alpha-workshop", "display_name": "Alpha Hub", "module_ids": ["alpha-console"]}), "create Carbon wrapper")
 
 app.dependency_overrides[production_auth.current_principal] = lambda: beta
 for method, path, body in (

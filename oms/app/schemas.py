@@ -579,8 +579,14 @@ class SentinelCopilotRequest(BaseModel):
 
 class ThreadCreate(BaseModel):
     title: str
+    # Ignored: a thread's owner is the caller who starts it.
     owner: str = "system"
     resources: List[Dict[str, Any]] = Field(default_factory=list)
+    project_id: str = Field(default="default", pattern=r"^[A-Za-z][A-Za-z0-9_.-]*$")
+
+
+class ThreadProjectAssign(BaseModel):
+    project_id: str = Field(pattern=r"^[A-Za-z][A-Za-z0-9_.-]*$")
 
 class ThreadMessageCreate(BaseModel):
     role: str = "user"
@@ -591,6 +597,7 @@ class AIPThread(BaseModel):
     id: str
     title: str
     owner: str
+    project_id: Optional[str] = None
     resources: List[Dict[str, Any]] = Field(default_factory=list)
     messages: List[Dict[str, Any]] = Field(default_factory=list)
     created_at: int

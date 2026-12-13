@@ -497,6 +497,7 @@ def get_webhook(webhook_id: str, db: Session = Depends(get_db), principal: produ
 @router.post("/connections/webhooks/{webhook_id}/invoke")
 def invoke_webhook(webhook_id: str, body: WebhookInvoke, db: Session = Depends(get_db), principal: production_auth.Principal = Depends(production_auth.require_permission("execute"))):
     """Writeback invoke: failures are BLOCKING (return 422 so the caller rolls back)."""
+    body = body.model_copy(update={"actor": production_auth.acting_as(principal, body.actor)})
     wh = _get_webhook(db, webhook_id, principal, "execute")
     _validate_required_params(wh, body.parameters)
 
@@ -597,6 +598,7 @@ def invoke_side_effect(webhook_id: str, body: WebhookSideEffectInvoke, db: Sessi
 
     Supports a batch list of parameter sets -> one WhExecution each.
     """
+    body = body.model_copy(update={"actor": production_auth.acting_as(principal, body.actor)})
     wh = _get_webhook(db, webhook_id, principal, "execute")
     cred_status = _credential_status_for_source(db, wh.source_id, wh.project_id)
     param_sets = body.parameter_sets if body.parameter_sets else [{}]

@@ -52,13 +52,20 @@ check("ArtifactRevision" not in orphans,
 check("ObjectInstance" not in orphans,
       "a table carrying project_id outright is never untenanted", "ObjectInstance")
 
-# The findings that opened this census. Each is a table a route serves and no read of it
-# can be scoped, because there is nothing to scope it to.
-check("SlateApp" in orphans, "SlateApp is counted -- it is why this audit exists", "SlateApp")
+# A table a route serves that no read can scope, because there is nothing to scope it to.
+# SlateApp opened this census, then ContourAnalysis, GisDisplay, VtxGraph and VtxTemplate
+# stood in; they have a project now, so a table still in that state stands in.
+check("ReliabilitySnapshot" in orphans, "ReliabilitySnapshot is still counted -- the census still finds debt",
+      "ReliabilitySnapshot")
 # Repaired since: these carry a project now, or reach one through their parent, so the
 # census must stop counting them.
 for named in ("NotepadDocument", "NptTemplate", "FusWorkbook", "AtmAutomation", "AtmRun", "AtmDependency",
-              "CodeRepository", "CodePullRequest", "CodeWorkspace", "CodeWorkbook", "ComputeModuleDef"):
+              "CodeRepository", "CodePullRequest", "CodeWorkspace", "CodeWorkbook", "ComputeModuleDef",
+              "SlateApp", "SlateAppVersion", "CarbonWorkspace", "MonitoringView",
+              "AcsSource", "AcsVisibility", "AcsChunk", "AcsIngestLog",
+              "DevopsProduct", "ProductRelease", "ProductRequirement", "AIPThread", "McpProposal",
+              "DataQualityContract", "DataQualityRun", "LineageImpactRun", "BackfillPlan",
+              "ApWorkflow", "ApWorkflowStep", "EventSubscription", "ComputeModule", "ContourAnalysis", "GisDisplay", "VtxControlPanel", "VtxGraph", "VtxTemplate"):
     check(named not in orphans, f"{named} has a project and is no longer counted", named)
 
 substrate = json.loads(audit_tenant_orphans.SUBSTRATE.read_text(encoding="utf-8"))["substrate"]

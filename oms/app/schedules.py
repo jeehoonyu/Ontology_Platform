@@ -156,10 +156,19 @@ def _append_audit(
 
 
 def _target_for(db: Session, principal: production_auth.Principal, target_type: str, target_id: str, permission: str):
+    if target_type == "automation":
+        # An automation is Automate's `AtmAutomation`, which carries the project. This looked
+        # in the legacy `AutomationDefinition` table instead, found nothing, and so let a
+        # schedule name any tenant's automation unchecked (and raised a 500 for a legacy row,
+        # which has no `project_id`). One made before migration 0052 has no project and is
+        # reachable only by a principal who holds every project, as on its own routes.
+        from . import automate_ops
+
+        # A missing automation is a 404 rather than a schedule pointing at nothing.
+        return automate_ops.automation_for(db, principal, target_id, permission)
     target_models = {
         "pipeline": models.PipelineDefinition,
         "logic": models.LogicFunction,
-        "automation": models.AutomationDefinition,
     }
     model = target_models.get(target_type)
     if not model:
@@ -262,6 +271,7 @@ def trigger_schedule(
     principal: production_auth.Principal = Depends(production_auth.require_permission("execute")),
 ) -> Build:
     """Manually trigger a schedule, creating a build record with status 'success'."""
+    actor = production_auth.acting_as(principal, actor)
     row = semantic_scope.owned_row(db, principal, Schedule, schedule_id, "execute", "Schedule")
 
     build_id = uuid.uuid4().hex
@@ -311,6 +321,7 @@ def run_schedule(
     distinct outcome from success/failed). This does not change the existing
     /trigger endpoint, which always records 'success'.
     """
+    actor = production_auth.acting_as(principal, actor)
     row = semantic_scope.owned_row(db, principal, Schedule, schedule_id, "execute", "Schedule")
 
     # Lazy import to avoid a top-level import cycle (schedules_ops imports schedules).

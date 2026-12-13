@@ -4258,7 +4258,8 @@ def _exec_logic_block_list(
             asset_id = resolve_value(block.get("asset_id"), scope) or block.get("asset_id")
             if not contract_id:
                 raise ValueError("run_data_contract requires contract_id")
-            result = reliability_ops.run_data_contract_inline(db, contract_id=str(contract_id), asset_id=asset_id)
+            result = reliability_ops.run_data_contract_inline(db, contract_id=str(contract_id), asset_id=asset_id,
+                                                              project_id=logic_function.project_id)
             outputs[block.get("output", "data_contract")] = result
         elif block_type == "analyze_lineage_impact":
             from . import reliability_ops
@@ -4272,6 +4273,7 @@ def _exec_logic_block_list(
                 resource_id=str(resource_id),
                 direction=block.get("direction", "downstream"),
                 max_depth=int(block.get("max_depth", 8)),
+                project_id=logic_function.project_id,
             )
             outputs[block.get("output", "lineage_impact")] = result
         elif block_type == "apply_action":

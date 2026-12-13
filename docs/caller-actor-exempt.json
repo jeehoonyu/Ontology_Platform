@@ -1,0 +1,4 @@
+{
+  "note": "Handlers that read a caller-supplied actor-like field for something other than recording who acted. Read by oms/audit_caller_actor.py; keyed module.handler:field. An entry whose handler no longer exists or no longer uses the field fails the audit. Empty when the audit was written: every use found was attribution, a check, or resolved through production_auth.acting_as.",
+  "exempt": {}
+}

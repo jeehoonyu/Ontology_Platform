@@ -8,7 +8,8 @@ from sqlalchemy import String, Integer, JSON, Float
 from sqlalchemy.orm import Mapped, mapped_column, Session
 
 from .database import Base, get_db
-from . import models, models_action
+from . import models, models_action, production_auth, semantic_scope, tenancy
+from .production_auth import Principal
 
 router = APIRouter(tags=["observability"])
 
@@ -24,6 +25,7 @@ class MonitoringView(Base):
     display_name: Mapped[str] = mapped_column(String, nullable=False)
     scope: Mapped[dict] = mapped_column(JSON, default=dict)
     checks: Mapped[list] = mapped_column(JSON, default=list)
+    project_id: Mapped[Optional[str]] = mapped_column(String, nullable=True, index=True)
     created_at: Mapped[int] = mapped_column(Integer, default=lambda: int(time.time()))
 
 
@@ -52,11 +54,19 @@ class PlatformMetric(Base):
 # Pydantic Schemas
 # ---------------------------------------------------------------------------
 
+_PROJECT_PATTERN = r"^[A-Za-z][A-Za-z0-9_.-]*$"
+
+
 class MonitoringViewCreate(BaseModel):
     id: Optional[str] = None
     display_name: str
     scope: Dict[str, Any] = Field(default_factory=dict)
     checks: List[Dict[str, Any]] = Field(default_factory=list)
+    project_id: str = Field(default="default", pattern=_PROJECT_PATTERN)
+
+
+class MonitoringViewProjectAssign(BaseModel):
+    project_id: str = Field(pattern=_PROJECT_PATTERN)
 
 
 class MonitoringViewRead(BaseModel):
@@ -66,6 +76,7 @@ class MonitoringViewRead(BaseModel):
     display_name: str
     scope: Dict[str, Any]
     checks: List[Dict[str, Any]]
+    project_id: Optional[str] = None
     created_at: int
 
 
@@ -132,14 +143,70 @@ class ObservabilitySummary(BaseModel):
 _HEALTHY_RUN = {"SUCCESS", "SUCCEEDED", "COMPLETED", "OK"}
 
 
-def _latest_run(db: Session, pipeline_id: str):
-    return (db.query(models.PipelineRun)
-            .filter(models.PipelineRun.pipeline_id == pipeline_id)
-            .order_by(models.PipelineRun.created_at.desc())
-            .first())
+def _latest_run(db: Session, pipeline_id: str, project_id: Optional[str]):
+    query = db.query(models.PipelineRun).filter(models.PipelineRun.pipeline_id == pipeline_id)
+    if project_id is not None:
+        query = query.filter(models.PipelineRun.project_id == project_id)
+    return query.order_by(models.PipelineRun.created_at.desc()).first()
 
 
-def _evaluate_check(db: Session, check: Dict[str, Any]) -> CheckResult:
+def _dataset_in(db: Session, dataset_id: Any, project_id: Optional[str]):
+    """The dataset a check names, read only inside the view's own project.
+
+    A monitoring view had no project, so a check could name any tenant's dataset or pipeline
+    and evaluating the view reported its row count, its missing columns, how stale it was and
+    how its last build went. A view now reads only its own project; a dataset elsewhere reads
+    exactly as one that does not exist. A view with no project predates this and is reachable
+    only by a principal who holds every project, so it reads unbounded.
+    """
+    query = db.query(models.DataAsset).filter(models.DataAsset.id == dataset_id)
+    if project_id is not None:
+        query = query.filter(models.DataAsset.project_id == project_id)
+    return query.first()
+
+
+def _pipeline_in(db: Session, pipeline_id: Any, project_id: Optional[str]) -> bool:
+    query = db.query(models.PipelineDefinition.id).filter(models.PipelineDefinition.id == pipeline_id)
+    if project_id is not None:
+        query = query.filter(models.PipelineDefinition.project_id == project_id)
+    return query.first() is not None
+
+
+def _authorize_view(db: Session, principal: Principal, view: "MonitoringView", permission: str) -> None:
+    caller = semantic_scope.effective_principal(principal)
+    if view.project_id is None:
+        if tenancy.accessible_project_ids(db, caller, permission) is not None:
+            raise HTTPException(status_code=403, detail="This monitoring view is not assigned to a project")
+        return
+    tenancy.assert_project_permission(db, caller, view.project_id, permission)
+
+
+def monitoring_view_for(db: Session, principal: Principal, view_id: str, permission: str) -> "MonitoringView":
+    view = db.get(MonitoringView, view_id)
+    if not view:
+        raise HTTPException(status_code=404, detail=f"MonitoringView '{view_id}' not found")
+    _authorize_view(db, principal, view, permission)
+    return view
+
+
+def _check_targets_in_project(db: Session, checks: List[Dict[str, Any]], project_id: str) -> None:
+    """Refuse a check that names a dataset or pipeline outside the view's project.
+
+    The message is the same whether the target is missing or elsewhere, so it does not tell
+    the caller what another project holds.
+    """
+    for check in checks:
+        dataset_id = check.get("dataset_id")
+        if dataset_id is not None and _dataset_in(db, dataset_id, project_id) is None:
+            raise HTTPException(status_code=422, detail=f"Check names '{dataset_id}', which is not a dataset in "
+                                                        f"project '{project_id}'")
+        pipeline_id = check.get("pipeline_id")
+        if pipeline_id is not None and not _pipeline_in(db, pipeline_id, project_id):
+            raise HTTPException(status_code=422, detail=f"Check names '{pipeline_id}', which is not a pipeline in "
+                                                        f"project '{project_id}'")
+
+
+def _evaluate_check(db: Session, check: Dict[str, Any], project_id: Optional[str]) -> CheckResult:
     """Dispatch each monitoring check to a real evaluator against platform state.
 
     Supported types (Foundry health-check families): freshness / time_since_last_updated,
@@ -151,7 +218,7 @@ def _evaluate_check(db: Session, check: Dict[str, Any]) -> CheckResult:
     now = int(time.time())
 
     if check_type in {"freshness", "time_since_last_updated", "sync_freshness"}:
-        asset = db.query(models.DataAsset).filter(models.DataAsset.id == config.get("dataset_id")).first()
+        asset = _dataset_in(db, config.get("dataset_id"), project_id)
         if not asset:
             return CheckResult(type=check_type, status="unknown", config=config,
                                detail={"reason": "dataset not found"})
@@ -162,7 +229,7 @@ def _evaluate_check(db: Session, check: Dict[str, Any]) -> CheckResult:
                            detail={"age_seconds": age, "max_age_seconds": max_age})
 
     if check_type == "row_count":
-        asset = db.query(models.DataAsset).filter(models.DataAsset.id == config.get("dataset_id")).first()
+        asset = _dataset_in(db, config.get("dataset_id"), project_id)
         if not asset:
             return CheckResult(type=check_type, status="unknown", config=config,
                                detail={"reason": "dataset not found"})
@@ -176,7 +243,10 @@ def _evaluate_check(db: Session, check: Dict[str, Any]) -> CheckResult:
                            detail={"row_count": count, "failures": failures})
 
     if check_type in {"build_status", "schedule_status"}:
-        run = _latest_run(db, config.get("pipeline_id", ""))
+        if not _pipeline_in(db, config.get("pipeline_id", ""), project_id):
+            return CheckResult(type=check_type, status="unknown", config=config,
+                               detail={"reason": "pipeline not found"})
+        run = _latest_run(db, config.get("pipeline_id", ""), project_id)
         if not run:
             return CheckResult(type=check_type, status="no_runs", config=config)
         healthy = str(run.status).upper() in _HEALTHY_RUN
@@ -184,7 +254,7 @@ def _evaluate_check(db: Session, check: Dict[str, Any]) -> CheckResult:
                            detail={"last_run_id": run.id, "last_status": run.status})
 
     if check_type == "schema":
-        asset = db.query(models.DataAsset).filter(models.DataAsset.id == config.get("dataset_id")).first()
+        asset = _dataset_in(db, config.get("dataset_id"), project_id)
         if not asset:
             return CheckResult(type=check_type, status="unknown", config=config,
                                detail={"reason": "dataset not found"})
@@ -210,10 +280,12 @@ def _evaluate_check(db: Session, check: Dict[str, Any]) -> CheckResult:
 def create_monitoring_view(
     body: MonitoringViewCreate,
     db: Session = Depends(get_db),
+    principal: Principal = Depends(production_auth.current_principal),
 ) -> MonitoringViewRead:
+    tenancy.assert_project_permission(db, semantic_scope.effective_principal(principal), body.project_id, "edit")
+    _check_targets_in_project(db, body.checks, body.project_id)
     view_id = body.id or uuid.uuid4().hex
-    existing = db.query(MonitoringView).filter(MonitoringView.id == view_id).first()
-    if existing:
+    if db.get(MonitoringView, view_id):
         raise HTTPException(status_code=400, detail="MonitoringView already exists")
 
     row = MonitoringView(
@@ -221,16 +293,17 @@ def create_monitoring_view(
         display_name=body.display_name,
         scope=body.scope,
         checks=body.checks,
+        project_id=body.project_id,
         created_at=int(time.time()),
     )
     db.add(row)
     db.add(models_action.AuditLog(
         id=uuid.uuid4().hex,
-        actor="system",
+        actor=semantic_scope.principal_id(principal),
         event_type="observability.monitoring_view.created",
         subject_type="monitoring_view",
         subject_id=view_id,
-        payload={"display_name": body.display_name, "checks": len(body.checks)},
+        payload={"display_name": body.display_name, "checks": len(body.checks), "project_id": body.project_id},
     ))
     db.commit()
     db.refresh(row)
@@ -238,9 +311,39 @@ def create_monitoring_view(
 
 
 @router.get("/observability/monitoring-views", response_model=List[MonitoringViewRead])
-def list_monitoring_views(db: Session = Depends(get_db)) -> List[MonitoringViewRead]:
-    rows = db.query(MonitoringView).order_by(MonitoringView.created_at.desc()).all()
+def list_monitoring_views(db: Session = Depends(get_db),
+                          principal: Principal = Depends(production_auth.current_principal)) -> List[MonitoringViewRead]:
+    query = db.query(MonitoringView)
+    projects = tenancy.accessible_project_ids(db, semantic_scope.effective_principal(principal), "view")
+    if projects is not None:
+        # A view with no project is in no project, so it falls out here.
+        query = (query.filter(MonitoringView.project_id.in_(projects)) if projects
+                 else query.filter(MonitoringView.id == "__none__"))
+    rows = query.order_by(MonitoringView.created_at.desc()).all()
     return [MonitoringViewRead.model_validate(r) for r in rows]
+
+
+@router.post("/observability/monitoring-views/{view_id}/project", response_model=MonitoringViewRead)
+def assign_monitoring_view_project(view_id: str, body: MonitoringViewProjectAssign, db: Session = Depends(get_db),
+                                   principal: Principal = Depends(production_auth.current_principal)
+                                   ) -> MonitoringViewRead:
+    """Move a monitoring view into a project the caller can edit; its checks must name that project's data."""
+    view = monitoring_view_for(db, principal, view_id, "edit")
+    tenancy.assert_project_permission(db, semantic_scope.effective_principal(principal), body.project_id, "edit")
+    _check_targets_in_project(db, view.checks or [], body.project_id)
+    previous = view.project_id
+    view.project_id = body.project_id
+    db.add(models_action.AuditLog(
+        id=uuid.uuid4().hex,
+        actor=semantic_scope.principal_id(principal),
+        event_type="observability.monitoring_view.project_assigned",
+        subject_type="monitoring_view",
+        subject_id=view_id,
+        payload={"from": previous, "to": body.project_id, "project_id": body.project_id},
+    ))
+    db.commit()
+    db.refresh(view)
+    return MonitoringViewRead.model_validate(view)
 
 
 @router.post(
@@ -250,12 +353,10 @@ def list_monitoring_views(db: Session = Depends(get_db)) -> List[MonitoringViewR
 def evaluate_monitoring_view(
     view_id: str,
     db: Session = Depends(get_db),
+    principal: Principal = Depends(production_auth.current_principal),
 ) -> MonitoringViewEvaluateResponse:
-    view = db.query(MonitoringView).filter(MonitoringView.id == view_id).first()
-    if not view:
-        raise HTTPException(status_code=404, detail=f"MonitoringView '{view_id}' not found")
-
-    results = [_evaluate_check(db, chk) for chk in (view.checks or [])]
+    view = monitoring_view_for(db, principal, view_id, "view")
+    results = [_evaluate_check(db, chk, view.project_id) for chk in (view.checks or [])]
     # overall = worst status present (failed > stale > warn > unknown > ok)
     severity = {"failed": 4, "stale": 3, "no_runs": 3, "warn": 2, "unknown": 1, "ok": 0}
     overall = "ok"

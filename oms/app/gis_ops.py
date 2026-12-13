@@ -18,7 +18,7 @@ from sqlalchemy.orm import Mapped, mapped_column, Session
 from pydantic import BaseModel, ConfigDict, Field
 
 from .database import Base, get_db
-from . import models, production_auth, property_masking, runtime, semantic_scope
+from . import models, models_action, production_auth, property_masking, runtime, semantic_scope, tenancy
 from .production_auth import Principal
 
 router = APIRouter(tags=["gis_ops"])
@@ -37,6 +37,9 @@ class GisDisplay(Base):
     symbol: Mapped[str] = mapped_column(String, default="circle")
     style_rules: Mapped[dict] = mapped_column(JSON, default=dict)
     created_at: Mapped[int] = mapped_column(Integer)
+    # A display on a map layer takes the layer's project; one on any other layer id names its
+    # own (migration 0065 fills older rows from their map layer; the rest keep none).
+    project_id: Mapped[Optional[str]] = mapped_column(String, nullable=True, index=True)
 
 
 def _positions(geometry: Any) -> List[Tuple[float, float]]:
@@ -77,6 +80,13 @@ class GisDisplayCreate(BaseModel):
     name: str
     symbol: str = "circle"
     style_rules: Dict[str, Any] = Field(default_factory=dict)
+    # Needed only for a layer id that names no map layer; a map layer's display takes the
+    # layer's project, and naming another one is refused.
+    project_id: Optional[str] = Field(default=None, pattern=r"^[A-Za-z][A-Za-z0-9_.-]*$")
+
+
+class GisDisplayProjectAssign(BaseModel):
+    project_id: str = Field(pattern=r"^[A-Za-z][A-Za-z0-9_.-]*$")
 
 
 class GisDisplayRead(BaseModel):
@@ -87,6 +97,7 @@ class GisDisplayRead(BaseModel):
     name: str
     symbol: str
     style_rules: Dict[str, Any]
+    project_id: Optional[str] = None
     created_at: int
 
 
@@ -278,34 +289,59 @@ def _layer_projects(db: Session, layer_ids: List[str]) -> Dict[str, str]:
     return {layer_id: project_id for layer_id, project_id in rows}
 
 
-def _visible_displays(db: Session, principal: Principal, rows: List[GisDisplay]) -> List[GisDisplay]:
-    """Displays on a map layer follow that layer's project; a display on a layer id that names
-    no map layer definition belongs to no project and stays visible, as before."""
-    readable = semantic_scope.visible_projects(db, principal)
-    if readable is None:
-        return list(rows)
-    owners = _layer_projects(db, [row.layer_id for row in rows])
-    return [row for row in rows if row.layer_id not in owners or owners[row.layer_id] in readable]
+def gis_display_for(db: Session, principal: Principal, display_id: str, permission: str) -> GisDisplay:
+    """A display belongs to its project, and one in a project the caller cannot reach reads as
+    missing. One made before migration 0065 on a layer id that names no map layer has none,
+    and only a principal who holds every project reaches it until it is assigned."""
+    projects = tenancy.accessible_project_ids(db, semantic_scope.effective_principal(principal), permission)
+    query = db.query(GisDisplay).filter(GisDisplay.id == display_id)
+    if projects is not None:
+        query = query.filter(GisDisplay.project_id.in_(projects))
+    row = query.first()
+    if not row:
+        raise HTTPException(status_code=404, detail=f"GisDisplay '{display_id}' not found")
+    return row
+
+
+def _display_project(db: Session, layer_id: str, requested: Optional[str]) -> str:
+    """The project a display on this layer belongs to."""
+    layer_project = _layer_projects(db, [layer_id]).get(layer_id)
+    if layer_project is None:
+        return requested or "default"
+    if requested is not None and requested != layer_project:
+        raise HTTPException(status_code=409, detail="A display on a map layer belongs to that layer's project")
+    return layer_project
+
+
+def _audit(db: Session, principal: Principal, event_type: str, display_id: str, payload: Dict[str, Any]) -> None:
+    db.add(models_action.AuditLog(id=uuid.uuid4().hex, actor=semantic_scope.principal_id(principal),
+                                  event_type=event_type, subject_type="gis_display", subject_id=display_id,
+                                  payload=payload))
 
 
 @router.post("/gis/displays", response_model=GisDisplayRead)
 def create_gis_display(body: GisDisplayCreate, db: Session = Depends(get_db),
                        principal: Principal = Depends(production_auth.current_principal)):
-    layer_project = _layer_projects(db, [body.layer_id]).get(body.layer_id)
-    if layer_project is not None:
-        semantic_scope.assert_project(db, principal, layer_project, "edit")
+    project_id = _display_project(db, body.layer_id, body.project_id)
+    semantic_scope.assert_project(db, principal, project_id, "edit")
     display_id = body.id or uuid.uuid4().hex
-    if db.query(GisDisplay).filter(GisDisplay.id == display_id).first():
-        raise HTTPException(status_code=400, detail="GisDisplay already exists")
+    # Ids are global, so one held in another project is refused without saying whose it is.
+    existing = db.query(GisDisplay.project_id).filter(GisDisplay.id == display_id).first()
+    if existing:
+        detail = ("GisDisplay already exists" if existing.project_id == project_id
+                  else f"GisDisplay id '{display_id}' is taken")
+        raise HTTPException(status_code=400, detail=detail)
     row = GisDisplay(
         id=display_id,
         layer_id=body.layer_id,
         name=body.name,
         symbol=body.symbol,
         style_rules=body.style_rules,
+        project_id=project_id,
         created_at=int(time.time()),
     )
     db.add(row)
+    _audit(db, principal, "gis.display.created", display_id, {"layer_id": body.layer_id, "project_id": project_id})
     db.commit()
     db.refresh(row)
     return row
@@ -317,20 +353,32 @@ def list_gis_displays(
     db: Session = Depends(get_db),
     principal: Principal = Depends(production_auth.current_principal),
 ):
-    query = db.query(GisDisplay)
+    query = semantic_scope.accessible_query(db, principal, GisDisplay)
     if layer_id is not None:
         query = query.filter(GisDisplay.layer_id == layer_id)
-    return _visible_displays(db, principal, query.order_by(GisDisplay.created_at).all())
+    return query.order_by(GisDisplay.created_at).all()
 
 
 @router.get("/gis/displays/{display_id}", response_model=GisDisplayRead)
 def get_gis_display(display_id: str, db: Session = Depends(get_db),
                     principal: Principal = Depends(production_auth.current_principal)):
-    row = db.query(GisDisplay).filter(GisDisplay.id == display_id).first()
-    if row and not _visible_displays(db, principal, [row]):
-        row = None
-    if not row:
-        raise HTTPException(status_code=404, detail=f"GisDisplay '{display_id}' not found")
+    return gis_display_for(db, principal, display_id, "view")
+
+
+@router.post("/gis/displays/{display_id}/project", response_model=GisDisplayRead)
+def assign_gis_display_project(display_id: str, body: GisDisplayProjectAssign, db: Session = Depends(get_db),
+                               principal: Principal = Depends(production_auth.current_principal)):
+    """Move a display, or give an unassigned one a project: `edit` on it and on the target.
+    A display on a map layer stays in the layer's project."""
+    row = gis_display_for(db, principal, display_id, "edit")
+    project_id = _display_project(db, row.layer_id, body.project_id)
+    semantic_scope.assert_project(db, principal, project_id, "edit")
+    previous = row.project_id
+    row.project_id = project_id
+    _audit(db, principal, "gis.display.project_assigned", display_id,
+           {"from": previous, "to": project_id, "project_id": project_id})
+    db.commit()
+    db.refresh(row)
     return row
 
 

@@ -24,11 +24,9 @@ from . import models, models_action, production_auth, property_masking, runtime,
 router = APIRouter(tags=["slate_runtime"])
 
 
-def _get_app(db: Session, app_id: str):
-    app_ = db.get(apps.SlateApp, app_id)
-    if not app_:
-        raise HTTPException(status_code=404, detail=f"Slate app '{app_id}' not found")
-    return app_
+def _get_app(db: Session, app_id: str, principal: production_auth.Principal, permission: str = "view"):
+    # The app's project decides who may run it; its queries are then scoped by the runner.
+    return apps.slate_app_for(db, principal, app_id, permission)
 
 
 def _aggregate(rows: List[Dict[str, Any]], agg: str, field: Optional[str]) -> Any:
@@ -314,8 +312,9 @@ def build_dependency_graph(
 
 
 @router.get("/apps/slate/{app_id}/dependencies")
-def slate_dependencies(app_id: str, db: Session = Depends(get_db)):
-    app_ = _get_app(db, app_id)
+def slate_dependencies(app_id: str, db: Session = Depends(get_db),
+                       principal: production_auth.Principal = Depends(production_auth.current_principal)):
+    app_ = _get_app(db, app_id, principal)
     graph = build_dependency_graph(app_.queries or {}, app_.functions or {}, app_.widgets or {})
     return {"app_id": app_id, **graph}
 
@@ -323,7 +322,7 @@ def slate_dependencies(app_id: str, db: Session = Depends(get_db)):
 @router.post("/apps/slate/{app_id}/resolve")
 def resolve_app(app_id: str, body: StateRequest, db: Session = Depends(get_db),
                 principal: production_auth.Principal = Depends(production_auth.current_principal)):
-    app_ = _get_app(db, app_id)
+    app_ = _get_app(db, app_id, principal)
     rq, rf = _resolve_all(db, app_, body.state, principal)
     return {"app_id": app_id, "queries": rq, "functions": rf}
 
@@ -331,7 +330,7 @@ def resolve_app(app_id: str, body: StateRequest, db: Session = Depends(get_db),
 @router.post("/apps/slate/{app_id}/run-query/{query_name}")
 def run_query(app_id: str, query_name: str, body: StateRequest, db: Session = Depends(get_db),
               principal: production_auth.Principal = Depends(production_auth.current_principal)):
-    app_ = _get_app(db, app_id)
+    app_ = _get_app(db, app_id, principal)
     spec = (app_.queries or {}).get(query_name)
     if not spec:
         raise HTTPException(status_code=404, detail=f"Query '{query_name}' not found")
@@ -341,7 +340,7 @@ def run_query(app_id: str, query_name: str, body: StateRequest, db: Session = De
 @router.post("/apps/slate/{app_id}/render")
 def render_app(app_id: str, body: StateRequest, db: Session = Depends(get_db),
                principal: production_auth.Principal = Depends(production_auth.current_principal)):
-    app_ = _get_app(db, app_id)
+    app_ = _get_app(db, app_id, principal)
     rq, rf = _resolve_all(db, app_, body.state, principal)
     return {"app_id": app_id, "widgets": render_widgets(app_.widgets or {}, rq, rf)}
 
@@ -350,7 +349,7 @@ def render_app(app_id: str, body: StateRequest, db: Session = Depends(get_db),
 def fire_events(app_id: str, body: EventRequest, db: Session = Depends(get_db),
                 principal: production_auth.Principal = Depends(
                     production_auth.require_permission("execute"))):
-    app_ = _get_app(db, app_id)
+    app_ = _get_app(db, app_id, principal, "execute")
     state = dict(body.state)
     effects: List[Dict[str, Any]] = []
     for event in body.events:

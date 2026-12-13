@@ -319,6 +319,9 @@ class AIPThread(Base):
     messages: Mapped[list] = mapped_column(JSON, default=list)
     created_at: Mapped[int] = mapped_column(Integer)
     updated_at: Mapped[int] = mapped_column(Integer)
+    # NULL for a thread started before migration 0058: reachable only by a principal who
+    # holds every project until someone assigns it (POST /threads/{id}/project).
+    project_id: Mapped[Optional[str]] = mapped_column(String, nullable=True, index=True)
 
 
 class SavedObjectSet(Base):

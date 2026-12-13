@@ -8,7 +8,7 @@ from sqlalchemy import String, Integer, JSON, ForeignKey, Boolean, update
 from sqlalchemy.orm import Mapped, mapped_column, Session, relationship
 
 from .database import Base, get_db
-from . import models, models_action, ops_control, tenancy
+from . import models, models_action, ops_control, production_auth, tenancy
 from .production_auth import Principal, require_permission
 
 # ---------------------------------------------------------------------------
@@ -296,6 +296,7 @@ def archive_stream(
     principal: Principal = Depends(require_permission("execute")),
     db: Session = Depends(get_db),
 ):
+    actor = production_auth.acting_as(principal, actor)
     stream = _get_stream_or_404(stream_id, db, principal, "execute")
 
     # `target_asset_id` comes from the request body, and the permission above is about the
@@ -354,6 +355,7 @@ def archive_stream(
 
 @router.post("/streams/{stream_id}/replay")
 def replay_stream(stream_id: str, body: StreamReplayRequest, principal: Principal = Depends(require_permission("execute")), db: Session = Depends(get_db)):
+    body = body.model_copy(update={"actor": production_auth.acting_as(principal, body.actor)})
     stream = _get_stream_or_404(stream_id, db, principal, "execute")
     now = body.start_ts if body.start_ts is not None else _now()
     records = [dict(row or {}) for row in body.records]
@@ -459,6 +461,7 @@ def set_archive_policy(
     principal: Principal = Depends(require_permission("edit")),
     db: Session = Depends(get_db),
 ):
+    actor = production_auth.acting_as(principal, actor)
     stream = _get_stream_or_404(stream_id, db, principal, "edit")
 
     policy: Dict[str, Any] = {}
@@ -515,6 +518,7 @@ def apply_archive_policy(
     `max_records` live records and archives the rest. Idempotent: already-archived
     records are never re-counted.
     """
+    actor = production_auth.acting_as(principal, actor)
     stream = _get_stream_or_404(stream_id, db, principal, "execute")
     policy = dict(stream.archive_policy or {})
     now = body.now if body.now is not None else _now()

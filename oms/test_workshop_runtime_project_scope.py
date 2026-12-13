@@ -97,7 +97,7 @@ ok(client.post("/apps/workshop", json={"id": "console", "project_id": "alpha", "
                                        "variables": VARIABLES, "widgets": WIDGETS}), "admin makes a module")
 # The create schema drops a widget's filters; an update keeps raw widgets, so filters reach the runtime.
 ok(client.patch("/apps/workshop/console", json={"widgets": WIDGETS}), "admin sets raw widgets")
-ok(client.post("/apps/carbon", json={"id": "hub", "display_name": "Hub", "module_ids": ["console"],
+ok(client.post("/apps/carbon", json={"id": "hub", "project_id": "alpha", "display_name": "Hub", "module_ids": ["console"],
                                      "navigation": {"home": "console", "sections": []}}), "admin makes a Carbon workspace")
 
 

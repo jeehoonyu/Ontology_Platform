@@ -3,7 +3,9 @@
 `/gis/displays` stored a display against any layer id and listed or returned every display
 to every caller, so a user limited to one project could read the names and styling rules of
 another project's map layers and attach displays to them. A display on a map layer now
-belongs to that layer's project. Each case below failed before the change.
+belongs to that layer's project, and one on any other layer id names its own project (the
+default is `default`) instead of being visible to everyone. Each case below failed before
+the change.
 
 Run from the repository root:  python oms/test_gis_display_project_scope.py
 """
@@ -52,8 +54,11 @@ with SessionLocal() as db:
 ok(client.post("/gis/displays", json={"id": "alpha_display", "layer_id": "alpha_layer", "name": "Alpha sites"}), "admin adds alpha's display")
 ok(client.post("/gis/displays", json={"id": "beta_display", "layer_id": "beta_layer", "name": "Beta secret depots",
                                       "style_rules": {"by": "capacity"}}), "admin adds beta's display")
-ok(client.post("/gis/displays", json={"id": "loose_display", "layer_id": "sketch-layer", "name": "Loose"}),
-   "a display on a layer id that names no map layer is still accepted")
+loose = ok(client.post("/gis/displays", json={"id": "loose_display", "layer_id": "sketch-layer", "name": "Loose"}),
+           "a display on a layer id that names no map layer is still accepted")
+check(loose["project_id"] == "default", "it lands in the default project", loose)
+ok(client.post("/gis/displays", json={"id": "wrong_project", "layer_id": "beta_layer", "name": "x", "project_id": "alpha"}),
+   "a display on beta's layer cannot be filed under alpha", 409)
 check(len(ok(client.get("/gis/displays"), "admin lists displays")) == 3, "the administrator sees every display")
 
 ANALYST = production_auth.Principal("alpha-analyst", "Alpha analyst", None, ["editor"], ["view", "edit"],
@@ -61,7 +66,18 @@ ANALYST = production_auth.Principal("alpha-analyst", "Alpha analyst", None, ["ed
 app.dependency_overrides[production_auth.current_principal] = lambda: ANALYST
 try:
     listed = ok(client.get("/gis/displays"), "alpha's analyst lists displays")
-    check(sorted(row["id"] for row in listed) == ["alpha_display", "loose_display"], "beta's display is not listed", listed)
+    check(sorted(row["id"] for row in listed) == ["alpha_display"], "beta's and the default project's displays are not listed", listed)
+    ok(client.get("/gis/displays/loose_display"), "a display in a project the analyst lacks reads as missing", 404)
+    taken = ok(client.post("/gis/displays", json={"id": "beta_display", "layer_id": "alpha_layer", "name": "x"}),
+               "reusing beta's display id", 400)
+    check("taken" in taken["detail"], "the id is refused as taken without saying whose", taken)
+    sketch = ok(client.post("/gis/displays", json={"id": "alpha_sketch", "layer_id": "scratch", "name": "Sketch",
+                                                   "project_id": "alpha"}), "a loose display filed under alpha")
+    check(sketch["project_id"] == "alpha", "it records alpha", sketch)
+    ok(client.post("/gis/displays", json={"id": "beta_sketch", "layer_id": "scratch", "name": "x", "project_id": "beta"}),
+       "a loose display cannot be filed under beta", 403)
+    ok(client.post("/gis/displays/loose_display/project", json={"project_id": "alpha"}),
+       "the analyst cannot pull another project's display into alpha", 404)
     check("Beta secret depots" not in str(listed), "beta's display name does not appear", listed)
     check(ok(client.get("/gis/displays", params={"layer_id": "beta_layer"}), "filter on beta's layer") == [],
           "filtering on beta's layer finds nothing")
@@ -76,6 +92,33 @@ finally:
 
 with SessionLocal() as db:
     check(db.get(models.MapLayerDefinition, "beta_layer") is not None, "beta's layer is untouched")
-check(len(ok(client.get("/gis/displays"), "admin lists displays again")) == 4, "only alpha's new display was added")
+check(len(ok(client.get("/gis/displays"), "admin lists displays again")) == 5, "only alpha's two new displays were added")
+
+# A display made before migration 0065 on a loose layer id has no project; only a principal
+# who holds every project reaches it, and assigning it is audited.
+from app import gis_ops, models_action  # noqa: E402
+with SessionLocal() as db:
+    db.add(gis_ops.GisDisplay(id="legacy", layer_id="old-sketch", name="Legacy", symbol="circle", style_rules={},
+                              created_at=1, project_id=None))
+    db.commit()
+app.dependency_overrides[production_auth.current_principal] = lambda: ANALYST
+try:
+    ok(client.get("/gis/displays/legacy"), "an unassigned display reads as missing to a project member", 404)
+    ok(client.post("/gis/displays/legacy/project", json={"project_id": "alpha"}), "nor can they claim it", 404)
+finally:
+    app.dependency_overrides.pop(production_auth.current_principal, None)
+moved = ok(client.post("/gis/displays/legacy/project", json={"project_id": "alpha"}), "the administrator assigns it to alpha")
+check(moved["project_id"] == "alpha", "it now belongs to alpha", moved)
+ok(client.post("/gis/displays/alpha_display/project", json={"project_id": "beta"}),
+   "a display on alpha's map layer stays in alpha", 409)
+with SessionLocal() as db:
+    entry = db.query(models_action.AuditLog).filter(models_action.AuditLog.subject_id == "legacy",
+                                                    models_action.AuditLog.event_type == "gis.display.project_assigned").one()
+check(entry.payload == {"from": None, "to": "alpha", "project_id": "alpha"}, "the assignment is audited", entry.payload)
+app.dependency_overrides[production_auth.current_principal] = lambda: ANALYST
+try:
+    check(ok(client.get("/gis/displays/legacy"), "the analyst reads it once it is in alpha")["id"] == "legacy", "legacy in alpha")
+finally:
+    app.dependency_overrides.pop(production_auth.current_principal, None)
 
 print(f"gis display project scope: {passed} checks passed")

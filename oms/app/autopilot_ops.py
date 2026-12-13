@@ -22,7 +22,7 @@ from sqlalchemy.orm import Mapped, mapped_column, Session
 from pydantic import BaseModel, ConfigDict, Field
 
 from .database import Base, get_db
-from . import models, production_auth, property_masking, semantic_scope
+from . import models, models_action, production_auth, property_masking, semantic_scope, tenancy
 from .production_auth import Principal
 
 router = APIRouter(tags=["autopilot"])
@@ -61,6 +61,7 @@ class ApStateRule(Base):
 class ApWorkflow(Base):
     __tablename__ = "ap_workflows"
     id: Mapped[str] = mapped_column(String, primary_key=True)
+    project_id: Mapped[Optional[str]] = mapped_column(String, nullable=True, index=True)
     display_name: Mapped[str] = mapped_column(String)
     created_at: Mapped[int] = mapped_column(Integer)
 
@@ -105,9 +106,17 @@ class StateRuleCreate(BaseModel):
     rule_order: int = 0
 
 
+_PROJECT_PATTERN = r"^[A-Za-z][A-Za-z0-9_.-]*$"
+
+
 class WorkflowCreate(BaseModel):
     id: Optional[str] = None
+    project_id: str = Field(default="default", pattern=_PROJECT_PATTERN)
     display_name: str
+
+
+class WorkflowProjectAssign(BaseModel):
+    project_id: str = Field(pattern=_PROJECT_PATTERN)
 
 
 class StepCreate(BaseModel):
@@ -134,11 +143,35 @@ def _visible(project_id: Optional[str], projects: Optional[set]) -> bool:
     return project_id is not None and (projects is None or project_id in projects)
 
 
-def _board(db: Session, board_id: str, principal: Principal) -> ApBoard:
+def _board(db: Session, board_id: str, principal: Principal, permission: str = "view") -> ApBoard:
+    """A board the caller can see, or 404; with `edit`, one whose type they may also change.
+
+    Seeing a board needs `view` on its type's project. Changing one (its state rules decide
+    which column every object lands in) needs `edit` there: a viewer could rewrite the rules
+    before, since the board was found with `view` alone.
+    """
     b = db.query(ApBoard).filter(ApBoard.id == board_id).first()
-    if not b or not _visible(_type_project(db, b.object_type_id), semantic_scope.visible_projects(db, principal)):
+    project_id = _type_project(db, b.object_type_id) if b else None
+    if not b or not _visible(project_id, semantic_scope.visible_projects(db, principal)):
         raise HTTPException(status_code=404, detail=f"ApBoard '{board_id}' not found")
+    if permission != "view":
+        semantic_scope.assert_project(db, principal, project_id, permission)
     return b
+
+
+def _workflow(db: Session, workflow_id: str, principal: Principal, permission: str) -> ApWorkflow:
+    """A workflow belongs to its project. One made before migration 0061 has none and is
+    reachable only by a principal who holds every project."""
+    principal = semantic_scope.effective_principal(principal)
+    w = db.query(ApWorkflow).filter(ApWorkflow.id == workflow_id).first()
+    if not w:
+        raise HTTPException(status_code=404, detail=f"ApWorkflow '{workflow_id}' not found")
+    if w.project_id is None:
+        if tenancy.accessible_project_ids(db, principal, permission) is not None:
+            raise HTTPException(status_code=403, detail="This workflow is not assigned to a project")
+        return w
+    semantic_scope.assert_project(db, principal, w.project_id, permission)
+    return w
 
 
 def _predicate(value: Any, op: str, target: Any) -> bool:
@@ -181,8 +214,10 @@ def _infer_state(board: ApBoard, rules: List[ApStateRule], props: Dict[str, Any]
 @router.post("/autopilot/boards", response_model=BoardRead, status_code=201)
 def create_board(body: BoardCreate, db: Session = Depends(get_db),
                  principal: Principal = Depends(production_auth.current_principal)):
-    if not _visible(_type_project(db, body.object_type_id), semantic_scope.visible_projects(db, principal)):
+    project_id = _type_project(db, body.object_type_id)
+    if not _visible(project_id, semantic_scope.visible_projects(db, principal)):
         raise HTTPException(status_code=404, detail=f"ObjectType '{body.object_type_id}' not found")
+    semantic_scope.assert_project(db, principal, project_id, "edit")
     if not body.state_property and not body.columns:
         raise HTTPException(status_code=422, detail="provide state_property and/or columns")
     bid = body.id or uuid.uuid4().hex
@@ -210,7 +245,7 @@ def get_board(board_id: str, db: Session = Depends(get_db),
 @router.post("/autopilot/boards/{board_id}/state-rules", status_code=201)
 def add_state_rule(board_id: str, body: StateRuleCreate, db: Session = Depends(get_db),
                    principal: Principal = Depends(production_auth.current_principal)):
-    _board(db, board_id, principal)
+    _board(db, board_id, principal, "edit")
     rid = uuid.uuid4().hex
     db.add(ApStateRule(id=rid, board_id=board_id, state=body.state, prop=body.prop,
                        op=body.op, value=body.value, rule_order=body.rule_order))
@@ -278,25 +313,55 @@ def board_kanban(board_id: str, db: Session = Depends(get_db),
 # Workflow dependency graph
 # ---------------------------------------------------------------------------
 
+def _workflow_dict(w: ApWorkflow) -> Dict[str, Any]:
+    return {"id": w.id, "project_id": w.project_id, "display_name": w.display_name}
+
+
 @router.post("/autopilot/workflows", status_code=201)
-def create_workflow(body: WorkflowCreate, db: Session = Depends(get_db)):
+def create_workflow(body: WorkflowCreate, db: Session = Depends(get_db),
+                    principal: Principal = Depends(production_auth.current_principal)):
+    """A workflow belongs to one project, and making one needs `edit` there."""
+    semantic_scope.assert_project(db, principal, body.project_id, "edit")
     wid = body.id or uuid.uuid4().hex
     if db.query(ApWorkflow).filter(ApWorkflow.id == wid).first():
         raise HTTPException(status_code=400, detail="ApWorkflow already exists")
-    db.add(ApWorkflow(id=wid, display_name=body.display_name, created_at=_now()))
+    row = ApWorkflow(id=wid, project_id=body.project_id, display_name=body.display_name, created_at=_now())
+    db.add(row)
     db.commit()
-    return {"id": wid, "display_name": body.display_name}
+    return _workflow_dict(row)
 
 
 @router.get("/autopilot/workflows")
-def list_workflows(db: Session = Depends(get_db)):
-    return [{"id": w.id, "display_name": w.display_name} for w in db.query(ApWorkflow).all()]
+def list_workflows(db: Session = Depends(get_db),
+                   principal: Principal = Depends(production_auth.current_principal)):
+    projects = semantic_scope.visible_projects(db, principal)
+    query = db.query(ApWorkflow)
+    if projects is not None:
+        query = query.filter(ApWorkflow.project_id.in_(projects)) if projects else query.filter(ApWorkflow.id == "__none__")
+    return [_workflow_dict(w) for w in query.order_by(ApWorkflow.created_at, ApWorkflow.id).all()]
+
+
+@router.post("/autopilot/workflows/{workflow_id}/project")
+def assign_workflow_project(workflow_id: str, body: WorkflowProjectAssign, db: Session = Depends(get_db),
+                            principal: Principal = Depends(production_auth.current_principal)):
+    """Move a workflow, or give an unassigned one a project: `edit` on it and on the target."""
+    w = _workflow(db, workflow_id, principal, "edit")
+    semantic_scope.assert_project(db, principal, body.project_id, "edit")
+    previous = w.project_id
+    w.project_id = body.project_id
+    db.add(models_action.AuditLog(
+        id=uuid.uuid4().hex, actor=semantic_scope.principal_id(principal),
+        event_type="autopilot.workflow.project_assigned", subject_type="ap_workflow", subject_id=w.id,
+        payload={"from": previous, "to": body.project_id, "project_id": body.project_id},
+    ))
+    db.commit()
+    return _workflow_dict(w)
 
 
 @router.post("/autopilot/workflows/{workflow_id}/steps", status_code=201)
-def add_step(workflow_id: str, body: StepCreate, db: Session = Depends(get_db)):
-    if not db.query(ApWorkflow).filter(ApWorkflow.id == workflow_id).first():
-        raise HTTPException(status_code=404, detail=f"ApWorkflow '{workflow_id}' not found")
+def add_step(workflow_id: str, body: StepCreate, db: Session = Depends(get_db),
+             principal: Principal = Depends(production_auth.current_principal)):
+    _workflow(db, workflow_id, principal, "edit")
     sid = body.id or uuid.uuid4().hex
     if db.query(ApWorkflowStep).filter(ApWorkflowStep.id == sid).first():
         raise HTTPException(status_code=400, detail="step id already exists")
@@ -307,9 +372,9 @@ def add_step(workflow_id: str, body: StepCreate, db: Session = Depends(get_db)):
 
 
 @router.get("/autopilot/workflows/{workflow_id}/dependency-graph")
-def dependency_graph(workflow_id: str, db: Session = Depends(get_db)):
-    if not db.query(ApWorkflow).filter(ApWorkflow.id == workflow_id).first():
-        raise HTTPException(status_code=404, detail=f"ApWorkflow '{workflow_id}' not found")
+def dependency_graph(workflow_id: str, db: Session = Depends(get_db),
+                     principal: Principal = Depends(production_auth.current_principal)):
+    _workflow(db, workflow_id, principal, "view")
     steps = db.query(ApWorkflowStep).filter(ApWorkflowStep.workflow_id == workflow_id).all()
     ids = {s.id for s in steps}
     nodes = [{"id": s.id, "name": s.name, "type": s.step_type} for s in steps]

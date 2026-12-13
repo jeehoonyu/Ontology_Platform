@@ -11,7 +11,7 @@ from sqlalchemy import String, Integer, JSON, Boolean, ForeignKey
 from sqlalchemy.orm import Mapped, mapped_column, Session, relationship
 
 from .database import Base, get_db
-from . import imports_ops, models, models_action, ops_control, semantic_scope, tenancy
+from . import imports_ops, models, models_action, ops_control, production_auth, semantic_scope, tenancy
 from .production_auth import Principal, require_permission
 
 # ---------------------------------------------------------------------------
@@ -366,6 +366,7 @@ def test_source(source_id: str, actor: str = Query(default="system"), principal:
     every required-key check passes. Faithful to Foundry's "test connection" step
     that surfaces connection/credential issues before a source can be explored.
     """
+    actor = production_auth.acting_as(principal, actor)
     source = _source_or_404(db, source_id, principal, "execute")
 
     checks = _validate_source_config(source.source_type, source.config or {})
@@ -575,6 +576,7 @@ def list_syncs(source_id: Optional[str] = Query(None), project_id: Optional[str]
 
 @router.post("/connections/syncs/{sync_id}/run", response_model=SyncRunRead)
 def run_sync(sync_id: str, actor: str = Query(default="system"), principal: Principal = Depends(require_permission("execute")), db: Session = Depends(get_db)):
+    actor = production_auth.acting_as(principal, actor)
     sync = _sync_or_404(db, sync_id, principal, "execute")
 
     # Append sample_records into the target DataAsset
@@ -728,6 +730,7 @@ def run_export(
     path is unchanged and does NOT read or write a checkpoint, preserving existing
     behavior exactly.
     """
+    actor = production_auth.acting_as(principal, actor)
     export = db.query(ConnectionExport).filter(ConnectionExport.id == export_id).first()
     if not export:
         raise HTTPException(status_code=404, detail="Export not found")

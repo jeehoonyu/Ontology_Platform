@@ -414,6 +414,21 @@ def _agent_for(db: Session, agent_id: str, principal: production_auth.Principal,
     return agent
 
 
+def _thread_for(db: Session, thread_id: str, principal: production_auth.Principal, permission: str) -> models.AIPThread:
+    """An AIP thread belongs to its project; one started before migration 0058 has none and
+    is reachable only by a principal who holds every project."""
+    principal = semantic_scope.effective_principal(principal)
+    thread = db.get(models.AIPThread, thread_id)
+    if not thread:
+        _not_found("AIPThread", thread_id)
+    if thread.project_id is None:
+        if tenancy.accessible_project_ids(db, principal, permission) is not None:
+            raise HTTPException(status_code=403, detail="This thread is not assigned to a project")
+        return thread
+    tenancy.assert_project_permission(db, principal, thread.project_id, permission)
+    return thread
+
+
 def _logic_for(db: Session, logic_id: str, principal: production_auth.Principal, permission: str) -> models.LogicFunction:
     logic = db.get(models.LogicFunction, logic_id)
     if not logic:
@@ -1414,6 +1429,7 @@ def list_pipelines(db: Session = Depends(get_db), principal: production_auth.Pri
 @app.post("/pipelines/{pipeline_id}/run", response_model=schemas.PipelineRun)
 def run_pipeline(pipeline_id: str, actor: str = "system", db: Session = Depends(get_db),
                  principal: production_auth.Principal = Depends(production_auth.require_permission("execute"))):
+    actor = production_auth.acting_as(principal, actor)
     pipeline = semantic_scope.pipeline_for(db, principal, pipeline_id, "execute")
     input_asset = semantic_scope.asset_for(db, principal, pipeline.input_asset_id, "view")
 
@@ -2086,7 +2102,9 @@ def generate_scheduler_cron(request: schemas.SchedulerRequest):
 def bootstrap_maintenance_domain(
     request: schemas.DomainBootstrapRequest,
     db: Session = Depends(get_db),
+    principal: production_auth.Principal = Depends(production_auth.current_principal),
 ):
+    request = request.model_copy(update={"actor": production_auth.acting_as(principal, request.actor)})
     result = bootstrap_maintenance_copilot(db, actor=request.actor)
     pipeline_runs = []
     if request.run_pipelines:
@@ -2124,7 +2142,9 @@ def get_maintenance_summary(db: Session = Depends(get_db),
 def bootstrap_sentinel_domain(
     request: schemas.SentinelBootstrapRequest,
     db: Session = Depends(get_db),
+    principal: production_auth.Principal = Depends(production_auth.current_principal),
 ):
+    request = request.model_copy(update={"actor": production_auth.acting_as(principal, request.actor)})
     return bootstrap_sentinel_operations_graph(db, actor=request.actor)
 
 
@@ -2156,7 +2176,9 @@ def get_sentinel_summary(db: Session = Depends(get_db),
 
 
 @app.post("/cases", dependencies=[Depends(production_auth.require_permission("edit"))])
-def create_sentinel_case(request: schemas.SentinelCaseCreate, db: Session = Depends(get_db)):
+def create_sentinel_case(request: schemas.SentinelCaseCreate, db: Session = Depends(get_db),
+                         principal: production_auth.Principal = Depends(production_auth.current_principal)):
+    request = request.model_copy(update={"actor": production_auth.acting_as(principal, request.actor)})
     return create_case(
         db,
         case_id=request.id,
@@ -2196,7 +2218,9 @@ def ingest_sentinel_evidence(
     case_id: str,
     request: schemas.SentinelEvidenceIngestRequest,
     db: Session = Depends(get_db),
+    principal: production_auth.Principal = Depends(production_auth.current_principal),
 ):
+    request = request.model_copy(update={"actor": production_auth.acting_as(principal, request.actor)})
     try:
         return ingest_evidence(
             db,
@@ -2219,7 +2243,9 @@ def create_sentinel_task(
     case_id: str,
     request: schemas.SentinelTaskCreate,
     db: Session = Depends(get_db),
+    principal: production_auth.Principal = Depends(production_auth.current_principal),
 ):
+    request = request.model_copy(update={"actor": production_auth.acting_as(principal, request.actor)})
     return create_case_task(
         db,
         case_id=case_id,
@@ -2238,7 +2264,9 @@ def create_sentinel_finding(
     case_id: str,
     request: schemas.SentinelFindingCreate,
     db: Session = Depends(get_db),
+    principal: production_auth.Principal = Depends(production_auth.current_principal),
 ):
+    request = request.model_copy(update={"actor": production_auth.acting_as(principal, request.actor)})
     return create_case_finding(
         db,
         case_id=case_id,
@@ -2279,6 +2307,7 @@ def summarize_sentinel_case(
     db: Session = Depends(get_db),
     principal: production_auth.Principal = Depends(production_auth.require_permission("view")),
 ):
+    request = request.model_copy(update={"actor": production_auth.acting_as(principal, request.actor)})
     projects, mask = _sentinel_case_scope(db, principal, case_id)
     try:
         result = summarize_case(db, case_id=case_id, projects=projects, mask=mask)
@@ -2303,6 +2332,7 @@ def get_missing_sentinel_evidence(
     db: Session = Depends(get_db),
     principal: production_auth.Principal = Depends(production_auth.require_permission("view")),
 ):
+    request = request.model_copy(update={"actor": production_auth.acting_as(principal, request.actor)})
     projects, mask = _sentinel_case_scope(db, principal, case_id)
     result = missing_evidence(db, case_id=case_id, projects=projects)
     create_audit_log(
@@ -2324,6 +2354,7 @@ def suggest_sentinel_next_steps(
     db: Session = Depends(get_db),
     principal: production_auth.Principal = Depends(production_auth.require_permission("view")),
 ):
+    request = request.model_copy(update={"actor": production_auth.acting_as(principal, request.actor)})
     projects, mask = _sentinel_case_scope(db, principal, case_id)
     result = suggest_next_steps(db, case_id=case_id, projects=projects)
     create_audit_log(
@@ -2345,6 +2376,7 @@ def draft_sentinel_report(
     db: Session = Depends(get_db),
     principal: production_auth.Principal = Depends(production_auth.require_permission("view")),
 ):
+    request = request.model_copy(update={"actor": production_auth.acting_as(principal, request.actor)})
     projects, mask = _sentinel_case_scope(db, principal, case_id)
     try:
         return draft_case_report(db, case_id=case_id, actor=request.actor, projects=projects, mask=mask)
@@ -2378,23 +2410,27 @@ def get_graph_shortest_path(request: schemas.SentinelPathQuery, db: Session = De
     )
 
 
-@app.post("/threads", dependencies=[Depends(production_auth.require_permission("edit"))], response_model=schemas.AIPThread)
-def create_thread(request: schemas.ThreadCreate, db: Session = Depends(get_db)):
+@app.post("/threads", response_model=schemas.AIPThread)
+def create_thread(request: schemas.ThreadCreate, db: Session = Depends(get_db),
+                  principal: production_auth.Principal = Depends(production_auth.require_permission("edit"))):
+    semantic_scope.assert_project(db, principal, request.project_id, "edit")
+    caller = semantic_scope.principal_id(principal)
     thread_id = str(uuid.uuid4())
     now = now_ts()
     db_model = models.AIPThread(
         id=thread_id,
         title=request.title,
-        owner=request.owner,
+        owner=caller,
         resources=request.resources,
         messages=[],
         created_at=now,
         updated_at=now,
+        project_id=request.project_id,
     )
     db.add(db_model)
     create_audit_log(
         db,
-        actor=request.owner,
+        actor=caller,
         event_type="aip.thread.created",
         subject_type="thread",
         subject_id=thread_id,
@@ -2406,27 +2442,50 @@ def create_thread(request: schemas.ThreadCreate, db: Session = Depends(get_db)):
 
 
 @app.get("/threads", response_model=List[schemas.AIPThread])
-def list_threads(db: Session = Depends(get_db)):
-    return db.query(models.AIPThread).order_by(models.AIPThread.updated_at.desc()).all()
+def list_threads(db: Session = Depends(get_db),
+                 principal: production_auth.Principal = Depends(production_auth.require_permission("view"))):
+    query = db.query(models.AIPThread)
+    projects = tenancy.accessible_project_ids(db, semantic_scope.effective_principal(principal), "view")
+    if projects is not None:
+        query = query.filter(models.AIPThread.project_id.in_(projects)) if projects else query.filter(models.AIPThread.id == "__none__")
+    return query.order_by(models.AIPThread.updated_at.desc()).all()
 
 
 @app.get("/threads/{thread_id}", response_model=schemas.AIPThread)
-def get_thread(thread_id: str, db: Session = Depends(get_db)):
-    thread = db.query(models.AIPThread).filter(models.AIPThread.id == thread_id).first()
-    if not thread:
-        _not_found("AIPThread", thread_id)
+def get_thread(thread_id: str, db: Session = Depends(get_db),
+               principal: production_auth.Principal = Depends(production_auth.require_permission("view"))):
+    return _thread_for(db, thread_id, principal, "view")
+
+
+@app.post("/threads/{thread_id}/project", response_model=schemas.AIPThread)
+def assign_thread_project(thread_id: str, request: schemas.ThreadProjectAssign, db: Session = Depends(get_db),
+                          principal: production_auth.Principal = Depends(production_auth.require_permission("edit"))):
+    """Move a thread to another project. The caller edits the thread and the project it moves to."""
+    thread = _thread_for(db, thread_id, principal, "edit")
+    semantic_scope.assert_project(db, principal, request.project_id, "edit")
+    previous = thread.project_id
+    thread.project_id = request.project_id
+    create_audit_log(
+        db,
+        actor=semantic_scope.principal_id(principal),
+        event_type="aip.thread.project_assigned",
+        subject_type="thread",
+        subject_id=thread_id,
+        payload={"from": previous, "to": request.project_id, "project_id": request.project_id},
+    )
+    db.commit()
+    db.refresh(thread)
     return thread
 
 
-@app.post("/threads/{thread_id}/messages", dependencies=[Depends(production_auth.require_permission("edit"))], response_model=schemas.AIPThread)
+@app.post("/threads/{thread_id}/messages", response_model=schemas.AIPThread)
 def add_thread_message(
     thread_id: str,
     request: schemas.ThreadMessageCreate,
     db: Session = Depends(get_db),
+    principal: production_auth.Principal = Depends(production_auth.require_permission("edit")),
 ):
-    thread = db.query(models.AIPThread).filter(models.AIPThread.id == thread_id).first()
-    if not thread:
-        _not_found("AIPThread", thread_id)
+    thread = _thread_for(db, thread_id, principal, "edit")
 
     messages = list(thread.messages or [])
     messages.append({
@@ -2456,7 +2515,7 @@ def add_thread_message(
     thread.updated_at = now_ts()
     create_audit_log(
         db,
-        actor=request.role,
+        actor=semantic_scope.principal_id(principal),
         event_type="aip.thread.message_added",
         subject_type="thread",
         subject_id=thread_id,
@@ -2600,7 +2659,9 @@ def list_automations(db: Session = Depends(get_db)):
     response_model=schemas.AutomationRun,
     include_in_schema=False,
 )
-def run_automation(automation_id: str, actor: str = "automation", db: Session = Depends(get_db)):
+def run_automation(automation_id: str, actor: str = "automation", db: Session = Depends(get_db),
+                   principal: production_auth.Principal = Depends(production_auth.current_principal)):
+    actor = production_auth.acting_as(principal, actor)
     automation = db.query(models.AutomationDefinition).filter(models.AutomationDefinition.id == automation_id).first()
     if not automation:
         _not_found("AutomationDefinition", automation_id)

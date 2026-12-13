@@ -34,6 +34,7 @@ class ComputeModule(Base):
     __tablename__ = "compute_modules"
 
     id: Mapped[str] = mapped_column(String, primary_key=True)
+    project_id: Mapped[Optional[str]] = mapped_column(String, nullable=True, index=True)
     display_name: Mapped[str] = mapped_column(String)
     image: Mapped[str] = mapped_column(String)
     entrypoint: Mapped[str] = mapped_column(String)
@@ -73,6 +74,7 @@ class ByomRead(BaseModel):
 
 class ComputeModuleCreate(BaseModel):
     id: Optional[str] = None
+    project_id: str = Field(default="default", pattern=r"^[A-Za-z][A-Za-z0-9_.-]*$")
     display_name: str
     image: str
     entrypoint: str
@@ -82,12 +84,17 @@ class ComputeModuleCreate(BaseModel):
 class ComputeModuleRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id: str
+    project_id: Optional[str] = None
     display_name: str
     image: str
     entrypoint: str
     mode: str
     status: str
     created_at: int
+
+
+class ComputeModuleProjectAssign(BaseModel):
+    project_id: str = Field(pattern=r"^[A-Za-z][A-Za-z0-9_.-]*$")
 
 
 class InvokeRequest(BaseModel):
@@ -333,17 +340,39 @@ def register_byom(body: ByomCreate, principal: Principal = Depends(require_permi
 # COMPUTE MODULES endpoints
 # ---------------------------------------------------------------------------
 
+def compute_module_for(db: Session, principal: Principal, module_id: str, permission: str) -> ComputeModule:
+    """A compute module belongs to its project. One registered before migration 0063 has none
+    and is reachable only by a principal who holds every project. Running one needs `execute`
+    there, as any other compute in a project does."""
+    principal = semantic_scope.effective_principal(principal)
+    module = db.query(ComputeModule).filter(ComputeModule.id == module_id).first()
+    if not module:
+        raise HTTPException(status_code=404, detail=f"ComputeModule '{module_id}' not found")
+    if module.project_id is None:
+        if tenancy.accessible_project_ids(db, principal, permission) is not None:
+            raise HTTPException(status_code=403, detail="This compute module is not assigned to a project")
+        return module
+    tenancy.assert_project_permission(db, principal, module.project_id, permission)
+    return module
+
+
 @router.post("/compute-modules", response_model=ComputeModuleRead)
-def create_compute_module(body: ComputeModuleCreate, db: Session = Depends(get_db)) -> ComputeModuleRead:
-    """Create a new compute module record."""
+def create_compute_module(body: ComputeModuleCreate, db: Session = Depends(get_db),
+                          principal: Principal = Depends(production_auth.current_principal)) -> ComputeModuleRead:
+    """Register a compute module in one project; needs `edit` there."""
+    tenancy.assert_project_permission(db, principal, body.project_id, "edit")
     module_id = body.id or uuid.uuid4().hex
     existing = db.query(ComputeModule).filter(ComputeModule.id == module_id).first()
+    if existing and existing.project_id != body.project_id:
+        # Ids are global; say only that it is taken, not which project holds it.
+        raise HTTPException(status_code=400, detail=f"ComputeModule id '{module_id}' is taken")
     if existing:
         raise HTTPException(status_code=400, detail=f"ComputeModule '{module_id}' already exists")
 
     now = _now()
     row = ComputeModule(
         id=module_id,
+        project_id=body.project_id,
         display_name=body.display_name,
         image=body.image,
         entrypoint=body.entrypoint,
@@ -352,17 +381,38 @@ def create_compute_module(body: ComputeModuleCreate, db: Session = Depends(get_d
         created_at=now,
     )
     db.add(row)
-    _audit(db, "system", "compute_module.created", "compute_module", module_id,
-           {"image": body.image, "mode": row.mode})
+    _audit(db, principal.id, "compute_module.created", "compute_module", module_id,
+           {"image": body.image, "mode": row.mode, "project_id": body.project_id})
     db.commit()
     db.refresh(row)
     return row
 
 
 @router.get("/compute-modules", response_model=List[ComputeModuleRead])
-def list_compute_modules(db: Session = Depends(get_db)) -> List[ComputeModuleRead]:
-    """List all registered compute modules."""
-    return db.query(ComputeModule).order_by(ComputeModule.created_at.desc()).all()
+def list_compute_modules(db: Session = Depends(get_db),
+                         principal: Principal = Depends(production_auth.current_principal)) -> List[ComputeModuleRead]:
+    """The compute modules in projects the caller can view."""
+    projects = semantic_scope.visible_projects(db, principal)
+    query = db.query(ComputeModule)
+    if projects is not None:
+        query = (query.filter(ComputeModule.project_id.in_(projects)) if projects
+                 else query.filter(ComputeModule.id == "__none__"))
+    return query.order_by(ComputeModule.created_at.desc()).all()
+
+
+@router.post("/compute-modules/{module_id}/project", response_model=ComputeModuleRead)
+def assign_compute_module_project(module_id: str, body: ComputeModuleProjectAssign, db: Session = Depends(get_db),
+                                  principal: Principal = Depends(production_auth.current_principal)) -> ComputeModuleRead:
+    """Move a module, or give an unassigned one a project: `edit` on it and on the target."""
+    module = compute_module_for(db, principal, module_id, "edit")
+    tenancy.assert_project_permission(db, principal, body.project_id, "edit")
+    previous = module.project_id
+    module.project_id = body.project_id
+    _audit(db, principal.id, "compute_module.project_assigned", "compute_module", module_id,
+           {"from": previous, "to": body.project_id, "project_id": body.project_id})
+    db.commit()
+    db.refresh(module)
+    return module
 
 
 @router.post("/compute-modules/{module_id}/invoke", response_model=InvokeResponse)
@@ -370,17 +420,16 @@ def invoke_compute_module(
     module_id: str,
     body: InvokeRequest,
     db: Session = Depends(get_db),
+    principal: Principal = Depends(production_auth.current_principal),
 ) -> InvokeResponse:
     """Invoke a compute module with the given input; returns a deterministic echo-style transform."""
-    module = db.query(ComputeModule).filter(ComputeModule.id == module_id).first()
-    if not module:
-        raise HTTPException(status_code=404, detail=f"ComputeModule '{module_id}' not found")
+    module = compute_module_for(db, principal, module_id, "execute")
 
     if module.status != "running":
         raise HTTPException(status_code=409, detail=f"ComputeModule '{module_id}' is not running (status={module.status})")
 
-    _audit(db, "system", "compute_module.invoked", "compute_module", module_id,
-           {"input_type": type(body.input).__name__})
+    _audit(db, principal.id, "compute_module.invoked", "compute_module", module_id,
+           {"input_type": type(body.input).__name__, "project_id": module.project_id})
     db.commit()
     return InvokeResponse(output=body.input, module_id=module_id)
 

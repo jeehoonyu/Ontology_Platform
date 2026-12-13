@@ -72,9 +72,24 @@ with SessionLocal() as db:
 # a graph inside alpha only, and a template over beta's type.
 mixed = ok(client.post("/vertex/graphs", json={"id": "mixed", "display_name": "Mixed", "seed_object_ids": ["a1"]}),
            "admin builds a graph")
+check(mixed["project_id"] == "alpha", "a graph takes its seeds' project", mixed)
 explored = ok(client.post("/vertex/graphs/mixed/explore", json={"direction": "both", "depth": 3}), "admin explores it")
-check(sorted(n["id"] for n in explored["graph"]["nodes"]) == ["a1", "a2", "b1"], "an unscoped caller still walks into beta",
-      explored["graph"]["nodes"])
+check(sorted(n["id"] for n in explored["graph"]["nodes"]) == ["a1", "a2"],
+      "even an unscoped caller's exploring stays in the graph's project", explored["graph"]["nodes"])
+# A graph made before graphs had projects could reach into beta; stand one in.
+from app import vertex_ops  # noqa: E402
+with SessionLocal() as db:
+    row = db.get(vertex_ops.VtxGraph, "mixed")
+    row.nodes = list(row.nodes) + [{"id": "b1", "object_type_id": "beta_person", "properties": {"name": "Bea"},
+                                    "is_seed": False, "x": 0.0, "y": 0.0}]
+    db.commit()
+ok(client.post("/vertex/graphs", json={"display_name": "Both", "seed_object_ids": ["a1", "b1"]}),
+   "seeds spanning projects need the graph's project named", 422)
+ok(client.post("/vertex/graphs", json={"display_name": "Both", "seed_object_ids": ["a1", "b1"], "project_id": "alpha"}),
+   "and every seed must be in it", 409)
+empty = ok(client.post("/vertex/graphs", json={"id": "empty", "display_name": "Default notes"}),
+           "admin builds a graph with no seeds")
+check(empty["project_id"] == "default", "a graph with no seeds lands in the default project", empty)
 ok(client.post("/vertex/graphs", json={"id": "alpha_only", "display_name": "Alpha only", "seed_object_ids": ["a1", "a2"]}),
    "admin builds an alpha-only graph")
 scenario = ok(client.post("/vertex/graphs/mixed/scenarios", json={"parameter_overrides": {"b1": {"name": "x"}}}),
@@ -92,8 +107,14 @@ try:
             "Seed object 'b1' not found", "another project's seed answers like a missing one")
     missing(client.post("/vertex/graphs", json={"display_name": "Spy", "seed_object_ids": ["nope"]}),
             "Seed object 'nope' not found", "a missing seed still answers 404")
-    ok(client.post("/vertex/graphs", json={"id": "mine", "display_name": "Mine", "seed_object_ids": ["a1"]}),
-       "alpha builds a graph from its own object")
+    mine = ok(client.post("/vertex/graphs", json={"id": "mine", "display_name": "Mine", "seed_object_ids": ["a1"]}),
+              "alpha builds a graph from its own object")
+    check(mine["project_id"] == "alpha", "it belongs to alpha", mine)
+    ok(client.post("/vertex/graphs", json={"display_name": "Elsewhere", "project_id": "beta"}),
+       "alpha cannot file a graph under beta", 403)
+    taken = ok(client.post("/vertex/graphs", json={"id": "empty", "display_name": "x", "seed_object_ids": ["a1"]}),
+               "reusing the default project's graph id", 400)
+    check("taken" in taken["detail"], "the id is refused as taken without saying whose", taken)
 
     # Exploring walks only alpha's links into alpha's objects.
     walk = ok(client.post("/vertex/graphs/mine/explore", json={"direction": "both", "depth": 3}), "alpha explores")
@@ -108,7 +129,9 @@ try:
 
     # Graphs holding anything of beta's are hidden.
     listed = sorted(g["id"] for g in ok(client.get("/vertex/graphs"), "list graphs"))
-    check(listed == ["alpha_only", "mine"], "the list leaves out the graph that reaches beta", listed)
+    check(listed == ["alpha_only", "mine"], "the list leaves out the graph that reaches beta and the default project's graph",
+          listed)
+    ok(client.get("/vertex/graphs/empty"), "a graph with no objects in another project is not visible", 404)
     ok(client.get("/vertex/graphs/alpha_only"), "a graph of alpha's objects made by someone else is visible")
     detail = "VtxGraph 'mixed' not found"
     for method, path, body in (
@@ -155,5 +178,79 @@ with SessionLocal() as db:
     actors = {row.actor for row in db.query(models_action.AuditLog).filter(
         models_action.AuditLog.subject_id.in_(["mine", "alpha_tpl"])).all()}
 check(actors == {"alpha-analyst"}, "the audit log names the caller, not 'system'", actors)
+
+# Templates carry the project of the types they name; one naming none lands in `default`
+# instead of being every tenant's.
+bare = ok(client.post("/vertex/templates", json={"id": "bare_tpl", "display_name": "Bare",
+                                                 "search_arounds": [{"direction": "both", "depth": 1}]}),
+          "admin makes a template that names no type")
+check(bare["project_id"] == "default", "it lands in the default project", bare)
+check(ok(client.get("/vertex/templates"), "admin lists templates")[0]["project_id"] == "beta",
+      "beta's template records beta")
+ok(client.post("/vertex/templates", json={"display_name": "Both",
+                                         "object_params": [{"name": "a", "object_type_id": "alpha_person"},
+                                                           {"name": "b", "object_type_id": "beta_person"}]}),
+   "a template naming two projects' types needs its project named", 422)
+ok(client.post("/vertex/templates", json={"display_name": "Both", "project_id": "alpha",
+                                         "object_params": [{"name": "b", "object_type_id": "beta_person"}]}),
+   "and every type must be in it", 409)
+app.dependency_overrides[production_auth.current_principal] = lambda: ALPHA
+try:
+    check("bare_tpl" not in {t["id"] for t in ok(client.get("/vertex/templates"), "alpha lists templates")},
+          "the default project's bare template is not listed to alpha")
+    ok(client.post("/vertex/templates/bare_tpl/execute", json={}), "nor can alpha run it", 404)
+    ok(client.post("/vertex/templates/bare_tpl/project", json={"project_id": "alpha"}), "nor claim it", 404)
+finally:
+    app.dependency_overrides.pop(production_auth.current_principal, None)
+moved = ok(client.post("/vertex/templates/bare_tpl/project", json={"project_id": "alpha"}), "the administrator moves it")
+check(moved["project_id"] == "alpha", "it now belongs to alpha", moved)
+ok(client.post("/vertex/templates/beta_tpl/project", json={"project_id": "alpha"}),
+   "a template over beta's type cannot move to alpha", 409)
+
+# A caller who only views alpha reads its graphs but cannot change them.
+ok(client.put("/tenancy/projects/alpha/members/alpha-viewer", json={"principal_id": "alpha-viewer", "role": "viewer"}),
+   "alpha-viewer views alpha")
+VIEWER = production_auth.Principal("alpha-viewer", "Viewer", None, ["operator"], ["view", "edit"],
+                                   organization_id="vtx-org", project_ids=["beta"])
+app.dependency_overrides[production_auth.current_principal] = lambda: VIEWER
+try:
+    ok(client.get("/vertex/graphs/mine"), "a viewer reads alpha's graph")
+    for path, body in (("/vertex/graphs/mine/explore", {"direction": "both"}),
+                       ("/vertex/graphs/mine/layout", {"layout_type": "grid"}),
+                       ("/vertex/graphs/mine/style", {"node_styling": {"color": "red"}}),
+                       ("/vertex/graphs/mine/scenarios", {"parameter_overrides": {}})):
+        ok(client.post(path, json=body), f"a viewer cannot change alpha's graph through {path}", 404)
+    ok(client.post("/vertex/graphs", json={"display_name": "x", "seed_object_ids": ["a1"]}),
+       "nor build one over alpha's objects", 403)
+    check({t["id"] for t in ok(client.get("/vertex/templates"), "a viewer lists templates")} >= {"alpha_tpl"},
+          "a viewer sees alpha's templates")
+    ok(client.post("/vertex/templates/alpha_tpl/execute", json={"object_param_values": {"root": "a1"}}),
+       "but running one builds a graph in alpha, which needs edit", 403)
+    ok(client.post("/vertex/templates", json={"display_name": "x",
+                                             "object_params": [{"name": "r", "object_type_id": "alpha_person"}]}),
+       "nor make a template over alpha's type", 403)
+finally:
+    app.dependency_overrides.pop(production_auth.current_principal, None)
+
+# A graph migration 0067 could not place has no project: only a principal who holds every
+# project reaches it, and assigning it is audited and refused where it holds other objects.
+with SessionLocal() as db:
+    db.add(vertex_ops.VtxGraph(id="legacy", display_name="Legacy", seed_object_ids=[], nodes=[], edges=[],
+                               layout_type="auto", styles={}, created_at=1, updated_at=1, project_id=None))
+    db.commit()
+app.dependency_overrides[production_auth.current_principal] = lambda: ALPHA
+try:
+    ok(client.get("/vertex/graphs/legacy"), "an unassigned graph reads as missing to a project member", 404)
+    ok(client.post("/vertex/graphs/legacy/project", json={"project_id": "alpha"}), "nor can they claim it", 404)
+finally:
+    app.dependency_overrides.pop(production_auth.current_principal, None)
+moved = ok(client.post("/vertex/graphs/legacy/project", json={"project_id": "alpha"}), "the administrator assigns it")
+check(moved["project_id"] == "alpha", "it now belongs to alpha", moved)
+ok(client.post("/vertex/graphs/mixed/project", json={"project_id": "beta"}),
+   "a graph holding alpha's objects cannot move to beta", 409)
+with SessionLocal() as db:
+    entry = db.query(models_action.AuditLog).filter(models_action.AuditLog.subject_id == "legacy",
+                                                    models_action.AuditLog.event_type == "vertex.graph.project_assigned").one()
+check(entry.payload == {"from": None, "to": "alpha", "project_id": "alpha"}, "the assignment is audited", entry.payload)
 
 print(f"VERTEX PROJECT SCOPE verified: {passed} assertions passed.")

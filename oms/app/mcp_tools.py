@@ -18,7 +18,9 @@ project grant, so a principal scoped to one project must not read another's
 types, objects or datasets through here.
 
 Mutating tools stage a PROPOSAL (returned, not applied) unless the call sets
-``commit: true`` — mirroring MCP's global-branch / staging gate. Deterministic; local.
+``commit: true`` — mirroring MCP's global-branch / staging gate. A proposal belongs to the
+project it would write: staging one needs ``edit`` there, only principals who view that
+project list it, and committing it needs ``edit`` there again. Deterministic; local.
 Prefix: Mcp / mcp_.
 """
 import time
@@ -31,7 +33,7 @@ from sqlalchemy.orm import Mapped, mapped_column, Session
 from pydantic import BaseModel, Field
 
 from .database import Base, get_db
-from . import models, ontology_profiling, property_masking, runtime, semantic_scope
+from . import models, ontology_profiling, property_masking, runtime, semantic_scope, tenancy
 from .production_auth import Principal, current_principal
 
 router = APIRouter(tags=["mcp_tools"])
@@ -48,6 +50,9 @@ class McpProposal(Base):
     arguments: Mapped[dict] = mapped_column(JSON, default=dict)
     status: Mapped[str] = mapped_column(String, default="staged")  # staged | committed
     created_at: Mapped[int] = mapped_column(Integer)
+    # The project the mutation would write. NULL for a proposal staged before migration 0059,
+    # reachable only by a principal who holds every project.
+    project_id: Mapped[Optional[str]] = mapped_column(String, nullable=True, index=True)
 
 
 # ---------------------------------------------------------------------------
@@ -303,6 +308,29 @@ def _scope(db: Session, principal: Any, name: str, args: Dict[str, Any]) -> Scop
     return semantic_scope.visible_projects(db, principal, str(project_id) if project_id else None, permission)
 
 
+def _target_project(db: Session, name: str, args: Dict[str, Any]) -> str:
+    """The project a mutating call would write, decided as the tool itself decides it: an
+    existing object type keeps its project, a new one lands where the arguments say."""
+    if name == "create_or_update_foundry_object_type" and args.get("id"):
+        existing = db.get(models.ObjectType, args.get("id"))
+        if existing is not None:
+            return existing.project_id
+    return str(args.get("project_id") or "default")
+
+
+def _proposal_for(db: Session, principal: Any, proposal_id: str, permission: str) -> McpProposal:
+    principal = semantic_scope.effective_principal(principal)
+    proposal = db.get(McpProposal, proposal_id)
+    if not proposal:
+        raise HTTPException(status_code=404, detail=f"proposal '{proposal_id}' not found")
+    if proposal.project_id is None:
+        if tenancy.accessible_project_ids(db, principal, permission) is not None:
+            raise HTTPException(status_code=403, detail="This proposal is not assigned to a project")
+        return proposal
+    tenancy.assert_project_permission(db, principal, proposal.project_id, permission)
+    return proposal
+
+
 @router.post("/mcp/tools/{name}/call")
 def call_tool(name: str, body: McpCallRequest, db: Session = Depends(get_db),
               principal: Principal = Depends(current_principal)):
@@ -310,10 +338,13 @@ def call_tool(name: str, body: McpCallRequest, db: Session = Depends(get_db),
         raise HTTPException(status_code=404, detail=f"unknown MCP tool '{name}'")
     # Proposal gate: mutating tools stage a proposal unless explicitly committed.
     if name in _MUTATING and not body.commit:
+        project_id = _target_project(db, name, body.arguments)
+        semantic_scope.assert_project(db, principal, project_id, "edit")
         pid = uuid.uuid4().hex
-        db.add(McpProposal(id=pid, tool=name, arguments=body.arguments, status="staged", created_at=_now()))
+        db.add(McpProposal(id=pid, tool=name, arguments=body.arguments, status="staged", created_at=_now(),
+                           project_id=project_id))
         db.commit()
-        return {"staged": True, "proposal_id": pid, "tool": name,
+        return {"staged": True, "proposal_id": pid, "tool": name, "project_id": project_id,
                 "note": "mutation staged; POST /mcp/proposals/{id}/commit or recall with commit=true"}
     result = _DISPATCH[name](db, body.arguments, _mask(db, principal, body.arguments),
                              _scope(db, principal, name, body.arguments))
@@ -321,17 +352,19 @@ def call_tool(name: str, body: McpCallRequest, db: Session = Depends(get_db),
 
 
 @router.get("/mcp/proposals")
-def list_proposals(db: Session = Depends(get_db)):
-    return [{"id": p.id, "tool": p.tool, "status": p.status, "arguments": p.arguments}
-            for p in db.query(McpProposal).order_by(McpProposal.created_at.desc()).all()]
+def list_proposals(db: Session = Depends(get_db), principal: Principal = Depends(current_principal)):
+    query = db.query(McpProposal)
+    projects = tenancy.accessible_project_ids(db, semantic_scope.effective_principal(principal), "view")
+    if projects is not None:
+        query = query.filter(McpProposal.project_id.in_(projects)) if projects else query.filter(McpProposal.id == "__none__")
+    return [{"id": p.id, "tool": p.tool, "status": p.status, "arguments": p.arguments, "project_id": p.project_id}
+            for p in query.order_by(McpProposal.created_at.desc()).all()]
 
 
 @router.post("/mcp/proposals/{proposal_id}/commit")
 def commit_proposal(proposal_id: str, db: Session = Depends(get_db),
                     principal: Principal = Depends(current_principal)):
-    p = db.query(McpProposal).filter(McpProposal.id == proposal_id).first()
-    if not p:
-        raise HTTPException(status_code=404, detail=f"proposal '{proposal_id}' not found")
+    p = _proposal_for(db, principal, proposal_id, "edit")
     if p.status == "committed":
         raise HTTPException(status_code=400, detail="proposal already committed")
     result = _DISPATCH[p.tool](db, p.arguments, _mask(db, principal, p.arguments),

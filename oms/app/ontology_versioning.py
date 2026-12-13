@@ -28,7 +28,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import JSON, Integer, String, UniqueConstraint
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
-from . import models, models_action, ontology_core, semantic_scope, tenancy
+from . import models, models_action, ontology_core, production_auth, semantic_scope, tenancy
 from .database import Base, get_db
 from .production_auth import Principal, require_permission
 
@@ -800,6 +800,7 @@ def submit_proposal(proposal_id: str, principal: Principal = Depends(require_per
 
 @router.post("/ontology/proposals/{proposal_id}/decision", response_model=ProposalRead)
 def decide_proposal(proposal_id: str, body: DecisionBody, principal: Principal = Depends(require_permission("approve")), db: Session = Depends(get_db)):
+    body = body.model_copy(update={"reviewer": production_auth.acting_as(principal, body.reviewer)})
     proposal = db.query(OntologyProposal).filter(OntologyProposal.id == proposal_id).first()
     if not proposal:
         _proposal_not_found(proposal_id)
