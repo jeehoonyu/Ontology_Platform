@@ -2793,10 +2793,14 @@ def validate_ontology_integrity(db: Session, project_id: Optional[str] = None) -
     object_types = {item.id: item for item in project_rows(models.ObjectType)}
     link_types = {item.id: item for item in project_rows(models.LinkType)}
     objects = {item.id: item for item in project_rows(models.ObjectInstance)}
-    actions = {item.id: item for item in db.query(models.ActionType).all()}
+    # Every table read here is read through `project_rows`. Actions, agents, logic
+    # functions and eval suites were read across every project, so validating one
+    # project listed other projects' agents and logic by id and reported them as broken:
+    # they were checked against this project's object types, which they never name.
+    actions = {item.id: item for item in project_rows(models.ActionType)}
     data_assets = {item.id: item for item in project_rows(models.DataAsset)}
     pipelines = {item.id: item for item in project_rows(models.PipelineDefinition)}
-    agents = {item.id: item for item in db.query(models.AgentDefinition).all()}
+    agents = {item.id: item for item in project_rows(models.AgentDefinition)}
     saved_object_sets = {item.id: item for item in project_rows(models.SavedObjectSet)}
     map_layers = {item.id: item for item in project_rows(models.MapLayerDefinition)}
 
@@ -3061,8 +3065,14 @@ def validate_ontology_integrity(db: Session, project_id: Optional[str] = None) -
         for action_id in agent.allowed_actions or []:
             if action_id not in actions:
                 _validation_issue(issues, severity="ERROR", code="agent_missing_allowed_action", resource_type="agent", resource_id=agent.id, message=f"Allowed action '{action_id}' does not exist.")
-        if agent.model_endpoint_id and not db.query(models.ModelEndpoint).filter(models.ModelEndpoint.id == agent.model_endpoint_id).first():
-            _validation_issue(issues, severity="ERROR", code="agent_missing_model_endpoint", resource_type="agent", resource_id=agent.id, message=f"Model endpoint '{agent.model_endpoint_id}' does not exist.")
+        if agent.model_endpoint_id:
+            endpoint = db.get(models.ModelEndpoint, agent.model_endpoint_id)
+            # Running an agent refuses an endpoint from another project (409), so the
+            # report names that as the error it is rather than calling the agent sound.
+            # It does not say whether such an endpoint exists, only that this agent
+            # cannot use it.
+            if endpoint is None or endpoint.project_id != agent.project_id:
+                _validation_issue(issues, severity="ERROR", code="agent_missing_model_endpoint", resource_type="agent", resource_id=agent.id, message=f"Model endpoint '{agent.model_endpoint_id}' does not exist in this agent's project.")
 
     for saved in saved_object_sets.values():
         if saved.object_type_id not in object_types:
@@ -3122,7 +3132,8 @@ def validate_ontology_integrity(db: Session, project_id: Optional[str] = None) -
                 message="Map layer style must be a dictionary.",
             )
 
-    for logic in db.query(models.LogicFunction).all():
+    logic_functions = project_rows(models.LogicFunction)
+    for logic in logic_functions:
         if not isinstance(logic.blocks, list):
             _validation_issue(issues, severity="ERROR", code="logic_blocks_not_list", resource_type="logic_function", resource_id=logic.id, message="Logic blocks must be a list.")
             continue
@@ -3135,7 +3146,18 @@ def validate_ontology_integrity(db: Session, project_id: Optional[str] = None) -
             if block_type == "propose_action" and block.get("action_type_id") not in actions:
                 _validation_issue(issues, severity="ERROR", code="logic_missing_action", resource_type="logic_function", resource_id=logic.id, message=f"Block {index} references missing action '{block.get('action_type_id')}'.")
 
+    # A legacy automation records no project; it runs in the project its condition and
+    # effect name (see `_legacy_automation_project_id`), so it is validated there only.
+    automations = []
     for automation in db.query(models.AutomationDefinition).all():
+        if project_id is not None:
+            try:
+                if _legacy_automation_project_id(db, automation) != project_id:
+                    continue
+            except ValueError:
+                continue
+        automations.append(automation)
+    for automation in automations:
         condition = automation.condition or {}
         effect = automation.effect or {}
         if condition.get("type") == "object_count" and condition.get("object_type_id") not in object_types:
@@ -3143,7 +3165,8 @@ def validate_ontology_integrity(db: Session, project_id: Optional[str] = None) -
         if effect.get("action_type_id") and effect.get("action_type_id") not in actions:
             _validation_issue(issues, severity="ERROR", code="automation_missing_effect_action", resource_type="automation", resource_id=automation.id, message=f"Effect references missing action '{effect.get('action_type_id')}'.")
 
-    for suite in db.query(models.EvalSuite).all():
+    eval_suites = project_rows(models.EvalSuite)
+    for suite in eval_suites:
         if suite.target_agent_id not in agents:
             _validation_issue(issues, severity="ERROR", code="eval_missing_target_agent", resource_type="eval_suite", resource_id=suite.id, message=f"Target agent '{suite.target_agent_id}' does not exist.")
 
@@ -3161,9 +3184,9 @@ def validate_ontology_integrity(db: Session, project_id: Optional[str] = None) -
             "agents": len(agents),
             "saved_object_sets": len(saved_object_sets),
             "map_layers": len(map_layers),
-            "logic_functions": db.query(models.LogicFunction).count(),
-            "automations": db.query(models.AutomationDefinition).count(),
-            "eval_suites": db.query(models.EvalSuite).count(),
+            "logic_functions": len(logic_functions),
+            "automations": len(automations),
+            "eval_suites": len(eval_suites),
         },
     }
     return {
