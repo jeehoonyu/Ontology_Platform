@@ -1,6 +1,7 @@
 import uuid
 from typing import Any, Dict, List, Optional
 
+from fastapi import HTTPException
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
@@ -13,6 +14,31 @@ def _resource_summary(resource_type: str, resource_id: str, action: str) -> Dict
     return {"resource_type": resource_type, "id": resource_id, "action": action}
 
 
+# The project every demo bootstrap writes into, by omission.
+BOOTSTRAP_PROJECT_ID = "default"
+
+
+def _refuse_other_project(existing: Any, resource_type: str, resource_id: str) -> None:
+    """A demo bootstrap writes its fixed ids into the default project. An id another project
+    already holds is that project's resource, not the demo's, so the upsert refuses it.
+
+    The upserts found a row by id alone and rewrote it, so a bootstrap rewrote another
+    project's object type, action or dataset of the same name, and the dataset upsert also
+    moved the row into the default project, where its records became readable.
+    """
+    if existing is None:
+        return
+    if isinstance(existing, models.ObjectType):
+        owner = semantic_scope.object_type_project(existing)
+    else:
+        owner = getattr(existing, "project_id", None) or BOOTSTRAP_PROJECT_ID
+    if owner != BOOTSTRAP_PROJECT_ID:
+        raise HTTPException(
+            status_code=409,
+            detail=f"{resource_type} id '{resource_id}' is already in use by another project",
+        )
+
+
 def _upsert_object_type(
     db: Session,
     *,
@@ -22,6 +48,7 @@ def _upsert_object_type(
     properties: Dict[str, Any],
 ) -> Dict[str, str]:
     existing = db.query(models.ObjectType).filter(models.ObjectType.id == id).first()
+    _refuse_other_project(existing, "ObjectType", id)
     if existing:
         existing.display_name = display_name
         existing.description = description
@@ -50,6 +77,7 @@ def _upsert_link_type(
     cardinality: str,
 ) -> Dict[str, str]:
     existing = db.query(models.LinkType).filter(models.LinkType.id == id).first()
+    _refuse_other_project(existing, "LinkType", id)
     payload = {
         "display_name": display_name,
         "source_object_type_id": source_object_type_id,
@@ -75,6 +103,7 @@ def _upsert_action_type(
     rules: Dict[str, Any],
 ) -> Dict[str, str]:
     existing = db.query(models.ActionType).filter(models.ActionType.id == id).first()
+    _refuse_other_project(existing, "ActionType", id)
     payload = {
         "display_name": display_name,
         "description": description,
@@ -100,6 +129,7 @@ def _upsert_data_asset(
     asset_schema: Dict[str, Any] | None = None,
 ) -> Dict[str, str]:
     existing = db.query(models.DataAsset).filter(models.DataAsset.id == id).first()
+    _refuse_other_project(existing, "DataAsset", id)
     if existing:
         existing.project_id = str((asset_schema or {}).get("project_id") or "default")
         existing.display_name = display_name
@@ -134,6 +164,7 @@ def _upsert_pipeline(
     output_asset_id: str | None = None,
 ) -> Dict[str, str]:
     existing = db.query(models.PipelineDefinition).filter(models.PipelineDefinition.id == id).first()
+    _refuse_other_project(existing, "Pipeline", id)
     payload = {
         "display_name": display_name,
         "description": description,
@@ -163,6 +194,7 @@ def _upsert_agent(
     allowed_actions: List[str],
 ) -> Dict[str, str]:
     existing = db.query(models.AgentDefinition).filter(models.AgentDefinition.id == id).first()
+    _refuse_other_project(existing, "Agent", id)
     payload = {
         "display_name": display_name,
         "description": description,
@@ -194,6 +226,7 @@ def _upsert_logic_function(
     blocks: List[Dict[str, Any]],
 ) -> Dict[str, str]:
     existing = db.query(models.LogicFunction).filter(models.LogicFunction.id == id).first()
+    _refuse_other_project(existing, "LogicFunction", id)
     payload = {
         "display_name": display_name,
         "description": description,
@@ -222,6 +255,7 @@ def _upsert_eval_suite(
     cases: List[Dict[str, Any]],
 ) -> Dict[str, str]:
     existing = db.query(models.EvalSuite).filter(models.EvalSuite.id == id).first()
+    _refuse_other_project(existing, "EvalSuite", id)
     payload = {
         "display_name": display_name,
         "description": description,

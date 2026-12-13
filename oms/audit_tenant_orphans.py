@@ -13,7 +13,8 @@ tenant work that never records which tenant. No read of such a table can be scop
 accessor can be written for it, and every route over it is cross-tenant by construction.
 
 **What is measured.** Every mapped table, walked through its foreign keys. A table is
-tenanted if it carries `project_id` or reaches a table that does. The rest name no tenant
+tenanted if it carries `project_id` (or a role-qualified `<role>_project_id`, such as a
+package's `owning_project_id`) or reaches a table that does. The rest name no tenant
 at all, and are split against `docs/tenancy-substrate.json`:
 
   * *substrate* -- tables that should not carry a project, because they are what projects
@@ -82,10 +83,24 @@ def _convention_targets(column: str, index: Dict[str, str]) -> List[str]:
     return [table for suffix, table in index.items() if suffix.endswith(key)]
 
 
+def _tenant_columns(table: Any) -> List[str]:
+    """Columns that record which project a row belongs to.
+
+    `project_id` is the usual spelling, but not the only one. A package is owned by the
+    project that publishes it (`owning_project_id`) and an installation lands in the
+    project it was installed into (`target_project_id`); every route over those tables
+    already checks permission on that column. Counting only the bare name called them
+    orphans, which made the number disagree with the code and invited fixing it by
+    adding a redundant second column. A role-qualified `<role>_project_id` names a
+    tenant just as plainly.
+    """
+    return [column.name for column in table.columns
+            if column.name == "project_id" or column.name.endswith("_project_id")]
+
+
 def read() -> Dict[str, Any]:
     tables = _tables()
-    carries = {name for name, (_, table) in tables.items()
-               if "project_id" in {column.name for column in table.columns}}
+    carries = {name for name, (_, table) in tables.items() if _tenant_columns(table)}
 
     # Both spellings a `<stem>_id` column might be aiming at: the mapped class name and
     # the physical table name, normalized so `artifact_id` reaches `PlatformArtifact`.
@@ -99,7 +114,7 @@ def read() -> Dict[str, Any]:
     for name, (_, table) in tables.items():
         out = {fk.column.table.name for fk in table.foreign_keys}
         for column in table.columns:
-            if column.name.endswith("_id") and column.name != "project_id":
+            if column.name.endswith("_id") and column.name not in _tenant_columns(table):
                 out.update(_convention_targets(column.name, index))
         edges[name] = {target for target in out if target != name}
 
@@ -127,7 +142,7 @@ def read() -> Dict[str, Any]:
     live = {cls: table for _, (cls, table) in tables.items()}
     stale = sorted(name for name in substrate
                    if name not in live
-                   or "project_id" in {column.name for column in live[name].columns})
+                   or _tenant_columns(live[name]))
 
     return {
         "tables": len(tables),

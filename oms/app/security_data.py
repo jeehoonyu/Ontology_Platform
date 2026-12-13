@@ -8,7 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import JSON, Boolean, ForeignKey, Integer, String
 from sqlalchemy.orm import Mapped, Session, mapped_column, relationship
 
-from . import models, models_action, production_auth
+from . import models, models_action, production_auth, semantic_scope
 from .database import Base, get_db
 
 router = APIRouter(tags=["security"])
@@ -509,7 +509,8 @@ def list_marking_grants(marking_id: str, db: Session = Depends(get_db)):
 # ---------------------------------------------------------------------------
 
 @router.post("/marking-categories", response_model=MarkingCategoryRead)
-def create_marking_category(body: MarkingCategoryCreate, db: Session = Depends(get_db)):
+def create_marking_category(body: MarkingCategoryCreate, db: Session = Depends(get_db),
+                            principal: production_auth.Principal = Depends(production_auth.current_principal)):
     category_id = body.id or uuid.uuid4().hex
     existing = db.query(MarkingCategory).filter(MarkingCategory.id == category_id).first()
     if existing:
@@ -531,7 +532,7 @@ def create_marking_category(body: MarkingCategoryCreate, db: Session = Depends(g
     db.add(
         models_action.AuditLog(
             id=uuid.uuid4().hex,
-            actor="system",
+            actor=semantic_scope.principal_id(principal),
             event_type="security.marking_category.created",
             subject_type="marking_category",
             subject_id=category_id,
@@ -560,6 +561,7 @@ def grant_marking_category_role(
     category_id: str,
     body: MarkingCategoryRoleGrantCreate,
     db: Session = Depends(get_db),
+    principal: production_auth.Principal = Depends(production_auth.current_principal),
 ):
     """Grant a category-level role (admin|viewer). Category Admins can manage the
     category and its markings; Category Viewers can see a hidden category and its
@@ -596,7 +598,7 @@ def grant_marking_category_role(
     db.add(
         models_action.AuditLog(
             id=uuid.uuid4().hex,
-            actor="system",
+            actor=semantic_scope.principal_id(principal),
             event_type="security.marking_category.role_granted",
             subject_type="marking_category",
             subject_id=category_id,
@@ -763,6 +765,7 @@ def list_retention_policies(db: Session = Depends(get_db)):
 def enforce_retention_policies(
     body: RetentionSweepRequest,
     db: Session = Depends(get_db),
+    principal: production_auth.Principal = Depends(production_auth.current_principal),
 ) -> RetentionSweepResponse:
     """Sweep retention policies and expire/archive resources whose TTL has elapsed.
 
@@ -789,7 +792,7 @@ def enforce_retention_policies(
         db.add(
             models_action.AuditLog(
                 id=uuid.uuid4().hex,
-                actor="system",
+                actor=semantic_scope.principal_id(principal),
                 event_type=f"security.retention.{new_status}",
                 subject_type=policy.resource_type,
                 subject_id=policy.resource_id,

@@ -795,11 +795,22 @@ def _timeline_row(kind: str, row_id: str, title: str, created_at: Optional[int],
     }
 
 
-def _build_timeline(db: Session, *, subject_type: Optional[str], subject_id: Optional[str], object_type_id: Optional[str], object_id: Optional[str], limit: int) -> Dict[str, Any]:
+def _build_timeline(db: Session, principal: production_auth.Principal, *, subject_type: Optional[str], subject_id: Optional[str], object_type_id: Optional[str], object_id: Optional[str], limit: int) -> Dict[str, Any]:
+    """Events, audit rows, snapshots and incidents about a subject, as the caller may read them.
+
+    Each source is kept to the caller's projects: ops events, snapshots and incidents by
+    their project column, audit rows by the project their payload names (an administrator
+    also reads platform rows). A snapshot's properties are masked for a caller without
+    `view_sensitive`, as the object itself is.
+    """
+    from . import audit_ops
+
+    principal = semantic_scope.effective_principal(principal)
     rows: List[Dict[str, Any]] = []
     ops_control._ensure_tables(db)
+    bound = max(1, min(limit, 500))
 
-    q_events = db.query(ops_control.OpsEvent)
+    q_events = semantic_scope.accessible_query(db, principal, ops_control.OpsEvent)
     if subject_type:
         q_events = q_events.filter(ops_control.OpsEvent.subject_type == subject_type)
     if subject_id:
@@ -808,7 +819,7 @@ def _build_timeline(db: Session, *, subject_type: Optional[str], subject_id: Opt
         q_events = q_events.filter(ops_control.OpsEvent.object_type_id == object_type_id)
     if object_id:
         q_events = q_events.filter(ops_control.OpsEvent.object_id == object_id)
-    for event in q_events.all():
+    for event in q_events.order_by(ops_control.OpsEvent.created_at.desc()).limit(bound).all():
         rows.append(_timeline_row("ops_event", event.id, event.title, event.created_at, _event_dict(event)))
 
     q_audit = db.query(models_action.AuditLog)
@@ -816,7 +827,8 @@ def _build_timeline(db: Session, *, subject_type: Optional[str], subject_id: Opt
         q_audit = q_audit.filter(models_action.AuditLog.subject_type == subject_type)
     if subject_id:
         q_audit = q_audit.filter(models_action.AuditLog.subject_id == subject_id)
-    for audit in q_audit.all():
+    q_audit = q_audit.order_by(models_action.AuditLog.created_at.desc(), models_action.AuditLog.id.desc())
+    for audit in audit_ops.readable_rows(db, principal, q_audit, bound):
         rows.append(_timeline_row("audit_log", audit.id, audit.event_type, audit.created_at, {
             "actor": audit.actor,
             "event_type": audit.event_type,
@@ -829,23 +841,28 @@ def _build_timeline(db: Session, *, subject_type: Optional[str], subject_id: Opt
         try:
             from . import decision_intelligence
             decision_intelligence.ObjectSnapshot.__table__.create(bind=db.get_bind(), checkfirst=True)
-            snapshots = db.query(decision_intelligence.ObjectSnapshot).filter(
+            snapshots = semantic_scope.accessible_query(db, principal, decision_intelligence.ObjectSnapshot).filter(
                 decision_intelligence.ObjectSnapshot.object_type_id == object_type_id,
                 decision_intelligence.ObjectSnapshot.object_id == object_id,
-            ).all()
+            ).order_by(decision_intelligence.ObjectSnapshot.created_at.desc()).limit(bound).all()
+            mask = property_masking.for_principal(
+                db, principal,
+                project_ids=sorted({snapshot.project_id for snapshot in snapshots}) or None,
+                object_type_ids=[object_type_id],
+            )
             for snapshot in snapshots:
                 rows.append(_timeline_row("object_snapshot", snapshot.id, snapshot.event_type, snapshot.created_at, {
                     "object_type_id": snapshot.object_type_id,
                     "object_id": snapshot.object_id,
                     "seq": snapshot.seq,
                     "actor": snapshot.actor,
-                    "properties": snapshot.properties or {},
+                    "properties": mask.properties(object_type_id, snapshot.properties or {}),
                     "lineage": snapshot.lineage or {},
                 }))
         except OperationalError:
             db.rollback()
 
-        for incident in db.query(ops_control.Incident).all():
+        for incident in semantic_scope.accessible_query(db, principal, ops_control.Incident).all():
             linked = incident.linked_objects or []
             if any(ref.get("object_type_id") == object_type_id and ref.get("object_id") == object_id for ref in linked):
                 rows.append(_timeline_row("incident", incident.id, incident.display_name, incident.created_at, ops_control._incident_dict(incident)))
@@ -983,9 +1000,10 @@ def list_platform_events(
     object_id: Optional[str] = None,
     limit: int = Query(100, ge=1, le=1000),
     db: Session = Depends(get_db),
+    principal: production_auth.Principal = Depends(production_auth.require_permission("view")),
 ):
     _ensure_tables(db)
-    q = db.query(ops_control.OpsEvent)
+    q = semantic_scope.accessible_query(db, principal, ops_control.OpsEvent)
     for field, value in {
         "source": source,
         "event_type": event_type,
@@ -1003,9 +1021,10 @@ def list_platform_events(
 
 
 @router.get("/events/summary")
-def events_summary(db: Session = Depends(get_db)):
+def events_summary(db: Session = Depends(get_db),
+                   principal: production_auth.Principal = Depends(production_auth.require_permission("view"))):
     _ensure_tables(db)
-    rows = db.query(ops_control.OpsEvent).all()
+    rows = semantic_scope.accessible_query(db, principal, ops_control.OpsEvent).all()
     return {
         "total": len(rows),
         "by_source": dict(Counter(row.source for row in rows)),
@@ -1230,7 +1249,7 @@ def create_policy(body: PolicyRuleCreate, db: Session = Depends(get_db),
     return _policy_dict(row)
 
 
-@router.get("/policies")
+@router.get("/policies", dependencies=[Depends(production_auth.require_permission("view"))])
 def list_policies(active: Optional[bool] = None, db: Session = Depends(get_db)):
     _ensure_tables(db)
     q = db.query(PolicyRule)
@@ -1312,7 +1331,7 @@ def simulate_policy(body: PolicySimulationRequest, db: Session = Depends(get_db)
     return {"persisted": False, "decision": result, "hypothetical_rule_count": len(hypothetical)}
 
 
-@router.get("/policies/decisions")
+@router.get("/policies/decisions", dependencies=[Depends(production_auth.require_permission("administer"))])
 def list_policy_decisions(principal: Optional[str] = None, resource_kind: Optional[str] = None, limit: int = Query(100, ge=1, le=1000), db: Session = Depends(get_db)):
     _ensure_tables(db)
     q = db.query(PolicyDecisionLog)
@@ -1332,15 +1351,23 @@ def activity_timeline(
     object_id: Optional[str] = None,
     limit: int = Query(100, ge=1, le=500),
     db: Session = Depends(get_db),
+    principal: production_auth.Principal = Depends(production_auth.require_permission("view")),
 ):
     _ensure_tables(db)
-    return _build_timeline(db, subject_type=subject_type, subject_id=subject_id, object_type_id=object_type_id, object_id=object_id, limit=limit)
+    return _build_timeline(db, principal, subject_type=subject_type, subject_id=subject_id, object_type_id=object_type_id, object_id=object_id, limit=limit)
 
 
 @router.get("/activity/objects/{object_type_id}/{object_id}/timeline")
-def object_activity_timeline(object_type_id: str, object_id: str, limit: int = Query(100, ge=1, le=500), db: Session = Depends(get_db)):
+def object_activity_timeline(object_type_id: str, object_id: str, limit: int = Query(100, ge=1, le=500), db: Session = Depends(get_db),
+                             principal: production_auth.Principal = Depends(production_auth.require_permission("view"))):
     _ensure_tables(db)
-    return _build_timeline(db, subject_type=None, subject_id=None, object_type_id=object_type_id, object_id=object_id, limit=limit)
+    # An object in a project the caller cannot read is missing to them, as on the object routes.
+    obj = db.get(models.ObjectInstance, object_id)
+    if obj is not None and obj.object_type_id == object_type_id:
+        projects = semantic_scope.visible_projects(db, principal)
+        if projects is not None and obj.project_id not in projects:
+            raise HTTPException(status_code=404, detail=f"Object '{object_id}' not found")
+    return _build_timeline(db, principal, subject_type=None, subject_id=None, object_type_id=object_type_id, object_id=object_id, limit=limit)
 
 
 @router.get("/graph/overview")

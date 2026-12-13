@@ -2296,6 +2296,11 @@ def hydrate_objects(
         if existing:
             if existing.project_id != object_type.project_id:
                 raise ValueError(f"ObjectInstance '{object_id}' belongs to another project")
+            # An object of another type holding the id was updated with this type's
+            # properties, validated against this type's schema, and kept its own type.
+            # Pipeline Builder rejects the same row as OBJECT_ID_CONFLICT.
+            if existing.object_type_id != object_type_id:
+                raise ValueError(f"ObjectInstance '{object_id}' belongs to another object type")
             if not upsert:
                 raise ValueError(f"ObjectInstance '{object_id}' already exists")
             existing.source_asset_id = source_asset_id
@@ -2489,6 +2494,45 @@ def _pipeline_sort_key(value: Any):
     return (value is None, not is_num, value if is_num else str(value))
 
 
+def pipeline_step_reference_errors(db: Session, project_id: str, steps: Any) -> List[str]:
+    """Steps that name a dataset, object type or link type in another project.
+
+    A pipeline reads and writes inside its own project. Its join and union steps used to
+    fetch the named dataset by id alone, so a pipeline could copy another project's
+    records into its output; `map_to_ontology` and `link_objects` wrote objects and links
+    into whichever project owned the named type. Pipeline Builder refused the same
+    references with a 409; these did not. A reference that does not exist is left to the
+    step itself, which reports it as before.
+    """
+    from . import semantic_scope
+
+    errors: List[str] = []
+    for index, step in enumerate(steps or []):
+        if not isinstance(step, dict):
+            continue
+        operation = step.get("operation") or step.get("type")
+        if operation == "join":
+            refs = [(models.DataAsset, step.get("right_asset_id"), "dataset")]
+        elif operation == "union":
+            refs = [(models.DataAsset, step.get("asset_id"), "dataset")]
+        elif operation == "map_to_ontology":
+            refs = [(models.ObjectType, step.get("object_type_id"), "object type")]
+        elif operation == "link_objects":
+            refs = [(models.LinkType, step.get("link_type_id"), "link type")]
+        else:
+            continue
+        for model, resource_id, label in refs:
+            if not resource_id:
+                continue
+            row = db.get(model, str(resource_id))
+            if row is None:
+                continue
+            owner = semantic_scope.object_type_project(row) if model is models.ObjectType else row.project_id
+            if owner != project_id:
+                errors.append(f"Step {index} ({operation}) names a {label} in another project")
+    return errors
+
+
 def execute_pipeline_steps(
     db: Session,
     *,
@@ -2496,6 +2540,11 @@ def execute_pipeline_steps(
     run_id: str,
     input_asset: models.DataAsset,
 ) -> Tuple[List[Dict[str, Any]], Dict[str, Any], Dict[str, Any]]:
+    # Checked before any step runs, so a refused pipeline writes nothing, and checked on
+    # every run, since a pipeline saved before this check may still name one.
+    reference_errors = pipeline_step_reference_errors(db, pipeline.project_id, pipeline.steps)
+    if reference_errors:
+        raise ValueError("; ".join(reference_errors))
     records = copy.deepcopy(input_asset.records or [])
     step_lineage: List[Dict[str, Any]] = []
     aggregate_metrics: Dict[str, Any] = {
@@ -2793,10 +2842,14 @@ def validate_ontology_integrity(db: Session, project_id: Optional[str] = None) -
     object_types = {item.id: item for item in project_rows(models.ObjectType)}
     link_types = {item.id: item for item in project_rows(models.LinkType)}
     objects = {item.id: item for item in project_rows(models.ObjectInstance)}
-    actions = {item.id: item for item in db.query(models.ActionType).all()}
+    # Every table read here is read through `project_rows`. Actions, agents, logic
+    # functions and eval suites were read across every project, so validating one
+    # project listed other projects' agents and logic by id and reported them as broken:
+    # they were checked against this project's object types, which they never name.
+    actions = {item.id: item for item in project_rows(models.ActionType)}
     data_assets = {item.id: item for item in project_rows(models.DataAsset)}
     pipelines = {item.id: item for item in project_rows(models.PipelineDefinition)}
-    agents = {item.id: item for item in db.query(models.AgentDefinition).all()}
+    agents = {item.id: item for item in project_rows(models.AgentDefinition)}
     saved_object_sets = {item.id: item for item in project_rows(models.SavedObjectSet)}
     map_layers = {item.id: item for item in project_rows(models.MapLayerDefinition)}
 
@@ -3061,8 +3114,14 @@ def validate_ontology_integrity(db: Session, project_id: Optional[str] = None) -
         for action_id in agent.allowed_actions or []:
             if action_id not in actions:
                 _validation_issue(issues, severity="ERROR", code="agent_missing_allowed_action", resource_type="agent", resource_id=agent.id, message=f"Allowed action '{action_id}' does not exist.")
-        if agent.model_endpoint_id and not db.query(models.ModelEndpoint).filter(models.ModelEndpoint.id == agent.model_endpoint_id).first():
-            _validation_issue(issues, severity="ERROR", code="agent_missing_model_endpoint", resource_type="agent", resource_id=agent.id, message=f"Model endpoint '{agent.model_endpoint_id}' does not exist.")
+        if agent.model_endpoint_id:
+            endpoint = db.get(models.ModelEndpoint, agent.model_endpoint_id)
+            # Running an agent refuses an endpoint from another project (409), so the
+            # report names that as the error it is rather than calling the agent sound.
+            # It does not say whether such an endpoint exists, only that this agent
+            # cannot use it.
+            if endpoint is None or endpoint.project_id != agent.project_id:
+                _validation_issue(issues, severity="ERROR", code="agent_missing_model_endpoint", resource_type="agent", resource_id=agent.id, message=f"Model endpoint '{agent.model_endpoint_id}' does not exist in this agent's project.")
 
     for saved in saved_object_sets.values():
         if saved.object_type_id not in object_types:
@@ -3122,7 +3181,8 @@ def validate_ontology_integrity(db: Session, project_id: Optional[str] = None) -
                 message="Map layer style must be a dictionary.",
             )
 
-    for logic in db.query(models.LogicFunction).all():
+    logic_functions = project_rows(models.LogicFunction)
+    for logic in logic_functions:
         if not isinstance(logic.blocks, list):
             _validation_issue(issues, severity="ERROR", code="logic_blocks_not_list", resource_type="logic_function", resource_id=logic.id, message="Logic blocks must be a list.")
             continue
@@ -3135,7 +3195,18 @@ def validate_ontology_integrity(db: Session, project_id: Optional[str] = None) -
             if block_type == "propose_action" and block.get("action_type_id") not in actions:
                 _validation_issue(issues, severity="ERROR", code="logic_missing_action", resource_type="logic_function", resource_id=logic.id, message=f"Block {index} references missing action '{block.get('action_type_id')}'.")
 
+    # A legacy automation records no project; it runs in the project its condition and
+    # effect name (see `_legacy_automation_project_id`), so it is validated there only.
+    automations = []
     for automation in db.query(models.AutomationDefinition).all():
+        if project_id is not None:
+            try:
+                if _legacy_automation_project_id(db, automation) != project_id:
+                    continue
+            except ValueError:
+                continue
+        automations.append(automation)
+    for automation in automations:
         condition = automation.condition or {}
         effect = automation.effect or {}
         if condition.get("type") == "object_count" and condition.get("object_type_id") not in object_types:
@@ -3143,7 +3214,8 @@ def validate_ontology_integrity(db: Session, project_id: Optional[str] = None) -
         if effect.get("action_type_id") and effect.get("action_type_id") not in actions:
             _validation_issue(issues, severity="ERROR", code="automation_missing_effect_action", resource_type="automation", resource_id=automation.id, message=f"Effect references missing action '{effect.get('action_type_id')}'.")
 
-    for suite in db.query(models.EvalSuite).all():
+    eval_suites = project_rows(models.EvalSuite)
+    for suite in eval_suites:
         if suite.target_agent_id not in agents:
             _validation_issue(issues, severity="ERROR", code="eval_missing_target_agent", resource_type="eval_suite", resource_id=suite.id, message=f"Target agent '{suite.target_agent_id}' does not exist.")
 
@@ -3161,9 +3233,9 @@ def validate_ontology_integrity(db: Session, project_id: Optional[str] = None) -
             "agents": len(agents),
             "saved_object_sets": len(saved_object_sets),
             "map_layers": len(map_layers),
-            "logic_functions": db.query(models.LogicFunction).count(),
-            "automations": db.query(models.AutomationDefinition).count(),
-            "eval_suites": db.query(models.EvalSuite).count(),
+            "logic_functions": len(logic_functions),
+            "automations": len(automations),
+            "eval_suites": len(eval_suites),
         },
     }
     return {
@@ -3183,13 +3255,19 @@ def apply_action_mutations(
     rules = action_type.rules or {}
     mutations = rules.get("object_mutations", [])
     mutated_ids: List[str] = []
-    from . import object_writes
+    from . import object_writes, semantic_scope
 
     for mutation in mutations:
         object_type_id = mutation["object_type_id"]
         object_type = db.query(models.ObjectType).filter(models.ObjectType.id == object_type_id).first()
         if not object_type:
             raise ValueError(f"ObjectType '{object_type_id}' not found")
+        # The write below lands in the type's project, so an action naming another
+        # project's type wrote there. `POST /action-types` refuses such a rule, but rules
+        # also arrive by package install, version restore and the generator, and this is
+        # the one place every caller (actions, automations, Workshop, Slate, logic) runs.
+        if semantic_scope.object_type_project(object_type) != (action_type.project_id or "default"):
+            raise ValueError(f"ObjectType '{object_type_id}' belongs to another project")
 
         object_id = resolve_value(mutation.get("object_id"), parameters)
         if not object_id and mutation.get("object_id_param"):
@@ -3202,6 +3280,10 @@ def apply_action_mutations(
             raise ValueError(f"ObjectInstance '{object_id}' not found")
         if existing and existing.project_id != object_type.project_id:
             raise ValueError(f"ObjectInstance '{object_id}' belongs to another project")
+        # The mutation names a type and validates against it; an object of another type
+        # with the id would take this type's properties and keep its own type.
+        if existing and existing.object_type_id != object_type_id:
+            raise ValueError(f"ObjectInstance '{object_id}' belongs to another object type")
 
         updates = {
             field: resolve_value(expression, parameters)
@@ -4096,9 +4178,7 @@ def _exec_logic_block_list(
             outputs[block.get("output", "text")] = result
         elif block_type == "propose_action":
             action_id = block["action_type_id"]
-            action = db.query(models.ActionType).filter(models.ActionType.id == action_id).first()
-            if not action:
-                raise ValueError(f"ActionType '{action_id}' not found")
+            action = _logic_action(db, logic_function, action_id)
             parameters = {
                 key: resolve_value(value, scope)
                 for key, value in (block.get("parameters") or {}).items()
@@ -4226,8 +4306,11 @@ def _exec_logic_block_list(
             outputs[block.get("output", "incident")] = result
         elif block_type == "evaluate_alert_rules":
             from . import ops_control
+            # Only this function's project's events: unscoped, a logic run evaluated and
+            # raised alerts over every project's events.
             result = ops_control.evaluate_alert_rules_inline(
                 db,
+                project_id=logic_function.project_id or "default",
                 limit=int(block.get("limit", 500)),
                 source=block.get("source"),
                 event_type=block.get("event_type"),
@@ -4250,6 +4333,8 @@ def _exec_logic_block_list(
                 incident_id=incident_id,
                 inputs=inputs,
                 actor=block.get("actor", "logic"),
+                # A runbook in another project reads as missing to this function.
+                project_id=logic_function.project_id or "default",
             )
             outputs[block.get("output", "runbook")] = result
         elif block_type == "run_data_contract":
@@ -4278,9 +4363,7 @@ def _exec_logic_block_list(
             outputs[block.get("output", "lineage_impact")] = result
         elif block_type == "apply_action":
             action_id = block["action_type_id"]
-            action = db.query(models.ActionType).filter(models.ActionType.id == action_id).first()
-            if not action:
-                raise ValueError(f"ActionType '{action_id}' not found")
+            action = _logic_action(db, logic_function, action_id)
             parameters = {
                 key: resolve_value(value, scope)
                 for key, value in (block.get("parameters") or {}).items()
@@ -4351,6 +4434,20 @@ def action_requires_approval(action: models.ActionType) -> bool:
         or rules.get("approval_required")
         or str(rules.get("risk_level", "")).lower() in {"high", "critical"}
     )
+
+
+def _logic_action(db: Session, logic_function: models.LogicFunction, action_id: str) -> models.ActionType:
+    """An action a logic block names, from the function's own project only.
+
+    `apply_action` applied whatever action the block named, so a function in one project
+    changed another project's objects through that project's action, and `propose_action`
+    put another project's action into this project's proposals. An action outside the
+    function's project reads as missing, the same as an id that does not exist.
+    """
+    action = db.query(models.ActionType).filter(models.ActionType.id == action_id).first()
+    if not action or (action.project_id or "default") != (logic_function.project_id or "default"):
+        raise ValueError(f"ActionType '{action_id}' not found")
+    return action
 
 
 def execute_logic_blocks(

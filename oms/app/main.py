@@ -125,6 +125,7 @@ from .domain_sentinel import (
     suggest_next_steps,
     summarize_case,
     visible_object as sentinel_visible_object,
+    DEFAULT_PROJECT_ID as SENTINEL_PROJECT_ID,
 )
 from .runtime import (
     _object_to_dict,
@@ -139,6 +140,7 @@ from .runtime import (
     encode_mgrs,
     evaluate_data_expectations,
     evaluate_automation,
+    pipeline_step_reference_errors,
     execute_logic_blocks,
     execute_pipeline_steps,
     extract_document_intelligence,
@@ -1404,6 +1406,9 @@ def create_pipeline(pipeline: schemas.PipelineDefinitionCreate,
         output_asset = semantic_scope.asset_for(db, principal, pipeline.output_asset_id, "view")
         if output_asset.project_id != pipeline.project_id:
             raise HTTPException(status_code=409, detail="Pipeline output belongs to another project")
+    reference_errors = pipeline_step_reference_errors(db, pipeline.project_id, pipeline.steps)
+    if reference_errors:
+        raise HTTPException(status_code=409, detail="; ".join(reference_errors))
 
     now = now_ts()
     db_model = models.PipelineDefinition(**pipeline.model_dump(), created_at=now, updated_at=now)
@@ -2104,6 +2109,13 @@ def bootstrap_maintenance_domain(
     db: Session = Depends(get_db),
     principal: production_auth.Principal = Depends(production_auth.current_principal),
 ):
+    if not isinstance(principal, production_auth.Principal):
+        principal = production_auth._local_principal()
+    # The bootstrap writes its demo ontology into the default project and, when asked, runs its
+    # pipelines there under a system principal, so the caller needs those rights on that project.
+    tenancy.assert_project_permission(db, principal, "default", "edit")
+    if request.run_pipelines:
+        tenancy.assert_project_permission(db, principal, "default", "execute")
     request = request.model_copy(update={"actor": production_auth.acting_as(principal, request.actor)})
     result = bootstrap_maintenance_copilot(db, actor=request.actor)
     pipeline_runs = []
@@ -2144,6 +2156,10 @@ def bootstrap_sentinel_domain(
     db: Session = Depends(get_db),
     principal: production_auth.Principal = Depends(production_auth.current_principal),
 ):
+    if not isinstance(principal, production_auth.Principal):
+        principal = production_auth._local_principal()
+    # The Sentinel graph lives in the default project, so seeding it needs edit there too.
+    tenancy.assert_project_permission(db, principal, SENTINEL_PROJECT_ID, "edit")
     request = request.model_copy(update={"actor": production_auth.acting_as(principal, request.actor)})
     return bootstrap_sentinel_operations_graph(db, actor=request.actor)
 
@@ -2175,9 +2191,22 @@ def get_sentinel_summary(db: Session = Depends(get_db),
     return sentinel_summary(db, projects=projects, mask=mask)
 
 
+def _sentinel_write_scope(db: Session, principal: production_auth.Principal, case_id: Optional[str] = None) -> None:
+    """Sentinel writes land in the default project, so they need `edit` there.
+
+    The write routes asked only for `edit` somewhere, so a caller who could not read the
+    default project created cases and attached evidence, tasks and findings to its cases.
+    A case they cannot see reads as missing, as it does for the read routes.
+    """
+    tenancy.assert_project_permission(db, principal, SENTINEL_PROJECT_ID, "edit")
+    if case_id is not None:
+        _sentinel_case_scope(db, principal, case_id)
+
+
 @app.post("/cases", dependencies=[Depends(production_auth.require_permission("edit"))])
 def create_sentinel_case(request: schemas.SentinelCaseCreate, db: Session = Depends(get_db),
                          principal: production_auth.Principal = Depends(production_auth.current_principal)):
+    _sentinel_write_scope(db, principal)
     request = request.model_copy(update={"actor": production_auth.acting_as(principal, request.actor)})
     return create_case(
         db,
@@ -2220,6 +2249,7 @@ def ingest_sentinel_evidence(
     db: Session = Depends(get_db),
     principal: production_auth.Principal = Depends(production_auth.current_principal),
 ):
+    _sentinel_write_scope(db, principal, case_id)
     request = request.model_copy(update={"actor": production_auth.acting_as(principal, request.actor)})
     try:
         return ingest_evidence(
@@ -2245,6 +2275,7 @@ def create_sentinel_task(
     db: Session = Depends(get_db),
     principal: production_auth.Principal = Depends(production_auth.current_principal),
 ):
+    _sentinel_write_scope(db, principal, case_id)
     request = request.model_copy(update={"actor": production_auth.acting_as(principal, request.actor)})
     return create_case_task(
         db,
@@ -2266,6 +2297,7 @@ def create_sentinel_finding(
     db: Session = Depends(get_db),
     principal: production_auth.Principal = Depends(production_auth.current_principal),
 ):
+    _sentinel_write_scope(db, principal, case_id)
     request = request.model_copy(update={"actor": production_auth.acting_as(principal, request.actor)})
     return create_case_finding(
         db,
@@ -2629,7 +2661,8 @@ def run_logic_function(
 
 
 @app.post("/automations", dependencies=[Depends(production_auth.require_permission("edit"))], response_model=schemas.AutomationDefinition, include_in_schema=False)
-def create_automation(automation: schemas.AutomationDefinitionCreate, db: Session = Depends(get_db)):
+def create_automation(automation: schemas.AutomationDefinitionCreate, db: Session = Depends(get_db),
+                      principal: production_auth.Principal = Depends(production_auth.current_principal)):
     existing = db.query(models.AutomationDefinition).filter(models.AutomationDefinition.id == automation.id).first()
     if existing:
         raise HTTPException(status_code=400, detail="AutomationDefinition already exists")
@@ -2638,7 +2671,7 @@ def create_automation(automation: schemas.AutomationDefinitionCreate, db: Sessio
     db.add(db_model)
     create_audit_log(
         db,
-        actor="system",
+        actor=semantic_scope.principal_id(principal),
         event_type="automation.created",
         subject_type="automation",
         subject_id=automation.id,

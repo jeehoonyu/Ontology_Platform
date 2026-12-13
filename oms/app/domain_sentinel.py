@@ -3,9 +3,11 @@ import re
 from collections import deque
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
+from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
 from . import models, object_writes
+from .domain_maintenance import _refuse_other_project
 from .runtime import create_audit_log, extract_document_intelligence, now_ts
 
 
@@ -41,6 +43,7 @@ def _upsert_object_type(
     properties: Dict[str, Any],
 ) -> Dict[str, str]:
     existing = db.query(models.ObjectType).filter(models.ObjectType.id == id).first()
+    _refuse_other_project(existing, "ObjectType", id)
     if existing:
         existing.display_name = display_name
         existing.description = description
@@ -69,6 +72,7 @@ def _upsert_link_type(
     cardinality: str = "MANY_TO_MANY",
 ) -> Dict[str, str]:
     existing = db.query(models.LinkType).filter(models.LinkType.id == id).first()
+    _refuse_other_project(existing, "LinkType", id)
     payload = {
         "display_name": display_name,
         "source_object_type_id": source_object_type_id,
@@ -94,6 +98,7 @@ def _upsert_action_type(
     rules: Dict[str, Any],
 ) -> Dict[str, str]:
     existing = db.query(models.ActionType).filter(models.ActionType.id == id).first()
+    _refuse_other_project(existing, "ActionType", id)
     payload = {
         "display_name": display_name,
         "description": description,
@@ -119,6 +124,7 @@ def _upsert_agent(
     allowed_actions: List[str],
 ) -> Dict[str, str]:
     existing = db.query(models.AgentDefinition).filter(models.AgentDefinition.id == id).first()
+    _refuse_other_project(existing, "Agent", id)
     payload = {
         "display_name": display_name,
         "description": description,
@@ -151,6 +157,7 @@ def _upsert_eval_suite(
     cases: List[Dict[str, Any]],
 ) -> Dict[str, str]:
     existing = db.query(models.EvalSuite).filter(models.EvalSuite.id == id).first()
+    _refuse_other_project(existing, "EvalSuite", id)
     payload = {
         "display_name": display_name,
         "description": description,
@@ -214,7 +221,13 @@ def _upsert_object_instance(
 ) -> models.ObjectInstance:
     existing = db.query(models.ObjectInstance).filter(models.ObjectInstance.id == id).first()
     if existing:
-        existing.object_type_id = object_type_id
+        # Every id here can come from the caller (`POST /cases` and the evidence, task and
+        # finding routes take one), and an upsert by id alone rewrote whatever object held
+        # it: another project's object, or an object of another type, which this line then
+        # retyped. Only Sentinel's own object of the same type in its own project is
+        # updated; any other holder of the id is a conflict.
+        if existing.project_id != DEFAULT_PROJECT_ID or existing.object_type_id != object_type_id:
+            raise HTTPException(status_code=409, detail=f"Object id '{id}' is already in use")
         updated, _before = object_writes.update_object(
             db, existing,
             properties=properties,
@@ -268,6 +281,8 @@ def _upsert_link_instance(
     payload = {**provenance, **(properties or {})}
     existing = db.query(models.LinkInstance).filter(models.LinkInstance.id == id).first()
     if existing:
+        if existing.project_id != DEFAULT_PROJECT_ID or existing.link_type_id != link_type_id:
+            raise HTTPException(status_code=409, detail=f"Link id '{id}' is already in use")
         existing.properties = {**(existing.properties or {}), **payload}
         return existing
 

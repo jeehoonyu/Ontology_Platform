@@ -434,10 +434,13 @@ def hmac_signature(secret: str, body_bytes: bytes) -> str:
     return h.hexdigest()
 
 
-def _audit(db: Session, event_type: str, subject_type: str, subject_id: str, payload: dict):
+def _audit(db: Session, event_type: str, subject_type: str, subject_id: str, payload: dict,
+           actor: str = "system"):
+    """Record a webhook event. A route passes its caller; only an inbound delivery, which
+    has no caller of ours, is recorded as the system."""
     db.add(models_action.AuditLog(
         id=uuid.uuid4().hex,
-        actor="system",
+        actor=actor,
         event_type=event_type,
         subject_type=subject_type,
         subject_id=subject_id,
@@ -474,7 +477,7 @@ def create_webhook(body: WebhookCreate, db: Session = Depends(get_db), principal
     )
     db.add(row)
     _audit(db, "webhooks.webhook.created", "webhook", wh_id,
-           {"display_name": body.display_name, "mode": body.mode})
+           {"display_name": body.display_name, "mode": body.mode}, actor=semantic_scope.principal_id(principal))
     db.commit()
     db.refresh(row)
     return row
@@ -547,7 +550,7 @@ def invoke_webhook(webhook_id: str, body: WebhookInvoke, db: Session = Depends(g
         )
         db.add(execution)
         _audit(db, "webhooks.webhook.invoked", "webhook", webhook_id,
-               {"status": "failed", "mode": "writeback"})
+               {"status": "failed", "mode": "writeback"}, actor=body.actor)
         db.commit()
         raise HTTPException(
             status_code=422,
@@ -576,7 +579,7 @@ def invoke_webhook(webhook_id: str, body: WebhookInvoke, db: Session = Depends(g
     )
     db.add(execution)
     _audit(db, "webhooks.webhook.invoked", "webhook", webhook_id,
-           {"status": "success", "mode": "writeback"})
+           {"status": "success", "mode": "writeback"}, actor=body.actor)
     db.commit()
     return {
         "status": "success",
@@ -652,7 +655,7 @@ def invoke_side_effect(webhook_id: str, body: WebhookSideEffectInvoke, db: Sessi
                             "extracted_outputs": extracted})
 
     _audit(db, "webhooks.webhook.invoked", "webhook", webhook_id,
-           {"mode": "side_effect", "count": len(results)})
+           {"mode": "side_effect", "count": len(results)}, actor=body.actor)
     db.commit()
     return {
         "mode": "side_effect",
@@ -727,7 +730,7 @@ def create_outbound_app(body: OutboundAppCreate, db: Session = Depends(get_db), 
     )
     db.add(row)
     _audit(db, "webhooks.outbound_app.created", "outbound_app", app_id,
-           {"display_name": body.display_name})
+           {"display_name": body.display_name}, actor=semantic_scope.principal_id(principal))
     db.commit()
     db.refresh(row)
     return row
@@ -763,7 +766,7 @@ def create_credential(source_id: str, body: CredentialCreate, db: Session = Depe
     )
     db.add(row)
     _audit(db, "webhooks.credential.created", "credential", cred_id,
-           {"source_id": source_id, "credential_type": body.credential_type})
+           {"source_id": source_id, "credential_type": body.credential_type}, actor=semantic_scope.principal_id(principal))
     db.commit()
     db.refresh(row)
     expired = row.expires_at is not None and row.expires_at <= _now()
@@ -812,7 +815,7 @@ def authorize_webhook(webhook_id: str, body: AuthorizeRequest, db: Session = Dep
     )
     db.add(row)
     _audit(db, "webhooks.webhook.authorized", "webhook", webhook_id,
-           {"outbound_app_id": app.id, "source_id": source_id})
+           {"outbound_app_id": app.id, "source_id": source_id}, actor=semantic_scope.principal_id(principal))
     db.commit()
     return {
         "credential_id": cred_id,
@@ -865,7 +868,7 @@ def create_listener(body: ListenerCreate, db: Session = Depends(get_db), princip
     )
     db.add(row)
     _audit(db, "webhooks.listener.created", "listener", listener_id,
-           {"display_name": body.display_name, "auth_type": body.auth_type})
+           {"display_name": body.display_name, "auth_type": body.auth_type}, actor=semantic_scope.principal_id(principal))
     db.commit()
     db.refresh(row)
     return row

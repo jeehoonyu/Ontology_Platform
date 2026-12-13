@@ -1416,7 +1416,24 @@ def _cmp(op: str, left: Any, right: Any) -> bool:
     return False
 
 
-def _validate_params(action: models.ActionType, parameters: Dict[str, Any], db: Session) -> List[str]:
+def _project_object(db: Session, object_id: Any, project_id: Optional[str]) -> Optional[models.ObjectInstance]:
+    """An object named by a parameter, read only from the action's project.
+
+    Parameter checks and submission criteria used `db.get`, so an action in one project
+    confirmed whether an id existed anywhere and compared another project's property
+    values against its criteria, answering pass or fail about data the caller cannot
+    read. An object in another project now reads as missing. None means unscoped.
+    """
+    if not object_id:
+        return None
+    row = db.get(models.ObjectInstance, str(object_id))
+    if row is None or (project_id is not None and row.project_id != project_id):
+        return None
+    return row
+
+
+def _validate_params(action: models.ActionType, parameters: Dict[str, Any], db: Session,
+                     project_id: Optional[str] = None) -> List[str]:
     errors: List[str] = []
     schema = action.parameters or {}
     for pname, definition in schema.items():
@@ -1438,12 +1455,13 @@ def _validate_params(action: models.ActionType, parameters: Dict[str, Any], db: 
             errors.append(f"Parameter '{pname}' above max {decl['max']}")
         # object reference existence
         if dtype == "objectReference" and isinstance(value, str):
-            if not db.get(models.ObjectInstance, value):
+            if _project_object(db, value, project_id) is None:
                 errors.append(f"Parameter '{pname}' references missing object '{value}'")
     return errors
 
 
-def _evaluate_submission_criteria(criteria: List[dict], parameters: Dict[str, Any], db: Session) -> List[str]:
+def _evaluate_submission_criteria(criteria: List[dict], parameters: Dict[str, Any], db: Session,
+                                  project_id: Optional[str] = None) -> List[str]:
     failures: List[str] = []
     for crit in criteria or []:
         op = crit.get("op", "truthy")
@@ -1451,7 +1469,7 @@ def _evaluate_submission_criteria(criteria: List[dict], parameters: Dict[str, An
             left = parameters.get(crit["parameter"])
         elif "object_param" in crit:
             obj_id = parameters.get(crit["object_param"])
-            obj = db.get(models.ObjectInstance, obj_id) if obj_id else None
+            obj = _project_object(db, obj_id, project_id)
             left = (obj.properties or {}).get(crit.get("property")) if obj else None
         else:
             left = None
@@ -1478,7 +1496,8 @@ def _normalize_function_edit(edit: Any, params: Dict[str, Any]) -> Optional[Dict
 
 
 def _run_function_backed(action: models.ActionType, function_id: str,
-                         params: Dict[str, Any], db: Session) -> List[Dict[str, Any]]:
+                         params: Dict[str, Any], db: Session,
+                         project_id: Optional[str] = None) -> List[Dict[str, Any]]:
     """
     Delegate execution to the referenced ontology function (LogicFunction). The
     function runs via runtime.execute_logic_blocks; its proposed_actions (and any
@@ -1489,6 +1508,11 @@ def _run_function_backed(action: models.ActionType, function_id: str,
     if not fn:
         raise HTTPException(status_code=404,
                             detail=f"function_id '{function_id}' references missing LogicFunction")
+    # The function runs unmasked and its edits are applied as this action's, so it has to
+    # be one this project owns; so does any action it proposes, whose mutations are
+    # expanded here.
+    if project_id is not None and (fn.project_id or "default") != project_id:
+        raise HTTPException(status_code=409, detail="Action function belongs to another project")
     try:
         run = runtime.execute_logic_blocks(db, logic_function=fn, inputs=params)
     except Exception as exc:  # surface logic errors as 422
@@ -1508,6 +1532,8 @@ def _run_function_backed(action: models.ActionType, function_id: str,
         ref = db.get(models.ActionType, ref_id) if ref_id else None
         if not ref:
             continue
+        if project_id is not None and (ref.project_id or "default") != project_id:
+            raise HTTPException(status_code=409, detail="Proposed action belongs to another project")
         ref_params = proposal.get("parameters") or {}
         ref_rules = ref.rules or {}
         for mut in (ref_rules.get("mutations") or ref_rules.get("object_mutations") or []):
@@ -1535,6 +1561,13 @@ def _apply_mutation_set(mutations: List[Dict[str, Any]], params: Dict[str, Any],
                     raise HTTPException(status_code=404, detail=f"Object '{oid}' not found for modify")
                 if not otype:
                     raise HTTPException(status_code=422, detail="create-object requires object_type_id")
+                # The action's own mutations are checked before it runs, but a function's
+                # edits and a proposed action's mutations arrive here unchecked.
+                new_type = db.get(models.ObjectType, str(otype))
+                if new_type is None:
+                    raise HTTPException(status_code=422, detail=f"Unknown object type '{otype}'")
+                if semantic_scope.object_type_project(new_type) != project_id:
+                    raise HTTPException(status_code=409, detail="Object mutation crosses a project boundary")
                 new_id = str(oid) if oid else uuid.uuid4().hex
                 object_writes.create_object(
                     db, object_id=new_id, object_type_id=otype, project_id=project_id,
@@ -1549,6 +1582,10 @@ def _apply_mutation_set(mutations: List[Dict[str, Any]], params: Dict[str, Any],
             else:
                 if existing.project_id != project_id:
                     raise HTTPException(status_code=409, detail="Object mutation crosses a project boundary")
+                # A mutation that names a type writes that type's properties; an object of
+                # another type holding the id is not the object it meant.
+                if otype and existing.object_type_id != otype:
+                    raise HTTPException(status_code=409, detail=f"Object '{oid}' is not a '{otype}'")
                 _updated, before = object_writes.update_object(
                     db, existing, properties=sets, actor=actor,
                     event_type="ontology.object.updated", source_type="action",
@@ -1631,18 +1668,18 @@ def execute_action_faithful(
             object_type = db.get(models.ObjectType, object_type_id)
             if not object_type:
                 raise HTTPException(status_code=422, detail=f"Unknown object type '{object_type_id}'")
-            if object_type.project_id != project_id:
+            if semantic_scope.object_type_project(object_type) != project_id:
                 raise HTTPException(status_code=409, detail="Action mutation crosses a project boundary")
     params = body.parameters
     actor = production_auth.acting_as(principal, body.actor)
 
     # 1) typed parameter validation
-    perrors = _validate_params(action, params, db)
+    perrors = _validate_params(action, params, db, project_id)
     if perrors:
         raise HTTPException(status_code=422, detail={"parameter_errors": perrors})
 
     # 2) submission criteria
-    failures = _evaluate_submission_criteria(rules.get("submission_criteria", []), params, db)
+    failures = _evaluate_submission_criteria(rules.get("submission_criteria", []), params, db, project_id)
     if failures:
         raise HTTPException(status_code=422, detail={"submission_criteria_failed": failures})
 
@@ -1663,7 +1700,7 @@ def execute_action_faithful(
     # 3a) FUNCTION-BACKED rule: delegate to the ontology function and apply its
     #     returned edits (in addition to any inline mutations on the action).
     if function_id:
-        fn_mutations = _run_function_backed(action, function_id, params, db)
+        fn_mutations = _run_function_backed(action, function_id, params, db, project_id)
         _apply_mutation_set(fn_mutations, params, action_type_id, project_id, now, db,
                             mutated_objects, links_changed, reversal, actor=actor)
 

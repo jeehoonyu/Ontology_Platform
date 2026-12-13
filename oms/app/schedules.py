@@ -215,7 +215,7 @@ def create_schedule(body: ScheduleCreate, db: Session = Depends(get_db), princip
     db.add(row)
     _append_audit(
         db,
-        actor="system",
+        actor=semantic_scope.principal_id(principal),
         event_type="schedule.created",
         subject_type="schedule",
         subject_id=schedule_id,
@@ -252,7 +252,7 @@ def set_schedule_enabled(
     row.updated_at = _now()
     _append_audit(
         db,
-        actor="system",
+        actor=semantic_scope.principal_id(principal),
         event_type="schedule.enabled_changed",
         subject_type="schedule",
         subject_id=schedule_id,

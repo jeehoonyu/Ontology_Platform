@@ -195,7 +195,7 @@ def create_media_set(body: MediaSetCreate, db: Session = Depends(get_db),
     db.add(db_obj)
     db.add(models_action.AuditLog(
         id=uuid.uuid4().hex,
-        actor="system",
+        actor=semantic_scope.principal_id(principal),
         event_type="media_set.created",
         subject_type="media_set",
         subject_id=set_id,
@@ -275,7 +275,7 @@ def register_media_item(
     db.add(db_item)
     db.add(models_action.AuditLog(
         id=uuid.uuid4().hex,
-        actor="system",
+        actor=semantic_scope.principal_id(principal),
         event_type="media_item.registered",
         subject_type="media_item",
         subject_id=item_id,
@@ -321,7 +321,7 @@ def extract_media_item(media_item_id: str, db: Session = Depends(get_db),
 
     db.add(models_action.AuditLog(
         id=uuid.uuid4().hex,
-        actor="system",
+        actor=semantic_scope.principal_id(principal),
         event_type="media_item.extracted",
         subject_type="media_item",
         subject_id=media_item_id,

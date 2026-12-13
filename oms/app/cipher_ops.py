@@ -18,7 +18,7 @@ from sqlalchemy.orm import Mapped, mapped_column, Session
 from pydantic import BaseModel, Field
 
 from .database import Base, get_db
-from . import cipher as _cipher, models_action, production_auth
+from . import cipher as _cipher, models_action, production_auth, semantic_scope
 
 router = APIRouter(tags=["cipher_ops"])
 
@@ -73,7 +73,8 @@ class BulkTransformRequest(BaseModel):
 
 
 @router.post("/cipher/channels/{channel_id}/rotate")
-def rotate_key(channel_id: str, db: Session = Depends(get_db)):
+def rotate_key(channel_id: str, db: Session = Depends(get_db),
+               principal: production_auth.Principal = Depends(production_auth.current_principal)):
     _require_channel(db, channel_id)
     versions = db.query(CipherKeyVersion).filter(CipherKeyVersion.channel_id == channel_id).all()
     for v in versions:
@@ -82,7 +83,7 @@ def rotate_key(channel_id: str, db: Session = Depends(get_db)):
     kv = CipherKeyVersion(id=uuid.uuid4().hex, channel_id=channel_id, version=next_version,
                           key_ref=f"key-v{next_version}-{uuid.uuid4().hex[:8]}", active=True, created_at=_now())
     db.add(kv)
-    db.add(models_action.AuditLog(id=uuid.uuid4().hex, actor="system", event_type="cipher.key.rotated",
+    db.add(models_action.AuditLog(id=uuid.uuid4().hex, actor=semantic_scope.principal_id(principal), event_type="cipher.key.rotated",
                                   subject_type="cipher_channel", subject_id=channel_id, payload={"version": next_version}))
     db.commit()
     return {"channel_id": channel_id, "active_version": next_version, "key_ref": kv.key_ref}

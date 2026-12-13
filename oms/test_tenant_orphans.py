@@ -68,6 +68,30 @@ for named in ("NotepadDocument", "NptTemplate", "FusWorkbook", "AtmAutomation", 
               "ApWorkflow", "ApWorkflowStep", "EventSubscription", "ComputeModule", "ContourAnalysis", "GisDisplay", "VtxControlPanel", "VtxGraph", "VtxTemplate", "AgentToolConfig", "AgentToolRun"):
     check(named not in orphans, f"{named} has a project and is no longer counted", named)
 
+# A tenant can be recorded under a role-qualified name. A package belongs to the project
+# that publishes it and an installation to the project it lands in; the routes already
+# check permission on those columns, so the census must read them as tenants too.
+for named in ("OntologyPackage", "OntologyPackageInstallation", "OntologyPackageVersion"):
+    check(named not in orphans, f"{named} records its project under a role-qualified column", named)
+
+from sqlalchemy import Column, MetaData, String, Table  # noqa: E402
+
+_meta = MetaData()
+_cases = {
+    "project_id": True,
+    "owning_project_id": True,
+    "target_project_id": True,
+    "subproject_id": False,      # a different noun, not a role of project
+    "project_ids": False,
+    "projected_id": False,
+    "object_type_id": False,
+}
+for column_name, expected in _cases.items():
+    table = Table(f"t_{column_name}", _meta, Column("id", String, primary_key=True), Column(column_name, String))
+    found = audit_tenant_orphans._tenant_columns(table) == [column_name]
+    check(found is expected,
+          f"`{column_name}` {'names' if expected else 'does not name'} a tenant", column_name)
+
 substrate = json.loads(audit_tenant_orphans.SUBSTRATE.read_text(encoding="utf-8"))["substrate"]
 check(all(isinstance(reason, str) and len(reason) > 20 for reason in substrate.values()),
       "every exemption records why, in a sentence rather than a word", substrate)
