@@ -1,14 +1,14 @@
 import hashlib
 import re
-from collections import deque
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
 from fastapi import HTTPException
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from . import models, object_writes
 from .domain_maintenance import _refuse_other_project
-from .runtime import create_audit_log, extract_document_intelligence, now_ts
+from .runtime import _id_chunks, create_audit_log, extract_document_intelligence, now_ts
 
 
 SENTINEL_OBJECT_TYPES = [
@@ -786,19 +786,42 @@ def draft_case_report(db: Session, *, case_id: str, actor: str = "analyst",
     return _object_payload(report, mask)
 
 
-def _all_links(db: Session, projects: Optional[Set[str]] = None) -> List[models.LinkInstance]:
-    """Every link a traversal may follow. With `projects`, only links recorded in one of them whose
-    two ends are too, so a walk never passes through, or reveals, an object of another project."""
-    query = db.query(models.LinkInstance)
-    if projects is None:
-        return query.all()
-    links = query.filter(models.LinkInstance.project_id.in_(projects)).all()
-    ends = {item for link in links for item in (link.source_object_id, link.target_object_id)}
-    visible = {
-        object_id for (object_id,) in db.query(models.ObjectInstance.id).filter(
-            models.ObjectInstance.id.in_(ends), models.ObjectInstance.project_id.in_(projects)).all()
-    } if ends else set()
-    return [link for link in links if link.source_object_id in visible and link.target_object_id in visible]
+def _touching_links(db: Session, frontier: Iterable[str],
+                    projects: Optional[Set[str]] = None) -> List[Tuple[str, str, str]]:
+    """The links a traversal may follow from `frontier`, as (id, source, target) in id order.
+
+    Only links with an end in `frontier` are read, as three columns in batches. With `projects`,
+    only links recorded in one of them whose two ends are too, so a walk never passes through,
+    or reveals, an object of another project."""
+    link = models.LinkInstance
+    found: Dict[str, Tuple[str, str]] = {}
+    for chunk in _id_chunks(frontier):
+        query = db.query(link).with_entities(link.id, link.source_object_id, link.target_object_id).filter(
+            or_(link.source_object_id.in_(chunk), link.target_object_id.in_(chunk)))
+        if projects is not None:
+            query = query.filter(link.project_id.in_(projects))
+        for link_id, source, target in query:
+            found[link_id] = (source, target)
+    if projects is not None and found:
+        ends = {item for pair in found.values() for item in pair}
+        visible: Set[str] = set()
+        for chunk in _id_chunks(ends):
+            visible.update(object_id for (object_id,) in db.query(models.ObjectInstance.id).filter(
+                models.ObjectInstance.id.in_(chunk), models.ObjectInstance.project_id.in_(projects)))
+        found = {key: pair for key, pair in found.items() if pair[0] in visible and pair[1] in visible}
+    return [(key, pair[0], pair[1]) for key, pair in sorted(found.items())]
+
+
+def _links_by_id(db: Session, link_ids: Iterable[str],
+                 projects: Optional[Set[str]] = None) -> Dict[str, models.LinkInstance]:
+    found: Dict[str, models.LinkInstance] = {}
+    for chunk in _id_chunks(link_ids):
+        query = db.query(models.LinkInstance).filter(models.LinkInstance.id.in_(chunk))
+        if projects is not None:
+            query = query.filter(models.LinkInstance.project_id.in_(projects))
+        for item in query:
+            found[item.id] = item
+    return found
 
 
 def _nodes(db: Session, object_ids: Iterable[str], projects: Optional[Set[str]]) -> List[models.ObjectInstance]:
@@ -816,38 +839,32 @@ def visible_object(db: Session, object_id: str, projects: Optional[Set[str]]) ->
     return found[0] if found else None
 
 
-def _adjacency(links: Iterable[models.LinkInstance]) -> Dict[str, List[Tuple[str, models.LinkInstance]]]:
-    adjacency: Dict[str, List[Tuple[str, models.LinkInstance]]] = {}
-    for link in links:
-        adjacency.setdefault(link.source_object_id, []).append((link.target_object_id, link))
-        adjacency.setdefault(link.target_object_id, []).append((link.source_object_id, link))
-    return adjacency
-
-
 def graph_neighbors(db: Session, *, object_id: str, depth: int = 1,
                     projects: Optional[Set[str]] = None, mask: Any = None) -> Dict[str, Any]:
     depth = max(0, min(depth, 5))
     if projects is not None and visible_object(db, object_id, projects) is None:
         return {"nodes": [], "edges": []}
-    links = _all_links(db, projects)
-    adjacency = _adjacency(links)
     seen: Set[str] = {object_id}
-    queue = deque([(object_id, 0)])
+    frontier: Set[str] = {object_id}
     edge_ids: Set[str] = set()
-
-    while queue:
-        current, current_depth = queue.popleft()
-        if current_depth >= depth:
-            continue
-        for neighbor, link in adjacency.get(current, []):
-            edge_ids.add(link.id)
-            if neighbor not in seen:
-                seen.add(neighbor)
-                queue.append((neighbor, current_depth + 1))
+    for _ in range(depth):
+        if not frontier:
+            break
+        reached: Set[str] = set()
+        for link_id, source, target in _touching_links(db, frontier, projects):
+            for here, there in ((source, target), (target, source)):
+                if here not in frontier:
+                    continue
+                edge_ids.add(link_id)
+                if there not in seen:
+                    seen.add(there)
+                    reached.add(there)
+        frontier = reached
 
     nodes = _nodes(db, seen, projects)
-    selected_links = [link for link in links if link.id in edge_ids]
-    return {"nodes": [_object_payload(node, mask) for node in nodes], "edges": [_link_payload(link) for link in selected_links]}
+    selected_links = _links_by_id(db, edge_ids, projects)
+    return {"nodes": [_object_payload(node, mask) for node in nodes],
+            "edges": [_link_payload(selected_links[key]) for key in sorted(selected_links)]}
 
 
 def case_subgraph(db: Session, *, case_id: str, depth: int = 2,
@@ -860,30 +877,37 @@ def shortest_path(db: Session, *, source_id: str, target_id: str, max_depth: int
     if projects is not None and (visible_object(db, source_id, projects) is None
                                  or visible_object(db, target_id, projects) is None):
         return {"found": False, "object_ids": [], "nodes": [], "edges": []}
-    links = _all_links(db, projects)
-    adjacency = _adjacency(links)
-    queue = deque([(source_id, [source_id], [])])
-    seen = {source_id}
     max_depth = max(1, min(max_depth, 12))
+    level: List[Tuple[str, List[str], List[str]]] = [(source_id, [source_id], [])]
+    seen = {source_id}
 
-    while queue:
-        current, path, edge_path = queue.popleft()
-        if current == target_id:
-            nodes = _nodes(db, path, projects)
-            node_map = {node.id: _object_payload(node, mask) for node in nodes}
-            return {
-                "found": True,
-                "object_ids": path,
-                "nodes": [node_map[item] for item in path if item in node_map],
-                "edges": [_link_payload(edge) for edge in edge_path],
-            }
-        if len(path) > max_depth:
-            continue
-        for neighbor, link in adjacency.get(current, []):
-            if neighbor in seen:
-                continue
-            seen.add(neighbor)
-            queue.append((neighbor, path + [neighbor], edge_path + [link]))
+    while level:
+        for current, path, edge_path in level:
+            if current == target_id:
+                nodes = _nodes(db, path, projects)
+                node_map = {node.id: _object_payload(node, mask) for node in nodes}
+                links = _links_by_id(db, edge_path, projects)
+                return {
+                    "found": True,
+                    "object_ids": path,
+                    "nodes": [node_map[item] for item in path if item in node_map],
+                    "edges": [_link_payload(links[item]) for item in edge_path if item in links],
+                }
+        expandable = [item for item in level if len(item[1]) <= max_depth]
+        if not expandable:
+            break
+        adjacency: Dict[str, List[Tuple[str, str]]] = {}
+        for link_id, source, target in _touching_links(db, {item[0] for item in expandable}, projects):
+            adjacency.setdefault(source, []).append((target, link_id))
+            adjacency.setdefault(target, []).append((source, link_id))
+        reached: List[Tuple[str, List[str], List[str]]] = []
+        for current, path, edge_path in expandable:
+            for neighbor, link_id in adjacency.get(current, []):
+                if neighbor in seen:
+                    continue
+                seen.add(neighbor)
+                reached.append((neighbor, path + [neighbor], edge_path + [link_id]))
+        level = reached
 
     return {"found": False, "object_ids": [], "nodes": [], "edges": []}
 
