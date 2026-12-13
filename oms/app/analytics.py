@@ -393,12 +393,19 @@ def _asset_or_404(db: Session, principal: Principal, asset_id: str) -> models.Da
     return asset
 
 
-def _instances(db: Session, object_type: models.ObjectType) -> List[models.ObjectInstance]:
+def _instance_query(db: Session, object_type: models.ObjectType):
     """Objects of a type that live in the type's own project."""
     return db.query(models.ObjectInstance).filter(
         models.ObjectInstance.object_type_id == object_type.id,
         models.ObjectInstance.project_id == semantic_scope.object_type_project(object_type),
-    ).all()
+    )
+
+
+def _instances(db: Session, object_type: models.ObjectType):
+    """Each object's id and properties, read in batches: every caller folds them once."""
+    return (_instance_query(db, object_type)
+            .with_entities(models.ObjectInstance.id, models.ObjectInstance.properties)
+            .yield_per(1000))
 
 
 # --- FUSION formula evaluation ---
@@ -427,7 +434,7 @@ def _eval_formula(formula: str, db: Session, projects: Optional[set] = None, pri
     m = _COUNT_RE.match(formula)
     if m:
         object_type = _object_type_visible(db, m.group(1), projects)
-        return len(_instances(db, object_type)) if object_type else 0
+        return _instance_query(db, object_type).count() if object_type else 0
 
     for pattern, agg_op in [(_SUM_RE, "sum"), (_AVG_RE, "avg"), (_MIN_RE, "min"), (_MAX_RE, "max")]:
         m = pattern.match(formula)
