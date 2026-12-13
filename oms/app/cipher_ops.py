@@ -108,6 +108,25 @@ def bulk_transform(body: BulkTransformRequest, db: Session = Depends(get_db),
     # and tokenize checked none at all. R15 of GOAL_REPAIR_2026-08-23.
     _cipher.authorize(body.mode, body.channel_id, db, principal, named=body.principal)
 
+    # The vault rows the records need, read in batches of 500 in place of one read per record:
+    # the tokens a tokenize would mint, or the tokens a decrypt would look up. A token minted
+    # earlier in this request is reused for a repeated value, so a column with repeats no longer
+    # adds the same vault row twice.
+    vault_rows: Dict[str, CipherToken] = {}
+    if body.mode in ("tokenize", "decrypt"):
+        wanted = set()
+        for rec in body.records:
+            if body.field in rec and rec[body.field] is not None:
+                raw = str(rec[body.field])
+                if body.mode == "tokenize":
+                    wanted.add(_token(raw))
+                elif raw.startswith("tok_"):
+                    wanted.add(raw)
+        ordered = sorted(wanted)
+        for start in range(0, len(ordered), 500):
+            for row in db.query(CipherToken).filter(CipherToken.token.in_(ordered[start:start + 500])).all():
+                vault_rows[row.token] = row
+
     out: List[Dict[str, Any]] = []
     transformed = 0
     for rec in body.records:
@@ -118,14 +137,15 @@ def bulk_transform(body: BulkTransformRequest, db: Session = Depends(get_db),
                 new[body.field] = _enc(raw)
             elif body.mode == "tokenize":
                 tok = _token(raw)
-                if not db.get(CipherToken, tok):
-                    db.add(CipherToken(token=tok, channel_id=body.channel_id, value=raw, created_at=_now()))
+                if tok not in vault_rows:
+                    vault_rows[tok] = CipherToken(token=tok, channel_id=body.channel_id, value=raw, created_at=_now())
+                    db.add(vault_rows[tok])
                 new[body.field] = tok
             elif body.mode == "decrypt":
                 if raw.startswith("enc:"):
                     new[body.field] = _dec(raw)
                 elif raw.startswith("tok_"):
-                    vault = db.get(CipherToken, raw)
+                    vault = vault_rows.get(raw)
                     new[body.field] = vault.value if vault else None
             else:
                 raise HTTPException(status_code=422, detail=f"Unknown mode '{body.mode}'")

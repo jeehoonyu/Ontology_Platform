@@ -12,7 +12,7 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import JSON, Boolean, Integer, String
+from sqlalchemy import JSON, Boolean, Integer, String, func
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from . import models, models_action, production_auth, semantic_scope, tenancy
@@ -462,14 +462,26 @@ def list_marketplace(
 ) -> List[Dict[str, Any]]:
     """List the products the caller may see with their latest stable (or beta) release."""
     products = viewable_products(db, principal).order_by(DevopsProduct.created_at.desc()).all()
+    # Each listed product's newest release is read in batches of products, in place of one query
+    # per product; equal newest times go to the larger release id.
+    product_ids = sorted({product.id for product in products})
+    latest_by_product: Dict[str, ProductRelease] = {}
+    for start in range(0, len(product_ids), 500):
+        batch = product_ids[start:start + 500]
+        newest = (
+            db.query(ProductRelease.product_id, func.max(ProductRelease.created_at).label("created_at"))
+            .filter(ProductRelease.product_id.in_(batch))
+            .group_by(ProductRelease.product_id)
+            .subquery()
+        )
+        for release in (db.query(ProductRelease)
+                        .join(newest, (ProductRelease.product_id == newest.c.product_id)
+                              & (ProductRelease.created_at == newest.c.created_at))
+                        .order_by(ProductRelease.id).all()):
+            latest_by_product[release.product_id] = release
     result: List[Dict[str, Any]] = []
     for product in products:
-        latest = (
-            db.query(ProductRelease)
-            .filter(ProductRelease.product_id == product.id)
-            .order_by(ProductRelease.created_at.desc())
-            .first()
-        )
+        latest = latest_by_product.get(product.id)
         entry: Dict[str, Any] = {
             "id": product.id,
             "display_name": product.display_name,

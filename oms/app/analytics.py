@@ -514,7 +514,26 @@ def list_contour(db: Session = Depends(get_db),
     rows = semantic_scope.accessible_query(db, principal, ContourAnalysis) \
         .order_by(ContourAnalysis.updated_at.desc()).all()
     # The dataset must still be in the analysis's project: one moved away since is not shown.
-    return [row for row in rows if _contour_asset(db, row, projects) is not None]
+    # Every analysis's dataset project is read in batches of 500, in place of one dataset read
+    # per analysis, and each row is decided as `_contour_asset` decides it.
+    asset_ids = sorted({str(row.input_asset_id) for row in rows if row.input_asset_id})
+    asset_projects: Dict[str, str] = {}
+    for start in range(0, len(asset_ids), 500):
+        asset_projects.update(
+            db.query(models.DataAsset.id, models.DataAsset.project_id)
+            .filter(models.DataAsset.id.in_(asset_ids[start:start + 500]))
+            .all()
+        )
+
+    def shown(row: "ContourAnalysis") -> bool:
+        asset_id = str(row.input_asset_id)
+        if asset_id not in asset_projects or not _visible(asset_projects[asset_id], projects):
+            return False
+        if row.project_id is None:
+            return projects is None
+        return _visible(row.project_id, projects) and asset_projects[asset_id] == row.project_id
+
+    return [row for row in rows if shown(row)]
 
 
 @router.post("/analytics/contour/{analysis_id}/run", response_model=ContourRunResponse)

@@ -1108,13 +1108,24 @@ def set_cells(sheet_id: str, body: CellsBulkSet, db: Session = Depends(get_db),
               principal: Principal = Depends(production_auth.current_principal)):
     _get_sheet(db, sheet_id, principal, "edit")
     now = int(time.time())
-    out = []
+    refs = []
     for spec in body.cells:
         nref = normalize_ref(spec.ref)
         if parse_ref(nref) is None:
             raise HTTPException(status_code=422, detail=f"Invalid cell ref '{spec.ref}'")
-        existing = db.query(FusCell).filter(
-            FusCell.sheet_id == sheet_id, FusCell.ref == nref).first()
+        refs.append(nref)
+    # The sheet's existing cells at these refs in one read per 500 refs, in place of a query per
+    # cell; the first stored cell at a ref is the one updated, and a ref named twice in the
+    # request updates the cell its first mention created or found.
+    by_ref: Dict[str, FusCell] = {}
+    wanted = sorted(set(refs))
+    for start in range(0, len(wanted), 500):
+        for cell in db.query(FusCell).filter(
+                FusCell.sheet_id == sheet_id, FusCell.ref.in_(wanted[start:start + 500])).all():
+            by_ref.setdefault(cell.ref, cell)
+    out = []
+    for spec, nref in zip(body.cells, refs):
+        existing = by_ref.get(nref)
         if existing:
             existing.raw = spec.raw
             existing.updated_at = now
@@ -1123,10 +1134,14 @@ def set_cells(sheet_id: str, body: CellsBulkSet, db: Session = Depends(get_db),
             cell = FusCell(id=uuid.uuid4().hex, sheet_id=sheet_id, ref=nref,
                            raw=spec.raw, created_at=now, updated_at=now)
             db.add(cell)
+            by_ref[nref] = cell
             out.append(cell)
+    # The ids are read before the commit expires the cells, so reading them costs nothing.
+    ids = sorted({cell.id for cell in out})
     db.commit()
-    for c in out:
-        db.refresh(c)
+    # Reload the written cells in batches, in place of a refresh per cell.
+    for start in range(0, len(ids), 500):
+        db.query(FusCell).filter(FusCell.id.in_(ids[start:start + 500])).all()
     return out
 
 

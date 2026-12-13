@@ -280,9 +280,16 @@ def compute_data_classification(body: ComputeDataRequest, db: Session = Depends(
     scheme = _scheme(db, body.scheme_id)
     if not body.upstream_classification_ids:
         raise HTTPException(status_code=422, detail="upstream_classification_ids must be non-empty")
+    # Every upstream is read in batches of 500, in place of one read per id; each id is still
+    # checked in the order given, so the first missing or foreign one is the one refused.
+    wanted = sorted(set(body.upstream_classification_ids))
+    found: Dict[str, ClsClassification] = {}
+    for start in range(0, len(wanted), 500):
+        for row in db.query(ClsClassification).filter(ClsClassification.id.in_(wanted[start:start + 500])).all():
+            found[row.id] = row
     upstreams = []
     for uid in body.upstream_classification_ids:
-        u = db.query(ClsClassification).filter(ClsClassification.id == uid).first()
+        u = found.get(uid)
         if not u:
             raise HTTPException(status_code=404, detail=f"upstream classification '{uid}' not found")
         if u.scheme_id != body.scheme_id:

@@ -3,8 +3,11 @@
 `run_scenario_inline`, behind `POST /decision/scenarios`, a scenario's run and AIP's
 scenario step, loaded every link of the project as a full entity for each propagation
 rule, though a rule only follows links that leave or reach a seed or an overridden object.
-Each rule now reads only those links, as columns in batches. Measured as the high-water
-mark of the session's identity map, and checked against the old rule worked out here.
+Each rule now reads only those links, as columns in batches. The seeds, the overridden objects
+and the objects a rule reaches were each read with their own query; they are now read in
+batches of 500, and creating a scenario checks its referenced objects the same way. Measured
+as the high-water mark of the session's identity map and the number of statements, and
+checked against the old rule worked out here.
 
 Run from the repository root:  python oms/test_scenario_propagation_bounds.py
 """
@@ -161,5 +164,35 @@ for seeds, overrides, rules in CASES:
           sorted(set(result["baseline"]) ^ set(baseline))[:6])
     check(trimmed(result["scenario_output"]) == trimmed(output), f"{label}: the same output as the old rule",
           sorted(set(result["scenario_output"]) ^ set(output))[:6])
+
+# A large scenario reads its objects in batches too: before, every seed, every overridden
+# object and every object a rule reached was read with its own query.
+OBJECT_STATEMENT_CEILING = 40
+big_seeds = [f"n_{index}" for index in range(0, CORPUS, 2)]
+big_overrides = {f"n_{index}": {"risk": index % 5} for index in range(1, CORPUS, 6)}
+big_overrides["ghost"] = {"risk": 9}
+big_rules = [{"direction": "outgoing", "link_type_id": "next", "set": {"next": 1}},
+             {"direction": "incoming", "link_type_id": "child", "set": {"parent": 1}}]
+with SessionLocal() as db, StatementCount() as statements:
+    result = run_scenario_inline(db, seed_object_ids=big_seeds, overrides=big_overrides, propagation_rules=big_rules)
+check(statements.count <= OBJECT_STATEMENT_CEILING, f"large scenario: at most {OBJECT_STATEMENT_CEILING} statements",
+      statements.count)
+baseline, output = old_run(big_seeds, big_overrides, big_rules)
+check(trimmed(result["baseline"]) == trimmed(baseline), "large scenario: the same baseline as the old rule")
+check(trimmed(result["scenario_output"]) == trimmed(output), "large scenario: the same output as the old rule")
+
+# Creating a scenario checks every referenced object in batches, and names the first missing
+# one in sorted order.
+missing = client.post("/decision/scenarios", json={"seed_object_ids": big_seeds + ["zz_missing", "aa_missing"]})
+check(missing.status_code == 422 and "'aa_missing'" in missing.json()["detail"], "first missing object named",
+      missing.text[:200])
+with StatementCount() as statements:
+    made = client.post("/decision/scenarios", json={"seed_object_ids": big_seeds, "overrides": {k: v for k, v in big_overrides.items() if k != "ghost"},
+                                                    "propagation_rules": big_rules})
+check(made.status_code == 200, "large scenario created", made.text[:200])
+# Creating also records an ops event, whose table checks are a fixed cost of about thirty.
+check(statements.count <= OBJECT_STATEMENT_CEILING + 30, "creating a large scenario: a fixed number of statements",
+      statements.count)
+check(made.json()["impact"]["changed_object_count"] > CORPUS // 3, "large scenario changed objects", made.json()["impact"]["changed_object_count"])
 
 print(f"Scenario propagation bounds verified: {passed} checks passed.")

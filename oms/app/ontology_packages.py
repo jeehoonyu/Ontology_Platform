@@ -10,7 +10,7 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
-from sqlalchemy import Integer, JSON, String, UniqueConstraint
+from sqlalchemy import Integer, JSON, String, UniqueConstraint, func
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from . import models, models_action, ontology_core, semantic_scope, tenancy
@@ -199,10 +199,22 @@ def _validate_manifest(db: Session, manifest: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
-def _package_dict(db: Session, row: OntologyPackage, principal: Principal) -> Dict[str, Any]:
-    versions = db.query(OntologyPackageVersion).filter(OntologyPackageVersion.package_id == row.id).count()
-    installs = db.query(OntologyPackageInstallation).filter(OntologyPackageInstallation.package_id == row.id, OntologyPackageInstallation.status == "ACTIVE").count()
-    project_allowed = tenancy.project_permissions(db, principal, row.owning_project_id)
+def _package_dict(db: Session, row: OntologyPackage, principal: Principal,
+                  counts: Optional[Dict[str, tuple]] = None,
+                  permissions: Optional[Dict[str, set]] = None) -> Dict[str, Any]:
+    """A package as the API shows it. A list passes its packages' version and active
+    installation counts, read grouped, and a cache of each project's permissions."""
+    if counts is None:
+        versions = db.query(OntologyPackageVersion).filter(OntologyPackageVersion.package_id == row.id).count()
+        installs = db.query(OntologyPackageInstallation).filter(OntologyPackageInstallation.package_id == row.id, OntologyPackageInstallation.status == "ACTIVE").count()
+    else:
+        versions, installs = counts.get(row.id, (0, 0))
+    if permissions is None:
+        project_allowed = tenancy.project_permissions(db, principal, row.owning_project_id)
+    else:
+        if row.owning_project_id not in permissions:
+            permissions[row.owning_project_id] = tenancy.project_permissions(db, principal, row.owning_project_id)
+        project_allowed = permissions[row.owning_project_id]
     allowed = [name for name in ("view", "edit", "publish", "export", "restore", "administer") if principal.allows(name) and ("*" in project_allowed or name in project_allowed)]
     return {
         "id": row.id, "organization_id": row.organization_id, "owning_project_id": row.owning_project_id,
@@ -251,7 +263,23 @@ def list_packages(project_id: Optional[str] = None, principal: Principal = Depen
         query = query.filter(OntologyPackage.owning_project_id == project_id)
     elif allowed is not None:
         query = query.filter(OntologyPackage.owning_project_id.in_(allowed)) if allowed else query.filter(OntologyPackage.id == "__none__")
-    return [_package_dict(db, row, principal) for row in query.order_by(OntologyPackage.updated_at.desc()).all()]
+    rows = query.order_by(OntologyPackage.updated_at.desc()).all()
+    # Version and active installation counts are read grouped by package, 500 packages at a
+    # time, and each owning project's permissions once, in place of three reads per package.
+    package_ids = [row.id for row in rows]
+    versions: Dict[str, int] = {}
+    installs: Dict[str, int] = {}
+    for start in range(0, len(package_ids), 500):
+        batch = package_ids[start:start + 500]
+        versions.update(db.query(OntologyPackageVersion.package_id, func.count())
+                        .filter(OntologyPackageVersion.package_id.in_(batch))
+                        .group_by(OntologyPackageVersion.package_id).all())
+        installs.update(db.query(OntologyPackageInstallation.package_id, func.count())
+                        .filter(OntologyPackageInstallation.package_id.in_(batch), OntologyPackageInstallation.status == "ACTIVE")
+                        .group_by(OntologyPackageInstallation.package_id).all())
+    counts = {package_id: (versions.get(package_id, 0), installs.get(package_id, 0)) for package_id in package_ids}
+    permissions: Dict[str, set] = {}
+    return [_package_dict(db, row, principal, counts, permissions) for row in rows]
 
 
 @router.get("/ontology-packages/{package_id}")
@@ -292,12 +320,18 @@ def capture_package_version(package_id: str, body: PackageCaptureRequest, princi
     # other reads repaired under T2 took their ids from a stored definition, where the reach
     # depended on what someone had already configured; this one let the caller choose.
     # T2 of GOAL_TENANCY_2026-08-27.
+    # The named types, their profiles and the named action types are read in batches of 500
+    # first, so the per-id checks below find them already loaded rather than reading each (the
+    # maps are held so the session keeps the rows while the checks run).
+    loaded_types = _rows_by_key(db, models.ObjectType.id, list(body.object_type_ids))
+    profiles = _rows_by_key(db, ontology_core.ObjectTypeProfile.object_type_id, list(body.object_type_ids))
+    loaded_actions = _rows_by_key(db, models.ActionType.id, list(body.action_type_ids))
     object_types = []
     for object_type_id in body.object_type_ids:
         row = semantic_scope.object_type_for(db, principal, object_type_id, "view")
         properties = {name: value for name, value in (row.properties or {}).items() if not name.startswith("__")}
         manager = (row.properties or {}).get("__manager") or {}
-        profile = db.get(ontology_core.ObjectTypeProfile, row.id)
+        profile = profiles.get(row.id)
         profile_manifest = None if not profile else {
             "api_name": profile.api_name, "primary_key": profile.primary_key, "title_key": profile.title_key,
             "icon": profile.icon, "color": profile.color, "plural_name": profile.plural_name,
@@ -353,6 +387,28 @@ def _resource_id(namespace: str, source_id: str) -> str:
     return f"{namespace}__{source_id}"
 
 
+def _rows_by_key(db: Session, column: Any, keys: List[str]) -> Dict[str, Any]:
+    """The rows whose `column` is one of `keys`, read in batches of 500 and keyed by it."""
+    out: Dict[str, Any] = {}
+    ordered = sorted(set(keys))
+    for start in range(0, len(ordered), 500):
+        for row in db.query(column.class_).filter(column.in_(ordered[start:start + 500])).all():
+            out[getattr(row, column.key)] = row
+    return out
+
+
+def _owned_resources(db: Session, project_id: str, resource_type: str, resource_ids: List[str]) -> Dict[str, OntologyPackageResource]:
+    """`_owned_resource` for many ids of one type, read in batches of 500."""
+    R = OntologyPackageResource
+    out: Dict[str, OntologyPackageResource] = {}
+    ordered = sorted(set(resource_ids))
+    for start in range(0, len(ordered), 500):
+        for row in db.query(R).filter(R.target_project_id == project_id, R.resource_type == resource_type,
+                                      R.resource_id.in_(ordered[start:start + 500])).all():
+            out[row.resource_id] = row
+    return out
+
+
 def _owned_resource(db: Session, project_id: str, resource_type: str, resource_id: str) -> Optional[OntologyPackageResource]:
     return db.query(OntologyPackageResource).filter(OntologyPackageResource.target_project_id == project_id, OntologyPackageResource.resource_type == resource_type, OntologyPackageResource.resource_id == resource_id).first()
 
@@ -396,17 +452,38 @@ def install_package_version(package_id: str, version: str, body: PackageInstallR
     installed_resources: List[Dict[str, str]] = []
     now = _now()
 
+    # Every row the install may touch is read up front in batches of 500, in place of three or
+    # four reads per resource; rows added below join these maps, so a resource the manifest
+    # names twice updates the row its first mention added.
+    object_items = manifest.get("object_types") or []
+    link_items = manifest.get("link_types") or []
+    action_items = manifest.get("action_types") or []
+    object_ids = [_resource_id(body.namespace, item["id"]) for item in object_items]
+    link_ids = [_resource_id(body.namespace, item["id"]) for item in link_items]
+    action_ids = [_resource_id(body.namespace, item["id"]) for item in action_items]
+    existing_rows = {
+        "object_type": _rows_by_key(db, models.ObjectType.id, object_ids),
+        "link_type": _rows_by_key(db, models.LinkType.id, link_ids),
+        "action_type": _rows_by_key(db, models.ActionType.id, action_ids),
+    }
+    existing_profiles = _rows_by_key(db, ontology_core.ObjectTypeProfile.object_type_id, object_ids)
+    owned = {
+        "object_type": _owned_resources(db, body.target_project_id, "object_type", object_ids),
+        "link_type": _owned_resources(db, body.target_project_id, "link_type", link_ids),
+        "action_type": _owned_resources(db, body.target_project_id, "action_type", action_ids),
+    }
+
     def assert_ownership(resource_type: str, resource_id: str, existing: Any) -> Optional[OntologyPackageResource]:
-        ownership = _owned_resource(db, body.target_project_id, resource_type, resource_id)
+        ownership = owned[resource_type].get(resource_id)
         if existing and (not ownership or ownership.package_id != package_id or ownership.namespace != body.namespace):
             raise HTTPException(status_code=409, detail={"message": "Target resource is owned outside this package installation", "resource_type": resource_type, "resource_id": resource_id})
         return ownership
 
     object_id_map = {item["id"]: _resource_id(body.namespace, item["id"]) for item in manifest.get("object_types") or []}
-    for item in manifest.get("object_types") or []:
+    for item in object_items:
         resource_id = object_id_map[item["id"]]
-        existing = db.get(models.ObjectType, resource_id)
-        existing_profile = db.get(ontology_core.ObjectTypeProfile, resource_id)
+        existing = existing_rows["object_type"].get(resource_id)
+        existing_profile = existing_profiles.get(resource_id)
         ownership = assert_ownership("object_type", resource_id, existing)
         prior_state.append({
             "resource_type": "object_type", "resource_id": resource_id,
@@ -421,7 +498,8 @@ def install_package_version(package_id: str, version: str, body: PackageInstallR
             existing.project_id = body.target_project_id
             existing.display_name, existing.description, existing.properties, existing.updated_at = item["display_name"], item.get("description"), properties, now
         else:
-            db.add(models.ObjectType(id=resource_id, project_id=body.target_project_id, display_name=item["display_name"], description=item.get("description"), properties=properties, created_at=now, updated_at=now))
+            existing_rows["object_type"][resource_id] = models.ObjectType(id=resource_id, project_id=body.target_project_id, display_name=item["display_name"], description=item.get("description"), properties=properties, created_at=now, updated_at=now)
+            db.add(existing_rows["object_type"][resource_id])
         profile_values = item.get("profile")
         if isinstance(profile_values, dict):
             values = {
@@ -435,16 +513,18 @@ def install_package_version(package_id: str, version: str, body: PackageInstallR
                 for key, value in values.items(): setattr(existing_profile, key, value)
                 existing_profile.updated_at = now
             else:
-                db.add(ontology_core.ObjectTypeProfile(object_type_id=resource_id, **values, created_at=now, updated_at=now))
+                existing_profiles[resource_id] = ontology_core.ObjectTypeProfile(object_type_id=resource_id, **values, created_at=now, updated_at=now)
+                db.add(existing_profiles[resource_id])
         if ownership:
             ownership.installation_id, ownership.updated_at = installation_id, now
         else:
-            db.add(OntologyPackageResource(id=_id("package_resource"), package_id=package_id, installation_id=installation_id, target_project_id=body.target_project_id, namespace=body.namespace, resource_type="object_type", resource_id=resource_id, source_resource_id=item["id"], created_at=now, updated_at=now))
+            owned["object_type"][resource_id] = OntologyPackageResource(id=_id("package_resource"), package_id=package_id, installation_id=installation_id, target_project_id=body.target_project_id, namespace=body.namespace, resource_type="object_type", resource_id=resource_id, source_resource_id=item["id"], created_at=now, updated_at=now)
+            db.add(owned["object_type"][resource_id])
         installed_resources.append({"resource_type": "object_type", "resource_id": resource_id, "source_resource_id": item["id"]})
 
-    for item in manifest.get("link_types") or []:
+    for item in link_items:
         resource_id = _resource_id(body.namespace, item["id"])
-        existing = db.get(models.LinkType, resource_id)
+        existing = existing_rows["link_type"].get(resource_id)
         ownership = assert_ownership("link_type", resource_id, existing)
         prior_state.append({"resource_type": "link_type", "resource_id": resource_id, "state": {"display_name": existing.display_name, "description": existing.description, "source_object_type_id": existing.source_object_type_id, "target_object_type_id": existing.target_object_type_id, "cardinality": existing.cardinality} if existing else None})
         values = {"display_name": item["display_name"], "description": item.get("description"), "source_object_type_id": object_id_map[item["source_object_type_id"]], "target_object_type_id": object_id_map[item["target_object_type_id"]], "cardinality": item.get("cardinality", "MANY_TO_MANY")}
@@ -452,27 +532,31 @@ def install_package_version(package_id: str, version: str, body: PackageInstallR
             existing.project_id = body.target_project_id
             for key, value in values.items(): setattr(existing, key, value)
         else:
-            db.add(models.LinkType(id=resource_id, project_id=body.target_project_id, **values))
+            existing_rows["link_type"][resource_id] = models.LinkType(id=resource_id, project_id=body.target_project_id, **values)
+            db.add(existing_rows["link_type"][resource_id])
         if ownership:
             ownership.installation_id, ownership.updated_at = installation_id, now
         else:
-            db.add(OntologyPackageResource(id=_id("package_resource"), package_id=package_id, installation_id=installation_id, target_project_id=body.target_project_id, namespace=body.namespace, resource_type="link_type", resource_id=resource_id, source_resource_id=item["id"], created_at=now, updated_at=now))
+            owned["link_type"][resource_id] = OntologyPackageResource(id=_id("package_resource"), package_id=package_id, installation_id=installation_id, target_project_id=body.target_project_id, namespace=body.namespace, resource_type="link_type", resource_id=resource_id, source_resource_id=item["id"], created_at=now, updated_at=now)
+            db.add(owned["link_type"][resource_id])
         installed_resources.append({"resource_type": "link_type", "resource_id": resource_id, "source_resource_id": item["id"]})
 
-    for item in manifest.get("action_types") or []:
+    for item in action_items:
         resource_id = _resource_id(body.namespace, item["id"])
-        existing = db.get(models.ActionType, resource_id)
+        existing = existing_rows["action_type"].get(resource_id)
         ownership = assert_ownership("action_type", resource_id, existing)
         prior_state.append({"resource_type": "action_type", "resource_id": resource_id, "state": {"project_id": existing.project_id, "display_name": existing.display_name, "description": existing.description, "parameters": existing.parameters, "rules": existing.rules} if existing else None})
         values = {"project_id": body.target_project_id, "display_name": item["display_name"], "description": item.get("description"), "parameters": item.get("parameters") or {}, "rules": {**(item.get("rules") or {}), "__package": {"package_id": package_id, "version": version, "target_project_id": body.target_project_id}}}
         if existing:
             for key, value in values.items(): setattr(existing, key, value)
         else:
-            db.add(models.ActionType(id=resource_id, **values))
+            existing_rows["action_type"][resource_id] = models.ActionType(id=resource_id, **values)
+            db.add(existing_rows["action_type"][resource_id])
         if ownership:
             ownership.installation_id, ownership.updated_at = installation_id, now
         else:
-            db.add(OntologyPackageResource(id=_id("package_resource"), package_id=package_id, installation_id=installation_id, target_project_id=body.target_project_id, namespace=body.namespace, resource_type="action_type", resource_id=resource_id, source_resource_id=item["id"], created_at=now, updated_at=now))
+            owned["action_type"][resource_id] = OntologyPackageResource(id=_id("package_resource"), package_id=package_id, installation_id=installation_id, target_project_id=body.target_project_id, namespace=body.namespace, resource_type="action_type", resource_id=resource_id, source_resource_id=item["id"], created_at=now, updated_at=now)
+            db.add(owned["action_type"][resource_id])
         installed_resources.append({"resource_type": "action_type", "resource_id": resource_id, "source_resource_id": item["id"]})
 
     installation = OntologyPackageInstallation(id=installation_id, package_id=package_id, package_version_id=row.id, version=version, target_project_id=body.target_project_id, namespace=body.namespace, status="ACTIVE", installed_resources=installed_resources, prior_state=prior_state, previous_installation_id=previous.id if previous else None, installed_by=principal.id, installed_at=now, rolled_back_at=None)
@@ -499,29 +583,52 @@ def rollback_package_installation(installation_id: str, principal: Principal = D
     tenancy.assert_project_permission(db, principal, installation.target_project_id, "restore")
     if installation.status != "ACTIVE":
         raise HTTPException(status_code=409, detail="Only an active installation can be rolled back")
-    for item in installation.prior_state or []:
+    prior_items = installation.prior_state or []
+    # The live objects of every type the install created, counted in one grouped read per 500
+    # types in place of a count per type; the first such type in install order is named.
+    created_types = [item["resource_id"] for item in prior_items
+                     if item["resource_type"] == "object_type" and item.get("state") is None]
+    live_counts: Dict[str, int] = {}
+    ordered_types = sorted(set(created_types))
+    for start in range(0, len(ordered_types), 500):
+        for type_id, count in db.query(models.ObjectInstance.object_type_id, func.count(models.ObjectInstance.id)).filter(
+                models.ObjectInstance.object_type_id.in_(ordered_types[start:start + 500])).group_by(
+                models.ObjectInstance.object_type_id):
+            live_counts[type_id] = count
+    for item in prior_items:
         if item["resource_type"] == "object_type" and item.get("state") is None:
-            count = db.query(models.ObjectInstance).filter(models.ObjectInstance.object_type_id == item["resource_id"]).count()
+            count = live_counts.get(item["resource_id"], 0)
             if count:
                 raise HTTPException(status_code=409, detail={"message": "Rollback would remove an object type with live objects", "resource_id": item["resource_id"], "object_count": count})
-    for item in reversed(installation.prior_state or []):
+    # The rows the rollback restores or removes, read in batches of 500 per kind in place of
+    # two or three reads per resource.
+    models_by_type = {"object_type": models.ObjectType, "link_type": models.LinkType, "action_type": models.ActionType}
+    ids_by_type: Dict[str, List[str]] = {name: [] for name in models_by_type}
+    for item in prior_items:
+        ids_by_type[item["resource_type"]].append(item["resource_id"])
+    current_rows = {name: _rows_by_key(db, model.id, ids_by_type[name]) for name, model in models_by_type.items()}
+    current_profiles = _rows_by_key(db, ontology_core.ObjectTypeProfile.object_type_id, ids_by_type["object_type"])
+    owned_rows = {name: _owned_resources(db, installation.target_project_id, name, ids_by_type[name]) for name in models_by_type}
+    for item in reversed(prior_items):
         resource_type, resource_id, state = item["resource_type"], item["resource_id"], item.get("state")
-        model = {"object_type": models.ObjectType, "link_type": models.LinkType, "action_type": models.ActionType}[resource_type]
-        current = db.get(model, resource_id)
+        current = current_rows[resource_type].get(resource_id)
         if resource_type == "object_type":
-            current_profile = db.get(ontology_core.ObjectTypeProfile, resource_id)
+            current_profile = current_profiles.get(resource_id)
             profile_state = item.get("profile_state")
             if profile_state is None and current_profile:
                 db.delete(current_profile)
+                current_profiles.pop(resource_id, None)
             elif profile_state:
                 if current_profile:
                     for key, value in profile_state.items(): setattr(current_profile, key, value)
                 else:
-                    db.add(ontology_core.ObjectTypeProfile(object_type_id=resource_id, **profile_state))
+                    current_profiles[resource_id] = ontology_core.ObjectTypeProfile(object_type_id=resource_id, **profile_state)
+                    db.add(current_profiles[resource_id])
         if state is None:
             if current:
                 db.delete(current)
-            ownership = _owned_resource(db, installation.target_project_id, resource_type, resource_id)
+                current_rows[resource_type].pop(resource_id, None)
+            ownership = owned_rows[resource_type].pop(resource_id, None)
             if ownership:
                 db.delete(ownership)
         elif current:
@@ -531,8 +638,13 @@ def rollback_package_installation(installation_id: str, principal: Principal = D
     previous = db.get(OntologyPackageInstallation, installation.previous_installation_id) if installation.previous_installation_id else None
     if previous:
         previous.status = "ACTIVE"
+        previous_ids: Dict[str, List[str]] = {}
         for resource in previous.installed_resources or []:
-            ownership = _owned_resource(db, previous.target_project_id, resource["resource_type"], resource["resource_id"])
+            previous_ids.setdefault(resource["resource_type"], []).append(resource["resource_id"])
+        previous_owned = {name: _owned_resources(db, previous.target_project_id, name, ids)
+                          for name, ids in previous_ids.items()}
+        for resource in previous.installed_resources or []:
+            ownership = previous_owned[resource["resource_type"]].get(resource["resource_id"])
             if ownership:
                 ownership.installation_id = previous.id
                 ownership.updated_at = _now()

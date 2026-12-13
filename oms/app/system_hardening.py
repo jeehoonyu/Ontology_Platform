@@ -2023,10 +2023,12 @@ def event_consistency(db: Session = Depends(get_db)):
     pending_quarantine = db.query(stream_processing.StreamQuarantineRecord).filter(
         stream_processing.StreamQuarantineRecord.status == "PENDING"
     ).count()
-    processor_backlog = sum(stream_processing._backlog(db, row) for row in processors)
+    # Every processor's backlog in one grouped count per 500 processors, read once for both sums.
+    backlogs = stream_processing._backlogs(db, processors)
+    processor_backlog = sum(backlogs.values())
     processors_over_capacity = sum(
         1 for row in processors
-        if stream_processing._backlog(db, row) >= row.max_backlog_records
+        if backlogs[row.id] >= row.max_backlog_records
     )
     open_review_comments = db.query(platform_runtime.ArtifactReviewComment).filter(
         platform_runtime.ArtifactReviewComment.status == "OPEN"

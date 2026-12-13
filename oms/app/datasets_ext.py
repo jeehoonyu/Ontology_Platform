@@ -28,7 +28,7 @@ from typing import Optional, List, Any, Dict
 
 from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile, File, Form
 from fastapi.responses import Response
-from sqlalchemy import Index, String, Integer, JSON
+from sqlalchemy import Index, String, Integer, JSON, func
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Mapped, mapped_column, Session
 from pydantic import BaseModel, ConfigDict, Field
@@ -308,12 +308,18 @@ def dataset_changes(dataset_id: str, branch: str = Query(default="master"),
                     principal: Principal = Depends(require_permission("view")), db: Session = Depends(get_db)):
     """Incremental delta: rows introduced by APPEND/UPDATE transactions after `since_seq`."""
     semantic_scope.asset_for(db, principal, dataset_id, "view")
+    # Only the records of transactions after `since_seq` are read, not every transaction on the
+    # branch; the newest seq comes from one aggregate. (dataset, branch, seq) is unique.
+    on_branch = (DatasetTransaction.dataset_id == dataset_id, DatasetTransaction.branch == branch)
+    newest = db.query(func.max(DatasetTransaction.seq)).filter(*on_branch).scalar()
+    latest = since_seq if newest is None else max(since_seq, newest)
     delta: List[Dict[str, Any]] = []
-    latest = since_seq
-    for t in _txns_for(db, dataset_id, branch):
-        if t.seq > since_seq and t.txn_type in {"APPEND", "UPDATE", "SNAPSHOT"}:
-            delta.extend(t.records or [])
-        latest = max(latest, t.seq)
+    for (records,) in (db.query(DatasetTransaction.records)
+                       .filter(*on_branch, DatasetTransaction.seq > since_seq,
+                               DatasetTransaction.txn_type.in_(("APPEND", "UPDATE", "SNAPSHOT")))
+                       .order_by(DatasetTransaction.seq.asc())
+                       .yield_per(100)):
+        delta.extend(records or [])
     return {"dataset_id": dataset_id, "branch": branch, "since_seq": since_seq,
             "latest_seq": latest, "change_count": len(delta), "changes": delta}
 

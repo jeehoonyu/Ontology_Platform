@@ -205,14 +205,20 @@ def _build_adjacency(db: Session, projects: Optional[set] = None):
     up: Dict[str, List[str]] = {}
     node_kind: Dict[str, str] = {}
 
-    assets = _in_projects(db.query(models.DataAsset), models.DataAsset, projects).all()
+    # Only ids and edge columns are needed, so read columns, not whole rows (records can be large).
+    assets = _in_projects(db.query(models.DataAsset.id, models.DataAsset.created_at),
+                          models.DataAsset, projects).all()
     asset_ids = {a.id for a in assets}
     for a in assets:
         node_kind[a.id] = "dataset"
         down.setdefault(a.id, [])
         up.setdefault(a.id, [])
 
-    pipelines = _in_projects(db.query(models.PipelineDefinition), models.PipelineDefinition, projects).all()
+    pipelines = _in_projects(
+        db.query(models.PipelineDefinition.id, models.PipelineDefinition.input_asset_id,
+                 models.PipelineDefinition.output_asset_id, models.PipelineDefinition.created_at),
+        models.PipelineDefinition, projects,
+    ).all()
     for p in pipelines:
         node_kind[p.id] = "pipeline"
         down.setdefault(p.id, [])
@@ -317,6 +323,26 @@ def _latest_build(db: Session, dataset_id: str) -> Optional[LinBuildRecord]:
         return (b.completed_at or 0, b.started_at or 0)
 
     return max(builds, key=_key)
+
+
+def _latest_builds(db: Session, dataset_ids: List[str]) -> Dict[str, Any]:
+    """Latest SUCCEEDED build per dataset, the same pick as `_latest_build`, read in batches."""
+    latest: Dict[str, Any] = {}
+    ids = list(dict.fromkeys(dataset_ids))
+    for start in range(0, len(ids), 500):
+        rows = (
+            db.query(LinBuildRecord.id, LinBuildRecord.dataset_id,
+                     LinBuildRecord.completed_at, LinBuildRecord.started_at)
+            .filter(LinBuildRecord.dataset_id.in_(ids[start:start + 500]),
+                    LinBuildRecord.status == "SUCCEEDED")
+            .all()
+        )
+        for row in rows:
+            key = (row.completed_at or 0, row.started_at or 0)
+            best = latest.get(row.dataset_id)
+            if best is None or key > (best.completed_at or 0, best.started_at or 0):
+                latest[row.dataset_id] = row
+    return latest
 
 
 def _upstream_datasets(dataset_id: str, up: Dict[str, List[str]], node_kind: Dict[str, str], max_depth: int = 1000) -> List[str]:
@@ -605,8 +631,9 @@ def get_staleness(dataset_id: str, db: Session = Depends(get_db),
     this_ts = this_build.completed_at or this_build.started_at or 0
     upstream_ds = _upstream_datasets(dataset_id, up, node_kind)
     newer_upstream: List[Dict[str, Any]] = []
+    upstream_builds = _latest_builds(db, upstream_ds)
     for uid in upstream_ds:
-        ub = _latest_build(db, uid)
+        ub = upstream_builds.get(uid)
         if ub is None:
             continue
         u_ts = ub.completed_at or ub.started_at or 0

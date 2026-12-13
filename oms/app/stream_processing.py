@@ -340,6 +340,31 @@ def _backlog(db: Session, processor: StreamProcessor) -> int:
     ).scalar() or 0
 
 
+def _backlogs(db: Session, processors: List[StreamProcessor]) -> Dict[str, int]:
+    """`_backlog` of each processor, in one grouped count per 500 processors."""
+    counts: Dict[str, int] = {}
+    ids = [processor.id for processor in processors]
+    for start in range(0, len(ids), 500):
+        project_ids = {processor.project_id for processor in processors[start:start + 500]}
+        handled = exists().where(
+            StreamProcessingReceipt.processor_id == StreamProcessor.id,
+            StreamProcessingReceipt.record_id == streaming.StreamRecord.id,
+        )
+        rows = db.query(StreamProcessor.id, func.count(streaming.StreamRecord.id)).filter(
+            StreamProcessor.project_id.in_(project_ids), StreamProcessor.id.in_(ids[start:start + 500]))
+        counts.update(
+            rows.join(streaming.StreamRecord, or_(
+                streaming.StreamRecord.stream_id == StreamProcessor.stream_id,
+                and_(StreamProcessor.join_stream_id.isnot(None),
+                     streaming.StreamRecord.stream_id == StreamProcessor.join_stream_id),
+            ))
+            .filter(~handled)
+            .group_by(StreamProcessor.id)
+            .all()
+        )
+    return {processor.id: counts.get(processor.id, 0) for processor in processors}
+
+
 def enforce_publish_capacity(db: Session, stream_id: str, incoming_count: int) -> List[Dict[str, Any]]:
     warnings = []
     if incoming_count <= 0:
@@ -1276,7 +1301,8 @@ def list_quarantine(processor_id: str, status: Optional[str] = None, limit: int 
 def processing_summary(project_id: str = "default", principal: Principal = Depends(require_permission("view")), db: Session = Depends(get_db)):
     tenancy.assert_project_permission(db, principal, project_id, "view")
     processors = db.query(StreamProcessor).filter(StreamProcessor.project_id == project_id).all()
-    backlog = sum(_backlog(db, row) for row in processors)
+    backlogs = _backlogs(db, processors)
+    backlog = sum(backlogs.values())
     quarantined = db.query(StreamQuarantineRecord).filter(
         StreamQuarantineRecord.project_id == project_id,
         StreamQuarantineRecord.status == "PENDING",
@@ -1285,5 +1311,5 @@ def processing_summary(project_id: str = "default", principal: Principal = Depen
         "project_id": project_id, "processors": len(processors),
         "enabled_processors": sum(1 for row in processors if row.enabled),
         "backlog": backlog, "quarantined": quarantined,
-        "backpressure_active": any(_backlog(db, row) >= row.max_backlog_records for row in processors if row.enabled),
+        "backpressure_active": any(backlogs[row.id] >= row.max_backlog_records for row in processors if row.enabled),
     }

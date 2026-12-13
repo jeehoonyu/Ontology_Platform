@@ -335,11 +335,7 @@ def _check_link_type(db: Session, link_type_id: Optional[str], projects: Optiona
 def _graph_visible(db: Session, g: VtxGraph, projects: Optional[set]) -> bool:
     if projects is None:
         return True
-    object_ids = {str(n.get("id")) for n in (g.nodes or []) if n.get("id") is not None}
-    object_ids |= {str(x) for x in (g.seed_object_ids or [])}
-    link_ids = set()
-    for e in g.edges or []:
-        link_ids |= {str(x) for x in (e.get("merged_edge_ids") or [e.get("id")]) if x is not None}
+    object_ids, link_ids = _graph_member_ids(g)
     if object_ids:
         for (pid,) in db.query(models.ObjectInstance.project_id).filter(
                 models.ObjectInstance.id.in_(object_ids)).all():
@@ -351,6 +347,36 @@ def _graph_visible(db: Session, g: VtxGraph, projects: Optional[set]) -> bool:
             if pid not in projects:
                 return False
     return True
+
+
+def _graph_member_ids(g: VtxGraph) -> Tuple[set, set]:
+    """The object ids and link ids a graph holds, as `_graph_visible` reads them."""
+    object_ids = {str(n.get("id")) for n in (g.nodes or []) if n.get("id") is not None}
+    object_ids |= {str(x) for x in (g.seed_object_ids or [])}
+    link_ids = set()
+    for e in g.edges or []:
+        link_ids |= {str(x) for x in (e.get("merged_edge_ids") or [e.get("id")]) if x is not None}
+    return object_ids, link_ids
+
+
+def _visible_graphs(db: Session, graphs: List[VtxGraph], projects: Optional[set]) -> List[VtxGraph]:
+    """`_graph_visible` for many graphs, with the projects of all their objects and links read
+    in batches of 500 ids in place of two queries per graph."""
+    if projects is None:
+        return list(graphs)
+    members = [_graph_member_ids(g) for g in graphs]
+    hidden_objects: set = set()
+    hidden_links: set = set()
+    for model, ids, hidden in (
+        (models.ObjectInstance, sorted(set().union(*(objects for objects, _ in members))), hidden_objects),
+        (models.LinkInstance, sorted(set().union(*(links for _, links in members))), hidden_links),
+    ):
+        for start in range(0, len(ids), 500):
+            for row_id, project_id in db.query(model.id, model.project_id).filter(model.id.in_(ids[start:start + 500])):
+                if project_id not in projects:
+                    hidden.add(str(row_id))
+    return [g for g, (objects, links) in zip(graphs, members)
+            if not (objects & hidden_objects) and not (links & hidden_links)]
 
 
 def _get_graph(db: Session, graph_id: str, principal: Principal, permission: str = "view") -> VtxGraph:
@@ -396,14 +422,17 @@ def _graph_mask(db: Session, principal: Optional[Principal], nodes: Any) -> prop
     return property_masking.for_principal(db, principal, object_type_ids=types)
 
 
-def _graph_out(db: Session, principal: Optional[Principal], g: "VtxGraph") -> "GraphRead":
+def _graph_out(db: Session, principal: Optional[Principal], g: "VtxGraph",
+               mask: Optional[property_masking.PropertyMask] = None) -> "GraphRead":
     """A graph as the caller may read it: sensitive node properties read as `***`.
 
     A graph is shared within its project, so its stored nodes keep the real
-    values and every response masks them for the reader.
+    values and every response masks them for the reader. A list passes one mask read for
+    all its graphs' types; the mask is per type, so it masks each graph as its own would.
     """
     out = GraphRead.model_validate(g)
-    mask = _graph_mask(db, principal, out.nodes)
+    if mask is None:
+        mask = _graph_mask(db, principal, out.nodes)
     if mask.empty:
         return out
     return out.model_copy(update={"nodes": mask.objects(out.nodes)})
@@ -760,7 +789,9 @@ def list_graphs(db: Session = Depends(get_db),
                 principal: Principal = Depends(production_auth.current_principal)):
     projects = _projects(db, principal)
     rows = semantic_scope.accessible_query(db, principal, VtxGraph).order_by(VtxGraph.created_at).all()
-    return [_graph_out(db, principal, g) for g in rows if _graph_visible(db, g, projects)]
+    graphs = _visible_graphs(db, rows, projects)
+    mask = _graph_mask(db, principal, [node for g in graphs for node in (g.nodes or [])])
+    return [_graph_out(db, principal, g, mask) for g in graphs]
 
 
 @router.get("/vertex/graphs/{graph_id}", response_model=GraphRead)

@@ -936,7 +936,11 @@ def _artifact_dict(
     principal: Optional[Principal] = None,
     pinned_revision: Optional[int] = None,
     pinned_lock_version: Optional[int] = None,
+    facts: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
+    if facts is not None:
+        # A list read these for all its artifacts at once; see `_artifact_list_facts`.
+        return _artifact_payload(row, principal, row.current_revision, row.lock_version, **facts)
     # A writer that already committed must describe the revision it allocated.
     # Committing expires the ORM row, so reading row.current_revision here would
     # re-select the artifact head and can report a concurrent writer's revision
@@ -972,6 +976,17 @@ def _artifact_dict(
         ArtifactChangeProposal.status.in_(["OPEN", "APPROVED", "CONFLICT"]),
     ).count()
     project_allowed = tenancy.project_permissions(db, principal, row.project_id) if principal else {"*"}
+    return _artifact_payload(
+        row, principal, revision_number, lock_version, revision=revision, lease=lease, last_job=last_job,
+        active_collaborators=active_collaborators, open_comments=open_comments, open_proposals=open_proposals,
+        event_cursor=latest_collaboration_event[0] if latest_collaboration_event else 0, project_allowed=project_allowed,
+    )
+
+
+def _artifact_payload(row: PlatformArtifact, principal: Optional[Principal], revision_number: int, lock_version: int, *,
+                      revision: ArtifactRevision, lease: Optional[ArtifactLease], last_job: Optional[PlatformJob],
+                      active_collaborators: int, open_comments: int, open_proposals: int, event_cursor: int,
+                      project_allowed: set) -> Dict[str, Any]:
     allowed = [
         name for name in ("view", "edit", "publish", "deploy", "execute", "approve", "export", "restore", "administer")
         if (not principal or principal.allows(name)) and ("*" in project_allowed or name in project_allowed)
@@ -1001,7 +1016,7 @@ def _artifact_dict(
             "active_participants": active_collaborators,
             "open_comments": open_comments,
             "open_proposals": open_proposals,
-            "event_cursor": latest_collaboration_event[0] if latest_collaboration_event else 0,
+            "event_cursor": event_cursor,
             "stream_href": f"/artifacts/{row.id}/collaboration/stream",
             "comments_href": f"/api/v1/artifacts/{row.id}/comments",
             "proposals_href": f"/api/v1/artifacts/{row.id}/proposals",
@@ -1014,6 +1029,75 @@ def _artifact_dict(
         "created_at": row.created_at,
         "updated_at": row.updated_at,
     }
+
+
+def _artifact_list_facts(db: Session, rows: List[PlatformArtifact], principal: Optional[Principal]) -> Dict[str, Dict[str, Any]]:
+    """What `_artifact_dict` reads for one artifact, read for a list of them in batches of
+    500 artifacts: their current revisions, leases (an expired one is deleted, as there),
+    newest job in their own project, collaboration counts and cursor, and the caller's
+    permissions in each project, once per project. In place of eight reads per artifact."""
+    now = _now()
+    revisions: Dict[str, ArtifactRevision] = {}
+    leases: Dict[str, ArtifactLease] = {}
+    newest_job: Dict[str, tuple] = {}
+    active: Dict[str, int] = {}
+    cursors: Dict[str, int] = {}
+    comments: Dict[str, int] = {}
+    proposals: Dict[str, int] = {}
+    by_id = {row.id: row for row in rows}
+    ids = list(by_id)
+    for start in range(0, len(ids), 500):
+        batch = ids[start:start + 500]
+        for revision in db.query(ArtifactRevision).filter(ArtifactRevision.artifact_id.in_(batch)) \
+                .filter(ArtifactRevision.revision == select(PlatformArtifact.current_revision)
+                        .where(PlatformArtifact.id == ArtifactRevision.artifact_id).scalar_subquery()):
+            revisions.setdefault(revision.artifact_id, revision)
+        for lease in db.query(ArtifactLease).filter(ArtifactLease.artifact_id.in_(batch)):
+            if lease.expires_at <= now:
+                db.delete(lease)
+            else:
+                leases[lease.artifact_id] = lease
+        # Only the newest job's id is kept per artifact; the jobs themselves are read after.
+        for job_id, subject_id, project_id, updated_at in db.query(
+            PlatformJob.id, PlatformJob.subject_id, PlatformJob.project_id, PlatformJob.updated_at,
+        ).filter(PlatformJob.subject_type == "artifact", PlatformJob.subject_id.in_(batch)).yield_per(1000):
+            if project_id != by_id[subject_id].project_id:
+                continue
+            if subject_id not in newest_job or (updated_at or 0) > newest_job[subject_id][0]:
+                newest_job[subject_id] = (updated_at or 0, job_id)
+        Participant, Event = ArtifactCollaborationParticipant, ArtifactCollaborationEvent
+        active.update(db.query(Participant.artifact_id, func.count()).filter(
+            Participant.artifact_id.in_(batch), Participant.expires_at > now).group_by(Participant.artifact_id).all())
+        cursors.update(db.query(Event.artifact_id, func.max(Event.id)).filter(Event.artifact_id.in_(batch))
+                       .group_by(Event.artifact_id).all())
+        # Comments and proposals record their artifact's project; only those in it are counted.
+        batch_projects = sorted({by_id[artifact_id].project_id for artifact_id in batch})
+        for model, statuses, counts in ((ArtifactReviewComment, ["OPEN"], comments),
+                                        (ArtifactChangeProposal, ["OPEN", "APPROVED", "CONFLICT"], proposals)):
+            for artifact_id, project_id, count in db.query(model.artifact_id, model.project_id, func.count()).filter(
+                model.project_id.in_(batch_projects), model.artifact_id.in_(batch), model.status.in_(statuses),
+            ).group_by(model.artifact_id, model.project_id):
+                if project_id == by_id[artifact_id].project_id:
+                    counts[artifact_id] = count
+    job_ids = sorted(job_id for _, job_id in newest_job.values())
+    jobs: Dict[str, PlatformJob] = {}
+    for start in range(0, len(job_ids), 500):
+        jobs.update((job.id, job) for job in db.query(PlatformJob).filter(PlatformJob.id.in_(job_ids[start:start + 500])))
+    permissions: Dict[str, set] = {}
+    facts: Dict[str, Dict[str, Any]] = {}
+    for row in rows:
+        if row.id not in revisions:
+            raise HTTPException(status_code=404, detail=f"Revision {row.current_revision} not found")
+        if row.project_id not in permissions:
+            permissions[row.project_id] = tenancy.project_permissions(db, principal, row.project_id) if principal else {"*"}
+        facts[row.id] = {
+            "revision": revisions[row.id], "lease": leases.get(row.id),
+            "last_job": jobs.get(newest_job[row.id][1]) if row.id in newest_job else None,
+            "active_collaborators": active.get(row.id, 0), "open_comments": comments.get(row.id, 0),
+            "open_proposals": proposals.get(row.id, 0), "event_cursor": cursors.get(row.id) or 0,
+            "project_allowed": permissions[row.project_id],
+        }
+    return facts
 
 
 def _node_id(node: Dict[str, Any]) -> str:
@@ -1554,7 +1638,9 @@ def list_artifacts(project_id: Optional[str] = None, artifact_type: Optional[str
             query = query.filter(PlatformArtifact.project_id.in_(allowed)) if allowed else query.filter(PlatformArtifact.id == "__none__")
     if artifact_type:
         query = query.filter(PlatformArtifact.artifact_type == artifact_type)
-    return [_artifact_dict(db, row, principal) for row in query.order_by(PlatformArtifact.updated_at.desc()).all()]
+    rows = query.order_by(PlatformArtifact.updated_at.desc()).all()
+    facts = _artifact_list_facts(db, rows, principal)
+    return [_artifact_dict(db, row, principal, facts=facts[row.id]) for row in rows]
 
 
 @router.get("/artifacts/{artifact_id}")

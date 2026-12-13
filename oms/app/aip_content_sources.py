@@ -453,18 +453,43 @@ def suggest_sources(prompt: str = Query(...), scope_context: Optional[str] = Que
                     db: Session = Depends(get_db),
                     principal: Principal = Depends(production_auth.current_principal)):
     """Rank the caller's sources by their best chunk score for the prompt (respecting visibility)."""
+    # Sources, their visibility and their chunks are read in batches of 500 sources, and chunks as
+    # streamed columns, in place of a visibility query and every chunk row per source. Each source
+    # keeps the chunk `_retrieve(k=1)` would return: highest score, then lowest sequence index.
+    sources = (_viewable_sources(db, principal).filter(AcsSource.ingestion_status == "INGESTED")
+               .with_entities(AcsSource.id, AcsSource.display_name).all())
+    source_ids = [src.id for src in sources]
+    visibility: Dict[str, Any] = {}
+    for start in range(0, len(source_ids), 500):
+        for vis in (db.query(AcsVisibility.source_id, AcsVisibility.scope_type, AcsVisibility.resource_ids)
+                    .filter(AcsVisibility.source_id.in_(source_ids[start:start + 500])).all()):
+            visibility.setdefault(vis.source_id, vis)
+
+    def in_scope(source_id: str) -> bool:
+        vis = visibility.get(source_id)
+        if vis is None or vis.scope_type == "always":
+            return True
+        return scope_context is not None and scope_context in (vis.resource_ids or [])
+
+    shown = [src for src in sources if in_scope(src.id)]
+    shown_ids = [src.id for src in shown]
+    best: Dict[str, Any] = {}
+    for start in range(0, len(shown_ids), 500):
+        for chunk in (db.query(AcsChunk.source_id, AcsChunk.heading_path, AcsChunk.text,
+                               AcsChunk.sequence_index, AcsChunk.embedding)
+                      .filter(AcsChunk.source_id.in_(shown_ids[start:start + 500]))
+                      .yield_per(500)):
+            key = (-_hybrid_score(prompt, chunk.text, chunk.embedding or []), chunk.sequence_index)
+            if chunk.source_id not in best or key < best[chunk.source_id][0]:
+                best[chunk.source_id] = (key, chunk.heading_path)
     results = []
-    for src in _viewable_sources(db, principal).filter(AcsSource.ingestion_status == "INGESTED").all():
-        if not _is_in_scope(db, src.id, scope_context):
-            continue
-        top = _retrieve(db, src.id, prompt, k=1)
-        best = top[0]["score"] if top else 0.0
-        best_heading = top[0]["heading_path"] if top else None
+    for src in shown:
+        top = best.get(src.id)
         results.append({
             "source_id": src.id,
             "display_name": src.display_name,
-            "best_score": best,
-            "best_heading_path": best_heading,
+            "best_score": -top[0][0] if top else 0.0,
+            "best_heading_path": top[1] if top else None,
         })
     results.sort(key=lambda r: (-r["best_score"], r["source_id"]))
     return {"prompt": prompt, "suggestions": results}

@@ -77,15 +77,39 @@ def _run_dict(row: OntologyHealthRun) -> Dict[str, Any]:
     }
 
 
-def _property_schema(db: Session, object_type: models.ObjectType) -> tuple[Dict[str, Any], Optional[ontology_core.ObjectTypeProfile]]:
-    profile = db.get(ontology_core.ObjectTypeProfile, object_type.id)
-    if profile and profile.properties:
-        return dict(profile.properties), profile
+def _schema_from(object_type: models.ObjectType, profile_properties: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """A type's properties: its profile's when it has some, else the type's own, less the
+    `__`-prefixed blobs the generator keeps there."""
+    if profile_properties:
+        return dict(profile_properties)
     return {
         name: spec if isinstance(spec, dict) else {"base_type": str(spec)}
         for name, spec in (object_type.properties or {}).items()
         if not str(name).startswith("__")
-    }, profile
+    }
+
+
+def _property_schema(db: Session, object_type: models.ObjectType) -> tuple[Dict[str, Any], Optional[ontology_core.ObjectTypeProfile]]:
+    profile = db.get(ontology_core.ObjectTypeProfile, object_type.id)
+    return _schema_from(object_type, profile.properties if profile else None), profile
+
+
+def _type_facts(db: Session, type_ids: List[str]) -> tuple[Dict[str, Any], set, set]:
+    """Each type's profile columns, the types with an object view and the types with an
+    active policy, read in batches of 500 ids, in place of three reads per type."""
+    profiles: Dict[str, Any] = {}
+    viewed: set = set()
+    governed: set = set()
+    Profile, View, Rule = ontology_core.ObjectTypeProfile, object_views_ops.OvView, platform_core.PolicyRule
+    for start in range(0, len(type_ids), 500):
+        batch = type_ids[start:start + 500]
+        for row in db.query(Profile.object_type_id, Profile.properties, Profile.primary_key, Profile.title_key) \
+                .filter(Profile.object_type_id.in_(batch)):
+            profiles[row.object_type_id] = row
+        viewed.update(value for (value,) in db.query(View.object_type_id).filter(View.object_type_id.in_(batch)).distinct())
+        governed.update(value for (value,) in db.query(Rule.object_type_id)
+                        .filter(Rule.object_type_id.in_(batch), Rule.active == True).distinct())  # noqa: E712
+    return profiles, viewed, governed
 
 
 def _matches_type(value: Any, base_type: str) -> bool:
@@ -144,11 +168,15 @@ def _evaluate_health(db: Session, body: OntologyHealthRequest) -> tuple[List[Dic
     valid_values = 0
     checked_values = 0
     sourced_objects = 0
+    typed_schemas = 0
     now = _now()
+    profiles, viewed, governed = _type_facts(db, sorted(type_ids))
 
     for object_type in object_types:
-        properties, profile = _property_schema(db, object_type)
+        profile = profiles.get(object_type.id)
+        properties = _schema_from(object_type, profile.properties if profile else None)
         total_properties += len(properties)
+        typed_schemas += 1 if properties else 0
         # The columns the checks read, in batches: one pass below folds every count, so no
         # type's objects are held, and nothing is kept from one type to the next.
         objects = db.query(
@@ -245,11 +273,11 @@ def _evaluate_health(db: Session, body: OntologyHealthRequest) -> tuple[List[Dic
                      resource_id=object_type.id, object_type_id=object_type.id, title="Hydrated objects lack source dataset lineage",
                      detail="No object instance records a source asset.", recommendation="Hydrate through an ontology-output pipeline node.", count=object_count)
 
-        if not db.query(object_views_ops.OvView).filter(object_views_ops.OvView.object_type_id == object_type.id).first():
+        if object_type.id not in viewed:
             _finding(findings, code="MISSING_OBJECT_VIEW", severity="WARN", category="usability", resource_type="object_type",
                      resource_id=object_type.id, object_type_id=object_type.id, title="No configured object view",
                      detail="Users only receive the generated fallback presentation.", recommendation="Generate and publish a standard object view.")
-        if not db.query(platform_core.PolicyRule).filter(platform_core.PolicyRule.object_type_id == object_type.id, platform_core.PolicyRule.active == True).first():  # noqa: E712
+        if object_type.id not in governed:
             _finding(findings, code="MISSING_POLICY_COVERAGE", severity="WARN", category="governance", resource_type="object_type",
                      resource_id=object_type.id, object_type_id=object_type.id, title="No explicit object-type policy",
                      detail="Access and action behavior currently relies on project defaults.", recommendation="Add and simulate a scoped policy before production use.")
@@ -263,7 +291,13 @@ def _evaluate_health(db: Session, body: OntologyHealthRequest) -> tuple[List[Dic
         models.LinkInstance.link_type_id.in_([link.id for link in scoped_links]),
     )
     link_count = link_query.count()
-    invalid_link_types = [link for link in scoped_links if not db.get(models.ObjectType, link.source_object_type_id) or not db.get(models.ObjectType, link.target_object_type_id)]
+    # The ends' types are looked up in batches, in place of two reads per link type.
+    end_ids = sorted({str(end) for link in scoped_links for end in (link.source_object_type_id, link.target_object_type_id) if end})
+    existing_types: set = set()
+    for start in range(0, len(end_ids), 500):
+        existing_types.update(value for (value,) in db.query(models.ObjectType.id).filter(models.ObjectType.id.in_(end_ids[start:start + 500])))
+    invalid_link_types = [link for link in scoped_links
+                          if link.source_object_type_id not in existing_types or link.target_object_type_id not in existing_types]
     for link in invalid_link_types:
         _finding(findings, code="BROKEN_LINK_TYPE", severity="ERROR", category="relationships", resource_type="link_type", resource_id=link.id,
                  object_type_id=link.source_object_type_id, title="Link type references a missing object type",
@@ -307,7 +341,7 @@ def _evaluate_health(db: Session, body: OntologyHealthRequest) -> tuple[List[Dic
         "objects": total_objects,
         "link_types": len(scoped_links),
         "links": link_count,
-        "schema_coverage": round(sum(1 for row in object_types if _property_schema(db, row)[0]) / len(object_types), 4) if object_types else 0,
+        "schema_coverage": round(typed_schemas / len(object_types), 4) if object_types else 0,
         "type_conformance": round(valid_values / checked_values, 4) if checked_values else 1.0,
         "lineage_coverage": round(sourced_objects / total_objects, 4) if total_objects else 0,
     }

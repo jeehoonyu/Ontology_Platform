@@ -25,7 +25,7 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import JSON, Integer, String, UniqueConstraint
+from sqlalchemy import JSON, Integer, String, UniqueConstraint, inspect
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from . import models, models_action, ontology_core, production_auth, semantic_scope, tenancy
@@ -286,8 +286,16 @@ def _revision_dict(row: OntologyRevision, include_manifest: bool = True) -> Dict
     return result
 
 
-def _change_set_dict(db: Session, row: OntologyChangeSet) -> Dict[str, Any]:
-    draft = db.get(OntologyRevision, row.draft_revision_id)
+_UNREAD = object()
+
+
+def _change_set_dict(db: Session, row: OntologyChangeSet, checksum: Any = _UNREAD) -> Dict[str, Any]:
+    """A change set as the API shows it, with its draft's checksum when the draft is in the
+    change set's own project. A list passes each checksum, read in batches, so that it does
+    not load every draft revision's whole manifest."""
+    if checksum is _UNREAD:
+        draft = db.get(OntologyRevision, row.draft_revision_id)
+        checksum = draft.checksum if draft and draft.project_id == row.project_id else None
     return {
         "id": row.id,
         "project_id": row.project_id,
@@ -302,12 +310,22 @@ def _change_set_dict(db: Session, row: OntologyChangeSet) -> Dict[str, Any]:
         "impact": row.impact or {},
         "validation": row.validation or {},
         "migration_plan": row.migration_plan or {},
-        "checksum": draft.checksum if draft else None,
+        "checksum": checksum,
         "created_by": row.created_by,
         "reviewer": row.reviewer,
         "created_at": row.created_at,
         "updated_at": row.updated_at,
     }
+
+
+def _rows_by_id(db: Session, model, column, ids) -> Dict[str, Any]:
+    """Read the rows of ``model`` whose ``column`` is in ``ids``, 500 keys a query."""
+    keys = sorted({str(key) for key in ids if key is not None})
+    found: Dict[str, Any] = {}
+    for start in range(0, len(keys), 500):
+        for row in db.query(model).filter(column.in_(keys[start:start + 500])).all():
+            found[str(getattr(row, column.key))] = row
+    return found
 
 
 def _capture_manifest(db: Session, project_id: str, object_type_ids: Optional[List[str]] = None) -> Dict[str, Any]:
@@ -317,12 +335,13 @@ def _capture_manifest(db: Session, project_id: str, object_type_ids: Optional[Li
         object_query = object_query.filter(models.ObjectType.id.in_(selected))
     object_rows = object_query.order_by(models.ObjectType.id).all()
     object_ids = {row.id for row in object_rows}
+    profiles = _rows_by_id(db, ontology_core.ObjectTypeProfile, ontology_core.ObjectTypeProfile.object_type_id, [row.id for row in object_rows])
     object_types: List[Dict[str, Any]] = []
     for row in object_rows:
         raw_properties = row.properties or {}
         manager = _copy_json(raw_properties.get("__manager") or {})
         properties = {name: _copy_json(spec) for name, spec in raw_properties.items() if not name.startswith("__")}
-        profile = db.get(ontology_core.ObjectTypeProfile, row.id)
+        profile = profiles.get(row.id)
         if profile:
             profile_properties = profile.properties or {}
             properties = {
@@ -623,8 +642,29 @@ def _impact_and_migration(db: Session, project_id: str, diff: Dict[str, Any]) ->
 def _apply_manifest(db: Session, project_id: str, manifest: Dict[str, Any]) -> Dict[str, Any]:
     applied = {"object_types": 0, "link_types": 0, "action_types": 0, "archived": 0}
     now = _now()
-    for item in manifest.get("object_types") or []:
-        row = db.get(models.ObjectType, item["id"])
+    object_items = manifest.get("object_types") or []
+    link_items = manifest.get("link_types") or []
+    action_items = manifest.get("action_types") or []
+    object_rows = _rows_by_id(db, models.ObjectType, models.ObjectType.id, [item["id"] for item in object_items])
+    profiles = _rows_by_id(db, ontology_core.ObjectTypeProfile, ontology_core.ObjectTypeProfile.object_type_id, [item["id"] for item in object_items])
+    link_rows = _rows_by_id(db, models.LinkType, models.LinkType.id, [item["id"] for item in link_items])
+    action_rows = _rows_by_id(db, models.ActionType, models.ActionType.id, [item["id"] for item in action_items])
+    # Only this project's link types are archived (another project's is refused below), so
+    # only theirs are checked for remaining links in this project.
+    archived_link_ids = sorted({
+        str(item["id"]) for item in link_items
+        if item.get("status") == "ARCHIVED" and str(item["id"]) in link_rows and link_rows[str(item["id"])].project_id == project_id
+    })
+    linked_type_ids = set()
+    for start in range(0, len(archived_link_ids), 500):
+        linked_type_ids.update(
+            value for (value,) in db.query(models.LinkInstance.link_type_id)
+            .filter(models.LinkInstance.project_id == project_id, models.LinkInstance.link_type_id.in_(archived_link_ids[start:start + 500]))
+            .distinct()
+            .all()
+        )
+    for item in object_items:
+        row = object_rows.get(str(item["id"]))
         if row and row.project_id != project_id:
             raise HTTPException(status_code=409, detail=f"Object type '{row.id}' belongs to another project")
         manager = _copy_json(item.get("manager") or {})
@@ -635,13 +675,14 @@ def _apply_manifest(db: Session, project_id: str, manifest: Dict[str, Any]) -> D
         if not row:
             row = models.ObjectType(id=item["id"], project_id=project_id, display_name=item.get("display_name") or item["id"], description=item.get("description"), properties=properties, created_at=now, updated_at=now)
             db.add(row)
+            object_rows[str(item["id"])] = row
         else:
             row.display_name = item.get("display_name") or item["id"]
             row.description = item.get("description")
             row.properties = properties
             row.updated_at = now
         profile_data = item.get("profile") or {}
-        profile = db.get(ontology_core.ObjectTypeProfile, item["id"])
+        profile = profiles.get(str(item["id"]))
         if profile:
             profile.api_name = profile_data.get("api_name") or profile.api_name
             profile.primary_key = item.get("primary_key")
@@ -653,22 +694,25 @@ def _apply_manifest(db: Session, project_id: str, manifest: Dict[str, Any]) -> D
             profile.properties = _copy_json(item.get("properties") or {})
             profile.updated_at = now
         elif item.get("primary_key"):
-            db.add(ontology_core.ObjectTypeProfile(object_type_id=item["id"], api_name=profile_data.get("api_name") or item["id"], primary_key=item.get("primary_key"), title_key=item.get("title_key"), icon=profile_data.get("icon"), color=profile_data.get("color"), plural_name=profile_data.get("plural_name"), groups=profile_data.get("groups") or [], properties=_copy_json(item.get("properties") or {}), created_at=now, updated_at=now))
+            profile = ontology_core.ObjectTypeProfile(object_type_id=item["id"], api_name=profile_data.get("api_name") or item["id"], primary_key=item.get("primary_key"), title_key=item.get("title_key"), icon=profile_data.get("icon"), color=profile_data.get("color"), plural_name=profile_data.get("plural_name"), groups=profile_data.get("groups") or [], properties=_copy_json(item.get("properties") or {}), created_at=now, updated_at=now)
+            db.add(profile)
+            profiles[str(item["id"])] = profile
         applied["object_types"] += 1
         if item.get("status") == "ARCHIVED":
             applied["archived"] += 1
-    for item in manifest.get("link_types") or []:
-        row = db.get(models.LinkType, item["id"])
+    for item in link_items:
+        row = link_rows.get(str(item["id"]))
+        if row and row.project_id != project_id:
+            raise HTTPException(status_code=409, detail=f"Link type '{row.id}' belongs to another project")
         if item.get("status") == "ARCHIVED":
-            if row and not db.query(models.LinkInstance).filter(models.LinkInstance.link_type_id == row.id).first():
+            if row and row.id not in linked_type_ids and inspect(row).persistent and row not in db.deleted:
                 db.delete(row)
             applied["archived"] += 1
             continue
-        if row and row.project_id != project_id:
-            raise HTTPException(status_code=409, detail=f"Link type '{row.id}' belongs to another project")
         if not row:
             row = models.LinkType(id=item["id"], project_id=project_id, display_name=item.get("display_name") or item["id"], description=item.get("description"), source_object_type_id=item["source_object_type_id"], target_object_type_id=item["target_object_type_id"], cardinality=item.get("cardinality", "MANY_TO_MANY"))
             db.add(row)
+            link_rows[str(item["id"])] = row
         else:
             row.display_name = item.get("display_name") or item["id"]
             row.description = item.get("description")
@@ -676,8 +720,8 @@ def _apply_manifest(db: Session, project_id: str, manifest: Dict[str, Any]) -> D
             row.target_object_type_id = item["target_object_type_id"]
             row.cardinality = item.get("cardinality", "MANY_TO_MANY")
         applied["link_types"] += 1
-    for item in manifest.get("action_types") or []:
-        row = db.get(models.ActionType, item["id"])
+    for item in action_items:
+        row = action_rows.get(str(item["id"]))
         if row and row.project_id != project_id:
             raise HTTPException(status_code=409, detail=f"Action type '{row.id}' belongs to another project")
         rules = _copy_json(item.get("rules") or {})
@@ -687,6 +731,7 @@ def _apply_manifest(db: Session, project_id: str, manifest: Dict[str, Any]) -> D
         if not row:
             row = models.ActionType(id=item["id"], project_id=project_id, display_name=item.get("display_name") or item["id"], description=item.get("description"), parameters=_copy_json(item.get("parameters") or {}), rules=rules)
             db.add(row)
+            action_rows[str(item["id"])] = row
         else:
             row.display_name = item.get("display_name") or item["id"]
             row.description = item.get("description")
@@ -1040,7 +1085,23 @@ def list_ontology_change_sets(project_id: Optional[str] = None, status: Optional
         query = query.filter(OntologyChangeSet.project_id == project_id)
     if status:
         query = query.filter(OntologyChangeSet.status == status.upper())
-    return [_change_set_dict(db, row) for row in query.order_by(OntologyChangeSet.updated_at.desc()).all()]
+    rows = query.order_by(OntologyChangeSet.updated_at.desc()).all()
+    # Each draft's checksum is read in batches of 500, not each draft's whole revision, and
+    # only from the projects of the change sets listed; a draft counts in its own project.
+    draft_ids = sorted({row.draft_revision_id for row in rows if row.draft_revision_id})
+    row_projects = sorted({row.project_id for row in rows})
+    drafts: Dict[str, tuple] = {}
+    for start in range(0, len(draft_ids), 500):
+        for draft_id, draft_project, draft_checksum in db.query(
+            OntologyRevision.id, OntologyRevision.project_id, OntologyRevision.checksum,
+        ).filter(OntologyRevision.project_id.in_(row_projects), OntologyRevision.id.in_(draft_ids[start:start + 500])):
+            drafts[draft_id] = (draft_project, draft_checksum)
+
+    def checksum(row: OntologyChangeSet) -> Optional[str]:
+        project_id, value = drafts.get(row.draft_revision_id, (None, None))
+        return value if project_id == row.project_id else None
+
+    return [_change_set_dict(db, row, checksum(row)) for row in rows]
 
 
 @router.get("/api/v1/ontology/change-sets/{change_set_id}")
