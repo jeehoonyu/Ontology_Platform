@@ -2212,13 +2212,21 @@ def create_sentinel_case(request: schemas.SentinelCaseCreate, db: Session = Depe
 
 
 @app.get("/cases", response_model=List[schemas.ObjectInstance])
-def list_sentinel_cases(db: Session = Depends(get_db),
+def list_sentinel_cases(limit: int = Query(100, ge=1, le=1000), offset: int = Query(0, ge=0),
+                        db: Session = Depends(get_db),
                         principal: production_auth.Principal = Depends(production_auth.require_permission("view"))):
+    """One page of the cases the caller can see, ordered by id.
+
+    The list read every case in one query, so a long-running deployment returned
+    and masked its whole case history on each call. `limit` and `offset` page it.
+    """
     query = db.query(models.ObjectInstance).filter(
         models.ObjectInstance.object_type_id == "sentinel_case"
     )
     projects = semantic_scope.visible_projects(db, principal)
-    rows = (query if projects is None else query.filter(models.ObjectInstance.project_id.in_(projects))).all()
+    if projects is not None:
+        query = query.filter(models.ObjectInstance.project_id.in_(projects))
+    rows = query.order_by(models.ObjectInstance.id).offset(offset).limit(limit).all()
     mask = property_masking.for_principal(db, principal, object_type_ids=["sentinel_case"])
     return rows if mask.empty else [mask.object(_object_to_dict(row)) for row in rows]
 
