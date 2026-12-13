@@ -177,6 +177,20 @@ def _get_interface(db: Session, interface_id: str) -> OntologyInterface:
     return iface
 
 
+def _readable_implementations(db: Session, principal: production_auth.Principal, query) -> List["IfaceImplementation"]:
+    """Implementations whose object type the caller may view.
+
+    An interface spans projects by design, so the rows implementing it name other projects'
+    object types and their property mappings. Each one is shown only to a caller who could
+    read that object type directly.
+    """
+    projects = tenancy.accessible_project_ids(db, semantic_scope.effective_principal(principal), "view")
+    if projects is not None:
+        readable = db.query(models.ObjectType.id).filter(models.ObjectType.project_id.in_(projects))
+        query = query.filter(IfaceImplementation.object_type_id.in_(readable.scalar_subquery()))
+    return query.all()
+
+
 def _resolve_properties(db: Session, interface_id: str) -> (Dict[str, dict], Dict[str, str]):
     """
     BFS the `extends` chain (cycle-safe). Union parents' properties with local;
@@ -344,6 +358,7 @@ def create_link_constraint(
     interface_id: str,
     body: LinkConstraintCreate,
     db: Session = Depends(get_db),
+    principal: production_auth.Principal = Depends(production_auth.require_permission("edit")),
 ):
     _get_interface(db, interface_id)
     if body.target_kind not in VALID_TARGET_KINDS:
@@ -356,8 +371,9 @@ def create_link_constraint(
         if not db.query(OntologyInterface).filter(OntologyInterface.id == body.target_id).first():
             raise HTTPException(status_code=404, detail=f"Target interface '{body.target_id}' not found")
     else:
-        if not db.query(models.ObjectType).filter(models.ObjectType.id == body.target_id).first():
-            raise HTTPException(status_code=404, detail=f"Target object type '{body.target_id}' not found")
+        # An unscoped existence check answered "does this project have this type" for any
+        # project; the target has to be one the caller can read.
+        semantic_scope.object_type_for(db, principal, body.target_id, "view")
 
     cid = body.id or uuid.uuid4().hex
     if db.query(IfaceLinkConstraint).filter(IfaceLinkConstraint.id == cid).first():
@@ -376,7 +392,7 @@ def create_link_constraint(
     db.add(row)
     db.add(models_action.AuditLog(
         id=uuid.uuid4().hex,
-        actor="system",
+        actor=semantic_scope.principal_id(principal),
         event_type="interfaces.link_constraint.created",
         subject_type="iface_link_constraint",
         subject_id=cid,
@@ -415,6 +431,7 @@ def delete_link_constraint(
     interface_id: str,
     cid: str,
     db: Session = Depends(get_db),
+    principal: production_auth.Principal = Depends(production_auth.require_permission("edit")),
 ) -> Dict[str, Any]:
     _get_interface(db, interface_id)
     row = (
@@ -425,6 +442,16 @@ def delete_link_constraint(
     if not row:
         raise HTTPException(status_code=404, detail=f"IfaceLinkConstraint '{cid}' not found")
     db.delete(row)
+    # Interfaces are shared by every project, so removing a constraint changes what each
+    # implementer must satisfy; it was the one change here that left no record.
+    db.add(models_action.AuditLog(
+        id=uuid.uuid4().hex,
+        actor=semantic_scope.principal_id(principal),
+        event_type="interfaces.link_constraint.deleted",
+        subject_type="iface_link_constraint",
+        subject_id=cid,
+        payload={"interface_id": interface_id, "api_name": row.api_name},
+    ))
     db.commit()
     return {"deleted": cid}
 
@@ -559,7 +586,7 @@ def implement_interface(
     db.add(row)
     db.add(models_action.AuditLog(
         id=uuid.uuid4().hex,
-        actor="system",
+        actor=semantic_scope.principal_id(principal),
         event_type="interfaces.implementation.created",
         subject_type="iface_implementation",
         subject_id=impl_id,
@@ -571,10 +598,13 @@ def implement_interface(
 
 
 @router.get("/object-types/{object_type_id}/implemented-interfaces")
-def list_implemented_interfaces(object_type_id: str, db: Session = Depends(get_db)) -> Dict[str, Any]:
-    ot = db.query(models.ObjectType).filter(models.ObjectType.id == object_type_id).first()
-    if not ot:
-        raise HTTPException(status_code=404, detail=f"ObjectType '{object_type_id}' not found")
+def list_implemented_interfaces(
+    object_type_id: str,
+    db: Session = Depends(get_db),
+    principal: production_auth.Principal = Depends(production_auth.require_permission("view")),
+) -> Dict[str, Any]:
+    # This read any project's object type by id and returned its property mappings.
+    semantic_scope.object_type_for(db, principal, object_type_id, "view")
     impls = (
         db.query(IfaceImplementation)
         .filter(IfaceImplementation.object_type_id == object_type_id)
@@ -587,13 +617,16 @@ def list_implemented_interfaces(object_type_id: str, db: Session = Depends(get_d
 
 
 @router.get("/interfaces/{interface_id}/implementations")
-def list_interface_implementations(interface_id: str, db: Session = Depends(get_db)) -> Dict[str, Any]:
+def list_interface_implementations(
+    interface_id: str,
+    db: Session = Depends(get_db),
+    principal: production_auth.Principal = Depends(production_auth.require_permission("view")),
+) -> Dict[str, Any]:
     _get_interface(db, interface_id)
-    impls = (
-        db.query(IfaceImplementation)
-        .filter(IfaceImplementation.interface_id == interface_id)
-        .all()
-    )
+    # Every implementer in the deployment was listed, with its property mappings: a directory
+    # of other projects' schemas for anyone who could name the interface.
+    impls = _readable_implementations(
+        db, principal, db.query(IfaceImplementation).filter(IfaceImplementation.interface_id == interface_id))
     return {
         "interface_id": interface_id,
         "implementations": [ImplementationRead.model_validate(i).model_dump() for i in impls],
@@ -609,11 +642,10 @@ def check_object_type(
     interface_id: str,
     body: CheckObjectTypeRequest,
     db: Session = Depends(get_db),
+    principal: production_auth.Principal = Depends(production_auth.require_permission("view")),
 ):
     _get_interface(db, interface_id)
-    ot = db.query(models.ObjectType).filter(models.ObjectType.id == body.object_type_id).first()
-    if not ot:
-        raise HTTPException(status_code=404, detail=f"ObjectType '{body.object_type_id}' not found")
+    ot = semantic_scope.object_type_for(db, principal, body.object_type_id, "view")
 
     flattened, _ = _resolve_properties(db, interface_id)
     resolved_constraints = _resolve_link_constraints(db, interface_id)
@@ -652,7 +684,8 @@ def check_object_type(
         if not mapped_lt:
             missing_link_constraints.append(api_name)
             continue
-        lt = db.query(models.LinkType).filter(models.LinkType.id == mapped_lt).first()
+        lt = (db.query(models.LinkType)
+              .filter(models.LinkType.id == mapped_lt, models.LinkType.project_id == ot.project_id).first())
         if not lt or lt.source_object_type_id != body.object_type_id:
             missing_link_constraints.append(api_name)
             continue
@@ -785,6 +818,7 @@ def create_interface_action(
     interface_id: str,
     body: InterfaceActionCreate,
     db: Session = Depends(get_db),
+    principal: production_auth.Principal = Depends(production_auth.require_permission("edit")),
 ):
     _get_interface(db, interface_id)
     if body.operation not in VALID_OPERATIONS:
@@ -824,7 +858,7 @@ def create_interface_action(
     db.add(row)
     db.add(models_action.AuditLog(
         id=uuid.uuid4().hex,
-        actor="system",
+        actor=semantic_scope.principal_id(principal),
         event_type="interfaces.action.created",
         subject_type="iface_action",
         subject_id=action_id,

@@ -7,7 +7,7 @@ Tables:
 """
 
 from .database import Base, get_db
-from . import models, models_action, production_auth, semantic_scope
+from . import models, models_action, production_auth, semantic_scope, tenancy
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import String, Integer, JSON, Boolean, Float, ForeignKey
 from sqlalchemy.orm import Mapped, mapped_column, Session
@@ -204,6 +204,7 @@ router = APIRouter(tags=["ontology-interfaces"])
 def create_shared_property_type(
     body: SharedPropertyTypeCreate,
     db: Session = Depends(get_db),
+    principal: production_auth.Principal = Depends(production_auth.require_permission("edit")),
 ):
     if body.base_type not in VALID_BASE_TYPES:
         raise HTTPException(
@@ -226,7 +227,7 @@ def create_shared_property_type(
     db.add(row)
     db.add(models_action.AuditLog(
         id=uuid.uuid4().hex,
-        actor="system",
+        actor=semantic_scope.principal_id(principal),
         event_type="ontology.shared_property_type.created",
         subject_type="shared_property_type",
         subject_id=spt_id,
@@ -323,7 +324,7 @@ def apply_shared_property_type(
 
     db.add(models_action.AuditLog(
         id=uuid.uuid4().hex,
-        actor="system",
+        actor=semantic_scope.principal_id(principal),
         event_type="ontology.shared_property_type.applied",
         subject_type="shared_property_type",
         subject_id=spt_id,
@@ -355,6 +356,9 @@ def detach_shared_property_type(
     if not spt:
         raise HTTPException(status_code=404, detail=f"SharedPropertyType '{spt_id}' not found")
 
+    # The object type is checked before the application is looked up: in the other order a
+    # 404 or 403 told any caller whether another project's property was locked to this type.
+    ot = semantic_scope.object_type_for(db, principal, body.object_type_id, "edit")
     app_row = db.query(SptApplication).filter(
         SptApplication.shared_property_type_id == spt_id,
         SptApplication.object_type_id == body.object_type_id,
@@ -369,8 +373,6 @@ def detach_shared_property_type(
             ),
         )
 
-    # Same body-supplied id, and this direction *unlocks* a governed property.
-    ot = semantic_scope.object_type_for(db, principal, body.object_type_id, "edit")
     if ot:
         props = dict(ot.properties or {})
         prop = props.get(body.property_name)
@@ -385,7 +387,7 @@ def detach_shared_property_type(
     db.delete(app_row)
     db.add(models_action.AuditLog(
         id=uuid.uuid4().hex,
-        actor="system",
+        actor=semantic_scope.principal_id(principal),
         event_type="ontology.shared_property_type.detached",
         subject_type="shared_property_type",
         subject_id=spt_id,
@@ -410,17 +412,22 @@ def detach_shared_property_type(
 def list_shared_property_type_consumers(
     spt_id: str,
     db: Session = Depends(get_db),
+    principal: production_auth.Principal = Depends(production_auth.require_permission("view")),
 ):
-    """List every object-type property currently inheriting from this SPT."""
+    """List the object-type properties inheriting from this SPT that the caller can read.
+
+    A shared property type is shared by every project, so its consumers are other projects'
+    object types; each is listed only to a caller who could read that type directly.
+    """
     spt = db.query(SharedPropertyType).filter(SharedPropertyType.id == spt_id).first()
     if not spt:
         raise HTTPException(status_code=404, detail=f"SharedPropertyType '{spt_id}' not found")
-    return (
-        db.query(SptApplication)
-        .filter(SptApplication.shared_property_type_id == spt_id)
-        .order_by(SptApplication.created_at)
-        .all()
-    )
+    query = db.query(SptApplication).filter(SptApplication.shared_property_type_id == spt_id)
+    projects = tenancy.accessible_project_ids(db, semantic_scope.effective_principal(principal), "view")
+    if projects is not None:
+        readable = db.query(models.ObjectType.id).filter(models.ObjectType.project_id.in_(projects))
+        query = query.filter(SptApplication.object_type_id.in_(readable.scalar_subquery()))
+    return query.order_by(SptApplication.created_at).all()
 
 
 # ---------------------------------------------------------------------------
@@ -431,6 +438,7 @@ def list_shared_property_type_consumers(
 def create_interface(
     body: OntologyInterfaceCreate,
     db: Session = Depends(get_db),
+    principal: production_auth.Principal = Depends(production_auth.require_permission("edit")),
 ):
     iface_id = body.id or uuid.uuid4().hex
     existing = db.query(OntologyInterface).filter(OntologyInterface.id == iface_id).first()
@@ -464,7 +472,7 @@ def create_interface(
     db.add(row)
     db.add(models_action.AuditLog(
         id=uuid.uuid4().hex,
-        actor="system",
+        actor=semantic_scope.principal_id(principal),
         event_type="ontology.interface.created",
         subject_type="ontology_interface",
         subject_id=iface_id,
