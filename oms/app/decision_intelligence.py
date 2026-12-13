@@ -17,7 +17,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
-from sqlalchemy import Boolean, Integer, JSON, String
+from sqlalchemy import Boolean, Integer, JSON, String, or_
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from . import models, models_action, production_auth, property_masking, tenancy
@@ -1155,6 +1155,33 @@ def _scenario_baseline(db: Session, seed_object_ids: List[str], project_id: str)
     return baseline
 
 
+def _links_touching(db: Session, object_ids: set, project_id: str, link_type_id: Optional[str],
+                    direction: str) -> List[Tuple[str, str]]:
+    """(source, target) of the project's links with an end the rule follows in `object_ids`, by link id.
+
+    A propagation rule only follows links that leave or reach an impacted object, so only those
+    are read, as columns in batches, rather than every link of the project per rule."""
+    link = models.LinkInstance
+    ordered = sorted(item for item in object_ids if item is not None)
+    found: Dict[str, Tuple[str, str]] = {}
+    for start in range(0, len(ordered), 500):
+        chunk = ordered[start:start + 500]
+        ends = []
+        if direction in {"outgoing", "both"}:
+            ends.append(link.source_object_id.in_(chunk))
+        if direction in {"incoming", "both"}:
+            ends.append(link.target_object_id.in_(chunk))
+        if not ends:
+            return []
+        query = db.query(link).with_entities(link.id, link.source_object_id, link.target_object_id).filter(
+            link.project_id == project_id, or_(*ends))
+        if link_type_id:
+            query = query.filter(link.link_type_id == link_type_id)
+        for link_id, source_id, target_id in query:
+            found[link_id] = (source_id, target_id)
+    return [found[key] for key in sorted(found)]
+
+
 def run_scenario_inline(
     db: Session,
     *,
@@ -1184,15 +1211,12 @@ def run_scenario_inline(
         direction = str(rule.get("direction", "both")).lower()
         set_values = rule.get("set") or {}
         impacted_ids = set(seed_object_ids) | set((overrides or {}).keys())
-        query = db.query(models.LinkInstance).filter(models.LinkInstance.project_id == project_id)
-        if link_type_id:
-            query = query.filter(models.LinkInstance.link_type_id == link_type_id)
-        for link in query.all():
+        for source_id, target_id_of_link in _links_touching(db, impacted_ids, project_id, link_type_id, direction):
             targets = []
-            if direction in {"outgoing", "both"} and link.source_object_id in impacted_ids:
-                targets.append(link.target_object_id)
-            if direction in {"incoming", "both"} and link.target_object_id in impacted_ids:
-                targets.append(link.source_object_id)
+            if direction in {"outgoing", "both"} and source_id in impacted_ids:
+                targets.append(target_id_of_link)
+            if direction in {"incoming", "both"} and target_id_of_link in impacted_ids:
+                targets.append(source_id)
             for target_id in targets:
                 obj = db.get(models.ObjectInstance, target_id)
                 if not obj or obj.project_id != project_id:
