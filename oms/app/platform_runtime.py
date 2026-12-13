@@ -1253,24 +1253,51 @@ def ontology_change_impact(body: OntologyImpactRequest, principal: Principal = D
         (str((row.definition or {}).get("consumer_kind") or ""), str((row.definition or {}).get("consumer_id") or ""))
         for row in binding_rows
     }
-    pipeline_rows = db.query(pipeline_builder_ops.PipelineBuilderGraph).filter(pipeline_builder_ops.PipelineBuilderGraph.project_id == project_id).all()
+    # Each consumer table is read as the columns the match needs, in batches, and only the
+    # matches are kept, so the report never holds every graph, module or artifact at once.
+    graph_table = pipeline_builder_ops.PipelineBuilderGraph
     pipelines = [
-        row for row in pipeline_rows
+        row for row in (
+            db.query(graph_table.id, graph_table.display_name, graph_table.nodes, graph_table.edges)
+            .filter(graph_table.project_id == project_id)
+            .order_by(graph_table.id)
+            .yield_per(1000)
+        )
         if ("pipeline", row.id) in exact_consumers
         or (("pipeline", row.id) not in all_bound_consumers and any(token in str(row.nodes or []) or token in str(row.edges or []) for token in search_tokens))
     ]
-    workshop_rows = db.query(apps.WorkshopModule).filter(apps.WorkshopModule.project_id == project_id).all()
+    module_table = apps.WorkshopModule
     workshops = [
-        row for row in workshop_rows
+        row for row in (
+            db.query(module_table.id, module_table.display_name, module_table.layout, module_table.widgets, module_table.variables)
+            .filter(module_table.project_id == project_id)
+            .order_by(module_table.id)
+            .yield_per(1000)
+        )
         if ("workshop", row.id) in exact_consumers
         or (("workshop", row.id) not in all_bound_consumers and body.object_type_id in str({"layout": row.layout, "widgets": row.widgets, "variables": row.variables}))
     ]
-    artifact_rows = db.query(PlatformArtifact).filter(PlatformArtifact.project_id == project_id).all()
-    dependent_artifacts = [
-        row for row in artifact_rows
-        if (f"artifact.{row.artifact_type}", row.id) in exact_consumers
-        or ((f"artifact.{row.artifact_type}", row.id) not in all_bound_consumers and body.object_type_id in str(_revision(db, row.id, row.current_revision).state or {}))
-    ]
+    # Each artifact's current revision state is joined in the same read, in place of one
+    # query per artifact; a missing current revision still fails as it did.
+    dependent_artifacts = []
+    for row in (
+        db.query(
+            PlatformArtifact.id, PlatformArtifact.artifact_type, PlatformArtifact.display_name,
+            PlatformArtifact.current_revision, ArtifactRevision.id.label("revision_row_id"), ArtifactRevision.state,
+        )
+        .outerjoin(ArtifactRevision, (ArtifactRevision.artifact_id == PlatformArtifact.id) & (ArtifactRevision.revision == PlatformArtifact.current_revision))
+        .filter(PlatformArtifact.project_id == project_id)
+        .order_by(PlatformArtifact.id)
+        .yield_per(1000)
+    ):
+        consumer = (f"artifact.{row.artifact_type}", row.id)
+        if consumer in exact_consumers:
+            dependent_artifacts.append(row)
+        elif consumer not in all_bound_consumers:
+            if row.revision_row_id is None:
+                raise HTTPException(status_code=404, detail=f"Revision {row.current_revision} not found")
+            if body.object_type_id in str(row.state or {}):
+                dependent_artifacts.append(row)
     represented = {("pipeline", row.id) for row in pipelines} | {("workshop", row.id) for row in workshops}
     represented |= {(f"artifact.{row.artifact_type}", row.id) for row in dependent_artifacts}
     other_consumers = [
