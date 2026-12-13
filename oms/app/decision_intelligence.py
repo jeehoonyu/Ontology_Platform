@@ -1173,10 +1173,25 @@ def _build_entity_candidates(
     return candidates
 
 
-def _scenario_baseline(db: Session, seed_object_ids: List[str], project_id: str) -> Dict[str, Dict[str, Any]]:
+def _objects_in_project(db: Session, object_ids: Any, project_id: str) -> Dict[str, models.ObjectInstance]:
+    """The project's objects among `object_ids`, read in batches of 500 in place of one read each."""
+    ordered = sorted({item for item in object_ids if isinstance(item, str)})
+    found: Dict[str, models.ObjectInstance] = {}
+    for start in range(0, len(ordered), 500):
+        for obj in db.query(models.ObjectInstance).filter(
+                models.ObjectInstance.project_id == project_id,
+                models.ObjectInstance.id.in_(ordered[start:start + 500])).all():
+            found[obj.id] = obj
+    return found
+
+
+def _scenario_baseline(db: Session, seed_object_ids: List[str], project_id: str,
+                       objects: Optional[Dict[str, models.ObjectInstance]] = None) -> Dict[str, Dict[str, Any]]:
     baseline = {}
+    if objects is None:
+        objects = _objects_in_project(db, seed_object_ids, project_id)
     for object_id in seed_object_ids:
-        obj = db.get(models.ObjectInstance, object_id)
+        obj = objects.get(object_id)
         if obj and obj.project_id == project_id:
             baseline[obj.id] = _object_dict(obj)
     return baseline
@@ -1218,11 +1233,13 @@ def run_scenario_inline(
     project_id: str = "default",
 ) -> Dict[str, Any]:
     propagation_rules = propagation_rules or []
-    baseline = _scenario_baseline(db, seed_object_ids, project_id)
+    # The seeds and overridden objects are read once, in batches of 500.
+    objects = _objects_in_project(db, list(seed_object_ids) + list((overrides or {}).keys()), project_id)
+    baseline = _scenario_baseline(db, seed_object_ids, project_id, objects)
     scenario_output = copy.deepcopy(baseline)
 
     for object_id, patch in (overrides or {}).items():
-        obj = db.get(models.ObjectInstance, object_id)
+        obj = objects.get(object_id)
         if not obj or obj.project_id != project_id:
             continue
         if object_id not in scenario_output:
@@ -1238,14 +1255,23 @@ def run_scenario_inline(
         direction = str(rule.get("direction", "both")).lower()
         set_values = rule.get("set") or {}
         impacted_ids = set(seed_object_ids) | set((overrides or {}).keys())
-        for source_id, target_id_of_link in _links_touching(db, impacted_ids, project_id, link_type_id, direction):
+        touching = _links_touching(db, impacted_ids, project_id, link_type_id, direction)
+        # Every object a link can lead to, read in batches of 500 before the rule runs.
+        reached = set()
+        for source_id, target_id_of_link in touching:
+            if direction in {"outgoing", "both"} and source_id in impacted_ids:
+                reached.add(target_id_of_link)
+            if direction in {"incoming", "both"} and target_id_of_link in impacted_ids:
+                reached.add(source_id)
+        objects.update(_objects_in_project(db, reached - set(objects), project_id))
+        for source_id, target_id_of_link in touching:
             targets = []
             if direction in {"outgoing", "both"} and source_id in impacted_ids:
                 targets.append(target_id_of_link)
             if direction in {"incoming", "both"} and target_id_of_link in impacted_ids:
                 targets.append(source_id)
             for target_id in targets:
-                obj = db.get(models.ObjectInstance, target_id)
+                obj = objects.get(target_id)
                 if not obj or obj.project_id != project_id:
                     continue
                 if target_id not in scenario_output:
@@ -1861,8 +1887,11 @@ def split_entity_object(object_id: str, body: EntitySplitRequest = EntitySplitRe
 def create_decision_scenario(body: DecisionScenarioRequest, principal: production_auth.Principal = Depends(production_auth.require_permission("edit")), db: Session = Depends(get_db)):
     tenancy.assert_project_permission(db, principal, body.project_id, "edit")
     referenced_ids = set(body.seed_object_ids) | set(body.overrides.keys())
-    for object_id in referenced_ids:
-        obj = db.get(models.ObjectInstance, object_id)
+    # Read in batches of 500; the first missing id in sorted order is named, where before it
+    # was whichever the set gave first.
+    present = _objects_in_project(db, referenced_ids, body.project_id)
+    for object_id in sorted(referenced_ids):
+        obj = present.get(object_id)
         if not obj or obj.project_id != body.project_id:
             raise HTTPException(status_code=422, detail=f"ObjectInstance '{object_id}' is not in project '{body.project_id}'")
     scenario_id = body.id or _new_id("scenario")
