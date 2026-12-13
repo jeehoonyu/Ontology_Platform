@@ -162,7 +162,9 @@ VALUE = {"id": "north_rank", "display_name": "North rank", "blocks": [
     {"type": "object_aggregate", "object_type_id": "pump", "op": "max", "field": "rank",
      "filters": {"site": "north"}, "output": "top"}]}
 check(client.post("/logic-functions", json=VALUE).status_code in (200, 201), "the value function is created")
-top = client.post("/logic-functions/north_rank/run", json={"inputs": {}}).json()["outputs"]["top"]
+with IdentityMapWatch() as watch:
+    top = client.post("/logic-functions/north_rank/run", json={"inputs": {}}).json()["outputs"]["top"]
 check(top["value"] == max(range(0, CORPUS, 3)) and top["count"] == NORTH, "a max block still reads the values", top)
+check(watch.peak <= CEILING, f"the max block held at most {CEILING} objects, not {NORTH}", watch.peak)
 
 print(f"aggregate count bounds: {passed} checks passed")

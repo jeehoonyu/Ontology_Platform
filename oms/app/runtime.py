@@ -4242,17 +4242,19 @@ def _exec_logic_block_list(
                 "filter": _logic_filter_fields(block.get("filters", {})),
                 "aggregate": [field] if op in {"sum", "avg", "min", "max"} else [],
             })
-            # A count is the total alone; only the value ops need the rows.
-            rows, count = _logic_object_rows(
-                db, block.get("object_type_id"), block.get("filters", {}),
-                limit=10 ** 9 if op in {"sum", "avg", "min", "max"} else 0,
-                project_id=logic_function.project_id,
-            )
-            nums = [
-                (i.properties or {}).get(field)
-                for i in rows
-                if isinstance((i.properties or {}).get(field), (int, float)) and not isinstance((i.properties or {}).get(field), bool)
-            ]
+            # A count is the total alone; the value ops fold the rows as they stream past.
+            nums: List[Any] = []
+            if op in {"sum", "avg", "min", "max"}:
+                count = 0
+                for row in _logic_object_stream(db, block.get("object_type_id"), block.get("filters", {}),
+                                                project_id=logic_function.project_id):
+                    count += 1
+                    number = (row.properties or {}).get(field)
+                    if isinstance(number, (int, float)) and not isinstance(number, bool):
+                        nums.append(number)
+            else:
+                _, count = _logic_object_rows(db, block.get("object_type_id"), block.get("filters", {}), limit=0,
+                                              project_id=logic_function.project_id)
             if op == "count":
                 value: Any = count
             elif op == "sum":
