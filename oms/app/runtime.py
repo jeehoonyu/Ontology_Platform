@@ -4088,7 +4088,8 @@ def _eval_logic_condition(condition: Dict[str, Any], scope: Dict[str, Any], db: 
     if "object_count" in condition:
         spec = condition["object_count"]
         _logic_refuse(mask, spec.get("object_type_id"), {"filter": _logic_filter_fields(spec.get("filters", {}))})
-        _, count = _logic_object_rows(db, spec.get("object_type_id"), spec.get("filters", {}), limit=10 ** 9,
+        # Only the total is compared, so no row is fetched.
+        _, count = _logic_object_rows(db, spec.get("object_type_id"), spec.get("filters", {}), limit=0,
                                       project_id=project_id)
         return _logic_cmp(condition.get("op", "gt"), count, condition.get("value", 0))
     left = resolve_value(condition.get("left"), scope)
@@ -4222,8 +4223,10 @@ def _exec_logic_block_list(
                 "filter": _logic_filter_fields(block.get("filters", {})),
                 "aggregate": [field] if op in {"sum", "avg", "min", "max"} else [],
             })
+            # A count is the total alone; only the value ops need the rows.
             rows, count = _logic_object_rows(
-                db, block.get("object_type_id"), block.get("filters", {}), limit=10 ** 9,
+                db, block.get("object_type_id"), block.get("filters", {}),
+                limit=10 ** 9 if op in {"sum", "avg", "min", "max"} else 0,
                 project_id=logic_function.project_id,
             )
             nums = [

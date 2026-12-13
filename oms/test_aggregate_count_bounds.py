@@ -1,7 +1,8 @@
 """A count aggregation asks the database for the count instead of loading the type.
 
-Workshop's object-set aggregations and function variables, Slate's object aggregations and
-an AIP agent's function tool each fetched every matching object and took the length of the
+Workshop's object-set aggregations and function variables, Slate's object aggregations, an
+AIP agent's function tool, and an AIP Logic function's `object_count` condition and count
+`object_aggregate` block each fetched every matching object and took the length of the
 list, so a count over a large type held the whole table in memory. A count is now answered
 by SQL; sum, avg, min and max still read the values. Measured as the high-water mark of the
 session's identity map plus the rows the object-set query handed back, neither of which
@@ -133,5 +134,33 @@ with SessionLocal() as db:
     check(agent("rank_max")(db) == CORPUS - 1, "an agent's max function still reads the values")
     check(workshop({"definition_type": "object_set_aggregation", "object_type_id": "pump", "op": "count",
                     "filters": {"site": "east"}})(db) == 0, "a count that matches nothing is 0")
+
+# AIP Logic: a condition on an object count, and a count block, read only the total.
+from fastapi.testclient import TestClient  # noqa: E402
+
+client = TestClient(app)
+LOGIC = {"id": "north_pumps", "display_name": "North pumps", "blocks": [
+    {"type": "conditional",
+     "condition": {"object_count": {"object_type_id": "pump", "filters": {"site": "north"}}, "op": "gte", "value": NORTH},
+     "then": [{"type": "set_variable", "key": "branch", "value": "many"}],
+     "else": [{"type": "set_variable", "key": "branch", "value": "few"}]},
+    {"type": "object_aggregate", "object_type_id": "pump", "op": "count", "filters": {"site": "north"},
+     "output": "north"},
+]}
+created = client.post("/logic-functions", json=LOGIC)
+check(created.status_code in (200, 201), "the logic function is created", created.text[:300])
+with IdentityMapWatch() as watch:
+    ran = client.post("/logic-functions/north_pumps/run", json={"inputs": {}})
+check(ran.status_code == 200, "the logic function runs", ran.text[:300])
+outputs = ran.json()["outputs"]
+check(outputs["branch"] == "many", "the condition compares the full count", outputs)
+check(outputs["north"]["value"] == NORTH and outputs["north"]["count"] == NORTH, "the count block counts", outputs)
+check(watch.peak <= CEILING, f"the run held at most {CEILING} objects, not {CORPUS}", watch.peak)
+VALUE = {"id": "north_rank", "display_name": "North rank", "blocks": [
+    {"type": "object_aggregate", "object_type_id": "pump", "op": "max", "field": "rank",
+     "filters": {"site": "north"}, "output": "top"}]}
+check(client.post("/logic-functions", json=VALUE).status_code in (200, 201), "the value function is created")
+top = client.post("/logic-functions/north_rank/run", json={"inputs": {}}).json()["outputs"]["top"]
+check(top["value"] == max(range(0, CORPUS, 3)) and top["count"] == NORTH, "a max block still reads the values", top)
 
 print(f"aggregate count bounds: {passed} checks passed")
