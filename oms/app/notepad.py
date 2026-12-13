@@ -164,11 +164,33 @@ class LiveScope:
         # Every project: a type whose project comes from `__manager` still has its specs read.
         self.mask = property_masking.for_principal(db, principal)
 
+        self._objects: Dict[str, Optional["models.ObjectInstance"]] = {}
+        self._types: Dict[str, Optional["models.ObjectType"]] = {}
+
+    def prefetch(self, blocks: Any) -> "LiveScope":
+        """Read every object and object type `blocks` name, 500 ids a query.
+
+        A render resolved each object reference and each block's type with a read of its own,
+        and a document may hold any number of blocks. What is read here is kept for the render;
+        an id it does not hold, a missing one included, answers as `db.get` did.
+        """
+        blocks = [block for block in (blocks or []) if isinstance(block, dict)]
+        object_ids = [block.get("object_id") for block in blocks if block.get("type") == "object_reference"]
+        type_ids = [block.get("object_type_id") for block in blocks]
+        for wanted, model, cache in ((object_ids, models.ObjectInstance, self._objects),
+                                     (type_ids, models.ObjectType, self._types)):
+            keys = {key for key in wanted if isinstance(key, str) and key}
+            found = semantic_scope.rows_by_id(self.db, model, keys)
+            cache.update({key: found.get(key) for key in keys})
+        return self
+
     def _in(self, project_id: Optional[str]) -> bool:
         return self.projects is None or project_id in self.projects
 
     def object(self, object_id: Any) -> Optional["models.ObjectInstance"]:
-        obj = self.db.get(models.ObjectInstance, object_id) if isinstance(object_id, str) and object_id else None
+        if not (isinstance(object_id, str) and object_id):
+            return None
+        obj = self._objects[object_id] if object_id in self._objects else self.db.get(models.ObjectInstance, object_id)
         return obj if obj is not None and self._in(obj.project_id) else None
 
     def properties(self, obj: Optional["models.ObjectInstance"]) -> Any:
@@ -176,7 +198,9 @@ class LiveScope:
 
     def type_project(self, object_type_id: Any) -> Optional[str]:
         """The type's project if the caller may read it, else None (as for a missing type)."""
-        ot = self.db.get(models.ObjectType, object_type_id) if isinstance(object_type_id, str) and object_type_id else None
+        if not (isinstance(object_type_id, str) and object_type_id):
+            return None
+        ot = self._types[object_type_id] if object_type_id in self._types else self.db.get(models.ObjectType, object_type_id)
         if ot is None:
             return None
         project = semantic_scope.object_type_project(ot)
@@ -303,7 +327,7 @@ def render_document(document_id: str, db: Session = Depends(get_db),
                     principal: Principal = Depends(production_auth.current_principal)):
     """Resolve embedded live artifacts against the current ontology state, as the caller."""
     doc = document_for(db, principal, document_id, "view")
-    scope = LiveScope(db, principal)
+    scope = LiveScope(db, principal).prefetch(doc.blocks)
 
     resolved: List[Dict[str, Any]] = []
     for block in (doc.blocks or []):
