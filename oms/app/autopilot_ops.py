@@ -234,16 +234,9 @@ def list_boards(db: Session = Depends(get_db),
                 principal: Principal = Depends(production_auth.current_principal)):
     projects = semantic_scope.visible_projects(db, principal)
     boards = db.query(ApBoard).all()
-    # Each board's type project, read for all the boards' types in a few batched queries of
-    # the three columns that decide it, in place of one object type read per board.
-    type_ids = sorted({board.object_type_id for board in boards})
-    type_projects: Dict[str, str] = {}
-    for start in range(0, len(type_ids), 500):
-        for row in (
-            db.query(models.ObjectType.id, models.ObjectType.project_id, models.ObjectType.properties)
-            .filter(models.ObjectType.id.in_(type_ids[start:start + 500]))
-        ):
-            type_projects[row.id] = semantic_scope.object_type_project(row)
+    # Each board's type project, read for all the boards' types in a few batched queries,
+    # in place of one object type read per board.
+    type_projects = semantic_scope.object_type_projects(db, (board.object_type_id for board in boards))
     return [b for b in boards if _visible(type_projects.get(b.object_type_id), projects)]
 
 
