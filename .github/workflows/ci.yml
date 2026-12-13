@@ -24,7 +24,10 @@ jobs:
     name: Backend, conformance, and SQLite migrations
     runs-on: ubuntu-latest
     # 302 test scripts took 32 minutes before the audits and storage benchmark.
-    timeout-minutes: 45
+    # At 396 scripts a run on a slower runner reached test_search_scope (317 of
+    # 396) when the 45-minute limit stopped it, on master as well as on a pull
+    # request, so the limit now leaves room for the whole suite and the steps after it.
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
         with:
