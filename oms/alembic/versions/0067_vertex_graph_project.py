@@ -8,7 +8,7 @@ live in one project takes that project; one that spans projects or holds nothing
 and is reachable only by a principal who holds every project until it is assigned.
 
 Revision ID: 0067_vertex_graph_project
-Revises: 0066_vertex_control_panel_project
+Revises: 0066_vertex_panel_project
 """
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision = "0067_vertex_graph_project"
-down_revision = "0066_vertex_control_panel_project"
+down_revision = "0066_vertex_panel_project"
 branch_labels = None
 depends_on = None
 

@@ -5,7 +5,7 @@ every tenant's Vertex settings. `vtx_control_panel` gains a nullable, indexed `p
 and the existing instance row is filed under the `default` project, whose members now read
 and change it; every other project starts with its own empty settings.
 
-Revision ID: 0066_vertex_control_panel_project
+Revision ID: 0066_vertex_panel_project
 Revises: 0065_gis_display_project
 """
 from __future__ import annotations
@@ -13,7 +13,7 @@ from __future__ import annotations
 import sqlalchemy as sa
 from alembic import op
 
-revision = "0066_vertex_control_panel_project"
+revision = "0066_vertex_panel_project"
 down_revision = "0065_gis_display_project"
 branch_labels = None
 depends_on = None

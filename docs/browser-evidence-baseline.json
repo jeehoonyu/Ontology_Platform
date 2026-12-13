@@ -1,12 +1,12 @@
 {
   "provenance": {
-    "migration_head": "0053_dev_toolchain_project",
+    "migration_head": "0068_vertex_template_project",
     "bundle_source_hash": "7ae97edb5e2f454c1366fe353f33fff26b322694f2adc26cd0b3ea6f3a957278",
     "dependencies": {
       "digest": "b63ce531d6d24863",
       "closure": 45
     },
-    "recorded_at": "2026-12-12T22:55:43Z",
+    "recorded_at": "2026-12-13T00:16:22Z",
     "stale_after": "migration head"
   },
   "known_failing": {},

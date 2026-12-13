@@ -1,12 +1,27 @@
 {
   "provenance": {
-    "migration_head": "0053_dev_toolchain_project",
-    "recorded_at": "2026-12-12T22:37:34Z",
+    "migration_head": "0068_vertex_template_project",
+    "recorded_at": "2026-12-13T00:29:54Z",
     "stale_after": "migration head"
   },
   "repeat_ceiling": 6,
   "note": "Worst observation per route+method from a full suite census. worst_repeat is gated; queries is reported only, because two censuses agreed on repeats for 695/695 pairs and on statements for 692/695.",
   "routes": {
+    "DELETE /aip/assist/sources/{source_id}": {
+      "worst_repeat": 0,
+      "queries": 7,
+      "calls": 3
+    },
+    "DELETE /apps/slate/{app_id}": {
+      "worst_repeat": 0,
+      "queries": 10,
+      "calls": 3
+    },
+    "DELETE /installations/{installation_id}": {
+      "worst_repeat": 0,
+      "queries": 3,
+      "calls": 1
+    },
     "DELETE /object-views/tabs/{tab_id}": {
       "worst_repeat": 3,
       "queries": 12,
@@ -127,6 +142,36 @@
       "queries": 4,
       "calls": 2
     },
+    "GET /aip/assist/sources": {
+      "worst_repeat": 0,
+      "queries": 4,
+      "calls": 1
+    },
+    "GET /aip/assist/sources/ingest-logs": {
+      "worst_repeat": 0,
+      "queries": 4,
+      "calls": 3
+    },
+    "GET /aip/assist/sources/suggest": {
+      "worst_repeat": 0,
+      "queries": 6,
+      "calls": 1
+    },
+    "GET /aip/assist/sources/{source_id}": {
+      "worst_repeat": 0,
+      "queries": 3,
+      "calls": 1
+    },
+    "GET /aip/assist/sources/{source_id}/content": {
+      "worst_repeat": 0,
+      "queries": 4,
+      "calls": 4
+    },
+    "GET /aip/assist/sources/{source_id}/visibility": {
+      "worst_repeat": 0,
+      "queries": 3,
+      "calls": 1
+    },
     "GET /aip/document-intelligence/strategies": {
       "worst_repeat": 0,
       "queries": 0,
@@ -154,8 +199,8 @@
     },
     "GET /analytics/contour": {
       "worst_repeat": 2,
-      "queries": 6,
-      "calls": 5
+      "queries": 8,
+      "calls": 7
     },
     "GET /analytics/fusion": {
       "worst_repeat": 2,
@@ -344,28 +389,43 @@
     },
     "GET /apps/carbon": {
       "worst_repeat": 0,
-      "queries": 1,
-      "calls": 4
+      "queries": 4,
+      "calls": 6
     },
     "GET /apps/carbon/{workspace_id}": {
       "worst_repeat": 0,
-      "queries": 2,
-      "calls": 1
+      "queries": 4,
+      "calls": 4
     },
     "GET /apps/carbon/{workspace_id}/render": {
       "worst_repeat": 3,
-      "queries": 7,
-      "calls": 1
+      "queries": 5,
+      "calls": 2
     },
     "GET /apps/carbon/{workspace_id}/resolve": {
       "worst_repeat": 3,
-      "queries": 9,
-      "calls": 2
+      "queries": 11,
+      "calls": 5
     },
     "GET /apps/slate": {
       "worst_repeat": 0,
-      "queries": 1,
-      "calls": 4
+      "queries": 4,
+      "calls": 7
+    },
+    "GET /apps/slate/{app_id}": {
+      "worst_repeat": 0,
+      "queries": 4,
+      "calls": 5
+    },
+    "GET /apps/slate/{app_id}/dependencies": {
+      "worst_repeat": 0,
+      "queries": 4,
+      "calls": 2
+    },
+    "GET /apps/slate/{app_id}/versions": {
+      "worst_repeat": 0,
+      "queries": 3,
+      "calls": 1
     },
     "GET /apps/workshop": {
       "worst_repeat": 0,
@@ -503,9 +563,9 @@
       "calls": 5
     },
     "GET /autopilot/boards/{board_id}": {
-      "worst_repeat": 0,
-      "queries": 5,
-      "calls": 2
+      "worst_repeat": 2,
+      "queries": 7,
+      "calls": 3
     },
     "GET /autopilot/boards/{board_id}/kanban": {
       "worst_repeat": 3,
@@ -519,8 +579,13 @@
     },
     "GET /autopilot/workflows": {
       "worst_repeat": 0,
-      "queries": 1,
-      "calls": 4
+      "queries": 4,
+      "calls": 6
+    },
+    "GET /autopilot/workflows/{workflow_id}/dependency-graph": {
+      "worst_repeat": 0,
+      "queries": 4,
+      "calls": 7
     },
     "GET /builder/catalogs/{artifact_type}": {
       "worst_repeat": 0,
@@ -639,8 +704,8 @@
     },
     "GET /compute-modules": {
       "worst_repeat": 0,
-      "queries": 1,
-      "calls": 4
+      "queries": 4,
+      "calls": 6
     },
     "GET /connections/exports": {
       "worst_repeat": 0,
@@ -749,8 +814,23 @@
     },
     "GET /devops/products": {
       "worst_repeat": 0,
-      "queries": 1,
-      "calls": 4
+      "queries": 4,
+      "calls": 5
+    },
+    "GET /devops/products/{product_id}": {
+      "worst_repeat": 0,
+      "queries": 4,
+      "calls": 6
+    },
+    "GET /devops/products/{product_id}/ports": {
+      "worst_repeat": 0,
+      "queries": 4,
+      "calls": 2
+    },
+    "GET /devops/products/{product_id}/requirements": {
+      "worst_repeat": 0,
+      "queries": 3,
+      "calls": 1
     },
     "GET /devtools/compute-modules": {
       "worst_repeat": 0,
@@ -814,8 +894,8 @@
     },
     "GET /events/subscriptions": {
       "worst_repeat": 0,
-      "queries": 12,
-      "calls": 4
+      "queries": 15,
+      "calls": 6
     },
     "GET /events/summary": {
       "worst_repeat": 0,
@@ -844,13 +924,13 @@
     },
     "GET /gis/displays": {
       "worst_repeat": 0,
-      "queries": 5,
+      "queries": 4,
       "calls": 8
     },
     "GET /gis/displays/{display_id}": {
       "worst_repeat": 0,
-      "queries": 5,
-      "calls": 2
+      "queries": 4,
+      "calls": 5
     },
     "GET /gis/map-layers": {
       "worst_repeat": 0,
@@ -939,8 +1019,13 @@
     },
     "GET /installations": {
       "worst_repeat": 0,
-      "queries": 1,
-      "calls": 4
+      "queries": 4,
+      "calls": 6
+    },
+    "GET /installations/{installation_id}": {
+      "worst_repeat": 0,
+      "queries": 3,
+      "calls": 3
     },
     "GET /interfaces": {
       "worst_repeat": 0,
@@ -1074,8 +1159,8 @@
     },
     "GET /marketplace": {
       "worst_repeat": 0,
-      "queries": 2,
-      "calls": 5
+      "queries": 5,
+      "calls": 6
     },
     "GET /marking-categories": {
       "worst_repeat": 0,
@@ -1094,8 +1179,8 @@
     },
     "GET /mcp/proposals": {
       "worst_repeat": 0,
-      "queries": 1,
-      "calls": 4
+      "queries": 4,
+      "calls": 7
     },
     "GET /mcp/tools": {
       "worst_repeat": 0,
@@ -1299,8 +1384,8 @@
     },
     "GET /observability/monitoring-views": {
       "worst_repeat": 0,
-      "queries": 1,
-      "calls": 4
+      "queries": 4,
+      "calls": 6
     },
     "GET /observability/summary": {
       "worst_repeat": 0,
@@ -1549,23 +1634,23 @@
     },
     "GET /reliability/backfills": {
       "worst_repeat": 0,
-      "queries": 6,
-      "calls": 4
+      "queries": 9,
+      "calls": 5
     },
     "GET /reliability/data-contracts": {
       "worst_repeat": 0,
-      "queries": 7,
-      "calls": 4
+      "queries": 10,
+      "calls": 6
     },
     "GET /reliability/data-contracts/{contract_id}/runs": {
       "worst_repeat": 0,
-      "queries": 7,
-      "calls": 1
+      "queries": 9,
+      "calls": 3
     },
     "GET /reliability/summary": {
       "worst_repeat": 0,
-      "queries": 14,
-      "calls": 6
+      "queries": 17,
+      "calls": 8
     },
     "GET /restricted-views": {
       "worst_repeat": 0,
@@ -1594,7 +1679,7 @@
     },
     "GET /runtime/observability/summary": {
       "worst_repeat": 20,
-      "queries": 103,
+      "queries": 101,
       "calls": 15
     },
     "GET /runtime/pilot-evidence": {
@@ -1709,8 +1794,13 @@
     },
     "GET /threads": {
       "worst_repeat": 0,
-      "queries": 1,
-      "calls": 4
+      "queries": 4,
+      "calls": 6
+    },
+    "GET /threads/{thread_id}": {
+      "worst_repeat": 0,
+      "queries": 4,
+      "calls": 6
     },
     "GET /ui-state/command-center": {
       "worst_repeat": 4,
@@ -1812,15 +1902,20 @@
       "queries": 0,
       "calls": 1
     },
+    "GET /vertex/control-panel/settings": {
+      "worst_repeat": 0,
+      "queries": 3,
+      "calls": 4
+    },
     "GET /vertex/graphs": {
       "worst_repeat": 3,
       "queries": 14,
       "calls": 6
     },
     "GET /vertex/graphs/{graph_id}": {
-      "worst_repeat": 0,
-      "queries": 8,
-      "calls": 4
+      "worst_repeat": 2,
+      "queries": 11,
+      "calls": 7
     },
     "GET /vertex/graphs/{graph_id}/scenarios/{scenario_id}": {
       "worst_repeat": 0,
@@ -1834,8 +1929,8 @@
     },
     "GET /vertex/templates": {
       "worst_repeat": 2,
-      "queries": 6,
-      "calls": 5
+      "queries": 8,
+      "calls": 8
     },
     "GET /workshop-data/catalog": {
       "worst_repeat": 0,
@@ -1857,6 +1952,11 @@
       "queries": 25,
       "calls": 2
     },
+    "PATCH /aip/assist/sources/{source_id}": {
+      "worst_repeat": 0,
+      "queries": 5,
+      "calls": 3
+    },
     "PATCH /api/v1/artifacts/{artifact_id}/comments/{comment_id}": {
       "worst_repeat": 0,
       "queries": 10,
@@ -1871,6 +1971,11 @@
       "worst_repeat": 2,
       "queries": 3,
       "calls": 2
+    },
+    "PATCH /apps/slate/{app_id}": {
+      "worst_repeat": 0,
+      "queries": 9,
+      "calls": 3
     },
     "PATCH /apps/workshop/{module_id}": {
       "worst_repeat": 2,
@@ -2005,7 +2110,7 @@
     "POST /admin/service-accounts": {
       "worst_repeat": 2,
       "queries": 3,
-      "calls": 7
+      "calls": 8
     },
     "POST /admin/spaces": {
       "worst_repeat": 0,
@@ -2015,7 +2120,7 @@
     "POST /admin/tokens": {
       "worst_repeat": 2,
       "queries": 8,
-      "calls": 8
+      "calls": 9
     },
     "POST /admin/tokens/validate": {
       "worst_repeat": 2,
@@ -2064,7 +2169,7 @@
     },
     "POST /agents/{agent_id}/sessions": {
       "worst_repeat": 8,
-      "queries": 59,
+      "queries": 58,
       "calls": 6
     },
     "POST /aip/agents/workers/run-next": {
@@ -2086,6 +2191,31 @@
       "worst_repeat": 0,
       "queries": 18,
       "calls": 2
+    },
+    "POST /aip/assist/query-with-sources": {
+      "worst_repeat": 0,
+      "queries": 6,
+      "calls": 2
+    },
+    "POST /aip/assist/sources": {
+      "worst_repeat": 0,
+      "queries": 14,
+      "calls": 3
+    },
+    "POST /aip/assist/sources/{source_id}/project": {
+      "worst_repeat": 0,
+      "queries": 7,
+      "calls": 3
+    },
+    "POST /aip/assist/sources/{source_id}/reingest": {
+      "worst_repeat": 0,
+      "queries": 3,
+      "calls": 2
+    },
+    "POST /aip/assist/sources/{source_id}/retrieve": {
+      "worst_repeat": 0,
+      "queries": 3,
+      "calls": 1
     },
     "POST /aip/document-intelligence/chunk": {
       "worst_repeat": 0,
@@ -2118,9 +2248,9 @@
       "calls": 2
     },
     "POST /analytics/contour": {
-      "worst_repeat": 0,
-      "queries": 11,
-      "calls": 4
+      "worst_repeat": 3,
+      "queries": 15,
+      "calls": 7
     },
     "POST /analytics/contour/apply": {
       "worst_repeat": 0,
@@ -2128,14 +2258,14 @@
       "calls": 3
     },
     "POST /analytics/contour/{analysis_id}/run": {
-      "worst_repeat": 0,
-      "queries": 9,
-      "calls": 3
-    },
-    "POST /analytics/fusion": {
-      "worst_repeat": 0,
+      "worst_repeat": 2,
       "queries": 11,
       "calls": 5
+    },
+    "POST /analytics/fusion": {
+      "worst_repeat": 3,
+      "queries": 13,
+      "calls": 6
     },
     "POST /analytics/fusion/{workbook_id}/evaluate": {
       "worst_repeat": 7,
@@ -2143,9 +2273,9 @@
       "calls": 6
     },
     "POST /analytics/quiver": {
-      "worst_repeat": 0,
-      "queries": 11,
-      "calls": 9
+      "worst_repeat": 3,
+      "queries": 13,
+      "calls": 10
     },
     "POST /analytics/quiver/{analysis_id}/compute": {
       "worst_repeat": 0,
@@ -2413,43 +2543,63 @@
       "calls": 18
     },
     "POST /apps/carbon": {
-      "worst_repeat": 0,
-      "queries": 7,
-      "calls": 4
+      "worst_repeat": 3,
+      "queries": 17,
+      "calls": 8
     },
     "POST /apps/carbon/{workspace_id}/navigate": {
       "worst_repeat": 22,
       "queries": 50,
-      "calls": 1
+      "calls": 2
     },
     "POST /apps/carbon/{workspace_id}/open/{module_id}": {
       "worst_repeat": 25,
-      "queries": 58,
-      "calls": 4
+      "queries": 61,
+      "calls": 7
+    },
+    "POST /apps/carbon/{workspace_id}/project": {
+      "worst_repeat": 0,
+      "queries": 7,
+      "calls": 2
     },
     "POST /apps/slate": {
       "worst_repeat": 0,
-      "queries": 7,
-      "calls": 3
+      "queries": 9,
+      "calls": 8
     },
     "POST /apps/slate/{app_id}/event": {
       "worst_repeat": 8,
-      "queries": 37,
+      "queries": 39,
+      "calls": 4
+    },
+    "POST /apps/slate/{app_id}/project": {
+      "worst_repeat": 2,
+      "queries": 7,
+      "calls": 4
+    },
+    "POST /apps/slate/{app_id}/publish": {
+      "worst_repeat": 0,
+      "queries": 10,
       "calls": 3
     },
     "POST /apps/slate/{app_id}/render": {
       "worst_repeat": 7,
-      "queries": 32,
-      "calls": 2
+      "queries": 34,
+      "calls": 3
     },
     "POST /apps/slate/{app_id}/resolve": {
       "worst_repeat": 7,
-      "queries": 32,
-      "calls": 3
+      "queries": 34,
+      "calls": 4
     },
     "POST /apps/slate/{app_id}/run-query/{query_name}": {
+      "worst_repeat": 2,
+      "queries": 7,
+      "calls": 3
+    },
+    "POST /apps/slate/{app_id}/versions/{version_id}/restore": {
       "worst_repeat": 0,
-      "queries": 5,
+      "queries": 9,
       "calls": 2
     },
     "POST /apps/workshop": {
@@ -2603,11 +2753,26 @@
       "calls": 1
     },
     "POST /autopilot/boards": {
-      "worst_repeat": 0,
-      "queries": 7,
-      "calls": 6
+      "worst_repeat": 3,
+      "queries": 9,
+      "calls": 8
     },
     "POST /autopilot/boards/{board_id}/state-rules": {
+      "worst_repeat": 3,
+      "queries": 9,
+      "calls": 7
+    },
+    "POST /autopilot/workflows": {
+      "worst_repeat": 0,
+      "queries": 5,
+      "calls": 4
+    },
+    "POST /autopilot/workflows/{workflow_id}/project": {
+      "worst_repeat": 2,
+      "queries": 7,
+      "calls": 3
+    },
+    "POST /autopilot/workflows/{workflow_id}/steps": {
       "worst_repeat": 0,
       "queries": 5,
       "calls": 4
@@ -2631,6 +2796,16 @@
       "worst_repeat": 4,
       "queries": 16,
       "calls": 1
+    },
+    "POST /checkpoints": {
+      "worst_repeat": 0,
+      "queries": 3,
+      "calls": 2
+    },
+    "POST /checkpoints/{checkpoint_id}/pass": {
+      "worst_repeat": 2,
+      "queries": 12,
+      "calls": 2
     },
     "POST /cipher/bulk-transform": {
       "worst_repeat": 2,
@@ -2734,18 +2909,23 @@
     },
     "POST /compute-modules": {
       "worst_repeat": 0,
-      "queries": 7,
-      "calls": 2
+      "queries": 9,
+      "calls": 6
     },
     "POST /compute-modules/{module_id}/invoke": {
       "worst_repeat": 0,
-      "queries": 5,
-      "calls": 1
+      "queries": 7,
+      "calls": 6
+    },
+    "POST /compute-modules/{module_id}/project": {
+      "worst_repeat": 0,
+      "queries": 7,
+      "calls": 2
     },
     "POST /compute-modules/{module_id}/run": {
       "worst_repeat": 0,
-      "queries": 1,
-      "calls": 1
+      "queries": 3,
+      "calls": 6
     },
     "POST /connections/exports": {
       "worst_repeat": 0,
@@ -2849,7 +3029,7 @@
     },
     "POST /decision/scenarios/{scenario_id}/run": {
       "worst_repeat": 2,
-      "queries": 30,
+      "queries": 31,
       "calls": 2
     },
     "POST /decision/scorecards": {
@@ -2859,23 +3039,48 @@
     },
     "POST /devops/products": {
       "worst_repeat": 0,
-      "queries": 3,
-      "calls": 3
+      "queries": 9,
+      "calls": 6
     },
-    "POST /devops/products/{product_id}/releases": {
-      "worst_repeat": 0,
-      "queries": 8,
-      "calls": 3
-    },
-    "POST /devops/products/{product_id}/releases/{release_id}/snapshot": {
+    "POST /devops/products/{product_id}/derive-inputs": {
       "worst_repeat": 2,
-      "queries": 6,
+      "queries": 13,
       "calls": 2
     },
-    "POST /devops/products/{product_id}/requirements": {
+    "POST /devops/products/{product_id}/inputs": {
       "worst_repeat": 0,
       "queries": 3,
       "calls": 1
+    },
+    "POST /devops/products/{product_id}/inputs/{resource_id}/promote": {
+      "worst_repeat": 0,
+      "queries": 3,
+      "calls": 1
+    },
+    "POST /devops/products/{product_id}/outputs": {
+      "worst_repeat": 0,
+      "queries": 10,
+      "calls": 3
+    },
+    "POST /devops/products/{product_id}/project": {
+      "worst_repeat": 2,
+      "queries": 7,
+      "calls": 4
+    },
+    "POST /devops/products/{product_id}/releases": {
+      "worst_repeat": 0,
+      "queries": 10,
+      "calls": 7
+    },
+    "POST /devops/products/{product_id}/releases/{release_id}/snapshot": {
+      "worst_repeat": 2,
+      "queries": 8,
+      "calls": 6
+    },
+    "POST /devops/products/{product_id}/requirements": {
+      "worst_repeat": 0,
+      "queries": 5,
+      "calls": 3
     },
     "POST /devtools/compute-modules": {
       "worst_repeat": 0,
@@ -2934,13 +3139,18 @@
     },
     "POST /events/subscriptions": {
       "worst_repeat": 2,
-      "queries": 18,
-      "calls": 6
+      "queries": 20,
+      "calls": 10
     },
     "POST /events/subscriptions/{subscription_id}/evaluate": {
       "worst_repeat": 0,
-      "queries": 13,
-      "calls": 6
+      "queries": 15,
+      "calls": 13
+    },
+    "POST /events/subscriptions/{subscription_id}/project": {
+      "worst_repeat": 2,
+      "queries": 18,
+      "calls": 3
     },
     "POST /fusion/formula/evaluate": {
       "worst_repeat": 0,
@@ -3009,8 +3219,13 @@
     },
     "POST /gis/displays": {
       "worst_repeat": 0,
-      "queries": 6,
-      "calls": 5
+      "queries": 10,
+      "calls": 9
+    },
+    "POST /gis/displays/{display_id}/project": {
+      "worst_repeat": 0,
+      "queries": 8,
+      "calls": 4
     },
     "POST /gis/feature-collection": {
       "worst_repeat": 0,
@@ -3152,10 +3367,30 @@
       "queries": 86,
       "calls": 16
     },
+    "POST /installations/{installation_id}/auto-upgrade": {
+      "worst_repeat": 0,
+      "queries": 3,
+      "calls": 1
+    },
+    "POST /installations/{installation_id}/lock": {
+      "worst_repeat": 0,
+      "queries": 3,
+      "calls": 1
+    },
+    "POST /installations/{installation_id}/release-channel": {
+      "worst_repeat": 0,
+      "queries": 3,
+      "calls": 1
+    },
+    "POST /installations/{installation_id}/unlock": {
+      "worst_repeat": 0,
+      "queries": 8,
+      "calls": 3
+    },
     "POST /installations/{installation_id}/upgrade": {
       "worst_repeat": 0,
-      "queries": 7,
-      "calls": 1
+      "queries": 9,
+      "calls": 3
     },
     "POST /interfaces": {
       "worst_repeat": 0,
@@ -3199,7 +3434,7 @@
     },
     "POST /jobs/claim": {
       "worst_repeat": 13,
-      "queries": 76,
+      "queries": 64,
       "calls": 47
     },
     "POST /jobs/{job_id}/cancel": {
@@ -3214,7 +3449,7 @@
     },
     "POST /jobs/{job_id}/fail": {
       "worst_repeat": 3,
-      "queries": 20,
+      "queries": 19,
       "calls": 5
     },
     "POST /jobs/{job_id}/heartbeat": {
@@ -3244,7 +3479,7 @@
     },
     "POST /link-types": {
       "worst_repeat": 2,
-      "queries": 27,
+      "queries": 29,
       "calls": 8
     },
     "POST /links": {
@@ -3269,28 +3504,28 @@
     },
     "POST /logic-functions/{logic_id}/run": {
       "worst_repeat": 10,
-      "queries": 122,
+      "queries": 123,
       "calls": 36
     },
     "POST /marketplace/upgrade-diff": {
       "worst_repeat": 2,
-      "queries": 2,
-      "calls": 1
+      "queries": 5,
+      "calls": 3
     },
     "POST /marketplace/{product_id}/install": {
-      "worst_repeat": 0,
-      "queries": 9,
-      "calls": 1
+      "worst_repeat": 4,
+      "queries": 18,
+      "calls": 10
     },
     "POST /marketplace/{product_id}/install-resolved": {
-      "worst_repeat": 0,
-      "queries": 10,
-      "calls": 2
+      "worst_repeat": 3,
+      "queries": 17,
+      "calls": 5
     },
     "POST /marketplace/{product_id}/validate-install": {
-      "worst_repeat": 0,
-      "queries": 3,
-      "calls": 3
+      "worst_repeat": 2,
+      "queries": 8,
+      "calls": 6
     },
     "POST /markings": {
       "worst_repeat": 0,
@@ -3307,10 +3542,15 @@
       "queries": 8,
       "calls": 1
     },
+    "POST /mcp/proposals/{proposal_id}/commit": {
+      "worst_repeat": 2,
+      "queries": 14,
+      "calls": 7
+    },
     "POST /mcp/tools/{name}/call": {
       "worst_repeat": 0,
       "queries": 9,
-      "calls": 31
+      "calls": 36
     },
     "POST /media-items/{media_item_id}/chunk": {
       "worst_repeat": 0,
@@ -3608,14 +3848,19 @@
       "calls": 1
     },
     "POST /observability/monitoring-views": {
-      "worst_repeat": 0,
-      "queries": 7,
-      "calls": 3
+      "worst_repeat": 2,
+      "queries": 11,
+      "calls": 11
     },
     "POST /observability/monitoring-views/{view_id}/evaluate": {
       "worst_repeat": 2,
-      "queries": 3,
-      "calls": 3
+      "queries": 6,
+      "calls": 9
+    },
+    "POST /observability/monitoring-views/{view_id}/project": {
+      "worst_repeat": 0,
+      "queries": 8,
+      "calls": 4
     },
     "POST /observability/traces": {
       "worst_repeat": 0,
@@ -3714,7 +3959,7 @@
     },
     "POST /ontology/change-sets/{change_set_id}/validate": {
       "worst_repeat": 3,
-      "queries": 13,
+      "queries": 12,
       "calls": 11
     },
     "POST /ontology/changes/impact": {
@@ -3944,12 +4189,12 @@
     },
     "POST /project/demo/bootstrap": {
       "worst_repeat": 52,
-      "queries": 851,
+      "queries": 852,
       "calls": 13
     },
     "POST /project/demo/reset": {
       "worst_repeat": 49,
-      "queries": 813,
+      "queries": 817,
       "calls": 1
     },
     "POST /project/import": {
@@ -3993,29 +4238,29 @@
       "calls": 4
     },
     "POST /reliability/backfills": {
-      "worst_repeat": 0,
-      "queries": 13,
-      "calls": 2
+      "worst_repeat": 2,
+      "queries": 19,
+      "calls": 7
     },
     "POST /reliability/backfills/{backfill_id}/run": {
       "worst_repeat": 2,
-      "queries": 30,
-      "calls": 2
+      "queries": 40,
+      "calls": 6
     },
     "POST /reliability/data-contracts": {
       "worst_repeat": 0,
-      "queries": 13,
-      "calls": 2
+      "queries": 15,
+      "calls": 6
     },
     "POST /reliability/data-contracts/{contract_id}/run": {
       "worst_repeat": 2,
-      "queries": 30,
-      "calls": 28
+      "queries": 37,
+      "calls": 36
     },
     "POST /reliability/lineage-impact": {
       "worst_repeat": 0,
-      "queries": 15,
-      "calls": 2
+      "queries": 18,
+      "calls": 5
     },
     "POST /restricted-views": {
       "worst_repeat": 0,
@@ -4059,7 +4304,7 @@
     },
     "POST /scenarios/asset-reliability/bootstrap": {
       "worst_repeat": 44,
-      "queries": 714,
+      "queries": 715,
       "calls": 7
     },
     "POST /scenarios/asset-reliability/run-triage": {
@@ -4068,9 +4313,9 @@
       "calls": 17
     },
     "POST /schedules": {
-      "worst_repeat": 0,
-      "queries": 10,
-      "calls": 4
+      "worst_repeat": 2,
+      "queries": 12,
+      "calls": 9
     },
     "POST /schedules/cron-due": {
       "worst_repeat": 0,
@@ -4165,17 +4410,37 @@
     "POST /tenancy/organizations": {
       "worst_repeat": 2,
       "queries": 3,
-      "calls": 58
+      "calls": 69
     },
     "POST /tenancy/projects": {
       "worst_repeat": 2,
       "queries": 5,
-      "calls": 107
+      "calls": 131
+    },
+    "POST /threads": {
+      "worst_repeat": 0,
+      "queries": 8,
+      "calls": 5
+    },
+    "POST /threads/{thread_id}/messages": {
+      "worst_repeat": 0,
+      "queries": 9,
+      "calls": 5
+    },
+    "POST /threads/{thread_id}/project": {
+      "worst_repeat": 2,
+      "queries": 7,
+      "calls": 3
+    },
+    "POST /vertex/control-panel/settings": {
+      "worst_repeat": 0,
+      "queries": 9,
+      "calls": 6
     },
     "POST /vertex/graphs": {
-      "worst_repeat": 2,
-      "queries": 14,
-      "calls": 6
+      "worst_repeat": 3,
+      "queries": 16,
+      "calls": 12
     },
     "POST /vertex/graphs/{graph_id}/events": {
       "worst_repeat": 0,
@@ -4183,9 +4448,9 @@
       "calls": 2
     },
     "POST /vertex/graphs/{graph_id}/explore": {
-      "worst_repeat": 9,
+      "worst_repeat": 5,
       "queries": 20,
-      "calls": 4
+      "calls": 5
     },
     "POST /vertex/graphs/{graph_id}/filter": {
       "worst_repeat": 2,
@@ -4193,24 +4458,29 @@
       "calls": 3
     },
     "POST /vertex/graphs/{graph_id}/layout": {
-      "worst_repeat": 0,
+      "worst_repeat": 2,
       "queries": 10,
-      "calls": 2
+      "calls": 3
     },
     "POST /vertex/graphs/{graph_id}/links/merge": {
       "worst_repeat": 0,
       "queries": 5,
       "calls": 2
     },
-    "POST /vertex/graphs/{graph_id}/scenarios": {
+    "POST /vertex/graphs/{graph_id}/project": {
       "worst_repeat": 0,
+      "queries": 7,
+      "calls": 3
+    },
+    "POST /vertex/graphs/{graph_id}/scenarios": {
+      "worst_repeat": 2,
       "queries": 14,
-      "calls": 4
+      "calls": 5
     },
     "POST /vertex/graphs/{graph_id}/style": {
-      "worst_repeat": 0,
-      "queries": 5,
-      "calls": 1
+      "worst_repeat": 2,
+      "queries": 6,
+      "calls": 2
     },
     "POST /vertex/graphs/{graph_id}/timeline/filter": {
       "worst_repeat": 2,
@@ -4218,19 +4488,29 @@
       "calls": 2
     },
     "POST /vertex/templates": {
-      "worst_repeat": 0,
-      "queries": 11,
-      "calls": 4
+      "worst_repeat": 3,
+      "queries": 13,
+      "calls": 8
     },
     "POST /vertex/templates/{template_id}/execute": {
       "worst_repeat": 7,
-      "queries": 22,
+      "queries": 24,
+      "calls": 5
+    },
+    "POST /vertex/templates/{template_id}/project": {
+      "worst_repeat": 0,
+      "queries": 7,
       "calls": 3
     },
     "PUT /aip/agents/{agent_id}/tools": {
       "worst_repeat": 2,
       "queries": 13,
       "calls": 8
+    },
+    "PUT /aip/assist/sources/{source_id}/visibility": {
+      "worst_repeat": 0,
+      "queries": 3,
+      "calls": 2
     },
     "PUT /automations/{automation_id}/execution-settings": {
       "worst_repeat": 0,
@@ -4305,6 +4585,11 @@
     "PUT /runtime/workers/{worker_name}": {
       "worst_repeat": 3,
       "queries": 21,
+      "calls": 6
+    },
+    "PUT /tenancy/projects/{project_id}/members/{principal_id}": {
+      "worst_repeat": 2,
+      "queries": 4,
       "calls": 6
     },
     "PUT /ui-state/favorites": {

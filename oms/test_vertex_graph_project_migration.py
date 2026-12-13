@@ -13,7 +13,7 @@ import tempfile
 from sqlalchemy import create_engine, inspect, text
 from tier_b_evidence import current_head
 
-PRIOR = "0066_vertex_control_panel_project"
+PRIOR = "0066_vertex_panel_project"
 TABLE = "vtx_graphs"
 INDEX = f"ix_{TABLE}_project_id"
 GRAPH = ("INSERT INTO vtx_graphs (id, display_name, seed_object_ids, nodes, edges, layout_type, styles, created_at, "
