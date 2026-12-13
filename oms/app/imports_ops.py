@@ -1405,9 +1405,10 @@ def imports_summary(project_id: Optional[str] = None, principal: Principal = Dep
         tenancy.assert_project_permission(db, principal, project_id, "view")
         query = query.filter(ImportJob.project_id == project_id)
     rows = query.order_by(ImportJob.created_at.desc()).limit(25).all()
+    # Counted by status in SQL, so the summary holds only the 25 jobs it shows.
     counts: Dict[str, int] = {}
-    for row in query.all():
-        counts[row.status] = counts.get(row.status, 0) + 1
+    for status, count in query.with_entities(ImportJob.status, func.count()).group_by(ImportJob.status).all():
+        counts[status] = counts.get(status, 0) + count
     return {
         "counts": counts,
         "latest_jobs": [_job_dict(row) for row in rows],
