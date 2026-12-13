@@ -788,14 +788,16 @@ def _object_type_manager_state(db: Session, object_type_id: str) -> Dict[str, An
         models.ObjectInstance.object_type_id == object_type_id,
         models.ObjectInstance.project_id == obj_type.project_id,
     ).count()
-    source_asset_ids = sorted({
-        row.source_asset_id
-        for row in db.query(models.ObjectInstance).filter(
+    # The datasources card lists the distinct source assets, so SQL returns those alone
+    # instead of every object of the type.
+    source_asset_ids = sorted(
+        row_asset for (row_asset,) in db.query(models.ObjectInstance.source_asset_id).filter(
             models.ObjectInstance.object_type_id == object_type_id,
             models.ObjectInstance.project_id == obj_type.project_id,
-        ).all()
-        if row.source_asset_id
-    })
+            models.ObjectInstance.source_asset_id.isnot(None),
+        ).distinct()
+        if row_asset
+    )
     manager_config = (obj_type.properties or {}).get("__manager", {}) if isinstance(obj_type.properties, dict) else {}
     saved_mappings = list(manager_config.get("datasource_mappings") or []) if isinstance(manager_config, dict) else []
     pipeline_dependents: List[Dict[str, Any]] = []
