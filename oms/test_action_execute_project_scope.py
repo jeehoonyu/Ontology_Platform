@@ -65,16 +65,21 @@ with SessionLocal() as db:
     db.add_all([
         models.ObjectType(id="alpha-acct", project_id="alpha-act", display_name="A", description="", properties=props, created_at=now, updated_at=now),
         models.ObjectType(id="beta-acct", project_id="beta-act", display_name="B", description="", properties=props, created_at=now, updated_at=now),
+        models.ObjectType(id="alpha-person", project_id="alpha-act", display_name="P", description="", properties=props, created_at=now, updated_at=now),
         models.ObjectType(id="beta-managed", project_id="default", display_name="M", description="", properties={**props, "__manager": {"project_id": "beta-act"}}, created_at=now, updated_at=now),
     ])
     db.flush()
     db.add_all([
         models.ObjectInstance(id="alpha-1", project_id="alpha-act", object_type_id="alpha-acct", properties={"status": "OPEN"}, lineage={}, created_at=now, updated_at=now),
+        models.ObjectInstance(id="alpha-p", project_id="alpha-act", object_type_id="alpha-person", properties={"status": "here"}, lineage={}, created_at=now, updated_at=now),
         models.ObjectInstance(id="beta-1", project_id="beta-act", object_type_id="beta-acct", properties={"status": "OPEN", "salary": 250000}, lineage={}, created_at=now, updated_at=now),
         # Inline action: a reference check and a criterion on the referenced object.
         models.ActionType(id="alpha-touch", project_id="alpha-act", display_name="Touch", description="", parameters=ref, rules={
             "submission_criteria": [{"object_param": "target", "property": "salary", "op": "gt", "value": 100000, "message": "salary too low"}],
             "mutations": [],
+        }),
+        models.ActionType(id="alpha-typed-modify", project_id="alpha-act", display_name="Typed", description="", parameters=ref, rules={
+            "mutations": [{"op": "modify-object", "object_type_id": "alpha-acct", "object_id": "$target", "set": {"status": "CLOSED"}}],
         }),
         models.ActionType(id="alpha-ref-only", project_id="alpha-act", display_name="Ref", description="", parameters=ref, rules={"mutations": []}),
         # Proposed actions: one creates an object of beta's type, one lives in beta.
@@ -141,7 +146,13 @@ for action_id, planted in (("alpha-via-spawn", "planted"), ("alpha-via-spawn-m",
     with SessionLocal() as db:
         check(db.get(models.ObjectInstance, planted) is None, f"{planted} not created")
 
+# 5) A typed modify-object does not touch an object of another type with the id.
+execute("alpha-typed-modify", "alpha-1", 200, "typed modify on its own type")
+body = execute("alpha-typed-modify", "alpha-p", 409, "typed modify on another type refused")
+check("is not a" in str(body.get("detail")), "typed modify says why")
+
 with SessionLocal() as db:
+    check(db.get(models.ObjectInstance, "alpha-p").properties == {"status": "here"}, "other-type object untouched")
     beta_row = db.get(models.ObjectInstance, "beta-1")
     check(beta_row.properties.get("status") == "OPEN", "beta's object unchanged")
 

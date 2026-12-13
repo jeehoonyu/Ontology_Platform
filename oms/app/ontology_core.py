@@ -1582,6 +1582,10 @@ def _apply_mutation_set(mutations: List[Dict[str, Any]], params: Dict[str, Any],
             else:
                 if existing.project_id != project_id:
                     raise HTTPException(status_code=409, detail="Object mutation crosses a project boundary")
+                # A mutation that names a type writes that type's properties; an object of
+                # another type holding the id is not the object it meant.
+                if otype and existing.object_type_id != otype:
+                    raise HTTPException(status_code=409, detail=f"Object '{oid}' is not a '{otype}'")
                 _updated, before = object_writes.update_object(
                     db, existing, properties=sets, actor=actor,
                     event_type="ontology.object.updated", source_type="action",
