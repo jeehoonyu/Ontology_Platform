@@ -18,13 +18,13 @@ collisions on the shared SQLAlchemy Base.
 """
 
 from .database import Base, get_db
-from . import models, models_action, production_auth, property_masking, semantic_scope, tenancy
+from . import models, models_action, production_auth, property_masking, runtime, semantic_scope, tenancy
 from .production_auth import Principal
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import String, Integer, JSON, Boolean, Float, ForeignKey
+from sqlalchemy import String, Integer, JSON, Boolean, Float, ForeignKey, or_
 from sqlalchemy.orm import Mapped, mapped_column, Session
 from pydantic import BaseModel, ConfigDict, Field
-from typing import Optional, List, Any, Dict
+from typing import Optional, List, Any, Dict, Tuple
 import time, uuid, math, copy
 
 # ---------------------------------------------------------------------------
@@ -591,40 +591,56 @@ def _expand(
     node_ids = set(frontier)
     edge_map: Dict[str, Dict[str, Any]] = {}
 
-    q = db.query(models.LinkInstance)
-    if link_type_id:
-        q = q.filter(models.LinkInstance.link_type_id == link_type_id)
-    if projects is not None:
-        # Only links, and below only neighbours, in the caller's projects are walked.
-        q = q.filter(models.LinkInstance.project_id.in_(projects))
-    all_links = q.all()
-
+    # Each hop reads only the links that touch the frontier, as columns, and checks its
+    # neighbours in one batch. The walk used to load every link the caller could see
+    # once, then look each neighbour up with a query of its own.
     for _ in range(bounded_depth):
         if not frontier:
             break
         next_frontier: set = set()
-        for link in all_links:
-            neighbors: List[str] = []
-            if direction in ("out", "both") and link.source_object_id in frontier:
-                neighbors.append(link.target_object_id)
-            if direction in ("in", "both") and link.target_object_id in frontier:
-                neighbors.append(link.source_object_id)
-            if not neighbors:
+        links: Dict[str, Tuple[str, str, str]] = {}
+        for chunk in runtime._id_chunks(frontier):
+            ends = []
+            if direction in ("out", "both"):
+                ends.append(models.LinkInstance.source_object_id.in_(chunk))
+            if direction in ("in", "both"):
+                ends.append(models.LinkInstance.target_object_id.in_(chunk))
+            q = db.query(models.LinkInstance.id, models.LinkInstance.link_type_id,
+                         models.LinkInstance.source_object_id, models.LinkInstance.target_object_id).filter(or_(*ends))
+            if link_type_id:
+                q = q.filter(models.LinkInstance.link_type_id == link_type_id)
+            if projects is not None:
+                # Only links, and below only neighbours, in the caller's projects are walked.
+                q = q.filter(models.LinkInstance.project_id.in_(projects))
+            for link_id, link_type, source_id, target_id in q:
+                links[link_id] = (link_type, source_id, target_id)
+        hops = []
+        for link_id in sorted(links):
+            link_type, source_id, target_id = links[link_id]
+            if direction in ("out", "both") and source_id in frontier:
+                hops.append((link_id, target_id))
+            if direction in ("in", "both") and target_id in frontier:
+                hops.append((link_id, source_id))
+        visible: set = set()
+        for chunk in runtime._id_chunks({neighbor_id for _, neighbor_id in hops}):
+            q = db.query(models.ObjectInstance.id).filter(models.ObjectInstance.id.in_(chunk))
+            if projects is not None:
+                q = q.filter(models.ObjectInstance.project_id.in_(projects))
+            visible.update(row_id for (row_id,) in q)
+        for link_id, neighbor_id in hops:
+            if neighbor_id not in visible:
                 continue
-            for neighbor_id in neighbors:
-                neighbor = _visible_object(db, neighbor_id, projects)
-                if not neighbor:
-                    continue
-                edge_map[link.id] = {
-                    "id": link.id,
-                    "link_type_id": link.link_type_id,
-                    "source_object_id": link.source_object_id,
-                    "target_object_id": link.target_object_id,
-                }
-                node_ids.add(link.source_object_id)
-                node_ids.add(link.target_object_id)
-                if neighbor_id not in visited:
-                    next_frontier.add(neighbor_id)
+            link_type, source_id, target_id = links[link_id]
+            edge_map[link_id] = {
+                "id": link_id,
+                "link_type_id": link_type,
+                "source_object_id": source_id,
+                "target_object_id": target_id,
+            }
+            node_ids.add(source_id)
+            node_ids.add(target_id)
+            if neighbor_id not in visited:
+                next_frontier.add(neighbor_id)
         visited.update(next_frontier)
         frontier = next_frontier
 
