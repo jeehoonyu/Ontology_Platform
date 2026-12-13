@@ -911,6 +911,7 @@ def _summarize(db: Session, principal: production_auth.Principal, *, asset_id: s
     incidents, incident_count, open_incident_count = _incidents(db, principal)
     timeline = platform_core._build_timeline(
         db,
+        principal,
         subject_type=None,
         subject_id=None,
         object_type_id="asset" if asset else None,
