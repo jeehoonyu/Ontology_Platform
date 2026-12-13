@@ -225,5 +225,35 @@ check(blocked["detail"]["resource_id"] == "ns2__type_0003" and blocked["detail"]
 with SessionLocal() as db:
     check(db.get(OntologyPackageInstallation, fresh["id"]).status == "ACTIVE", "refused rollback changed nothing")
 
+# Capturing a version from live types reads the named types, their profiles and the named
+# action types in batches.
+with SessionLocal() as db:
+    db.execute(models.ObjectType.__table__.insert(), [
+        {"id": f"src_{i:04d}", "project_id": "source", "display_name": f"Source {i}", "description": None,
+         "properties": {"k": {"type": "string"}, "__manager": {"primary_key": "k"}}, "created_at": 1, "updated_at": 1}
+        for i in range(OBJECTS)])
+    db.execute(ontology_core.ObjectTypeProfile.__table__.insert(), [
+        {"object_type_id": f"src_{i:04d}", "api_name": f"Src{i}", "primary_key": "k", "title_key": "k", "icon": None,
+         "color": None, "plural_name": f"Sources {i}", "groups": [], "properties": {}, "created_at": 1, "updated_at": 1}
+        for i in range(0, OBJECTS, 2)])
+    db.execute(models.ActionType.__table__.insert(), [
+        {"id": f"src_act_{i:04d}", "project_id": "source", "display_name": f"Source act {i}", "description": None,
+         "parameters": {}, "rules": {"n": i}} for i in range(ACTIONS)])
+    db.commit()
+with StatementCount() as statements:
+    captured = ok(client.post("/ontology-packages/big/versions/capture", json={
+        "version": "9.0.0", "object_type_ids": [f"src_{i:04d}" for i in range(OBJECTS)],
+        "action_type_ids": [f"src_act_{i:04d}" for i in range(ACTIONS)]}), "capture", 201)
+capture_count = statements.count
+check(capture_count <= STATEMENT_CEILING, "statements to capture", capture_count)
+captured_types = captured["manifest"]["object_types"]
+check([t["id"] for t in captured_types] == [f"src_{i:04d}" for i in range(OBJECTS)], "captured types in order")
+for i, item in enumerate(captured_types):
+    check(item["primary_key"] == "k" and "__manager" not in item["properties"], f"captured {item['id']}")
+    check((item["profile"] or {}).get("plural_name") == (f"Sources {i}" if i % 2 == 0 else None), f"captured profile {item['id']}")
+check([a["rules"]["n"] for a in captured["manifest"]["action_types"]] == list(range(ACTIONS)), "captured actions in order")
+ok(client.post("/ontology-packages/big/versions/capture", json={"version": "9.0.1", "object_type_ids": ["src_0001", "nope"]}),
+   "capture of a missing type", 404)
+
 print(f"PACKAGE INSTALL BOUNDS verified: {passed} checks; statements {first_count}, {second_count}, {refused_count}, "
-      f"rollback {rollback_count}, refused rollback {blocked_count}.")
+      f"rollback {rollback_count}, refused rollback {blocked_count}, capture {capture_count}.")

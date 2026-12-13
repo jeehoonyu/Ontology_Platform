@@ -320,12 +320,18 @@ def capture_package_version(package_id: str, body: PackageCaptureRequest, princi
     # other reads repaired under T2 took their ids from a stored definition, where the reach
     # depended on what someone had already configured; this one let the caller choose.
     # T2 of GOAL_TENANCY_2026-08-27.
+    # The named types, their profiles and the named action types are read in batches of 500
+    # first, so the per-id checks below find them already loaded rather than reading each (the
+    # maps are held so the session keeps the rows while the checks run).
+    loaded_types = _rows_by_key(db, models.ObjectType.id, list(body.object_type_ids))
+    profiles = _rows_by_key(db, ontology_core.ObjectTypeProfile.object_type_id, list(body.object_type_ids))
+    loaded_actions = _rows_by_key(db, models.ActionType.id, list(body.action_type_ids))
     object_types = []
     for object_type_id in body.object_type_ids:
         row = semantic_scope.object_type_for(db, principal, object_type_id, "view")
         properties = {name: value for name, value in (row.properties or {}).items() if not name.startswith("__")}
         manager = (row.properties or {}).get("__manager") or {}
-        profile = db.get(ontology_core.ObjectTypeProfile, row.id)
+        profile = profiles.get(row.id)
         profile_manifest = None if not profile else {
             "api_name": profile.api_name, "primary_key": profile.primary_key, "title_key": profile.title_key,
             "icon": profile.icon, "color": profile.color, "plural_name": profile.plural_name,
