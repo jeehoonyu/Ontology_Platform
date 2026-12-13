@@ -15,7 +15,7 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
-from sqlalchemy import Boolean, Integer, JSON, String, false
+from sqlalchemy import Boolean, Integer, JSON, String, false, func, or_
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from . import models, models_action, production_auth, semantic_scope, tenancy
@@ -616,14 +616,34 @@ def list_data_contracts(db: Session = Depends(get_db), principal: production_aut
     projects = _viewable(db, principal)
     contracts = (_in_projects(db.query(DataQualityContract), DataQualityContract.project_id, projects)
                  .order_by(DataQualityContract.updated_at.desc()).all())
-    ids = [contract.id for contract in contracts]
-    # Only the listed contracts' runs: every run in the database was loaded before.
-    latest = {
-        run.contract_id: run
+    # Only each listed contract's newest run is read, in batches of contracts, in place of every
+    # run of every listed contract. A run counts only in its contract's own project, as
+    # `GET /reliability/data-contracts/{id}/runs` reads it; equal newest times go to the larger run id.
+    contract_projects = {contract.id: contract.project_id for contract in contracts}
+    contract_ids = sorted(contract_projects)
+    latest: Dict[str, DataQualityRun] = {}
+    for start in range(0, len(contract_ids), 500):
+        batch = contract_ids[start:start + 500]
+        batch_projects = {contract_projects[contract_id] for contract_id in batch}
+        named = sorted(project for project in batch_projects if project is not None)
+        in_batch_projects = DataQualityRun.project_id.in_(named) if named else false()
+        if None in batch_projects:
+            in_batch_projects = or_(in_batch_projects, DataQualityRun.project_id.is_(None))
+        newest = (
+            _in_projects(db.query(DataQualityRun.contract_id, DataQualityRun.project_id,
+                                  func.max(DataQualityRun.created_at).label("created_at")),
+                         DataQualityRun.project_id, projects)
+            .filter(DataQualityRun.contract_id.in_(batch), in_batch_projects)
+            .group_by(DataQualityRun.contract_id, DataQualityRun.project_id)
+            .subquery()
+        )
         for run in (_in_projects(db.query(DataQualityRun), DataQualityRun.project_id, projects)
-                    .filter(DataQualityRun.contract_id.in_(ids))
-                    .order_by(DataQualityRun.created_at.asc()).all() if ids else [])
-    }
+                    .join(newest, (DataQualityRun.contract_id == newest.c.contract_id)
+                          & DataQualityRun.project_id.is_not_distinct_from(newest.c.project_id)
+                          & (DataQualityRun.created_at == newest.c.created_at))
+                    .order_by(DataQualityRun.id).all()):
+            if run.project_id == contract_projects[run.contract_id]:
+                latest[run.contract_id] = run
     return [
         {**_contract_dict(contract), "latest_run": _run_dict(latest[contract.id]) if contract.id in latest else None}
         for contract in contracts
