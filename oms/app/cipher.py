@@ -295,7 +295,7 @@ def create_cipher_channel(body: CipherChannelCreate, db: Session = Depends(get_d
     return channel
 
 
-@router.get("/cipher/channels", response_model=List[CipherChannelRead])
+@router.get("/cipher/channels", dependencies=[Depends(production_auth.require_permission("view"))], response_model=List[CipherChannelRead])
 def list_cipher_channels(db: Session = Depends(get_db)):
     return db.query(CipherChannel).all()
 

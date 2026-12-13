@@ -1974,7 +1974,7 @@ def migrations(db: Session = Depends(get_db)):
     }
 
 
-@router.get("/system/event-consistency")
+@router.get("/system/event-consistency", dependencies=[Depends(require_permission("view"))])
 def event_consistency(db: Session = Depends(get_db)):
     _ensure_runtime_tables(db)
     pipeline_runs = db.query(models.PipelineRun).count()
@@ -2180,7 +2180,7 @@ def event_consistency(db: Session = Depends(get_db)):
     }
 
 
-@router.get("/project/validate")
+@router.get("/project/validate", dependencies=[Depends(require_permission("view"))])
 def validate_project(db: Session = Depends(get_db)):
     return _validate_project(db, count_rows=True)
 
@@ -2288,7 +2288,7 @@ def _validate_project(db: Session, *, count_rows: bool) -> Dict[str, Any]:
     }
 
 
-@router.get("/project/readiness")
+@router.get("/project/readiness", dependencies=[Depends(require_permission("view"))])
 def project_readiness(db: Session = Depends(get_db)):
     validation = _validate_project(db, count_rows=False)
     sections = validation.get("sections") or {}
@@ -2346,7 +2346,7 @@ def project_readiness(db: Session = Depends(get_db)):
     }
 
 
-@router.get("/ui-state/validation")
+@router.get("/ui-state/validation", dependencies=[Depends(require_permission("view"))])
 def validation_ui_state(db: Session = Depends(get_db)):
     validation = validate_project(db)
     rows = _docs_matrix_rows()

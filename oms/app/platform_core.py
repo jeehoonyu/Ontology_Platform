@@ -1249,7 +1249,7 @@ def create_policy(body: PolicyRuleCreate, db: Session = Depends(get_db),
     return _policy_dict(row)
 
 
-@router.get("/policies")
+@router.get("/policies", dependencies=[Depends(production_auth.require_permission("view"))])
 def list_policies(active: Optional[bool] = None, db: Session = Depends(get_db)):
     _ensure_tables(db)
     q = db.query(PolicyRule)
@@ -1331,7 +1331,7 @@ def simulate_policy(body: PolicySimulationRequest, db: Session = Depends(get_db)
     return {"persisted": False, "decision": result, "hypothetical_rule_count": len(hypothetical)}
 
 
-@router.get("/policies/decisions")
+@router.get("/policies/decisions", dependencies=[Depends(production_auth.require_permission("administer"))])
 def list_policy_decisions(principal: Optional[str] = None, resource_kind: Optional[str] = None, limit: int = Query(100, ge=1, le=1000), db: Session = Depends(get_db)):
     _ensure_tables(db)
     q = db.query(PolicyDecisionLog)
