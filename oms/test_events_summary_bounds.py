@@ -26,7 +26,7 @@ from app.main import app  # noqa: E402
 client = TestClient(app)
 CORPUS = 3_000
 CEILING = 30
-STATEMENT_CEILING = 30
+STATEMENT_CEILING = 20
 passed = 0
 
 
