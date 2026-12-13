@@ -3250,13 +3250,19 @@ def apply_action_mutations(
     rules = action_type.rules or {}
     mutations = rules.get("object_mutations", [])
     mutated_ids: List[str] = []
-    from . import object_writes
+    from . import object_writes, semantic_scope
 
     for mutation in mutations:
         object_type_id = mutation["object_type_id"]
         object_type = db.query(models.ObjectType).filter(models.ObjectType.id == object_type_id).first()
         if not object_type:
             raise ValueError(f"ObjectType '{object_type_id}' not found")
+        # The write below lands in the type's project, so an action naming another
+        # project's type wrote there. `POST /action-types` refuses such a rule, but rules
+        # also arrive by package install, version restore and the generator, and this is
+        # the one place every caller (actions, automations, Workshop, Slate, logic) runs.
+        if semantic_scope.object_type_project(object_type) != (action_type.project_id or "default"):
+            raise ValueError(f"ObjectType '{object_type_id}' belongs to another project")
 
         object_id = resolve_value(mutation.get("object_id"), parameters)
         if not object_id and mutation.get("object_id_param"):
