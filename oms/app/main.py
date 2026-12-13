@@ -2109,6 +2109,13 @@ def bootstrap_maintenance_domain(
     db: Session = Depends(get_db),
     principal: production_auth.Principal = Depends(production_auth.current_principal),
 ):
+    if not isinstance(principal, production_auth.Principal):
+        principal = production_auth._local_principal()
+    # The bootstrap writes its demo ontology into the default project and, when asked, runs its
+    # pipelines there under a system principal, so the caller needs those rights on that project.
+    tenancy.assert_project_permission(db, principal, "default", "edit")
+    if request.run_pipelines:
+        tenancy.assert_project_permission(db, principal, "default", "execute")
     request = request.model_copy(update={"actor": production_auth.acting_as(principal, request.actor)})
     result = bootstrap_maintenance_copilot(db, actor=request.actor)
     pipeline_runs = []
@@ -2149,6 +2156,10 @@ def bootstrap_sentinel_domain(
     db: Session = Depends(get_db),
     principal: production_auth.Principal = Depends(production_auth.current_principal),
 ):
+    if not isinstance(principal, production_auth.Principal):
+        principal = production_auth._local_principal()
+    # The Sentinel graph lives in the default project, so seeding it needs edit there too.
+    tenancy.assert_project_permission(db, principal, SENTINEL_PROJECT_ID, "edit")
     request = request.model_copy(update={"actor": production_auth.acting_as(principal, request.actor)})
     return bootstrap_sentinel_operations_graph(db, actor=request.actor)
 

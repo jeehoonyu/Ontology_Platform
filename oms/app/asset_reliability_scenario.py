@@ -36,6 +36,7 @@ from . import (
 )
 from .database import get_db
 from .domain_maintenance import (
+    _refuse_other_project,
     _upsert_data_asset,
     _upsert_pipeline,
     bootstrap_maintenance_copilot,
@@ -376,16 +377,23 @@ def _run_pipeline_inline(db: Session, pipeline_id: str, *, actor: str) -> Dict[s
 
 
 def _ensure_link(db: Session, link_type_id: str, source_id: str, target_id: str) -> Optional[Dict[str, str]]:
-    if not db.get(models.LinkType, link_type_id):
-        return None
-    if not db.get(models.ObjectInstance, source_id) or not db.get(models.ObjectInstance, target_id):
+    # The demo links its own default-project rows; a link type or object of the same id in
+    # another project is not one of them, so it is left unlinked rather than joined across.
+    rows = [
+        db.get(models.LinkType, link_type_id),
+        db.get(models.ObjectInstance, source_id),
+        db.get(models.ObjectInstance, target_id),
+    ]
+    if any(row is None or (row.project_id or "default") != "default" for row in rows):
         return None
     link_id = f"{link_type_id}:{source_id}:{target_id}"
     existing = db.get(models.LinkInstance, link_id)
+    _refuse_other_project(existing, "LinkInstance", link_id)
     if existing:
         return _resource_action("link", link_id, "exists")
     db.add(models.LinkInstance(
         id=link_id,
+        project_id="default",
         link_type_id=link_type_id,
         source_object_id=source_id,
         target_object_id=target_id,
@@ -441,6 +449,7 @@ def _upsert_decision_resources(db: Session) -> List[Dict[str, str]]:
     ]
     for payload in rules:
         row = db.get(decision_intelligence.DecisionRule, payload["id"])
+        _refuse_other_project(row, "DecisionRule", payload["id"])
         if row:
             for key, value in payload.items():
                 setattr(row, key, value)
@@ -473,6 +482,7 @@ def _upsert_decision_resources(db: Session) -> List[Dict[str, str]]:
         "active": True,
     }
     scorecard = db.get(decision_intelligence.DecisionScorecard, DECISION_SCORECARD_ID)
+    _refuse_other_project(scorecard, "DecisionScorecard", DECISION_SCORECARD_ID)
     if scorecard:
         for key, value in scorecard_payload.items():
             setattr(scorecard, key, value)
@@ -525,6 +535,7 @@ def _upsert_model_lifecycle(db: Session) -> List[Dict[str, str]]:
     resources: List[Dict[str, str]] = []
     now = _now()
     objective = db.get(modeling.ModelingObjective, MODEL_OBJECTIVE_ID)
+    _refuse_other_project(objective, "ModelingObjective", MODEL_OBJECTIVE_ID)
     objective_payload = {
         "display_name": "Asset Failure Risk Objective",
         "description": "Deterministic regression objective for failure risk.",
@@ -569,6 +580,7 @@ def _upsert_model_lifecycle(db: Session) -> List[Dict[str, str]]:
         resources.append(_resource_action("model_submission", submission.id, "exists"))
 
     deployment = db.get(modeling.ModelDeployment, MODEL_DEPLOYMENT_ID)
+    _refuse_other_project(deployment, "ModelDeployment", MODEL_DEPLOYMENT_ID)
     if deployment:
         deployment.objective_id = MODEL_OBJECTIVE_ID
         deployment.submission_id = submission.id
@@ -605,6 +617,7 @@ def _upsert_model_lifecycle(db: Session) -> List[Dict[str, str]]:
         "enabled": True,
     }
     monitor = db.get(modelops.ModelMonitor, MODEL_MONITOR_ID)
+    _refuse_other_project(monitor, "ModelMonitor", MODEL_MONITOR_ID)
     if monitor:
         for key, value in monitor_payload.items():
             setattr(monitor, key, value)
@@ -622,6 +635,7 @@ def _upsert_ops_policy_and_map(db: Session) -> List[Dict[str, str]]:
     ops_control._ensure_tables(db)
     now = _now()
     rule = db.get(ops_control.AlertRule, ALERT_RULE_ID)
+    _refuse_other_project(rule, "AlertRule", ALERT_RULE_ID)
     alert_payload = {
         "display_name": "Asset Reliability High Risk Alert",
         "description": "Alert on high-severity asset reliability events.",
@@ -672,6 +686,7 @@ def _upsert_ops_policy_and_map(db: Session) -> List[Dict[str, str]]:
         resources.append(_resource_action("policy_rule", POLICY_RULE_ID, "created"))
 
     saved = db.get(models.SavedObjectSet, "asset_reliability_high_risk_assets")
+    _refuse_other_project(saved, "SavedObjectSet", "asset_reliability_high_risk_assets")
     saved_payload = {
         "display_name": "Asset Reliability High Risk Assets",
         "description": "Assets with criticality and degraded reliability posture.",
@@ -689,6 +704,7 @@ def _upsert_ops_policy_and_map(db: Session) -> List[Dict[str, str]]:
         resources.append(_resource_action("saved_object_set", "asset_reliability_high_risk_assets", "created"))
 
     layer = db.get(models.MapLayerDefinition, "asset_reliability_risk_layer")
+    _refuse_other_project(layer, "MapLayerDefinition", "asset_reliability_risk_layer")
     layer_payload = {
         "display_name": "Asset Reliability Risk Layer",
         "description": "Risk-colored map layer for command-center assets.",

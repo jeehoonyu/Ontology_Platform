@@ -1,15 +1,15 @@
 {
   "provenance": {
-    "recorded_at": "2026-12-13T02:10:18Z",
+    "recorded_at": "2026-12-13T02:24:54Z",
     "stale_after": "recomputed each run"
   },
-  "existence_only_reference": 124,
-  "helper_reference": 151,
+  "existence_only_reference": 120,
+  "helper_reference": 147,
   "note": "Ratchet. Reads of a project-scoped model with no project predicate within six lines. Coarse in both directions and wrong about individual sites; what it can honestly say is that the count fell, and that a new unscoped read cannot arrive unnoticed.",
   "row_used_reference": 126,
   "scoped_reads_reference": 1112,
   "transitive_reference": 38,
   "unauthorized_reference": 61,
-  "unscoped_reads_ceiling": 250,
+  "unscoped_reads_ceiling": 246,
   "worker_reference": 0
 }

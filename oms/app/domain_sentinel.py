@@ -7,6 +7,7 @@ from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
 from . import models, object_writes
+from .domain_maintenance import _refuse_other_project
 from .runtime import create_audit_log, extract_document_intelligence, now_ts
 
 
@@ -42,6 +43,7 @@ def _upsert_object_type(
     properties: Dict[str, Any],
 ) -> Dict[str, str]:
     existing = db.query(models.ObjectType).filter(models.ObjectType.id == id).first()
+    _refuse_other_project(existing, "ObjectType", id)
     if existing:
         existing.display_name = display_name
         existing.description = description
@@ -70,6 +72,7 @@ def _upsert_link_type(
     cardinality: str = "MANY_TO_MANY",
 ) -> Dict[str, str]:
     existing = db.query(models.LinkType).filter(models.LinkType.id == id).first()
+    _refuse_other_project(existing, "LinkType", id)
     payload = {
         "display_name": display_name,
         "source_object_type_id": source_object_type_id,
@@ -95,6 +98,7 @@ def _upsert_action_type(
     rules: Dict[str, Any],
 ) -> Dict[str, str]:
     existing = db.query(models.ActionType).filter(models.ActionType.id == id).first()
+    _refuse_other_project(existing, "ActionType", id)
     payload = {
         "display_name": display_name,
         "description": description,
@@ -120,6 +124,7 @@ def _upsert_agent(
     allowed_actions: List[str],
 ) -> Dict[str, str]:
     existing = db.query(models.AgentDefinition).filter(models.AgentDefinition.id == id).first()
+    _refuse_other_project(existing, "Agent", id)
     payload = {
         "display_name": display_name,
         "description": description,
@@ -152,6 +157,7 @@ def _upsert_eval_suite(
     cases: List[Dict[str, Any]],
 ) -> Dict[str, str]:
     existing = db.query(models.EvalSuite).filter(models.EvalSuite.id == id).first()
+    _refuse_other_project(existing, "EvalSuite", id)
     payload = {
         "display_name": display_name,
         "description": description,
