@@ -781,14 +781,18 @@ def maintenance_summary(db: Session, principal: Optional[Principal] = None) -> D
 
     mask = None if principal is None else property_masking.for_principal(db, principal, object_type_ids=["work_order"])
     open_work_orders = []
-    for item in objects.filter(models.ObjectInstance.object_type_id == "work_order").all():
-        raw = item.properties or {}
+    # Closed orders pile up over time, so the orders are read as two columns in batches and
+    # a closed one is dropped as soon as it is read, rather than every order being loaded.
+    orders = objects.filter(models.ObjectInstance.object_type_id == "work_order") \
+        .with_entities(models.ObjectInstance.id, models.ObjectInstance.properties).yield_per(1000)
+    for order_id, properties in orders:
+        raw = properties or {}
         props = raw if mask is None or mask.empty else mask.properties("work_order", raw)
         # A hidden status is not shown to be CLOSED by leaving the order out, so it stays listed.
         if raw.get("status") == "CLOSED" and props.get("status") != property_masking.MASK_VALUE:
             continue
         open_work_orders.append({
-            "id": item.id,
+            "id": order_id,
             "title": props.get("title"),
             "priority": props.get("priority"),
             "status": props.get("status"),
