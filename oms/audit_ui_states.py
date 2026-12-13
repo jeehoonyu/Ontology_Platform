@@ -75,12 +75,24 @@ DECLARED = {
 # has.
 
 
+_COMMENT_LINE = re.compile(r"^\s*(?://|/\*|\*)")
+
+
+def code_only(text: str) -> str:
+    """Drop lines that are comments, so a doc comment showing the markup is not a site.
+
+    `EmptyState`'s own doc comment shows the raw form it replaces, and was counted as one of
+    the last seven raw sites -- a gate that cannot reach zero is a gate nobody finishes (K2).
+    """
+    return "\n".join(line for line in text.splitlines() if not _COMMENT_LINE.match(line))
+
+
 def scan() -> Tuple[Counter, Dict[str, int]]:
     """Raw sites per file, and every empty-ish class name in use."""
     per_file: Dict[str, int] = {}
     classes: Counter = Counter()
     for path in sorted(FRONTEND_SRC.rglob("*.tsx")):
-        text = path.read_text(encoding="utf-8")
+        text = code_only(path.read_text(encoding="utf-8"))
         raw = len(_RAW_EMPTY.findall(text))
         if raw:
             per_file[str(path.relative_to(FRONTEND_SRC)).replace("\\", "/")] = raw

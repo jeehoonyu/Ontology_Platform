@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { Page } from "../components/workbench/Workbench";
 import {
   EmptyState,
+  Hint,
   ErrorBanner,
   LoadingState,
   Metric,
@@ -312,9 +313,9 @@ function SheetGrid({ sheetId }: { sheetId: string }) {
           <input type="checkbox" checked={showFormulas} onChange={(event) => setShowFormulas(event.target.checked)} />
           Show formulas
         </label>
-        <span className="empty" style={{ margin: 0 }}>
+        <Hint as="span" style={{ margin: 0 }}>
           Editing a cell shows its raw value; blur to save and recompute. Enter <code>=</code> to start a formula.
-        </span>
+        </Hint>
       </div>
       <ErrorBanner message={error} />
       <div className="table-wrap">
@@ -415,9 +416,9 @@ function FormulaTester() {
 
   return (
     <Panel title="Formula Tester" action={<button onClick={run} disabled={busy}>Evaluate</button>}>
-      <p className="empty" style={{ marginTop: 0 }}>
+      <Hint style={{ marginTop: 0 }}>
         Stateless <code>/fusion/formula/evaluate</code> — enter a ref and a literal or <code>=formula</code> for each cell.
-      </p>
+      </Hint>
       {entries.map((entry, index) => (
         <div key={index} className="button-row" style={{ flexWrap: "nowrap", alignItems: "center" }}>
           <input
@@ -482,9 +483,9 @@ function LookupPanel({ datasets }: { datasets: DataAssetSummary[] }) {
 
   return (
     <Panel title="Lookup" action={<button onClick={run} disabled={busy || !canRun}>Lookup</button>}>
-      <p className="empty" style={{ marginTop: 0 }}>
+      <Hint style={{ marginTop: 0 }}>
         First <code>value_field</code> where <code>key_field == key_value</code> in a dataset (<code>/fusion/lookup</code>).
-      </p>
+      </Hint>
       <label style={{ display: "block", marginBottom: 8 }}>
         <span style={{ display: "block", marginBottom: 4 }}>Dataset</span>
         <select value={datasetId} onChange={(event) => setDatasetId(event.target.value)} style={{ width: "100%" }}>
@@ -504,7 +505,7 @@ function LookupPanel({ datasets }: { datasets: DataAssetSummary[] }) {
         <div className="button-row" style={{ alignItems: "center", gap: 10 }}>
           <StatusBadge value={result.found ? "found" : "not found"} intent="neutral" />
           <strong style={isFusionError(result.value) ? ERROR_STYLE : undefined}>{valueToString(result.value) || "(empty)"}</strong>
-          <span className="empty" style={{ margin: 0 }}>{result.match_count} match{result.match_count === 1 ? "" : "es"}</span>
+          <Hint as="span" style={{ margin: 0 }}>{result.match_count} match{result.match_count === 1 ? "" : "es"}</Hint>
         </div>
       ) : null}
     </Panel>

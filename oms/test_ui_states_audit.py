@@ -21,7 +21,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from audit_ui_states import BASELINE, DECLARED, compare, scan  # noqa: E402
+from audit_ui_states import BASELINE, DECLARED, code_only, compare, scan  # noqa: E402
 
 checks = 0
 
@@ -67,14 +67,26 @@ for name, reason in DECLARED.items():
 classes, per_file = scan()
 raw_total = sum(per_file.values())
 check(classes, "the scan found no empty-state treatments at all")
-check(raw_total > 0, "the bare form is still in use; a zero here means the scan broke")
+# Every raw site is migrated (K2), so a zero is the goal rather than a broken scan. The
+# canary is now that the scan still recognises the form it is counting.
+from audit_ui_states import _RAW_EMPTY  # noqa: E402
+
+check(_RAW_EMPTY.findall('<p className="empty" style={x}>') == ["empty"],
+      "the scan still recognises a hand-written bare form, so its zero is real")
 check(not [name for name in classes if name not in DECLARED],
       f"undeclared treatments in the tree: {[n for n in classes if n not in DECLARED]}")
 
 # The card and the bare form both survive. If either disappears, the gate has
 # lost half its subject and the DECLARED list needs revisiting rather than
 # quietly passing.
-check("empty" in classes, "the bare form vanished from the tree")
+# With every raw site migrated, the bare form lives on through EmptyState inline (and Hint,
+# which renders through it), so that is where to look for it.
+from audit_ui_states import FRONTEND_SRC  # noqa: E402
+
+inline_uses = sum(path.read_text(encoding="utf-8").count("<EmptyState inline")
+                  + path.read_text(encoding="utf-8").count("<Hint")
+                  for path in FRONTEND_SRC.rglob("*.tsx"))
+check(inline_uses > 0, "the bare form vanished from the tree")
 
 check(BASELINE.exists(), f"no baseline at {BASELINE}")
 recorded = json.loads(BASELINE.read_text(encoding="utf-8"))
@@ -84,3 +96,14 @@ check(raw_total <= recorded["raw_empty_ceiling"],
 print(f"Empty-state gate verified: {checks} assertions passed "
       f"({len(classes)} declared treatments, {raw_total} raw site(s) remaining, "
       f"ceiling {recorded['raw_empty_ceiling']}).")
+
+# --- a doc comment showing the markup is not a hand-written site (K2) ---------
+sample = """/**
+ *   <div className="empty">...</div>   ->   <EmptyState inline>...</EmptyState>
+ */
+// <p className="empty">old</p>
+export const a = <div className="empty">real</div>;
+"""
+check(code_only(sample).count('className="empty"') == 1,
+      "only the line of code counts; the two comment lines do not")
+
