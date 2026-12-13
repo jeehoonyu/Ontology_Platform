@@ -280,10 +280,14 @@ def _percentile(values: List[float], percentile: float) -> float:
 
 def _evaluate_policy(db: Session, policy: RuntimeSloPolicy) -> RuntimeSloEvaluation:
     cutoff = _now() - policy.window_seconds
-    query = db.query(RuntimeJobObservation).filter(RuntimeJobObservation.project_id == policy.project_id, RuntimeJobObservation.created_at >= cutoff)
+    O = RuntimeJobObservation
+    # The four columns an evaluation reads, in batches, rather than each observation in the
+    # window as an entity.
+    query = db.query(O).with_entities(O.status, O.duration_ms, O.queue_latency_ms, O.estimated_cost_usd).filter(
+        O.project_id == policy.project_id, O.created_at >= cutoff)
     if policy.job_type:
-        query = query.filter(RuntimeJobObservation.job_type == policy.job_type)
-    rows = query.all()
+        query = query.filter(O.job_type == policy.job_type)
+    rows = list(query.yield_per(1000))
     terminal = [row for row in rows if row.status in {"SUCCEEDED", "FAILED", "CANCELLED"}]
     successes = [row for row in terminal if row.status == "SUCCEEDED"]
     if policy.metric == "availability":

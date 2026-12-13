@@ -3,9 +3,10 @@
 `GET /runtime/observability/summary`, which the Runtime Operations page also reads, first
 backfilled observations by loading every job of the project and every observation as
 entities, then loaded every observation again to count statuses, sum costs and take
-percentiles. The backfill now reads only the jobs with no observation yet, and the summary
-reads the columns it needs in batches. Measured as the high-water mark of the session's
-identity map, and checked against the old summary worked out here.
+percentiles; an SLO evaluation loaded its window the same way. The backfill now reads
+only the jobs with no observation yet, and the summary and each SLO read the columns they
+need in batches. Measured as the high-water mark of the session's identity map, and
+checked against the old summary worked out here.
 
 Run from the repository root:  python oms/test_runtime_summary_bounds.py
 """
@@ -69,9 +70,11 @@ class StatementCount:
 
 
 import math  # noqa: E402
+import time  # noqa: E402
 
 from app import platform_runtime, runtime_observability  # noqa: E402
 
+NOW = int(time.time()) - 60
 STATUSES = ["SUCCEEDED", "FAILED", "CANCELLED", "RUNNING", "QUEUED"]
 jobs = {}
 observations = {}
@@ -100,7 +103,7 @@ with SessionLocal() as db:
     db.execute(runtime_observability.RuntimeJobObservation.__table__.insert(), [
         {"id": f"obs_{job_id}", "project_id": "default", "job_id": job_id, "correlation_id": job_id,
          "job_type": "pipeline.run", "actor": "tester", "attempt": 1, "progress": 0, "metrics": {},
-         "error": None, "created_at": 1, "updated_at": 1, "completed_at": None, **values}
+         "error": None, "created_at": NOW, "updated_at": NOW, "completed_at": None, **values}
         for job_id, values in observations.items()
     ])
     db.commit()
@@ -143,6 +146,25 @@ for attempt in ("first", "second"):
         got = body[key]
         same = math.isclose(got, value, rel_tol=1e-9, abs_tol=1e-9) if isinstance(value, float) else got == value
         check(same, f"{label}: {key} as the old summary", (got, value))
+
+for metric, expected_value in (
+        ("availability", sum(1 for row in terminal if row["status"] == "SUCCEEDED") / len(terminal)),
+        ("error_rate", sum(1 for row in terminal if row["status"] == "FAILED") / len(terminal)),
+        ("latency_p95_ms", expected["latency_p95_ms"]),
+        ("queue_p95_ms", expected["queue_p95_ms"]),
+        ("cost_usd", sum(row["estimated_cost_usd"] for row in rows)),
+        ("throughput_per_minute", sum(1 for row in terminal if row["status"] == "SUCCEEDED") * 60.0 / 31536000)):
+    made = client.post("/runtime/observability/slo-policies", json={
+        "project_id": "default", "display_name": metric, "metric": metric, "operator": "gte", "threshold": 0,
+        "window_seconds": 31536000})
+    check(made.status_code == 201, f"an SLO on {metric} is made", made.text[:300])
+    with IdentityMapWatch() as watch:
+        evaluated = client.post(f"/runtime/observability/slo-policies/{made.json()['id']}/evaluate")
+    check(evaluated.status_code == 200, f"the {metric} SLO evaluates", evaluated.text[:300])
+    check(watch.peak <= CEILING, f"the {metric} SLO held at most {CEILING} rows", watch.peak)
+    got = evaluated.json()["observed_value"]
+    check(math.isclose(got, round(expected_value, 8), rel_tol=1e-9, abs_tol=1e-8),
+          f"the {metric} SLO observes what the old evaluation did", (got, expected_value))
 
 with SessionLocal() as db:
     count = db.query(runtime_observability.RuntimeJobObservation).count()
