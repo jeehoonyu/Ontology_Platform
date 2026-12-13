@@ -286,8 +286,16 @@ def _revision_dict(row: OntologyRevision, include_manifest: bool = True) -> Dict
     return result
 
 
-def _change_set_dict(db: Session, row: OntologyChangeSet) -> Dict[str, Any]:
-    draft = db.get(OntologyRevision, row.draft_revision_id)
+_UNREAD = object()
+
+
+def _change_set_dict(db: Session, row: OntologyChangeSet, checksum: Any = _UNREAD) -> Dict[str, Any]:
+    """A change set as the API shows it, with its draft's checksum when the draft is in the
+    change set's own project. A list passes each checksum, read in batches, so that it does
+    not load every draft revision's whole manifest."""
+    if checksum is _UNREAD:
+        draft = db.get(OntologyRevision, row.draft_revision_id)
+        checksum = draft.checksum if draft and draft.project_id == row.project_id else None
     return {
         "id": row.id,
         "project_id": row.project_id,
@@ -302,7 +310,7 @@ def _change_set_dict(db: Session, row: OntologyChangeSet) -> Dict[str, Any]:
         "impact": row.impact or {},
         "validation": row.validation or {},
         "migration_plan": row.migration_plan or {},
-        "checksum": draft.checksum if draft else None,
+        "checksum": checksum,
         "created_by": row.created_by,
         "reviewer": row.reviewer,
         "created_at": row.created_at,
@@ -1040,7 +1048,23 @@ def list_ontology_change_sets(project_id: Optional[str] = None, status: Optional
         query = query.filter(OntologyChangeSet.project_id == project_id)
     if status:
         query = query.filter(OntologyChangeSet.status == status.upper())
-    return [_change_set_dict(db, row) for row in query.order_by(OntologyChangeSet.updated_at.desc()).all()]
+    rows = query.order_by(OntologyChangeSet.updated_at.desc()).all()
+    # Each draft's checksum is read in batches of 500, not each draft's whole revision, and
+    # only from the projects of the change sets listed; a draft counts in its own project.
+    draft_ids = sorted({row.draft_revision_id for row in rows if row.draft_revision_id})
+    row_projects = sorted({row.project_id for row in rows})
+    drafts: Dict[str, tuple] = {}
+    for start in range(0, len(draft_ids), 500):
+        for draft_id, draft_project, draft_checksum in db.query(
+            OntologyRevision.id, OntologyRevision.project_id, OntologyRevision.checksum,
+        ).filter(OntologyRevision.project_id.in_(row_projects), OntologyRevision.id.in_(draft_ids[start:start + 500])):
+            drafts[draft_id] = (draft_project, draft_checksum)
+
+    def checksum(row: OntologyChangeSet) -> Optional[str]:
+        project_id, value = drafts.get(row.draft_revision_id, (None, None))
+        return value if project_id == row.project_id else None
+
+    return [_change_set_dict(db, row, checksum(row)) for row in rows]
 
 
 @router.get("/api/v1/ontology/change-sets/{change_set_id}")
