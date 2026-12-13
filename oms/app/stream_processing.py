@@ -496,6 +496,17 @@ def _join_matches(
     ).order_by(StreamJoinInput.event_time, StreamJoinInput.record_id).all()
 
 
+def _stream_records(db: Session, record_ids) -> Dict[str, streaming.StreamRecord]:
+    """The stream records whose id is in ``record_ids``, read 500 ids a query, by id."""
+    keys = sorted({str(record_id) for record_id in record_ids if record_id})
+    found: Dict[str, streaming.StreamRecord] = {}
+    for start in range(0, len(keys), 500):
+        for record in db.query(streaming.StreamRecord).filter(
+                streaming.StreamRecord.id.in_(keys[start:start + 500])).all():
+            found[record.id] = record
+    return found
+
+
 def _emit_join_pairs(
     db: Session,
     processor: StreamProcessor,
@@ -507,17 +518,30 @@ def _emit_join_pairs(
     current_record = db.get(streaming.StreamRecord, current.record_id)
     if current_record is None:
         raise HTTPException(status_code=409, detail="Join input record is missing")
-    for opposite in _join_matches(db, processor, current):
+    matches = _join_matches(db, processor, current)
+    # Which pairs already have a receipt, and the opposite records of the rest, are read 500
+    # ids a query rather than two reads per match: a hot join key can match thousands.
+    own_column, opposite_column = (
+        (StreamJoinReceipt.left_record_id, StreamJoinReceipt.right_record_id) if current.side == "left"
+        else (StreamJoinReceipt.right_record_id, StreamJoinReceipt.left_record_id)
+    )
+    opposite_ids = sorted({opposite.record_id for opposite in matches})
+    received: set = set()
+    for start in range(0, len(opposite_ids), 500):
+        received.update(record_id for (record_id,) in db.query(opposite_column).filter(
+            StreamJoinReceipt.processor_id == processor.id,
+            own_column == current.record_id,
+            opposite_column.in_(opposite_ids[start:start + 500]),
+        ))
+    opposite_records = _stream_records(db, [
+        opposite.record_id for opposite in matches if opposite.record_id not in received
+    ])
+    for opposite in matches:
         left = current if current.side == "left" else opposite
         right = opposite if current.side == "left" else current
-        exists_pair = db.query(StreamJoinReceipt.id).filter(
-            StreamJoinReceipt.processor_id == processor.id,
-            StreamJoinReceipt.left_record_id == left.record_id,
-            StreamJoinReceipt.right_record_id == right.record_id,
-        ).first()
-        if exists_pair:
+        if opposite.record_id in received:
             continue
-        opposite_record = db.get(streaming.StreamRecord, opposite.record_id)
+        opposite_record = opposite_records.get(opposite.record_id)
         if opposite_record is None:
             raise HTTPException(status_code=409, detail="Opposite join input record is missing")
         left_record = current_record if current.side == "left" else opposite_record
@@ -627,8 +651,9 @@ def _emit_outer_unmatched(
             ).order_by(StreamJoinInput.event_time, StreamJoinInput.record_id).limit(remaining).all()
             if not candidates:
                 continue
+            source_records = _stream_records(db, [candidate.record_id for candidate in candidates])
             for candidate in candidates:
-                source_record = db.get(streaming.StreamRecord, candidate.record_id)
+                source_record = source_records.get(candidate.record_id)
                 if source_record is None:
                     raise HTTPException(status_code=409, detail="Outer join input record is missing")
                 digest = hashlib.sha256(
