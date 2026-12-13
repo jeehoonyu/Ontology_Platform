@@ -908,8 +908,13 @@ def _graph_overview(db: Session, limit: int, principal: Optional[production_auth
         add_node("object_type", ot.id, ot.display_name or ot.id)
     visible_objects = window("object", semantic_scope.accessible_query(db, principal, models.ObjectInstance))
     visible_object_ids = {obj.id for obj in visible_objects}
+    # A node's label is the object's name, then its title, then its id, skipping a value masked for
+    # this reader, as an investigation graph labels its nodes.
+    mask = property_masking.for_principal(db, semantic_scope.effective_principal(principal))
     for obj in visible_objects:
-        label = (obj.properties or {}).get("name") or (obj.properties or {}).get("title") or obj.id
+        props = obj.properties or {}
+        label = next((props.get(field) for field in ("name", "title")
+                      if props.get(field) and not mask.is_masked(obj.object_type_id, field)), None) or obj.id
         add_node("object", obj.id, str(label), {"object_type_id": obj.object_type_id})
         add_edge(f"object_type:{obj.object_type_id}", f"object:{obj.id}", "has_instance")
         if obj.source_asset_id:

@@ -55,8 +55,10 @@ from . import (
     pipeline_builder_ops,
     platform_runtime,
     plugin_runtime,
+    property_masking,
     runtime_observability,
     schedules,
+    semantic_scope,
     streaming,
     stream_processing,
     tenancy,
@@ -2574,6 +2576,17 @@ def export_project(
     principal: Principal = Depends(current_principal),
 ):
     scoped_project_id = _resolve_project_scope(db, principal, project_id, "export")
+    # A snapshot is a restorable copy, so it carries every property value as stored and
+    # masks none. Exporting a project that holds a sensitive property therefore needs
+    # the permission that shows those values, not only `export`.
+    mask = property_masking.for_principal(db, semantic_scope.effective_principal(principal),
+                                          project_ids=[scoped_project_id])
+    if not mask.empty:
+        raise HTTPException(status_code=403, detail={
+            "message": f"This project has sensitive properties; exporting it needs {property_masking.SENSITIVE_PERMISSION}",
+            "project_id": scoped_project_id,
+            "fields": mask.listed(),
+        })
     project = db.get(tenancy.PlatformProject, scoped_project_id)
     organization_id = project.organization_id if project else principal.organization_id or "local"
     snapshot = _snapshot(db, scoped_project_id, organization_id)

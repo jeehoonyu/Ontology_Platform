@@ -29,6 +29,7 @@ from . import (
     ops_control,
     platform_core,
     production_auth,
+    property_masking,
     reliability_ops,
     semantic_scope,
     tenancy,
@@ -101,10 +102,12 @@ def _resource_action(resource_type: str, resource_id: str, action: str) -> Dict[
     return {"resource_type": resource_type, "id": resource_id, "action": action}
 
 
-def _object_dict(obj: Optional[models.ObjectInstance]) -> Optional[Dict[str, Any]]:
+def _object_dict(obj: Optional[models.ObjectInstance],
+                 mask: Optional[property_masking.PropertyMask] = None) -> Optional[Dict[str, Any]]:
+    """The object as Command Center shows it; with the reader's `mask`, sensitive values read `***`."""
     if not obj:
         return None
-    return {
+    payload = {
         "id": obj.id,
         "project_id": obj.project_id,
         "object_type_id": obj.object_type_id,
@@ -114,6 +117,15 @@ def _object_dict(obj: Optional[models.ObjectInstance]) -> Optional[Dict[str, Any
         "created_at": obj.created_at,
         "updated_at": obj.updated_at,
     }
+    return mask.object(payload) if mask is not None else payload
+
+
+def _reader_mask(db: Session, principal: production_auth.Principal) -> property_masking.PropertyMask:
+    return property_masking.for_principal(db, semantic_scope.effective_principal(principal))
+
+
+def _masked_findings(mask: property_masking.PropertyMask, findings: Any) -> List[Dict[str, Any]]:
+    return [{**finding, "object": mask.object(finding.get("object"))} for finding in findings or []]
 
 
 def _pipeline_run_dict(run: models.PipelineRun) -> Dict[str, Any]:
@@ -756,7 +768,9 @@ def _scenario_report_payload(db: Session, principal: production_auth.Principal, 
     report = summary.get("latest_report")
     pipeline_runs = [
         _pipeline_run_dict(row)
-        for row in db.query(models.PipelineRun).order_by(models.PipelineRun.created_at.desc()).limit(12).all()
+        # The scenario's own runs, in project default; unfiltered, this named other projects' pipelines.
+        for row in db.query(models.PipelineRun).filter(models.PipelineRun.project_id == "default")
+        .order_by(models.PipelineRun.created_at.desc()).limit(12).all()
     ]
     approval_ids = [row.get("id") for row in summary.get("approvals", []) if row.get("id")]
     latest_approval = summary.get("latest_approval") or {}
@@ -836,7 +850,8 @@ def _scenario_report_markdown(payload: Dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def _risk_findings(db: Session, principal: production_auth.Principal) -> List[Dict[str, Any]]:
+def _risk_findings(db: Session, principal: production_auth.Principal,
+                   mask: Optional[property_masking.PropertyMask] = None) -> List[Dict[str, Any]]:
     rows = semantic_scope.accessible_query(db, principal, models.ObjectInstance).filter(models.ObjectInstance.object_type_id == "asset").all()
     findings = []
     # The rules and scorecards are read once per project, not once per asset (GOAL_HOME H12a: with 32
@@ -848,7 +863,7 @@ def _risk_findings(db: Session, principal: production_auth.Principal) -> List[Di
                                         decision_intelligence._scorecards_for_object(db, "asset", [DECISION_SCORECARD_ID], obj.project_id))
         rules, scorecards = catalogs[obj.project_id]
         risk = decision_intelligence.score_object(db, obj, scorecard_ids=[DECISION_SCORECARD_ID], rule_catalog=rules, scorecard_catalog=scorecards)
-        findings.append({"object": _object_dict(obj), "object_id": obj.id, "risk": risk})
+        findings.append({"object": _object_dict(obj, mask), "object_id": obj.id, "risk": risk})
     findings.sort(key=lambda item: item["risk"].get("score", 0), reverse=True)
     return findings
 
@@ -896,9 +911,10 @@ def _visible_object(db: Session, principal: production_auth.Principal, object_id
 
 
 def _summarize(db: Session, principal: production_auth.Principal, *, asset_id: str = HIGH_RISK_ASSET_ID) -> Dict[str, Any]:
+    mask = _reader_mask(db, principal)
     asset = _visible_object(db, principal, asset_id)
     work_order = _visible_object(db, principal, DEFAULT_WORK_ORDER_ID)
-    risk_findings = _risk_findings(db, principal)
+    risk_findings = _risk_findings(db, principal, mask)
     high_risk_assets = [
         item for item in risk_findings
         if item["risk"].get("band") in {"high", "critical"}
@@ -939,8 +955,8 @@ def _summarize(db: Session, principal: production_auth.Principal, *, asset_id: s
             "data_contract_status": (data_contract_run or {}).get("status", "NOT_RUN"),
             "model_monitor_status": (monitor_run or {}).get("status", "NOT_RUN"),
         },
-        "selected_asset": _object_dict(asset),
-        "selected_work_order": _object_dict(work_order),
+        "selected_asset": _object_dict(asset, mask),
+        "selected_work_order": _object_dict(work_order, mask),
         "risk_findings": risk_findings,
         "high_risk_assets": high_risk_assets,
         "data_contract": data_contract_run,
@@ -1088,7 +1104,7 @@ def _workflow_state(db: Session, principal: production_auth.Principal, *, asset_
     report = summary.get("latest_report")
     selected_asset = summary.get("selected_asset") or {}
     # The steps are the walkthrough's: for the asset triage runs on, whatever asset the summary was asked about.
-    steps_asset = summary.get("selected_asset") if asset_id == HIGH_RISK_ASSET_ID else _object_dict(_visible_object(db, principal, HIGH_RISK_ASSET_ID))
+    steps_asset = summary.get("selected_asset") if asset_id == HIGH_RISK_ASSET_ID else _object_dict(_visible_object(db, principal, HIGH_RISK_ASSET_ID), _reader_mask(db, principal))
     built = _workflow_steps(db, principal, asset=steps_asset, work_order=summary.get("selected_work_order"), report=report)
     steps = built["steps"]
     latest_import, latest_graph, latest_run = built["latest_import"], built["latest_graph"], built["latest_run"]
@@ -1543,8 +1559,8 @@ def bootstrap_asset_reliability(
         "scenario_id": SCENARIO_ID,
         "resources": resources,
         "pipeline_runs": pipeline_runs,
-        "decision_run": decision_result,
-        "risk_findings": decision_result.get("findings", []),
+        "decision_run": {**decision_result, "findings": _masked_findings(_reader_mask(db, principal), decision_result.get("findings"))},
+        "risk_findings": _masked_findings(_reader_mask(db, principal), decision_result.get("findings")),
         "data_contract_run": data_contract_run,
         "model_monitor_run": monitor_run,
         "alerts": _open_alerts(db, principal)[0],
@@ -1577,8 +1593,10 @@ def walkthrough_ui_state(db: Session = Depends(get_db), principal: production_au
     """The walkthrough's steps alone (GOAL_HOME H12a): what Command Center's workflow says, without
     its summary, so the panel asks a dozen statements, not seventy."""
     tenancy.assert_project_permission(db, principal, "default", "view")
-    built = _workflow_steps(db, principal, asset=_object_dict(_visible_object(db, principal, HIGH_RISK_ASSET_ID)),
-                            work_order=_object_dict(_visible_object(db, principal, DEFAULT_WORK_ORDER_ID)), report=_latest_report(db))
+    mask = _reader_mask(db, principal)
+    built = _workflow_steps(db, principal, asset=_object_dict(_visible_object(db, principal, HIGH_RISK_ASSET_ID), mask),
+                            work_order=_object_dict(_visible_object(db, principal, DEFAULT_WORK_ORDER_ID), mask),
+                            report=_latest_report(db))
     return {"scenario_id": SCENARIO_ID, "project_id": "default", "title": WALKTHROUGH_TITLE,
             "current_step": built["next_step"]["id"] if built["next_step"] else None, "steps": built["steps"]}
 
@@ -1684,7 +1702,7 @@ def run_asset_reliability_triage(body: ScenarioTriageRequest = ScenarioTriageReq
         "status": "APPROVAL_REQUIRED",
         "asset_id": body.asset_id,
         "work_order_id": body.work_order_id,
-        "decision_run": decision_result,
+        "decision_run": {**decision_result, "findings": _masked_findings(_reader_mask(db, principal), decision_result.get("findings"))},
         "risk": risk,
         "data_contract_run": data_contract_run,
         "model_monitor_run": monitor_run,

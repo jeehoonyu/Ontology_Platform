@@ -14,7 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import JSON, Integer, String
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
-from . import models, models_action, production_auth, semantic_scope, tenancy
+from . import models, models_action, production_auth, property_masking, semantic_scope, tenancy
 from .database import Base, get_db
 from .production_auth import Principal, require_permission
 
@@ -745,18 +745,28 @@ def render_workshop_module(
                 .first()
             )
             if saved:
-                count = (
-                    db.query(models.ObjectInstance)
-                    .filter(models.ObjectInstance.object_type_id == saved.object_type_id,
-                            models.ObjectInstance.project_id == scope)
-                    .count()
-                )
+                # The set's count is the count of the objects its filters admit, as
+                # `/object-sets/saved/{id}/objects` reports it, not of the whole type.
+                # A filter over a property this reader may not see answers that
+                # property by its count, so such a set shows no count to them.
+                mask = property_masking.for_principal(
+                    db, semantic_scope.effective_principal(principal),
+                    project_ids=[scope], object_type_ids=[saved.object_type_id])
+                masked = mask.masked_uses(saved.object_type_id,
+                                          {"filter": property_masking.filter_fields(saved.filters)})
                 resolved = {
                     "saved_object_set_id": sos_id,
                     "display_name": saved.display_name,
                     "object_type_id": saved.object_type_id,
-                    "count": count,
                 }
+                if masked:
+                    resolved.update({"count": None, "masked_fields": masked["filter"]})
+                else:
+                    from . import runtime
+                    result = runtime.query_object_set(
+                        db, object_type_id=saved.object_type_id, project_id=scope,
+                        filters=saved.filters or {}, limit=0, include_lineage=False)
+                    resolved["count"] = result["total"]
             else:
                 resolved = {"saved_object_set_id": sos_id, "warning": "not_found"}
         elif at_id:

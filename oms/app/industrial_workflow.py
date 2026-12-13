@@ -28,6 +28,7 @@ from . import (
     pipeline_builder_ops,
     platform_runtime,
     production_auth,
+    property_masking,
     tenancy,
     workspace_routes,
 )
@@ -493,6 +494,19 @@ def _stage_approval(db: Session, *, project_id: str, action_type_id: str, object
     return approval
 
 
+def _object_label(db: Session, obj: models.ObjectInstance) -> str:
+    """The name an incident, event or report written for anyone in the project may show.
+
+    Those rows are read by every viewer, so a name that is sensitive for anyone without
+    `view_sensitive` is replaced by the object id, as investigation graph labels are.
+    """
+    name = (obj.properties or {}).get("name")
+    if not name or property_masking.uncleared(
+            db, project_ids=[obj.project_id], object_type_ids=[obj.object_type_id]).is_masked(obj.object_type_id, "name"):
+        return obj.id
+    return str(name)
+
+
 def _ensure_case(db: Session, *, project_id: str, object_type_id: str, obj: models.ObjectInstance, approval: models_action.ApprovalRequest, risk: Dict[str, Any], actor: str) -> Dict[str, Any]:
     ids = _ids(project_id)
     object_ref = {"object_type_id": object_type_id, "object_id": obj.id}
@@ -500,7 +514,7 @@ def _ensure_case(db: Session, *, project_id: str, object_type_id: str, obj: mode
     if incident is None:
         incident = ops_control.create_incident_inline(
             db, incident_id=ids["incident"], project_id=project_id,
-            display_name=f"Reliability review: {(obj.properties or {}).get('name') or obj.id}",
+            display_name=f"Reliability review: {_object_label(db, obj)}",
             description=risk.get("explanation"), severity=risk.get("band", "high"), owner=actor,
             linked_objects=[object_ref], approval_ids=[approval.id], actor=actor,
         )
@@ -551,8 +565,11 @@ def _latest_workflow_rows(db: Session, project_id: str) -> Dict[str, Any]:
     return {"approval": approval, "action_event": action_event, "report": report}
 
 
-def _report_payload(db: Session, project_id: str) -> Dict[str, Any]:
+def _report_payload(db: Session, project_id: str, mask: Optional[property_masking.PropertyMask] = None) -> Dict[str, Any]:
+    """The triage report. `mask` is the reader's; with none, the mask for nobody in particular."""
     ids = _ids(project_id)
+    if mask is None:
+        mask = property_masking.uncleared(db, project_ids=[project_id], object_type_ids=[ids["object_type"]])
     rows = _latest_workflow_rows(db, project_id)
     investigation = db.get(investigations.InvestigationWorkspace, ids["investigation"])
     incident = db.get(ops_control.Incident, ids["incident"])
@@ -566,7 +583,10 @@ def _report_payload(db: Session, project_id: str) -> Dict[str, Any]:
         models.ObjectInstance.is_active.is_(True),
     ).all()
     findings = [
-        {"object_id": obj.id, "name": (obj.properties or {}).get("name"), "risk": decision_intelligence.score_object(db, obj, scorecard_ids=[ids["scorecard"]]), "maintenance_state": (obj.properties or {}).get("maintenance_state")}
+        {"object_id": obj.id, **mask.properties(obj.object_type_id, {
+            "name": (obj.properties or {}).get("name"),
+            "maintenance_state": (obj.properties or {}).get("maintenance_state"),
+        }), "risk": decision_intelligence.score_object(db, obj, scorecard_ids=[ids["scorecard"]])}
         for obj in objects
     ]
     findings.sort(key=lambda item: float((item["risk"] or {}).get("score") or 0), reverse=True)
@@ -1432,7 +1452,7 @@ def triage_asset_reliability(
         reason=reason, actor=principal.id,
     )
     recommendation = (
-        f"Inspect {(obj.properties or {}).get('name') or obj.id}, preserve the current evidence, "
+        f"Inspect {_object_label(db, obj)}, preserve the current evidence, "
         "and keep the incident open until the reliability signal returns below the governed threshold."
     )
     latest_pipeline_run = db.query(models.PipelineRun).filter(
@@ -1474,13 +1494,17 @@ def triage_asset_reliability(
     )
     db.add(report)
     create_audit_log(db, actor=principal.id, event_type="industrial.workflow.triage.completed", subject_type="object", subject_id=obj.id, payload={"project_id": body.project_id, "decision_run_id": decision_run.get("id"), "approval_id": approval.id, "incident_id": case["incident"].id, "report_id": report.id})
-    ops_control.record_ops_event(db, project_id=body.project_id, source="industrial_workflow", event_type="industrial.workflow.triage.completed", severity=risk.get("band", "high"), title=f"Reliability triage completed for {(obj.properties or {}).get('name') or obj.id}", subject_type="object", subject_id=obj.id, object_type_id=ids["object_type"], object_id=obj.id, payload={"approval_id": approval.id, "incident_id": case["incident"].id, "agent_session_id": session.id})
+    ops_control.record_ops_event(db, project_id=body.project_id, source="industrial_workflow", event_type="industrial.workflow.triage.completed", severity=risk.get("band", "high"), title=f"Reliability triage completed for {_object_label(db, obj)}", subject_type="object", subject_id=obj.id, object_type_id=ids["object_type"], object_id=obj.id, payload={"approval_id": approval.id, "incident_id": case["incident"].id, "agent_session_id": session.id})
     db.commit()
+    # The caller's mask, as `/decision/evaluate` applies it to the same findings.
+    mask = property_masking.for_principal(db, principal, project_ids=[body.project_id], object_type_ids=[ids["object_type"]])
     return {
         "project_id": body.project_id,
         "status": "APPROVAL_REQUIRED" if approval.status == "PENDING" else "ACTION_READY",
-        "object": {"id": obj.id, "object_type_id": obj.object_type_id, "properties": obj.properties or {}},
-        "risk": risk, "recommendation": recommendation, "decision_run": decision_run,
+        "object": mask.object({"id": obj.id, "object_type_id": obj.object_type_id, "properties": obj.properties or {}}),
+        "risk": risk, "recommendation": recommendation,
+        "decision_run": {**decision_run, "findings": [
+            {**finding, "object": mask.object(finding.get("object"))} for finding in decision_run.get("findings") or []]},
         "agent_session": {"id": session.id, "status": session.status, "plan": session.plan, "context": session.context, "proposed_actions": session.proposed_actions},
         "approval": _approval_dict(approval),
         "incident": ops_control._incident_dict(case["incident"]),
@@ -1605,7 +1629,7 @@ def industrial_asset_reliability_report(
     db: Session = Depends(get_db),
 ):
     tenancy.assert_project_permission(db, principal, project_id, "export")
-    payload = _report_payload(db, project_id)
+    payload = _report_payload(db, project_id, property_masking.for_principal(db, principal, project_ids=[project_id]))
     if not payload.get("investigation_id"):
         raise HTTPException(status_code=409, detail="Run industrial triage before exporting a report")
     create_audit_log(db, actor=principal.id, event_type="industrial.workflow.report.exported", subject_type="investigation", subject_id=payload["investigation_id"], payload={"project_id": project_id, "format": format, "evidence_ids": payload["evidence_ids"]})

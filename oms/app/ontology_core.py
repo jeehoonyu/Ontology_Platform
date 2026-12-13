@@ -30,7 +30,7 @@ from sqlalchemy.orm import Mapped, mapped_column, Session
 from pydantic import BaseModel, ConfigDict, Field
 
 from .database import Base, get_db
-from . import models, models_action, object_writes, templating
+from . import models, models_action, object_writes, property_masking, templating
 from . import production_auth, runtime, semantic_scope, tenancy, workspace_routes
 
 router = APIRouter(tags=["ontology_core"])
@@ -1758,14 +1758,130 @@ def list_action_log(
     if actor is not None:
         q = q.filter(ActionLog.actor == actor)
     rows = q.order_by(ActionLog.created_at.desc()).limit(max(1, min(int(limit), 1000))).all()
-    return rows
+    return _reader_logs(db, principal, rows)
 
 
 @router.get("/ontology/action-log/{log_id}", response_model=ActionLogRead)
 def get_action_log(log_id: str, db: Session = Depends(get_db),
                    principal: production_auth.Principal = Depends(production_auth.require_permission("view"))):
     row = semantic_scope.owned_row(db, principal, ActionLog, log_id, "view", "ActionLog")
-    return row
+    return _reader_logs(db, principal, [row])[0]
+
+
+def _template_names(template: Any) -> List[str]:
+    """The parameter names a `{name}` template reads; every one when it cannot be parsed."""
+    import string
+    try:
+        return [name.split(".", 1)[0].split("[", 1)[0]
+                for _text, name, _spec, _conv in string.Formatter().parse(str(template)) if name]
+    except ValueError:
+        return ["*"]
+
+
+def _masked_parameter_names(action: Optional[Any], mask: "property_masking.PropertyMask") -> set:
+    """Parameters an action writes into a property the reader may not see.
+
+    An action log keeps the parameters it ran with, and a parameter bound to a
+    sensitive property is that property's value. A mutation that names no type
+    is checked against every type in the mask, since the object it modified is
+    not recorded with its type.
+    """
+    if action is None:
+        return {"*"}
+    every = frozenset().union(*mask.by_type.values()) if mask.by_type else frozenset()
+    names: set = set()
+    rules = action.rules or {}
+    for mutation in rules.get("mutations") or rules.get("object_mutations") or []:
+        type_id = mutation.get("object_type_id")
+        for field, expr in (mutation.get("set") or {}).items():
+            sensitive = mask.is_masked(type_id, field) if type_id else field in every
+            if not sensitive:
+                continue
+            if isinstance(expr, str) and expr.startswith("$"):
+                names.add(expr[1:])
+            elif isinstance(expr, dict) and "from" in expr:
+                names.add(str(expr["from"]))
+            elif isinstance(expr, dict) and "template" in expr:
+                names.update(_template_names(expr["template"]))
+    if rules.get("function_id") and every:
+        # A function's edits are not declared, so what it wrote cannot be told apart.
+        names.add("*")
+    return names
+
+
+def _reader_logs(db: Session, principal: Any, rows: List["ActionLog"]) -> List[Dict[str, Any]]:
+    """Action log entries as this reader may see them.
+
+    The reversal keeps the values an undo restores, a deleted object's whole
+    property set among them, and the parameters keep what the action was given.
+    Both are property values, so a reader without `view_sensitive` sees `***`
+    wherever the value belongs to a sensitive property, as on every object route.
+    The types and actions the entries name are read in one query each.
+    """
+    payloads = [ActionLogRead.model_validate(row).model_dump() for row in rows]
+    if not rows:
+        return payloads
+    mask = property_masking.for_principal(db, semantic_scope.effective_principal(principal),
+                                          project_ids=sorted({row.project_id for row in rows}))
+    if mask.empty:
+        return payloads
+    every = frozenset().union(*mask.by_type.values())
+    wanted = {(row.project_id, str(entry["object_id"]))
+              for row in rows for entry in (row.reversal or [])
+              if isinstance(entry, dict) and not entry.get("object_type_id") and entry.get("object_id")}
+    type_of: Dict[Any, str] = {}
+    if wanted:
+        found = (db.query(models.ObjectInstance.id, models.ObjectInstance.project_id,
+                          models.ObjectInstance.object_type_id)
+                 .filter(models.ObjectInstance.id.in_(sorted({oid for _p, oid in wanted})),
+                         models.ObjectInstance.project_id.in_(sorted({project for project, _o in wanted})))
+                 .all())
+        type_of = {(project, oid): type_id for oid, project, type_id in found}
+    action_ids = sorted({row.action_type_id for row in rows})
+    # A log is written in its action's project, so the action is read from there.
+    actions = {(action.project_id or "default", action.id): action for action in
+               db.query(models.ActionType)
+               .filter(models.ActionType.id.in_(action_ids),
+                       models.ActionType.project_id.in_(sorted({row.project_id for row in rows})))
+               .all()}
+    for row, payload in zip(rows, payloads):
+        reversal = []
+        for entry in payload.get("reversal") or []:
+            if not isinstance(entry, dict) or not isinstance(entry.get("before"), dict):
+                reversal.append(entry)
+                continue
+            type_id = entry.get("object_type_id") or type_of.get((row.project_id, str(entry.get("object_id"))))
+            hidden = mask.fields(type_id) if type_id else every
+            before = {key: (property_masking.MASK_VALUE if key in hidden else value)
+                      for key, value in entry["before"].items()}
+            reversal.append({**entry, "before": before})
+        payload["reversal"] = reversal
+        names = _masked_parameter_names(actions.get((row.project_id, row.action_type_id)), mask)
+        payload["parameters"] = {key: (property_masking.MASK_VALUE if "*" in names or key in names else value)
+                                 for key, value in (payload.get("parameters") or {}).items()}
+    return payloads
+    every = frozenset().union(*mask.by_type.values())
+    reversal = []
+    for entry in payload.get("reversal") or []:
+        if not isinstance(entry, dict) or not isinstance(entry.get("before"), dict):
+            reversal.append(entry)
+            continue
+        type_id = entry.get("object_type_id")
+        if not type_id and entry.get("object_id"):
+            instance = (db.query(models.ObjectInstance)
+                        .filter(models.ObjectInstance.id == str(entry["object_id"]),
+                                models.ObjectInstance.project_id == row.project_id)
+                        .first())
+            type_id = instance.object_type_id if instance is not None else None
+        hidden = mask.fields(type_id) if type_id else every
+        before = {key: (property_masking.MASK_VALUE if key in hidden else value)
+                  for key, value in entry["before"].items()}
+        reversal.append({**entry, "before": before})
+    payload["reversal"] = reversal
+    names = _masked_parameter_names(db.get(models.ActionType, row.action_type_id), mask)
+    payload["parameters"] = {key: (property_masking.MASK_VALUE if "*" in names or key in names else value)
+                             for key, value in (payload.get("parameters") or {}).items()}
+    return payload
 
 
 def _reversal_row(db: Session, model, row_id, project_id):

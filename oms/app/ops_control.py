@@ -18,7 +18,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import Boolean, Integer, JSON, String, case, func
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
-from . import models, models_action, production_auth, semantic_scope, tenancy, workspace_routes
+from . import models, models_action, production_auth, property_masking, semantic_scope, tenancy, workspace_routes
 from .database import Base, get_db
 
 router = APIRouter(tags=["ops_control"])
@@ -769,7 +769,15 @@ def execute_runbook_inline(
     inputs: Optional[Dict[str, Any]] = None,
     actor: str = "workspace",
     project_id: Optional[str] = None,
+    mask: Optional[property_masking.PropertyMask] = None,
 ) -> Dict[str, Any]:
+    """Run a runbook's steps in its project.
+
+    `mask` is the caller's: objects a `query_objects` step returns show a masked property as
+    `***`. With no caller (a logic block), the result holds what anyone may see, the mask for
+    nobody in particular. Later steps still resolve `$` references against the real values,
+    since they run inside the runbook's own project.
+    """
     _ensure_tables(db)
     runbook = db.get(Runbook, runbook_id)
     if not runbook:
@@ -817,11 +825,15 @@ def execute_runbook_inline(
                     ).all()
                     if _object_matches(obj, filters)
                 ][:limit]
-                result = {
-                    "object_type_id": object_type_id,
-                    "count": len(rows),
-                    "objects": [{"id": obj.id, "object_type_id": obj.object_type_id, "properties": obj.properties or {}} for obj in rows],
-                }
+                raw = [{"id": obj.id, "object_type_id": obj.object_type_id, "properties": obj.properties or {}} for obj in rows]
+                shown = mask if mask is not None else property_masking.uncleared(
+                    db, project_ids=[runbook.project_id], object_type_ids=[str(object_type_id)])
+                result = {"object_type_id": object_type_id, "count": len(rows), "objects": shown.objects(raw)}
+                context[output] = {**result, "objects": raw}
+                if output == "objects":
+                    context["objects"] = context[output]
+                results.append({"index": index, "type": step_type, "output": output, "result": result})
+                continue
             elif step_type == "score_risk":
                 from . import decision_intelligence
                 object_type_id = _resolve(step.get("object_type_id"), context)
@@ -1175,7 +1187,16 @@ def list_runbooks(db: Session = Depends(get_db), principal: production_auth.Prin
 def execute_runbook(runbook_id: str, body: RunbookExecutionRequest = RunbookExecutionRequest(), db: Session = Depends(get_db), principal: production_auth.Principal = Depends(production_auth.require_permission("execute"))):
     body = body.model_copy(update={"actor": production_auth.acting_as(principal, body.actor)})
     runbook = semantic_scope.owned_row(db, principal, Runbook, runbook_id, "execute", "Runbook")
-    result = execute_runbook_inline(db, runbook_id=runbook_id, incident_id=body.incident_id, inputs=body.inputs, actor=body.actor, project_id=runbook.project_id)
+    mask = property_masking.for_principal(db, principal, project_ids=[runbook.project_id])
+    # A query step that filters on a masked property would tell this caller, by its count and
+    # which objects matched, what the value is; refuse it before anything runs.
+    context = dict(body.inputs or {})
+    for step in runbook.steps or []:
+        if step.get("type") == "query_objects":
+            mask.refuse(_resolve(step.get("object_type_id"), context),
+                        {"filter": property_masking.filter_fields(_resolve(step.get("filters") or {}, context))})
+    result = execute_runbook_inline(db, runbook_id=runbook_id, incident_id=body.incident_id, inputs=body.inputs,
+                                    actor=body.actor, project_id=runbook.project_id, mask=mask)
     db.commit()
     return result
 
