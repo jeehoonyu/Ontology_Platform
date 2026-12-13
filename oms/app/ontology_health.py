@@ -146,17 +146,20 @@ def _evaluate_health(db: Session, body: OntologyHealthRequest) -> tuple[List[Dic
     sourced_objects = 0
     now = _now()
 
-    object_rows: Dict[str, List[models.ObjectInstance]] = {}
     for object_type in object_types:
         properties, profile = _property_schema(db, object_type)
         total_properties += len(properties)
-        objects = db.query(models.ObjectInstance).filter(
+        # The columns the checks read, in batches: one pass below folds every count, so no
+        # type's objects are held, and nothing is kept from one type to the next.
+        objects = db.query(
+            models.ObjectInstance.properties, models.ObjectInstance.updated_at,
+            models.ObjectInstance.created_at, models.ObjectInstance.source_asset_id,
+        ).filter(
             models.ObjectInstance.project_id == body.project_id,
             models.ObjectInstance.object_type_id == object_type.id,
-        ).all()
-        object_rows[object_type.id] = objects
-        total_objects += len(objects)
-        sourced_objects += sum(1 for item in objects if item.source_asset_id)
+        ).yield_per(1000)
+        object_count = 0
+        type_sourced = 0
 
         if not object_type.description:
             _finding(findings, code="MISSING_DESCRIPTION", severity="WARN", category="metadata", resource_type="object_type",
@@ -191,6 +194,9 @@ def _evaluate_health(db: Session, body: OntologyHealthRequest) -> tuple[List[Dic
         primary_values: Counter[str] = Counter()
         stale_count = 0
         for item in objects:
+            object_count += 1
+            if item.source_asset_id:
+                type_sourced += 1
             values = item.properties or {}
             if now - int(item.updated_at or item.created_at or now) > body.stale_after_seconds:
                 stale_count += 1
@@ -217,25 +223,27 @@ def _evaluate_health(db: Session, body: OntologyHealthRequest) -> tuple[List[Dic
                      resource_id=object_type.id, object_type_id=object_type.id, title="Runtime values violate property types",
                      detail=", ".join(f"{name}: {count}" for name, count in invalid_types.most_common(6)),
                      recommendation="Add coercion and validation transforms before ontology hydration.", count=sum(invalid_types.values()))
+        total_objects += object_count
+        sourced_objects += type_sourced
         duplicate_count = sum(count - 1 for count in primary_values.values() if count > 1)
         if duplicate_count:
             _finding(findings, code="DUPLICATE_PRIMARY_KEY", severity="ERROR", category="identity", resource_type="object_type",
                      resource_id=object_type.id, object_type_id=object_type.id, title="Duplicate primary-key values detected",
                      detail=f"{duplicate_count} object rows conflict with an existing primary key.",
                      recommendation="Deduplicate upstream records before hydration.", count=duplicate_count)
-        if objects and stale_count:
+        if object_count and stale_count:
             _finding(findings, code="STALE_OBJECTS", severity="WARN", category="freshness", resource_type="object_type",
                      resource_id=object_type.id, object_type_id=object_type.id, title="Objects have not been refreshed",
-                     detail=f"{stale_count} of {len(objects)} objects exceed the freshness threshold.",
+                     detail=f"{stale_count} of {object_count} objects exceed the freshness threshold.",
                      recommendation="Inspect the producing pipeline, connector, or schedule.", count=stale_count)
-        if not objects:
+        if not object_count:
             _finding(findings, code="NO_RUNTIME_OBJECTS", severity="WARN", category="materialization", resource_type="object_type",
                      resource_id=object_type.id, object_type_id=object_type.id, title="Object type has no hydrated objects",
                      detail="The schema exists but has no operational instances.", recommendation="Map and deliver a dataset to this object type.")
-        elif not any(item.source_asset_id for item in objects):
+        elif not type_sourced:
             _finding(findings, code="MISSING_OBJECT_LINEAGE", severity="WARN", category="lineage", resource_type="object_type",
                      resource_id=object_type.id, object_type_id=object_type.id, title="Hydrated objects lack source dataset lineage",
-                     detail="No object instance records a source asset.", recommendation="Hydrate through an ontology-output pipeline node.", count=len(objects))
+                     detail="No object instance records a source asset.", recommendation="Hydrate through an ontology-output pipeline node.", count=object_count)
 
         if not db.query(object_views_ops.OvView).filter(object_views_ops.OvView.object_type_id == object_type.id).first():
             _finding(findings, code="MISSING_OBJECT_VIEW", severity="WARN", category="usability", resource_type="object_type",
