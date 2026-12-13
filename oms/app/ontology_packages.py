@@ -10,7 +10,7 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
-from sqlalchemy import Integer, JSON, String, UniqueConstraint
+from sqlalchemy import Integer, JSON, String, UniqueConstraint, func
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from . import models, models_action, ontology_core, semantic_scope, tenancy
@@ -199,10 +199,22 @@ def _validate_manifest(db: Session, manifest: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
-def _package_dict(db: Session, row: OntologyPackage, principal: Principal) -> Dict[str, Any]:
-    versions = db.query(OntologyPackageVersion).filter(OntologyPackageVersion.package_id == row.id).count()
-    installs = db.query(OntologyPackageInstallation).filter(OntologyPackageInstallation.package_id == row.id, OntologyPackageInstallation.status == "ACTIVE").count()
-    project_allowed = tenancy.project_permissions(db, principal, row.owning_project_id)
+def _package_dict(db: Session, row: OntologyPackage, principal: Principal,
+                  counts: Optional[Dict[str, tuple]] = None,
+                  permissions: Optional[Dict[str, set]] = None) -> Dict[str, Any]:
+    """A package as the API shows it. A list passes its packages' version and active
+    installation counts, read grouped, and a cache of each project's permissions."""
+    if counts is None:
+        versions = db.query(OntologyPackageVersion).filter(OntologyPackageVersion.package_id == row.id).count()
+        installs = db.query(OntologyPackageInstallation).filter(OntologyPackageInstallation.package_id == row.id, OntologyPackageInstallation.status == "ACTIVE").count()
+    else:
+        versions, installs = counts.get(row.id, (0, 0))
+    if permissions is None:
+        project_allowed = tenancy.project_permissions(db, principal, row.owning_project_id)
+    else:
+        if row.owning_project_id not in permissions:
+            permissions[row.owning_project_id] = tenancy.project_permissions(db, principal, row.owning_project_id)
+        project_allowed = permissions[row.owning_project_id]
     allowed = [name for name in ("view", "edit", "publish", "export", "restore", "administer") if principal.allows(name) and ("*" in project_allowed or name in project_allowed)]
     return {
         "id": row.id, "organization_id": row.organization_id, "owning_project_id": row.owning_project_id,
@@ -251,7 +263,23 @@ def list_packages(project_id: Optional[str] = None, principal: Principal = Depen
         query = query.filter(OntologyPackage.owning_project_id == project_id)
     elif allowed is not None:
         query = query.filter(OntologyPackage.owning_project_id.in_(allowed)) if allowed else query.filter(OntologyPackage.id == "__none__")
-    return [_package_dict(db, row, principal) for row in query.order_by(OntologyPackage.updated_at.desc()).all()]
+    rows = query.order_by(OntologyPackage.updated_at.desc()).all()
+    # Version and active installation counts are read grouped by package, 500 packages at a
+    # time, and each owning project's permissions once, in place of three reads per package.
+    package_ids = [row.id for row in rows]
+    versions: Dict[str, int] = {}
+    installs: Dict[str, int] = {}
+    for start in range(0, len(package_ids), 500):
+        batch = package_ids[start:start + 500]
+        versions.update(db.query(OntologyPackageVersion.package_id, func.count())
+                        .filter(OntologyPackageVersion.package_id.in_(batch))
+                        .group_by(OntologyPackageVersion.package_id).all())
+        installs.update(db.query(OntologyPackageInstallation.package_id, func.count())
+                        .filter(OntologyPackageInstallation.package_id.in_(batch), OntologyPackageInstallation.status == "ACTIVE")
+                        .group_by(OntologyPackageInstallation.package_id).all())
+    counts = {package_id: (versions.get(package_id, 0), installs.get(package_id, 0)) for package_id in package_ids}
+    permissions: Dict[str, set] = {}
+    return [_package_dict(db, row, principal, counts, permissions) for row in rows]
 
 
 @router.get("/ontology-packages/{package_id}")
