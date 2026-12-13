@@ -100,6 +100,53 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as directory:
         check(load(runs_file)["audit_route_coverage"]["verdict"] == "FAIL",
               "a check that exited nonzero is recorded as having run and failed")
 
+        # K9: argparse ending the run is not a verdict. A usage error or --help
+        # means the check never looked at the tree, so the last real verdict
+        # must survive rather than be overwritten with FAIL or PASS.
+        import argparse as _argparse
+
+        def parse_only(argv):
+            def main():
+                parser = _argparse.ArgumentParser(prog="audit_suite_cost")
+                parser.add_argument("--census", required=True)
+                parser.parse_args(argv)
+                return 1  # would be a real FAIL had it started
+            return main
+
+        check(recording("audit_suite_cost", lambda: 0) == 0, "a real PASS first")
+        before = load(runs_file)["audit_suite_cost"]
+        for argv, expected, label in (([], 2, "a usage error"), (["--help"], 0, "--help")):
+            try:
+                recording("audit_suite_cost", parse_only(argv))
+                raise AssertionError(f"{label} did not exit")
+            except SystemExit as exit_request:
+                check(exit_request.code == expected, f"{label} still exits {expected}",
+                      exit_request.code)
+            check(load(runs_file)["audit_suite_cost"] == before,
+                  f"{label} leaves the last real verdict in place",
+                  load(runs_file)["audit_suite_cost"])
+        check(_argparse.ArgumentParser.exit.__name__ == "exit",
+              "argparse is restored after the check returns",
+              _argparse.ArgumentParser.exit)
+
+        # Once the arguments parse, the check's own outcome is recorded as before.
+        check(recording("audit_suite_cost", parse_only(["--census", "x"])) == 1,
+              "a check that parsed its arguments and failed returns 1")
+        check(load(runs_file)["audit_suite_cost"]["verdict"] == "FAIL",
+              "and that failure is recorded")
+
+        # A check's own deliberate SystemExit(2) is a failure it reached.
+        def own_exit_two():
+            _argparse.ArgumentParser(prog="x").parse_args([])
+            raise SystemExit(2)
+
+        try:
+            recording("audit_browser_evidence", own_exit_two)
+        except SystemExit:
+            passed += 1
+        check(load(runs_file)["audit_browser_evidence"]["verdict"] == "FAIL",
+              "SystemExit(2) raised by the check itself still records FAIL")
+
         def crash():
             raise RuntimeError("boom")
 
