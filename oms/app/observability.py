@@ -4,7 +4,7 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import String, Integer, JSON, Float
+from sqlalchemy import String, Integer, JSON, Float, func
 from sqlalchemy.orm import Mapped, mapped_column, Session
 
 from .database import Base, get_db
@@ -470,22 +470,21 @@ def list_metrics(
 
 @router.get("/observability/summary", response_model=ObservabilitySummary)
 def observability_summary(db: Session = Depends(get_db)) -> ObservabilitySummary:
-    traces = db.query(PlatformTrace).all()
-    metrics = db.query(PlatformMetric).all()
+    # Counted in SQL, grouped, rather than by loading every trace and metric: both tables
+    # only grow. An empty or missing value counts as "unknown", as before.
+    def _grouped(column) -> Dict[str, int]:
+        counts: Dict[str, int] = {}
+        for value, count in db.query(column, func.count()).group_by(column).all():
+            key = value or "unknown"
+            counts[key] = counts.get(key, 0) + count
+        return counts
 
-    trace_status_counts: Dict[str, int] = {}
-    for t in traces:
-        s = t.status or "unknown"
-        trace_status_counts[s] = trace_status_counts.get(s, 0) + 1
-
-    metric_subject_type_counts: Dict[str, int] = {}
-    for m in metrics:
-        st = m.subject_type or "unknown"
-        metric_subject_type_counts[st] = metric_subject_type_counts.get(st, 0) + 1
+    trace_status_counts = _grouped(PlatformTrace.status)
+    metric_subject_type_counts = _grouped(PlatformMetric.subject_type)
 
     return ObservabilitySummary(
-        total_traces=len(traces),
-        total_metrics=len(metrics),
+        total_traces=sum(trace_status_counts.values()),
+        total_metrics=sum(metric_subject_type_counts.values()),
         trace_status_counts=trace_status_counts,
         metric_subject_type_counts=metric_subject_type_counts,
     )
