@@ -604,6 +604,20 @@ def _extract_contract_references(payload: Any) -> Dict[str, Any]:
     }
 
 
+_MISSING = object()
+
+
+def _owners_by_id(db: Session, columns, ids, owner_of) -> Dict[str, Any]:
+    """`owner_of(row)` for the rows whose id (the first column) is in ``ids``, read 500 ids a
+    query. A row that does not exist is absent from the answer."""
+    keys = sorted({str(value) for value in ids if value})
+    owners: Dict[str, Any] = {}
+    for start in range(0, len(keys), 500):
+        for row in db.query(*columns).filter(columns[0].in_(keys[start:start + 500])):
+            owners[str(row[0])] = owner_of(row)
+    return owners
+
+
 def validate_ontology_contract(
     db: Session,
     *,
@@ -635,17 +649,27 @@ def validate_ontology_contract(
         str(item.get("id")): item for item in (manifest.get("action_types") or [])
         if isinstance(item, dict) and item.get("id")
     }
+    # The referenced types' owning projects are read in batches of 500, one query per batch
+    # rather than one read per reference; the issues come out in the same order as before.
+    object_type_owner = _owners_by_id(
+        db, (models.ObjectType.id, models.ObjectType.project_id, models.ObjectType.properties),
+        [reference["object_type_id"] for reference in references["object_types"]], _object_type_project_id,
+    )
+    action_type_owner = _owners_by_id(
+        db, (models.ActionType.id, models.ActionType.project_id),
+        [reference["action_type_id"] for reference in references["action_types"]], lambda row: row.project_id,
+    )
     for reference in references["object_types"]:
-        live_object_type = db.get(models.ObjectType, reference["object_type_id"])
-        if not live_object_type:
+        owner = object_type_owner.get(reference["object_type_id"])
+        if owner is None:
             issues.append({"code": "OBJECT_TYPE_NOT_FOUND", "severity": "ERROR", **reference})
-        elif _object_type_project_id(live_object_type) != project_id:
+        elif owner != project_id:
             issues.append({"code": "CROSS_PROJECT_OBJECT_TYPE", "severity": "ERROR", **reference})
     for reference in references["action_types"]:
-        live_action = db.get(models.ActionType, reference["action_type_id"])
-        if not live_action:
+        owner = action_type_owner.get(reference["action_type_id"], _MISSING)
+        if owner is _MISSING:
             issues.append({"code": "ACTION_TYPE_NOT_FOUND", "severity": "ERROR", **reference})
-        elif live_action.project_id != project_id:
+        elif owner != project_id:
             issues.append({"code": "CROSS_PROJECT_ACTION_TYPE", "severity": "ERROR", **reference})
     if revision:
         for reference in references["object_types"]:
@@ -827,6 +851,9 @@ def bind_ontology_contract(
         (str((row.definition or {}).get("target_kind")), str((row.definition or {}).get("target_id"))): row
         for row in same_version
     }
+    # Every contract binding of the project was read above, so each upsert below finds its
+    # row there rather than with a query of its own.
+    known_bindings = {(row.resource_kind, row.resource_id): row for row in reversed(candidates)}
     for reference in result["references"]["object_types"]:
         object_type_id = reference["object_type_id"]
         prior = existing_by_target.get(("object_type", object_type_id))
@@ -840,6 +867,7 @@ def bind_ontology_contract(
             display_name=f"{consumer_kind} {consumer_id} -> {object_type_id}",
             object_type_id=object_type_id,
             revision_id=result["ontology_revision_id"],
+            known=known_bindings,
             definition={
                 "consumer_kind": consumer_kind,
                 "consumer_id": consumer_id,
@@ -865,6 +893,7 @@ def bind_ontology_contract(
             resource_id=resource_id,
             display_name=f"{consumer_kind} {consumer_id} -> action {action_type_id}",
             revision_id=result["ontology_revision_id"],
+            known=known_bindings,
             definition={
                 "consumer_kind": consumer_kind,
                 "consumer_id": consumer_id,
