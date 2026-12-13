@@ -4,6 +4,7 @@ Notepad — deep render with live charts, templated text & markdown export
 aggregation series), `template` blocks (interpolated from context + object props),
 filtered metrics, and a rendered markdown export string. Additive; deterministic.
 """
+import json
 from typing import Optional, List, Any, Dict
 
 from fastapi import APIRouter, Depends
@@ -41,15 +42,28 @@ class RenderFullRequest(BaseModel):
 def render_full(document_id: str, body: RenderFullRequest, db: Session = Depends(get_db),
                 principal: Principal = Depends(production_auth.current_principal)):
     doc = _notepad.document_for(db, principal, document_id, "view")
-    scope = _notepad.LiveScope(db, principal)
+    scope = _notepad.LiveScope(db, principal).prefetch(doc.blocks)
+
+    read_rows: Dict[str, List[Any]] = {}
 
     def rows_for(block):
-        """Rows of a visible type, in that type's project; none for a hidden or missing type."""
+        """Rows of a visible type, in that type's project; none for a hidden or missing type.
+
+        Blocks over the same type and filters share one read: each block read every row of its
+        type again, and a document of charts and metrics over one type read it once a block."""
         project = scope.type_project(block.get("object_type_id"))
         if project is None:
             return []
+        try:
+            key = json.dumps([block.get("object_type_id"), block.get("filters", {}), project], sort_keys=True, default=str)
+        except (TypeError, ValueError):
+            key = None
+        if key is not None and key in read_rows:
+            return read_rows[key]
         rows, _ = runtime._logic_object_rows(db, block.get("object_type_id"), block.get("filters", {}), 10 ** 9,
                                              project_id=project)
+        if key is not None:
+            read_rows[key] = rows
         return rows
 
     def masked_for(block, *fields):
