@@ -13,7 +13,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, W
 from fastapi.responses import StreamingResponse
 from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
-from sqlalchemy import Boolean, Integer, JSON, String, UniqueConstraint, text
+from sqlalchemy import Boolean, Integer, JSON, String, UniqueConstraint, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
@@ -1336,10 +1336,22 @@ def adopt_resource(body: ArtifactAdoptRequest, principal: Principal = Depends(re
 
     tenancy.assert_project_permission(db, principal, body.project_id, "edit")
     source_key = f"{body.resource_type}:{body.resource_id}"
-    existing = db.query(PlatformArtifact).filter(PlatformArtifact.project_id == body.project_id).all()
-    for artifact in existing:
-        if (artifact.metadata_ or {}).get("source_key") == source_key:
-            return _artifact_dict(db, artifact, principal)
+    # Only each artifact's id and metadata, read in batches; the one that matches is loaded.
+    adopted_id = None
+    candidates = db.execute(
+        select(PlatformArtifact.id, PlatformArtifact.metadata_)
+        .where(PlatformArtifact.project_id == body.project_id)
+        .execution_options(yield_per=1000)
+    )
+    try:
+        for artifact_id, metadata in candidates:
+            if (metadata or {}).get("source_key") == source_key:
+                adopted_id = artifact_id
+                break
+    finally:
+        candidates.close()
+    if adopted_id is not None:
+        return _artifact_dict(db, db.get(PlatformArtifact, adopted_id), principal)
 
     if body.resource_type == "pipeline_builder_graph":
         graph = db.get(pipeline_builder_ops.PipelineBuilderGraph, body.resource_id)
