@@ -1,7 +1,7 @@
 """Project boundaries for the core ontology and dataset data plane."""
 from __future__ import annotations
 
-from typing import Optional, Set, Tuple, Type, TypeVar
+from typing import Dict, Optional, Set, Tuple, Type, TypeVar
 
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
@@ -79,6 +79,21 @@ def object_type_project(object_type) -> str:
     if column and column != "default":
         return column
     return named or column or "default"
+
+
+def object_type_projects(db: Session, object_type_ids) -> Dict[str, str]:
+    """`object_type_project` for many types at once: their id, project and properties only,
+    read in batches of 500, in place of one object type read per caller. A type that does not
+    exist is absent from the answer."""
+    type_ids = sorted({str(type_id) for type_id in object_type_ids if type_id})
+    projects: Dict[str, str] = {}
+    for start in range(0, len(type_ids), 500):
+        for row in (
+            db.query(models.ObjectType.id, models.ObjectType.project_id, models.ObjectType.properties)
+            .filter(models.ObjectType.id.in_(type_ids[start:start + 500]))
+        ):
+            projects[row.id] = object_type_project(row)
+    return projects
 
 
 def instance_projects(object_type, project_id: str) -> Tuple[str, ...]:

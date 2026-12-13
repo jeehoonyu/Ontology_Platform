@@ -9,7 +9,7 @@ import uuid
 from typing import Optional, List, Any, Dict
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import String, Integer, Float, JSON
+from sqlalchemy import String, Integer, Float, JSON, func
 from sqlalchemy.orm import Mapped, mapped_column, Session
 from pydantic import BaseModel, Field
 
@@ -95,14 +95,30 @@ def usage_summary(project: Optional[str] = Query(default=None), metric: Optional
             q = q.filter(UsageRecord.project.in_(accessible))
     if metric:
         q = q.filter(UsageRecord.metric == metric)
-    rows = q.all()
+    # Summed per group in SQL, so the summary holds no usage rows. A key built from two
+    # columns (a resource's id, or its type when it has none) is grouped on both and joined
+    # here, as are an empty organization and none.
+    columns = {
+        "principal": (UsageRecord.principal,),
+        "organization": (UsageRecord.organization,),
+        "resource": (UsageRecord.resource_id, UsageRecord.resource_type),
+        "metric": (UsageRecord.metric,),
+    }.get(group_by, (UsageRecord.project,))
+    record_count = 0
     totals: Dict[str, float] = {}
-    for r in rows:
-        key = {"project": r.project, "principal": r.principal, "organization": r.organization or "(none)",
-               "resource": r.resource_id or r.resource_type, "metric": r.metric}.get(group_by, r.project)
-        totals[str(key)] = totals.get(str(key), 0.0) + r.value
-    top = sorted(totals.items(), key=lambda kv: kv[1], reverse=True)
-    return {"group_by": group_by, "record_count": len(rows), "total": round(sum(totals.values()), 6),
+    for row in q.with_entities(*columns, func.count(), func.sum(UsageRecord.value)).group_by(*columns).all():
+        values, count, value = row[:len(columns)], row[len(columns)], row[len(columns) + 1]
+        if group_by == "organization":
+            key = values[0] or "(none)"
+        elif group_by == "resource":
+            key = values[0] or values[1]
+        else:
+            key = values[0]
+        record_count += int(count)
+        totals[str(key)] = totals.get(str(key), 0.0) + float(value or 0.0)
+    # Largest first; equal totals by key, so the order no longer depends on the rows' order.
+    top = sorted(totals.items(), key=lambda kv: (-kv[1], kv[0]))
+    return {"group_by": group_by, "record_count": record_count, "total": round(sum(totals.values()), 6),
             "breakdown": [{"key": k, "value": round(v, 6)} for k, v in top]}
 
 
@@ -134,13 +150,13 @@ def check_quota(body: QuotaCheckRequest, principal: Principal = Depends(require_
         raise HTTPException(status_code=403, detail="Cannot inspect another organization")
     quota = (db.query(UsageQuota).filter(UsageQuota.scope_type == body.scope_type,
              UsageQuota.scope_id == body.scope_id, UsageQuota.metric == body.metric).first())
-    # current usage = sum of records for that scope+metric
-    uq = db.query(UsageRecord).filter(UsageRecord.metric == body.metric)
+    # Current usage: the scope's records for the metric, summed in SQL.
+    uq = db.query(func.sum(UsageRecord.value)).filter(UsageRecord.metric == body.metric)
     if body.scope_type == "project":
         uq = uq.filter(UsageRecord.project == body.scope_id)
     elif body.scope_type == "organization":
         uq = uq.filter(UsageRecord.organization == body.scope_id)
-    usage = round(sum(r.value for r in uq.all()), 6)
+    usage = round(float(uq.scalar() or 0.0), 6)
     if not quota:
         return {"scope": f"{body.scope_type}:{body.scope_id}", "metric": body.metric,
                 "usage": usage, "limit": None, "within_limit": True, "note": "no quota set"}

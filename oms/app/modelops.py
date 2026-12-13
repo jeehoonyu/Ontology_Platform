@@ -14,7 +14,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
-from sqlalchemy import Boolean, Integer, JSON, String
+from sqlalchemy import Boolean, Integer, JSON, String, func
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from . import models, models_action, tenancy
@@ -597,10 +597,29 @@ def list_monitors(project_id: Optional[str] = None, principal: Principal = Depen
         if accessible is not None:
             query = query.filter(ModelMonitor.project_id.in_(accessible)) if accessible else query.filter(ModelMonitor.id == "__none__")
     monitors = query.order_by(ModelMonitor.updated_at.desc()).all()
-    latest_by_monitor = {
-        run.monitor_id: run
-        for run in db.query(ModelMonitorRun).order_by(ModelMonitorRun.created_at.asc()).all()
-    }
+    # Only each listed monitor's newest run is read, in batches of monitors, in place of every
+    # run of every monitor in every project. A run counts only in its monitor's own project,
+    # as `GET /modelops/monitors/{id}` reads it; equal newest times go to the larger run id.
+    monitor_projects = {monitor.id: monitor.project_id for monitor in monitors}
+    monitor_ids = sorted(monitor_projects)
+    latest_by_monitor: Dict[str, ModelMonitorRun] = {}
+    for start in range(0, len(monitor_ids), 500):
+        batch = monitor_ids[start:start + 500]
+        newest = (
+            db.query(ModelMonitorRun.monitor_id, ModelMonitorRun.project_id,
+                     func.max(ModelMonitorRun.created_at).label("created_at"))
+            .filter(ModelMonitorRun.monitor_id.in_(batch),
+                    ModelMonitorRun.project_id.in_({monitor_projects[monitor_id] for monitor_id in batch}))
+            .group_by(ModelMonitorRun.monitor_id, ModelMonitorRun.project_id)
+            .subquery()
+        )
+        for run in (db.query(ModelMonitorRun)
+                    .join(newest, (ModelMonitorRun.monitor_id == newest.c.monitor_id)
+                          & (ModelMonitorRun.project_id == newest.c.project_id)
+                          & (ModelMonitorRun.created_at == newest.c.created_at))
+                    .order_by(ModelMonitorRun.id).all()):
+            if run.project_id == monitor_projects[run.monitor_id]:
+                latest_by_monitor[run.monitor_id] = run
     return [
         {**_monitor_dict(monitor), "latest_run": _run_dict(latest_by_monitor[monitor.id]) if monitor.id in latest_by_monitor else None}
         for monitor in monitors

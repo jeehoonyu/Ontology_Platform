@@ -13,7 +13,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, W
 from fastapi.responses import StreamingResponse
 from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
-from sqlalchemy import Boolean, Integer, JSON, String, UniqueConstraint, text
+from sqlalchemy import Boolean, Integer, JSON, String, UniqueConstraint, func, select, text, true
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
@@ -1253,24 +1253,51 @@ def ontology_change_impact(body: OntologyImpactRequest, principal: Principal = D
         (str((row.definition or {}).get("consumer_kind") or ""), str((row.definition or {}).get("consumer_id") or ""))
         for row in binding_rows
     }
-    pipeline_rows = db.query(pipeline_builder_ops.PipelineBuilderGraph).filter(pipeline_builder_ops.PipelineBuilderGraph.project_id == project_id).all()
+    # Each consumer table is read as the columns the match needs, in batches, and only the
+    # matches are kept, so the report never holds every graph, module or artifact at once.
+    graph_table = pipeline_builder_ops.PipelineBuilderGraph
     pipelines = [
-        row for row in pipeline_rows
+        row for row in (
+            db.query(graph_table.id, graph_table.display_name, graph_table.nodes, graph_table.edges)
+            .filter(graph_table.project_id == project_id)
+            .order_by(graph_table.id)
+            .yield_per(1000)
+        )
         if ("pipeline", row.id) in exact_consumers
         or (("pipeline", row.id) not in all_bound_consumers and any(token in str(row.nodes or []) or token in str(row.edges or []) for token in search_tokens))
     ]
-    workshop_rows = db.query(apps.WorkshopModule).filter(apps.WorkshopModule.project_id == project_id).all()
+    module_table = apps.WorkshopModule
     workshops = [
-        row for row in workshop_rows
+        row for row in (
+            db.query(module_table.id, module_table.display_name, module_table.layout, module_table.widgets, module_table.variables)
+            .filter(module_table.project_id == project_id)
+            .order_by(module_table.id)
+            .yield_per(1000)
+        )
         if ("workshop", row.id) in exact_consumers
         or (("workshop", row.id) not in all_bound_consumers and body.object_type_id in str({"layout": row.layout, "widgets": row.widgets, "variables": row.variables}))
     ]
-    artifact_rows = db.query(PlatformArtifact).filter(PlatformArtifact.project_id == project_id).all()
-    dependent_artifacts = [
-        row for row in artifact_rows
-        if (f"artifact.{row.artifact_type}", row.id) in exact_consumers
-        or ((f"artifact.{row.artifact_type}", row.id) not in all_bound_consumers and body.object_type_id in str(_revision(db, row.id, row.current_revision).state or {}))
-    ]
+    # Each artifact's current revision state is joined in the same read, in place of one
+    # query per artifact; a missing current revision still fails as it did.
+    dependent_artifacts = []
+    for row in (
+        db.query(
+            PlatformArtifact.id, PlatformArtifact.artifact_type, PlatformArtifact.display_name,
+            PlatformArtifact.current_revision, ArtifactRevision.id.label("revision_row_id"), ArtifactRevision.state,
+        )
+        .outerjoin(ArtifactRevision, (ArtifactRevision.artifact_id == PlatformArtifact.id) & (ArtifactRevision.revision == PlatformArtifact.current_revision))
+        .filter(PlatformArtifact.project_id == project_id)
+        .order_by(PlatformArtifact.id)
+        .yield_per(1000)
+    ):
+        consumer = (f"artifact.{row.artifact_type}", row.id)
+        if consumer in exact_consumers:
+            dependent_artifacts.append(row)
+        elif consumer not in all_bound_consumers:
+            if row.revision_row_id is None:
+                raise HTTPException(status_code=404, detail=f"Revision {row.current_revision} not found")
+            if body.object_type_id in str(row.state or {}):
+                dependent_artifacts.append(row)
     represented = {("pipeline", row.id) for row in pipelines} | {("workshop", row.id) for row in workshops}
     represented |= {(f"artifact.{row.artifact_type}", row.id) for row in dependent_artifacts}
     other_consumers = [
@@ -1336,10 +1363,22 @@ def adopt_resource(body: ArtifactAdoptRequest, principal: Principal = Depends(re
 
     tenancy.assert_project_permission(db, principal, body.project_id, "edit")
     source_key = f"{body.resource_type}:{body.resource_id}"
-    existing = db.query(PlatformArtifact).filter(PlatformArtifact.project_id == body.project_id).all()
-    for artifact in existing:
-        if (artifact.metadata_ or {}).get("source_key") == source_key:
-            return _artifact_dict(db, artifact, principal)
+    # Only each artifact's id and metadata, read in batches; the one that matches is loaded.
+    adopted_id = None
+    candidates = db.execute(
+        select(PlatformArtifact.id, PlatformArtifact.metadata_)
+        .where(PlatformArtifact.project_id == body.project_id)
+        .execution_options(yield_per=1000)
+    )
+    try:
+        for artifact_id, metadata in candidates:
+            if (metadata or {}).get("source_key") == source_key:
+                adopted_id = artifact_id
+                break
+    finally:
+        candidates.close()
+    if adopted_id is not None:
+        return _artifact_dict(db, db.get(PlatformArtifact, adopted_id), principal)
 
     if body.resource_type == "pipeline_builder_graph":
         graph = db.get(pipeline_builder_ops.PipelineBuilderGraph, body.resource_id)
@@ -3020,25 +3059,34 @@ def job_summary(principal: Principal = Depends(require_permission("view")), db: 
     reaped = _reap_stale_jobs(db)
     dependency_changes = _release_blocked_jobs(db)
     db.commit()
-    query = db.query(PlatformJob)
+    # Counted in SQL: the summary holds no job or lease rows, and the leases are matched to
+    # the caller's jobs by a join in place of a list of every job id.
     accessible = tenancy.accessible_project_ids(db, principal)
-    if accessible is not None:
-        query = query.filter(PlatformJob.project_id.in_(accessible))
-    rows = query.all()
     counts: Dict[str, int] = {}
     by_type: Dict[str, Dict[str, int]] = {}
-    for row in rows:
-        counts[row.status] = counts.get(row.status, 0) + 1
-        type_counts = by_type.setdefault(row.job_type, {})
-        type_counts[row.status] = type_counts.get(row.status, 0) + 1
-    queued = [row for row in rows if row.status == "QUEUED"]
+    for job_type, status, count in (db.query(PlatformJob.job_type, PlatformJob.status, func.count())
+                                    .filter(PlatformJob.project_id.in_(accessible) if accessible is not None else true())
+                                    .group_by(PlatformJob.job_type, PlatformJob.status).all()):
+        counts[status] = counts.get(status, 0) + count
+        type_counts = by_type.setdefault(job_type, {})
+        type_counts[status] = type_counts.get(status, 0) + count
+    oldest_queued = (db.query(func.min(PlatformJob.created_at))
+                     .filter(PlatformJob.project_id.in_(accessible) if accessible is not None else true())
+                     .filter(PlatformJob.status == "QUEUED")
+                     .scalar())
+    active_workers, active_leases = (
+        db.query(func.count(func.distinct(PlatformJobLease.worker_id)), func.count(PlatformJobLease.job_id))
+        .join(PlatformJob, PlatformJob.id == PlatformJobLease.job_id)
+        .filter(PlatformJob.project_id.in_(accessible) if accessible is not None else true())
+        .one()
+    )
     now = _now()
     return {
         "counts": counts,
         "by_job_type": by_type,
-        "active_workers": len({lease.worker_id for lease in db.query(PlatformJobLease).join(PlatformJob, PlatformJob.id == PlatformJobLease.job_id).filter(PlatformJob.id.in_([row.id for row in rows])).all()}),
-        "active_leases": db.query(PlatformJobLease).join(PlatformJob, PlatformJob.id == PlatformJobLease.job_id).filter(PlatformJob.id.in_([row.id for row in rows])).count() if rows else 0,
-        "oldest_queued_seconds": max([now - row.created_at for row in queued], default=0),
+        "active_workers": int(active_workers or 0),
+        "active_leases": int(active_leases or 0),
+        "oldest_queued_seconds": now - oldest_queued if oldest_queued is not None else 0,
         "reaped_stale_jobs": reaped,
         "dependency_jobs_released": dependency_changes["released"],
         "dependency_jobs_failed": dependency_changes["failed"],

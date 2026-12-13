@@ -8,7 +8,7 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
-from sqlalchemy import Float, Integer, JSON, String, UniqueConstraint
+from sqlalchemy import Float, Integer, JSON, String, UniqueConstraint, func
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from .database import Base, get_db
@@ -135,8 +135,8 @@ def _estimate_cost(records: int, payload_bytes: int) -> float:
     return round((records * 0.000001) + (payload_bytes / 1_000_000_000), 8)
 
 
-def _budget_value(run: IngestionRun, metric: str) -> float:
-    return {"records": float(run.records_in), "bytes": float(run.bytes_processed), "estimated_cost_usd": float(run.estimated_cost_usd)}[metric]
+def _budget_column(metric: str):
+    return {"records": IngestionRun.records_in, "bytes": IngestionRun.bytes_processed, "estimated_cost_usd": IngestionRun.estimated_cost_usd}[metric]
 
 
 def _budget_check(db: Session, project_id: str, records: int, payload_bytes: int) -> List[Dict[str, Any]]:
@@ -145,11 +145,12 @@ def _budget_check(db: Session, project_id: str, records: int, payload_bytes: int
     checks: List[Dict[str, Any]] = []
     for budget in db.query(IngestionBudget).filter(IngestionBudget.project_id == project_id).all():
         cutoff = now - budget.window_seconds
-        prior = sum(_budget_value(run, budget.metric) for run in db.query(IngestionRun).filter(
+        # The window's usage is summed in SQL, so a budget check holds no run rows.
+        prior = float(db.query(func.sum(_budget_column(budget.metric))).filter(
             IngestionRun.project_id == project_id,
             IngestionRun.created_at >= cutoff,
             IngestionRun.status.in_(["SUCCEEDED", "WARN"]),
-        ).all())
+        ).scalar() or 0.0)
         projected = prior + proposed[budget.metric]
         check = {
             "metric": budget.metric, "usage": round(prior, 8), "proposed": proposed[budget.metric],
@@ -483,17 +484,28 @@ def replay_dead_letter(dead_letter_id: str, principal: Principal = Depends(requi
 @router.get("/ingestion/summary")
 def summary(project_id: str = "default", principal: Principal = Depends(require_permission("view")), db: Session = Depends(get_db)):
     tenancy.assert_project_permission(db, principal, project_id, "view")
-    runs = db.query(IngestionRun).filter(IngestionRun.project_id == project_id).all()
+    # Counted and summed per status in SQL, so the summary holds no run rows.
     counts: Dict[str, int] = {}
-    for run in runs:
-        counts[run.status] = counts.get(run.status, 0) + 1
+    records_processed = bytes_processed = 0
+    estimated_cost = 0.0
+    for status, count, records, size, cost in (
+        db.query(IngestionRun.status, func.count(), func.sum(IngestionRun.records_out),
+                 func.sum(IngestionRun.bytes_processed), func.sum(IngestionRun.estimated_cost_usd))
+        .filter(IngestionRun.project_id == project_id)
+        .group_by(IngestionRun.status)
+        .all()
+    ):
+        counts[status] = counts.get(status, 0) + int(count)
+        records_processed += int(records or 0)
+        bytes_processed += int(size or 0)
+        estimated_cost += float(cost or 0.0)
     budgets = db.query(IngestionBudget).filter(IngestionBudget.project_id == project_id).all()
     pending_dlq = db.query(IngestionDeadLetter).filter(IngestionDeadLetter.project_id == project_id, IngestionDeadLetter.status == "PENDING").count()
     return {
-        "project_id": project_id, "runs": len(runs), "status_counts": counts,
-        "records_processed": sum(row.records_out for row in runs),
-        "bytes_processed": sum(row.bytes_processed for row in runs),
-        "estimated_cost_usd": round(sum(row.estimated_cost_usd for row in runs), 8),
+        "project_id": project_id, "runs": sum(counts.values()), "status_counts": counts,
+        "records_processed": records_processed,
+        "bytes_processed": bytes_processed,
+        "estimated_cost_usd": round(estimated_cost, 8),
         "pending_dead_letters": pending_dlq,
         "budgets": [{"metric": row.metric, "limit": row.limit_value, "window_seconds": row.window_seconds, "enforcement": row.enforcement} for row in budgets],
         "last_updated": _now(),

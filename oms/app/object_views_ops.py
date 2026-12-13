@@ -711,7 +711,13 @@ def create_view(body: OvViewCreate, db: Session = Depends(get_db),
 def list_views(db: Session = Depends(get_db),
                principal: Principal = Depends(production_auth.current_principal)):
     projects = _projects(db, principal)
-    return [v for v in db.query(OvView).order_by(OvView.created_at).all() if _view_visible(db, v, projects)]
+    views = db.query(OvView).order_by(OvView.created_at).all()
+    if projects is None:
+        return views
+    # Each view's type project, read for all the views' types in a few batched queries, in
+    # place of one object type read per view.
+    type_projects = semantic_scope.object_type_projects(db, (view.object_type_id for view in views))
+    return [view for view in views if type_projects.get(view.object_type_id) in projects]
 
 
 @router.get("/object-views/by-object-type/{object_type_id}", response_model=OvViewRead)

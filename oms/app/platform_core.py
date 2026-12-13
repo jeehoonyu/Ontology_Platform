@@ -1029,13 +1029,25 @@ def list_platform_events(
 def events_summary(db: Session = Depends(get_db),
                    principal: production_auth.Principal = Depends(production_auth.require_permission("view"))):
     _ensure_tables(db)
-    rows = semantic_scope.accessible_query(db, principal, ops_control.OpsEvent).all()
+    # Counted in one grouped query, and only the ten shown are read, so the summary holds at
+    # most ten events however many the caller can see.
+    event = ops_control.OpsEvent
+    visible = semantic_scope.accessible_query(db, principal, event)
+    by_source: Counter = Counter()
+    by_severity: Counter = Counter()
+    by_status: Counter = Counter()
+    for source, severity, status, count in (visible.with_entities(event.source, event.severity, event.status, func.count())
+                                            .group_by(event.source, event.severity, event.status).all()):
+        by_source[source] += count
+        by_severity[severity] += count
+        by_status[status] += count
+    latest = visible.order_by(event.created_at.desc(), event.id).limit(10).all()
     return {
-        "total": len(rows),
-        "by_source": dict(Counter(row.source for row in rows)),
-        "by_severity": dict(Counter(row.severity for row in rows)),
-        "by_status": dict(Counter(row.status for row in rows)),
-        "latest": [_event_dict(row) for row in sorted(rows, key=lambda item: item.created_at, reverse=True)[:10]],
+        "total": sum(by_source.values()),
+        "by_source": dict(by_source),
+        "by_severity": dict(by_severity),
+        "by_status": dict(by_status),
+        "latest": [_event_dict(row) for row in latest],
     }
 
 

@@ -4,7 +4,7 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import Boolean, Integer, JSON, String
+from sqlalchemy import Boolean, Integer, JSON, String, func
 from sqlalchemy.orm import Mapped, mapped_column, Session
 
 from . import models, models_action, production_auth, semantic_scope
@@ -376,26 +376,27 @@ def get_schedule_metrics(schedule_id: str, db: Session = Depends(get_db), princi
     """Aggregate build outcomes for a schedule by status, plus the last run."""
     row = semantic_scope.owned_row(db, principal, Schedule, schedule_id, "view", "Schedule")
 
-    builds = (
-        db.query(Build)
-        .filter(Build.project_id == row.project_id, Build.schedule_id == schedule_id)
-        .order_by(Build.created_at.desc())
-        .all()
-    )
+    # Counted by status in SQL, and only the newest build's time and status are read, so the
+    # metrics hold no build rows however many runs the schedule has had.
+    builds = db.query(Build).filter(Build.project_id == row.project_id, Build.schedule_id == schedule_id)
 
     def _norm(s: str) -> str:
         return (s or "").lower()
 
-    success = sum(1 for b in builds if _norm(b.status) == "success")
-    failed = sum(1 for b in builds if _norm(b.status) == "failed")
-    ignored = sum(1 for b in builds if _norm(b.status) == "ignored")
+    by_status: Dict[str, int] = {}
+    for status, count in builds.with_entities(Build.status, func.count()).group_by(Build.status).all():
+        by_status[_norm(status)] = by_status.get(_norm(status), 0) + count
+    success = by_status.get("success", 0)
+    failed = by_status.get("failed", 0)
+    ignored = by_status.get("ignored", 0)
 
-    last_run = builds[0].created_at if builds else None
-    last_status = builds[0].status if builds else None
+    newest = builds.with_entities(Build.created_at, Build.status).order_by(Build.created_at.desc()).first()
+    last_run = newest.created_at if newest else None
+    last_status = newest.status if newest else None
 
     return ScheduleMetricsRead(
         schedule_id=schedule_id,
-        total=len(builds),
+        total=sum(by_status.values()),
         success=success,
         failed=failed,
         ignored=ignored,

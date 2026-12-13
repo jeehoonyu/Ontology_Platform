@@ -1271,7 +1271,7 @@ WINDOWS: Dict[str, Dict[str, Any]] = {
         "screen": "components/canvas/PipelineCanvas.tsx", "note": "Previewing the first",
         "state": {"stated": "truncation-sites.spec.ts::the pipeline drawer previews the rows it asks for and says how many the node holds"}},
     "ops-latest-incidents": {
-        "claims": ["cap:ops_control.ops_summary::open_incidents[:10]"],
+        "claims": ["cap:ops_control.ops_summary::.limit(10)#2"],
         "screen": "workspaces/OpsWorkspace.tsx", "note": "of {summary.open_incidents.toLocaleString()} open incidents",
         "state": {"stated": "truncation-sites.spec.ts::Latest incidents lists the most recently updated and says how many are open"}},
     # GOAL_HOME H8a: the inbox lists the newest 500, the server's ceiling, and says how many there are.
@@ -1371,8 +1371,8 @@ WINDOWS: Dict[str, Dict[str, Any]] = {
         "screen": "workspaces/OntologyManager.tsx",
         "state": {"na": "a generated name cut to 100 characters, not a set"}},
     "ops-summary-unrendered": {
-        "claims": ["cap:ops_control.ops_summary::.limit(10)", "cap:ops_control.ops_summary::.limit(10)#2",
-                   "cap:ops_control.ops_summary::open_alerts[:10]"],
+        "claims": ["cap:ops_control.ops_summary::.limit(10)", "cap:ops_control.ops_summary::.limit(10)#3",
+                   "cap:ops_control.ops_summary::.limit(10)#4"],
         "screen": "workspaces/OpsWorkspace.tsx",
         "state": {"na": "failed_pipelines, latest_events and latest_alerts are never rendered; the feed loads /ops/events"}},
     "reliability-summary-unrendered": {

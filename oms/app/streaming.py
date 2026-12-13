@@ -4,7 +4,7 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import String, Integer, JSON, ForeignKey, Boolean, update
+from sqlalchemy import String, Integer, JSON, ForeignKey, Boolean, func, update
 from sqlalchemy.orm import Mapped, mapped_column, Session, relationship
 
 from .database import Base, get_db
@@ -577,20 +577,17 @@ def apply_archive_policy(
 def get_stream_metrics(stream_id: str, principal: Principal = Depends(require_permission("view")), db: Session = Depends(get_db)):
     _get_stream_or_404(stream_id, db, principal)
 
-    rows = (
-        db.query(StreamRecord)
+    # Counted and bounded in SQL, so the metrics hold no record rows however long the stream.
+    count, first_ts, last_ts = (
+        db.query(func.count(StreamRecord.id), func.min(StreamRecord.ts), func.max(StreamRecord.ts))
         .filter(StreamRecord.stream_id == stream_id)
-        .order_by(StreamRecord.ts.asc())
-        .all()
+        .one()
     )
-    count = len(rows)
     if count == 0:
         return StreamMetricsRead(
             stream_id=stream_id, record_count=0, first_ts=None, last_ts=None, records_per_second=0.0
         )
 
-    first_ts = rows[0].ts
-    last_ts = rows[-1].ts
     span = last_ts - first_ts
     if span > 0:
         rps = round(count / span, 6)

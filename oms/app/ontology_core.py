@@ -803,9 +803,13 @@ def _object_type_manager_state(db: Session, object_type_id: str) -> Dict[str, An
     pipeline_dependents: List[Dict[str, Any]] = []
     try:
         from . import pipeline_builder_ops
-        for graph in db.query(pipeline_builder_ops.PipelineBuilderGraph).filter(
-            pipeline_builder_ops.PipelineBuilderGraph.project_id == obj_type.project_id,
-        ).all():
+        graph_table = pipeline_builder_ops.PipelineBuilderGraph
+        # Only each graph's id, name and nodes, read in batches, not every graph whole.
+        for graph in (
+            db.query(graph_table.id, graph_table.display_name, graph_table.nodes)
+            .filter(graph_table.project_id == obj_type.project_id)
+            .yield_per(1000)
+        ):
             for node in graph.nodes or []:
                 config = node.get("config") or {}
                 if config.get("object_type_id") == object_type_id:

@@ -233,7 +233,11 @@ def create_board(body: BoardCreate, db: Session = Depends(get_db),
 def list_boards(db: Session = Depends(get_db),
                 principal: Principal = Depends(production_auth.current_principal)):
     projects = semantic_scope.visible_projects(db, principal)
-    return [b for b in db.query(ApBoard).all() if _visible(_type_project(db, b.object_type_id), projects)]
+    boards = db.query(ApBoard).all()
+    # Each board's type project, read for all the boards' types in a few batched queries,
+    # in place of one object type read per board.
+    type_projects = semantic_scope.object_type_projects(db, (board.object_type_id for board in boards))
+    return [b for b in boards if _visible(type_projects.get(b.object_type_id), projects)]
 
 
 @router.get("/autopilot/boards/{board_id}", response_model=BoardRead)
