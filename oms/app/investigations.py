@@ -449,13 +449,26 @@ def list_evidence(investigation_id: str, db: Session = Depends(get_db), principa
     ]
 
 
+def _assert_evidence(db: Session, evidence_ids: List[str], project_id: str, investigation_id: str) -> None:
+    """Refuse the first id, in the order given, that is not evidence of this investigation.
+
+    The investigation's evidence among the ids is read in batches of 500, in place of one read
+    per id."""
+    ordered = sorted({item for item in evidence_ids if isinstance(item, str)})
+    valid = set()
+    for start in range(0, len(ordered), 500):
+        valid.update(row_id for (row_id,) in db.query(EvidenceItem.id).filter(
+            EvidenceItem.project_id == project_id, EvidenceItem.investigation_id == investigation_id,
+            EvidenceItem.id.in_(ordered[start:start + 500])))
+    for evidence_id in evidence_ids:
+        if evidence_id not in valid:
+            raise HTTPException(status_code=422, detail=f"Evidence '{evidence_id}' is not valid for this investigation")
+
+
 @router.post("/investigations/{investigation_id}/hypotheses")
 def add_hypothesis(investigation_id: str, body: HypothesisCreate, db: Session = Depends(get_db), principal: production_auth.Principal = Depends(production_auth.require_permission("edit"))):
     workspace = _get_workspace(db, investigation_id, principal, "edit")
-    for evidence_id in body.linked_evidence_ids:
-        evidence = db.get(EvidenceItem, evidence_id)
-        if not evidence or evidence.project_id != workspace.project_id or evidence.investigation_id != investigation_id:
-            raise HTTPException(status_code=422, detail=f"Evidence '{evidence_id}' is not valid for this investigation")
+    _assert_evidence(db, body.linked_evidence_ids, workspace.project_id, investigation_id)
     hypothesis_id = body.id or _new_id("hyp")
     if db.get(InvestigationHypothesis, hypothesis_id):
         raise HTTPException(status_code=400, detail="InvestigationHypothesis already exists")
@@ -475,10 +488,7 @@ def patch_hypothesis(investigation_id: str, hypothesis_id: str, body: Hypothesis
     if not hypothesis or hypothesis.project_id != workspace.project_id or hypothesis.investigation_id != investigation_id:
         raise HTTPException(status_code=404, detail=f"InvestigationHypothesis '{hypothesis_id}' not found")
     patch = body.model_dump(exclude_unset=True)
-    for evidence_id in patch.get("linked_evidence_ids") or []:
-        evidence = db.get(EvidenceItem, evidence_id)
-        if not evidence or evidence.project_id != workspace.project_id or evidence.investigation_id != investigation_id:
-            raise HTTPException(status_code=422, detail=f"Evidence '{evidence_id}' is not valid for this investigation")
+    _assert_evidence(db, patch.get("linked_evidence_ids") or [], workspace.project_id, investigation_id)
     for key, value in patch.items():
         setattr(hypothesis, key, value)
     hypothesis.updated_at = _now()
