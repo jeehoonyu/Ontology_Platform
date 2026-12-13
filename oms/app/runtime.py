@@ -2296,6 +2296,11 @@ def hydrate_objects(
         if existing:
             if existing.project_id != object_type.project_id:
                 raise ValueError(f"ObjectInstance '{object_id}' belongs to another project")
+            # An object of another type holding the id was updated with this type's
+            # properties, validated against this type's schema, and kept its own type.
+            # Pipeline Builder rejects the same row as OBJECT_ID_CONFLICT.
+            if existing.object_type_id != object_type_id:
+                raise ValueError(f"ObjectInstance '{object_id}' belongs to another object type")
             if not upsert:
                 raise ValueError(f"ObjectInstance '{object_id}' already exists")
             existing.source_asset_id = source_asset_id
@@ -3275,6 +3280,10 @@ def apply_action_mutations(
             raise ValueError(f"ObjectInstance '{object_id}' not found")
         if existing and existing.project_id != object_type.project_id:
             raise ValueError(f"ObjectInstance '{object_id}' belongs to another project")
+        # The mutation names a type and validates against it; an object of another type
+        # with the id would take this type's properties and keep its own type.
+        if existing and existing.object_type_id != object_type_id:
+            raise ValueError(f"ObjectInstance '{object_id}' belongs to another object type")
 
         updates = {
             field: resolve_value(expression, parameters)
