@@ -991,31 +991,38 @@ def evaluate_alert_rules_inline(db: Session, *, limit: int = 500, source: Option
 @router.get("/ops/summary")
 def ops_summary(db: Session = Depends(get_db), principal: production_auth.Principal = Depends(production_auth.require_permission("view"))):
     _ensure_tables(db)
-    open_alerts = semantic_scope.accessible_query(db, principal, AlertEvent).filter(AlertEvent.status == "OPEN").all()
+    # Open alerts and incidents are counted in SQL and only the ten shown are read, so the
+    # summary holds at most twenty of them however many are open. The ten `latest_alerts`
+    # are the newest; the query had no order, and they were whichever the database returned
+    # first.
+    open_alert_query = semantic_scope.accessible_query(db, principal, AlertEvent).filter(AlertEvent.status == "OPEN")
+    severity_counts: Dict[str, int] = {}
+    for severity, count in open_alert_query.with_entities(AlertEvent.severity, func.count()).group_by(AlertEvent.severity).all():
+        severity_counts[severity] = severity_counts.get(severity, 0) + count
+    latest_alerts = open_alert_query.order_by(AlertEvent.created_at.desc(), AlertEvent.id.desc()).limit(10).all()
     # Newest change first, so the ten `latest_incidents` are the ten most recently updated. The
     # query had no order, and the ten were whichever the database returned first. The count is
     # every open incident, and the screen says so when it lists fewer.
-    open_incidents = (semantic_scope.accessible_query(db, principal, Incident).filter(open_incident_clause())
-                      .order_by(Incident.updated_at.desc(), Incident.created_at.desc(), Incident.id).all())
+    open_incident_query = semantic_scope.accessible_query(db, principal, Incident).filter(open_incident_clause())
+    open_incident_count = open_incident_query.count()
+    latest_incidents = (open_incident_query
+                        .order_by(Incident.updated_at.desc(), Incident.created_at.desc(), Incident.id).limit(10).all())
     # Counted in SQL: the summary needs how many, not the rows (GOAL_HOME A10a).
     pending_approvals = semantic_scope.accessible_query(db, principal, models_action.ApprovalRequest).filter(models_action.ApprovalRequest.status == models_action.ApprovalStatus.PENDING.value).count()
     failed_pipelines = semantic_scope.accessible_query(db, principal, models.PipelineRun).filter(models.PipelineRun.status == "FAILED").order_by(models.PipelineRun.created_at.desc()).limit(10).all()
     latest_events = semantic_scope.accessible_query(db, principal, OpsEvent).order_by(OpsEvent.created_at.desc()).limit(10).all()
-    severity_counts: Dict[str, int] = {}
-    for alert in open_alerts:
-        severity_counts[alert.severity] = severity_counts.get(alert.severity, 0) + 1
     return {
         "events": semantic_scope.accessible_query(db, principal, OpsEvent).count(),
-        "open_alerts": len(open_alerts),
-        "open_incidents": len(open_incidents),
+        "open_alerts": sum(severity_counts.values()),
+        "open_incidents": open_incident_count,
         "runbooks": semantic_scope.accessible_query(db, principal, Runbook).count(),
         "pending_approvals": pending_approvals,
         "unread_notifications": _inbox_query(db, principal).filter(unacknowledged_clause()).count(),
         "failed_pipelines": [{"id": run.id, "pipeline_id": run.pipeline_id, "error": run.error} for run in failed_pipelines],
         "severity_counts": severity_counts,
         "latest_events": [_event_dict(event) for event in latest_events],
-        "latest_alerts": [_alert_dict(alert) for alert in open_alerts[:10]],
-        "latest_incidents": [_incident_dict(incident) for incident in open_incidents[:10]],
+        "latest_alerts": [_alert_dict(alert) for alert in latest_alerts],
+        "latest_incidents": [_incident_dict(incident) for incident in latest_incidents],
     }
 
 
