@@ -16,7 +16,7 @@ from typing import Any, Dict, List, Literal, Optional, Tuple
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import JSON, Integer, String
+from sqlalchemy import JSON, Integer, String, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
@@ -2465,8 +2465,23 @@ def preview_graph(graph_id: str, body: PipelinePreviewRequest = PipelinePreviewR
 def deliver_graph(graph_id: str, body: PipelineDeliverRequest = PipelineDeliverRequest(), principal: Principal = Depends(require_permission("deploy")), db: Session = Depends(get_db)):
     graph = _graph_for(db, graph_id, principal, "execute" if body.execution_job_id else "deploy")
     if body.execution_job_id:
-        prior_builds = db.query(PipelineBuilderBuild).filter(PipelineBuilderBuild.graph_id == graph.id).order_by(PipelineBuilderBuild.created_at.desc()).all()
-        prior = next((build for build in prior_builds if (build.metrics or {}).get("execution_job_id") == body.execution_job_id), None)
+        # Stream only each build's id and metrics, newest first, and stop at the first build
+        # that this execution job already delivered.
+        prior_id = None
+        prior_rows = db.execute(
+            select(PipelineBuilderBuild.id, PipelineBuilderBuild.metrics)
+            .where(PipelineBuilderBuild.graph_id == graph.id)
+            .order_by(PipelineBuilderBuild.created_at.desc())
+            .execution_options(yield_per=1000)
+        )
+        try:
+            for build_id, metrics in prior_rows:
+                if (metrics or {}).get("execution_job_id") == body.execution_job_id:
+                    prior_id = build_id
+                    break
+        finally:
+            prior_rows.close()
+        prior = db.get(PipelineBuilderBuild, prior_id) if prior_id is not None else None
         if prior:
             return {
                 "graph_id": graph.id,
