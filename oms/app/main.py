@@ -139,6 +139,7 @@ from .runtime import (
     encode_mgrs,
     evaluate_data_expectations,
     evaluate_automation,
+    pipeline_step_reference_errors,
     execute_logic_blocks,
     execute_pipeline_steps,
     extract_document_intelligence,
@@ -1404,6 +1405,9 @@ def create_pipeline(pipeline: schemas.PipelineDefinitionCreate,
         output_asset = semantic_scope.asset_for(db, principal, pipeline.output_asset_id, "view")
         if output_asset.project_id != pipeline.project_id:
             raise HTTPException(status_code=409, detail="Pipeline output belongs to another project")
+    reference_errors = pipeline_step_reference_errors(db, pipeline.project_id, pipeline.steps)
+    if reference_errors:
+        raise HTTPException(status_code=409, detail="; ".join(reference_errors))
 
     now = now_ts()
     db_model = models.PipelineDefinition(**pipeline.model_dump(), created_at=now, updated_at=now)

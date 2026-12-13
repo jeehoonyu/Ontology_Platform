@@ -2489,6 +2489,45 @@ def _pipeline_sort_key(value: Any):
     return (value is None, not is_num, value if is_num else str(value))
 
 
+def pipeline_step_reference_errors(db: Session, project_id: str, steps: Any) -> List[str]:
+    """Steps that name a dataset, object type or link type in another project.
+
+    A pipeline reads and writes inside its own project. Its join and union steps used to
+    fetch the named dataset by id alone, so a pipeline could copy another project's
+    records into its output; `map_to_ontology` and `link_objects` wrote objects and links
+    into whichever project owned the named type. Pipeline Builder refused the same
+    references with a 409; these did not. A reference that does not exist is left to the
+    step itself, which reports it as before.
+    """
+    from . import semantic_scope
+
+    errors: List[str] = []
+    for index, step in enumerate(steps or []):
+        if not isinstance(step, dict):
+            continue
+        operation = step.get("operation") or step.get("type")
+        if operation == "join":
+            refs = [(models.DataAsset, step.get("right_asset_id"), "dataset")]
+        elif operation == "union":
+            refs = [(models.DataAsset, step.get("asset_id"), "dataset")]
+        elif operation == "map_to_ontology":
+            refs = [(models.ObjectType, step.get("object_type_id"), "object type")]
+        elif operation == "link_objects":
+            refs = [(models.LinkType, step.get("link_type_id"), "link type")]
+        else:
+            continue
+        for model, resource_id, label in refs:
+            if not resource_id:
+                continue
+            row = db.get(model, str(resource_id))
+            if row is None:
+                continue
+            owner = semantic_scope.object_type_project(row) if model is models.ObjectType else row.project_id
+            if owner != project_id:
+                errors.append(f"Step {index} ({operation}) names a {label} in another project")
+    return errors
+
+
 def execute_pipeline_steps(
     db: Session,
     *,
@@ -2496,6 +2535,11 @@ def execute_pipeline_steps(
     run_id: str,
     input_asset: models.DataAsset,
 ) -> Tuple[List[Dict[str, Any]], Dict[str, Any], Dict[str, Any]]:
+    # Checked before any step runs, so a refused pipeline writes nothing, and checked on
+    # every run, since a pipeline saved before this check may still name one.
+    reference_errors = pipeline_step_reference_errors(db, pipeline.project_id, pipeline.steps)
+    if reference_errors:
+        raise ValueError("; ".join(reference_errors))
     records = copy.deepcopy(input_asset.records or [])
     step_lineage: List[Dict[str, Any]] = []
     aggregate_metrics: Dict[str, Any] = {
