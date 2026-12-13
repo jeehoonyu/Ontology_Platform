@@ -1101,9 +1101,14 @@ def materialize_semantic_definitions(
     if selected:
         property_query = property_query.filter(OntologyPropertyDefinition.object_type_id.in_(selected))
     for row in property_query.all():
-        if row.id not in active_property_ids:
+        # A row archived by an earlier pass is left as it is. Re-stamping it gave it an UPDATE
+        # of its own shape beside the newly archived rows, which split the flush into one
+        # statement per run of rows. The clock counts whole seconds, so `updated_at` is marked
+        # to stay in each newly archived row's UPDATE even when it already holds `now`.
+        if row.id not in active_property_ids and row.status != "ARCHIVED":
             row.status = "ARCHIVED"
             row.updated_at = now
+            flag_modified(row, "updated_at")
 
     bind = db.get_bind()
     if bind is not None and inspect(bind).has_table(OntologyIndexDefinition.__tablename__):
