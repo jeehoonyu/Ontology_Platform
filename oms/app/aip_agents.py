@@ -277,13 +277,20 @@ def _run_tool(db: Session, tool: Dict[str, Any], prompt: str, parameters: Dict[s
             denied = _masked_denial(mask, fn.object_type_id, {"aggregate": [field]})
             if denied:
                 return {**denied, "function_id": fn.id}
-        insts = db.query(models.ObjectInstance).filter(
+        query = db.query(models.ObjectInstance).filter(
             models.ObjectInstance.object_type_id == fn.object_type_id,
             *([models.ObjectInstance.project_id == project_id] if project_id is not None else []),
-        ).all() if fn.object_type_id else []
+        ) if fn.object_type_id else None
+        if query is None:
+            output = _aggregate([], op, field)
+        elif op in _VALUE_OPS:
+            output = _aggregate(query.all(), op, field)
+        else:
+            # A count is answered by the database, without loading the type.
+            output = query.count()
         # The type, field and op are kept so a stored run can be masked again when it is read.
         return {"function_id": fn.id, "object_type_id": fn.object_type_id, "field": field, "op": op,
-                "output": _aggregate(insts, op, field)}
+                "output": output}
     if ttype == "action":
         action = db.get(models.ActionType, tool.get("action_type_id"))
         if not action:
