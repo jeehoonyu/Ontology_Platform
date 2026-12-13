@@ -1134,7 +1134,34 @@ def list_templates(db: Session = Depends(get_db),
                    principal: Principal = Depends(production_auth.current_principal)):
     projects = _projects(db, principal)
     rows = semantic_scope.accessible_query(db, principal, VtxTemplate).order_by(VtxTemplate.created_at).all()
-    return [t for t in rows if _template_visible(db, t, projects)]
+    if projects is None:
+        return rows
+    # The projects of every object type and link type the templates name, read in a few
+    # batched queries in place of one read per type per template; a template is shown as
+    # `_template_visible` decides, when every type it names that exists is in a visible project.
+    type_projects = semantic_scope.object_type_projects(
+        db, (param.get("object_type_id") for t in rows for param in (t.object_params or [])))
+    link_type_ids = sorted({str(sa.get("link_type_id")) for t in rows for sa in (t.search_arounds or []) if sa.get("link_type_id")})
+    link_projects: Dict[str, str] = {}
+    for start in range(0, len(link_type_ids), 500):
+        link_projects.update(
+            db.query(models.LinkType.id, models.LinkType.project_id)
+            .filter(models.LinkType.id.in_(link_type_ids[start:start + 500]))
+            .all()
+        )
+
+    def visible(t: "VtxTemplate") -> bool:
+        for param in t.object_params or []:
+            type_id = str(param.get("object_type_id"))
+            if type_id in type_projects and type_projects[type_id] not in projects:
+                return False
+        for sa in t.search_arounds or []:
+            link_id = str(sa.get("link_type_id")) if sa.get("link_type_id") else None
+            if link_id in link_projects and link_projects[link_id] not in projects:
+                return False
+        return True
+
+    return [t for t in rows if visible(t)]
 
 
 @router.post("/vertex/templates/{template_id}/project", response_model=TemplateRead)
