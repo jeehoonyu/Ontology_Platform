@@ -358,6 +358,14 @@ def _object_type_visible(db: Session, object_type_id: str, projects: Optional[se
     return object_type
 
 
+def _rows_with_visible_types(db: Session, rows: list, projects: Optional[set]) -> list:
+    """The rows whose object type exists in a project the caller can see, as
+    `_object_type_visible` decides one at a time, with all their types read in a few
+    batched queries in place of one object type read per row."""
+    type_projects = semantic_scope.object_type_projects(db, (row.object_type_id for row in rows))
+    return [row for row in rows if row.object_type_id in type_projects and _visible(type_projects[row.object_type_id], projects)]
+
+
 def _object_type_or_404(db: Session, principal: Principal, object_type_id: str) -> models.ObjectType:
     object_type = _object_type_visible(db, object_type_id, _projects(db, principal))
     if object_type is None:
@@ -571,7 +579,7 @@ def list_quiver(db: Session = Depends(get_db),
                 principal: Principal = Depends(production_auth.current_principal)) -> List[QuiverRead]:
     projects = _projects(db, principal)
     rows = db.query(QuiverAnalysis).order_by(QuiverAnalysis.created_at.desc()).all()
-    return [row for row in rows if _object_type_visible(db, row.object_type_id, projects)]
+    return _rows_with_visible_types(db, rows, projects)
 
 
 @router.post("/analytics/quiver/{analysis_id}/compute", response_model=QuiverComputeResponse)
@@ -664,7 +672,7 @@ def list_fusion(db: Session = Depends(get_db),
                 principal: Principal = Depends(production_auth.current_principal)) -> List[FusionRead]:
     projects = _projects(db, principal)
     rows = db.query(FusionWorkbook).order_by(FusionWorkbook.updated_at.desc()).all()
-    return [row for row in rows if _object_type_visible(db, row.object_type_id, projects)]
+    return _rows_with_visible_types(db, rows, projects)
 
 
 @router.post("/analytics/fusion/{workbook_id}/evaluate", response_model=FusionEvaluateResponse)
