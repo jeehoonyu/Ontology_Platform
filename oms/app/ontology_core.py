@@ -2083,13 +2083,11 @@ def validate_primary_key(object_type_id: str, body: ValidatePrimaryKeyRequest,
     visible = tenancy.accessible_project_ids(db, reader)
     duplicates: List[str] = []
     hidden = 0
-    for inst in db.query(models.ObjectInstance).filter(
-            models.ObjectInstance.object_type_id == object_type_id).all():
-        if (inst.properties or {}).get(pk) == pk_value:
-            if visible is None or inst.project_id in visible:
-                duplicates.append(inst.id)
-            else:
-                hidden += 1
+    for inst in object_writes.holding_value(db, object_type_id, pk, pk_value):
+        if visible is None or inst.project_id in visible:
+            duplicates.append(inst.id)
+        else:
+            hidden += 1
 
     return {
         "object_type_id": object_type_id,

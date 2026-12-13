@@ -631,16 +631,7 @@ def create_object_instance(obj: schemas.ObjectInstanceCreate,
         pk = profile.primary_key
         pk_value = (obj.properties or {}).get(pk)
         if pk_value is not None:
-            clash = next(
-                (
-                    inst
-                    for inst in db.query(models.ObjectInstance).filter(
-                        models.ObjectInstance.object_type_id == obj.object_type_id
-                    ).all()
-                    if (inst.properties or {}).get(pk) == pk_value
-                ),
-                None,
-            )
+            clash = next(iter(object_writes.holding_value(db, obj.object_type_id, pk, pk_value)), None)
             if clash:
                 raise HTTPException(
                     status_code=409,
