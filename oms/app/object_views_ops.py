@@ -47,7 +47,7 @@ from .database import Base, get_db
 from . import models, models_action, production_auth, property_masking, semantic_scope
 from .production_auth import Principal
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import String, Integer, JSON, Boolean, Float, ForeignKey
+from sqlalchemy import String, Integer, JSON, Boolean, Float, ForeignKey, or_
 from sqlalchemy.orm import Mapped, mapped_column, Session
 from pydantic import BaseModel, ConfigDict, Field
 from typing import Optional, List, Any, Dict
@@ -308,18 +308,28 @@ def _visible_object(db: Session, object_id: str, projects: Optional[set], **filt
     return obj if obj is not None and _in(obj.project_id, projects) else None
 
 
-def _visible_links(db: Session, projects: Optional[set], link_type_id: Optional[str] = None):
-    """Links in the caller's projects whose two ends are also in them."""
-    q = db.query(models.LinkInstance)
+def _object_links(db: Session, object_id: str, projects: Optional[set],
+                  link_type_id: Optional[str] = None) -> List[tuple]:
+    """(id, link_type_id, source, target) of the links touching `object_id`, by link id.
+
+    Only links in the caller's projects whose two ends are also in them. Only the links that
+    touch the object are read, as columns, rather than every link the caller can see."""
+    link = models.LinkInstance
+    q = db.query(link).with_entities(link.id, link.link_type_id, link.source_object_id, link.target_object_id).filter(
+        or_(link.source_object_id == object_id, link.target_object_id == object_id))
     if link_type_id is not None:
-        q = q.filter(models.LinkInstance.link_type_id == link_type_id)
-    if projects is None:
-        return q.all()
-    links = q.filter(models.LinkInstance.project_id.in_(projects)).all()
-    ends = {x for li in links for x in (li.source_object_id, li.target_object_id)}
-    seen = {oid for (oid, pid) in db.query(models.ObjectInstance.id, models.ObjectInstance.project_id)
-            .filter(models.ObjectInstance.id.in_(ends)).all() if pid in projects} if ends else set()
-    return [li for li in links if li.source_object_id in seen and li.target_object_id in seen]
+        q = q.filter(link.link_type_id == link_type_id)
+    if projects is not None:
+        q = q.filter(link.project_id.in_(projects))
+    rows = sorted(q.all())
+    if projects is None or not rows:
+        return rows
+    ends = sorted({x for row in rows for x in (row[2], row[3])})
+    seen: set = set()
+    for start in range(0, len(ends), 500):
+        seen.update(oid for (oid,) in db.query(models.ObjectInstance.id).filter(
+            models.ObjectInstance.id.in_(ends[start:start + 500]), models.ObjectInstance.project_id.in_(projects)))
+    return [row for row in rows if row[2] in seen and row[3] in seen]
 
 
 def _get_view_by_ot(db: Session, object_type_id: str) -> Optional[OvView]:
@@ -468,11 +478,7 @@ def _eval_link_condition(db: Session, object_id: str, cond: Dict[str, Any],
     """
     link_type_id = cond.get("link_type_id")
     want_exists = cond.get("exists", True)
-    has_link = False
-    for li in _visible_links(db, projects, link_type_id):
-        if li.source_object_id == object_id or li.target_object_id == object_id:
-            has_link = True
-            break
+    has_link = bool(_object_links(db, object_id, projects, link_type_id))
     return has_link if want_exists else (not has_link)
 
 
@@ -532,13 +538,13 @@ def _resolve_widget(db: Session, w: OvWidget, ot: "models.ObjectType",
     elif w.widget_type == "links":
         link_type_filter = cfg.get("link_types")
         groups: Dict[str, List[str]] = {}
-        for li in _visible_links(db, projects):
-            if link_type_filter and li.link_type_id not in link_type_filter:
+        for _, kind, source, target in (_object_links(db, obj.id, projects) if obj is not None else []):
+            if link_type_filter and kind not in link_type_filter:
                 continue
-            if obj is not None and li.source_object_id == obj.id:
-                groups.setdefault(li.link_type_id, []).append(li.target_object_id)
-            elif obj is not None and li.target_object_id == obj.id:
-                groups.setdefault(li.link_type_id, []).append(li.source_object_id)
+            if source == obj.id:
+                groups.setdefault(kind, []).append(target)
+            elif target == obj.id:
+                groups.setdefault(kind, []).append(source)
         base["resolved"] = {"links_by_type": groups}
     elif w.widget_type == "markdown":
         base["resolved"] = {"text": _render_markdown(cfg.get("template", ""), obj_props)}
