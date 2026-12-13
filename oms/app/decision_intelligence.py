@@ -17,7 +17,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
-from sqlalchemy import Boolean, Integer, JSON, String, or_
+from sqlalchemy import Boolean, Integer, JSON, String, func, or_
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from . import models, models_action, production_auth, property_masking, tenancy
@@ -872,16 +872,21 @@ def explain_object_by_id(
     obj = _get_object(db, object_type_id, object_id, project_id)
     risk = score_object(db, obj, rule_ids=rule_ids, scorecard_ids=scorecard_ids)
     rule_results = rule_results_for_object(db, obj, rule_ids)
-    snapshots = db.query(ObjectSnapshot).filter(
+    # The summary needs only the count and the first and last snapshots' times and event,
+    # not every snapshot with its properties and lineage.
+    object_snapshots = db.query(ObjectSnapshot.created_at, ObjectSnapshot.event_type).filter(
         ObjectSnapshot.project_id == obj.project_id,
         ObjectSnapshot.object_id == object_id,
         ObjectSnapshot.object_type_id == object_type_id,
-    ).order_by(ObjectSnapshot.seq.asc()).all()
+    )
+    snapshot_count = object_snapshots.with_entities(func.count(ObjectSnapshot.id)).scalar() or 0
+    first = object_snapshots.order_by(ObjectSnapshot.seq.asc(), ObjectSnapshot.id.asc()).first() if snapshot_count else None
+    last = object_snapshots.order_by(ObjectSnapshot.seq.desc(), ObjectSnapshot.id.desc()).first() if snapshot_count else None
     temporal_summary = {
-        "snapshot_count": len(snapshots),
-        "first_seen": snapshots[0].created_at if snapshots else obj.created_at,
-        "last_seen": snapshots[-1].created_at if snapshots else obj.updated_at,
-        "last_event_type": snapshots[-1].event_type if snapshots else "current_state",
+        "snapshot_count": snapshot_count,
+        "first_seen": first.created_at if first else obj.created_at,
+        "last_seen": last.created_at if last else obj.updated_at,
+        "last_event_type": last.event_type if last else "current_state",
     }
     pending = _pending_duplicates(db, object_id, obj.project_id)
     return {
