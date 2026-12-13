@@ -2629,7 +2629,8 @@ def run_logic_function(
 
 
 @app.post("/automations", dependencies=[Depends(production_auth.require_permission("edit"))], response_model=schemas.AutomationDefinition, include_in_schema=False)
-def create_automation(automation: schemas.AutomationDefinitionCreate, db: Session = Depends(get_db)):
+def create_automation(automation: schemas.AutomationDefinitionCreate, db: Session = Depends(get_db),
+                      principal: production_auth.Principal = Depends(production_auth.current_principal)):
     existing = db.query(models.AutomationDefinition).filter(models.AutomationDefinition.id == automation.id).first()
     if existing:
         raise HTTPException(status_code=400, detail="AutomationDefinition already exists")
@@ -2638,7 +2639,7 @@ def create_automation(automation: schemas.AutomationDefinitionCreate, db: Sessio
     db.add(db_model)
     create_audit_log(
         db,
-        actor="system",
+        actor=semantic_scope.principal_id(principal),
         event_type="automation.created",
         subject_type="automation",
         subject_id=automation.id,

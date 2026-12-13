@@ -14,7 +14,7 @@ from sqlalchemy.orm import Mapped, mapped_column, Session
 from pydantic import BaseModel, Field
 
 from .database import Base, get_db
-from . import models, models_action, connectivity as _conn
+from . import models, models_action, semantic_scope, connectivity as _conn
 from .production_auth import Principal, require_permission
 
 router = APIRouter(tags=["connectivity_ops"])
@@ -80,7 +80,7 @@ def run_incremental(sync_id: str, body: IncrementalRunRequest, principal: Princi
                                 last_value={"value": new_cursor}, runs=1, updated_at=_now())
         db.add(state)
 
-    db.add(models_action.AuditLog(id=uuid.uuid4().hex, actor="system", event_type="connection.sync.incremental",
+    db.add(models_action.AuditLog(id=uuid.uuid4().hex, actor=semantic_scope.principal_id(principal), event_type="connection.sync.incremental",
                                   subject_type="sync", subject_id=sync_id,
                                   payload={"pulled": len(new_rows), "skipped": skipped, "cursor": new_cursor}))
     db.commit()

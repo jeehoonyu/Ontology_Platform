@@ -373,6 +373,7 @@ def evaluate_monitoring_view(
 def create_trace(
     body: PlatformTraceCreate,
     db: Session = Depends(get_db),
+    principal: Principal = Depends(production_auth.current_principal),
 ) -> PlatformTraceRead:
     trace_id = body.id or uuid.uuid4().hex
     existing = db.query(PlatformTrace).filter(PlatformTrace.id == trace_id).first()
@@ -389,7 +390,7 @@ def create_trace(
     db.add(row)
     db.add(models_action.AuditLog(
         id=uuid.uuid4().hex,
-        actor="system",
+        actor=semantic_scope.principal_id(principal),
         event_type="observability.trace.created",
         subject_type="platform_trace",
         subject_id=trace_id,
@@ -422,6 +423,7 @@ def get_trace(trace_id: str, db: Session = Depends(get_db)) -> PlatformTraceRead
 def create_metric(
     body: PlatformMetricCreate,
     db: Session = Depends(get_db),
+    principal: Principal = Depends(production_auth.current_principal),
 ) -> PlatformMetricRead:
     metric_id = body.id or uuid.uuid4().hex
     existing = db.query(PlatformMetric).filter(PlatformMetric.id == metric_id).first()
@@ -439,7 +441,7 @@ def create_metric(
     db.add(row)
     db.add(models_action.AuditLog(
         id=uuid.uuid4().hex,
-        actor="system",
+        actor=semantic_scope.principal_id(principal),
         event_type="observability.metric.created",
         subject_type="platform_metric",
         subject_id=metric_id,
