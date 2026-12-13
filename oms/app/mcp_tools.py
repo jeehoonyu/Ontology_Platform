@@ -175,10 +175,9 @@ def _t_aggregate(db: Session, args: Dict[str, Any], mask: property_masking.Prope
         "group_by": [group_by] if group_by else [],
         "aggregate": [metric] if metric and agg in _VALUE_AGGS else [],
     })
-    rows, _ = runtime._logic_object_rows(db, otid, args.get("filters") or {}, limit=10 ** 9,
-                                         project_id=_row_projects(object_type))
+    # The rows stream past; only the groups are kept.
     groups: Dict[str, Dict[str, Any]] = {}
-    for r in rows:
+    for r in runtime._logic_object_stream(db, otid, args.get("filters") or {}, project_id=_row_projects(object_type)):
         props = r.properties or {}
         key = str(props.get(group_by))
         g = groups.setdefault(key, {"count": 0, "_vals": []})

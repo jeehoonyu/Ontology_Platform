@@ -3981,6 +3981,35 @@ def _project_condition(project_id: Any) -> List[Any]:
     return [models.ObjectInstance.project_id == project_id]
 
 
+def _logic_object_query(db: Session, object_type_id: str, filters: Dict[str, Any], project_id: Any = None):
+    """The object-set query with every filter SQL can express, and whether that was all of them."""
+    query = db.query(models.ObjectInstance).filter(
+        models.ObjectInstance.object_type_id == object_type_id,
+        *_project_condition(project_id),
+    )
+    normalized = [{"field": key, "op": "equals", "value": value} for key, value in filters.items()]
+    conditions, exact = _pushdown_conditions(db, normalized)
+    for condition in conditions:
+        query = query.filter(condition)
+    return query, exact or not filters
+
+
+def _logic_object_stream(db: Session, object_type_id: str, filters: Dict[str, Any], project_id: Any = None):
+    """Every row `_logic_object_rows` would match, read in batches instead of held as one list.
+
+    For a caller that folds the rows into a count, a table or a few values: the rows are
+    column tuples, so neither the session nor the caller keeps more than a batch.
+    """
+    filters = filters or {}
+    query, exact = _logic_object_query(db, object_type_id, filters, project_id)
+    source = (query.with_entities(*_OBJECT_COLUMNS)
+              .execution_options(stream_results=True)
+              .yield_per(_STREAM_BATCH))
+    for row in source:
+        if exact or all((row.properties or {}).get(key) == value for key, value in filters.items()):
+            yield row
+
+
 def _logic_object_rows(db: Session, object_type_id: str, filters: Dict[str, Any], limit: int = 1000,
                        project_id: Any = None):
     """Query an object set with simple equality filters (AIP Logic 'Query Objects').
@@ -4000,17 +4029,7 @@ def _logic_object_rows(db: Session, object_type_id: str, filters: Dict[str, Any]
     """
     filters = filters or {}
     bounded = max(0, int(limit))
-    query = db.query(models.ObjectInstance).filter(
-        models.ObjectInstance.object_type_id == object_type_id,
-        *_project_condition(project_id),
-    )
-
-    normalized = [{"field": key, "op": "equals", "value": value} for key, value in filters.items()]
-    conditions, exact = _pushdown_conditions(db, normalized)
-    for condition in conditions:
-        query = query.filter(condition)
-    if not filters:
-        exact = True
+    query, exact = _logic_object_query(db, object_type_id, filters, project_id)
 
     if exact:
         # count(*) rather than len(list): the total was the reason callers asked
