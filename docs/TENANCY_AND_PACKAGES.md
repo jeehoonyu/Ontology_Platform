@@ -315,6 +315,14 @@ the same columns. Archiving 1,000 rows beside 950 already archived went from 1,2
 to 18. The same `updated_at` marking keeps a contract binding's archive to one batch.
 Tests: `python oms/test_property_archive_bounds.py`, `python oms/test_ontology_contract_bounds.py`.
 
+Materializing now plans indexes for the properties as the pass leaves them. It found the active
+indexed properties with a query, but with autoflush off the query saw the table as it stood
+before the pass, so a property made indexed was planned only on the next pass and a property
+archived by the pass was still planned. The pass now takes them from the property rows it
+already holds, and reads the project's index definitions once instead of once per plan. A
+repeat pass over 600 indexed properties went from 622 statements to 19.
+Tests: `python oms/test_index_plan_bounds.py`.
+
 Workshop's live variables and widgets keep to the module's project and the caller's mask, and Carbon, which reuses them, does too. Object sets, aggregations, function values, single-object properties and table widgets read only rows in the module's project, so an object in another project reads as missing. A row whose own project was never set (left at `default`) counts as its type's project, the same fallback `semantic_scope.object_type_project` applies to types, so a legacy console still renders its rows. For a caller without `view_sensitive`, sensitive values come back as `***`; a sum, average, minimum or maximum over one resolves to nothing, and an object set, count or table filtered on one comes back empty with `masked_fields` naming it. Tests: `python oms/test_workshop_runtime_project_scope.py`.
 
 Slate's live queries keep to the person running the app. A Slate app belongs to no project, so its `object_set` and `object_aggregation` queries are scoped by the caller: a query over a type in a project the caller can't view reads as a missing type (an empty set, or nothing for an aggregation), rows are read only from the type's own project, and for a caller without `view_sensitive` sensitive values come back as `***`, a sum, average, minimum or maximum over one resolves to nothing, and a set filtered on one comes back empty with `masked_fields` naming it. This covers `run-query`, `resolve`, `render`, `event` and Carbon workspaces that open a Slate app. Tests: `python oms/test_slate_query_project_scope.py`.
