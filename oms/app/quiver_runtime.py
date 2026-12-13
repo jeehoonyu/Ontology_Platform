@@ -135,9 +135,9 @@ def _scoped_rows(db: Session, principal: production_auth.Principal, object_type_
         raise HTTPException(status_code=404, detail=f"ObjectType '{object_type_id}' not found")
     mask = property_masking.for_principal(db, principal, project_ids=[project], object_type_ids=[object_type.id])
     mask.refuse(object_type.id, {**uses, "filter": property_masking.filter_fields(filters or {})})
-    rows, _ = runtime._logic_object_rows(db, object_type_id, filters, limit=10 ** 9,
-                                         project_id=semantic_scope.instance_projects(object_type, project))
-    return rows
+    # Read in batches: each caller folds the rows once into its series or groups.
+    return runtime._logic_object_stream(db, object_type_id, filters,
+                                        project_id=semantic_scope.instance_projects(object_type, project))
 
 
 @router.post("/quiver/timeseries/from-objects")

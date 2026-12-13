@@ -12,7 +12,7 @@ arithmetic) rather than executing arbitrary JS — consistent with the platform'
 "deterministic local approximation" design.
 """
 import uuid
-from typing import Optional, List, Any, Dict
+from typing import Optional, List, Any, Dict, Iterable
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
@@ -29,10 +29,16 @@ def _get_app(db: Session, app_id: str, principal: production_auth.Principal, per
     return apps.slate_app_for(db, principal, app_id, permission)
 
 
-def _aggregate(rows: List[Dict[str, Any]], agg: str, field: Optional[str]) -> Any:
-    nums = [r.get(field) for r in rows if isinstance(r.get(field), (int, float)) and not isinstance(r.get(field), bool)]
+def _aggregate(rows: Iterable[Dict[str, Any]], agg: str, field: Optional[str]) -> Any:
+    # One pass, so a stream of rows works as well as a list.
+    count, nums = 0, []
+    for r in rows:
+        count += 1
+        value = r.get(field)
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            nums.append(value)
     if agg == "count":
-        return len(rows)
+        return count
     if agg == "sum":
         return sum(nums)
     if agg == "avg":
@@ -41,7 +47,7 @@ def _aggregate(rows: List[Dict[str, Any]], agg: str, field: Optional[str]) -> An
         return min(nums) if nums else None
     if agg == "max":
         return max(nums) if nums else None
-    return len(rows)
+    return count
 
 
 def _rows(result: Any) -> List[Dict[str, Any]]:
@@ -114,8 +120,11 @@ def _resolve_query(db: Session, spec: Dict[str, Any], state: Dict[str, Any], pri
         op = spec.get("op", "count")
         if _masked_fields(mask, type_id, op, spec.get("field"), filters):
             return None
-        rows, _ = runtime._logic_object_rows(db, type_id, filters, limit=10 ** 9, project_id=rows_in)
-        return _aggregate([r.properties for r in rows], op, spec.get("field"))
+        if op not in ("sum", "avg", "min", "max"):
+            # A count is the total the database already returns; no row needs fetching.
+            return runtime._logic_object_rows(db, type_id, filters, limit=0, project_id=rows_in)[1]
+        return _aggregate(((r.properties or {}) for r in runtime._logic_object_stream(db, type_id, filters, project_id=rows_in)),
+                          op, spec.get("field"))
     if qtype == "http":  # no real network locally — return the declared mock deterministically
         return {"url": spec.get("url"), "status": "mocked", "response": spec.get("mock_response")}
     return spec.get("value")

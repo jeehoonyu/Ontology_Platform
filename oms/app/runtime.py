@@ -3981,6 +3981,35 @@ def _project_condition(project_id: Any) -> List[Any]:
     return [models.ObjectInstance.project_id == project_id]
 
 
+def _logic_object_query(db: Session, object_type_id: str, filters: Dict[str, Any], project_id: Any = None):
+    """The object-set query with every filter SQL can express, and whether that was all of them."""
+    query = db.query(models.ObjectInstance).filter(
+        models.ObjectInstance.object_type_id == object_type_id,
+        *_project_condition(project_id),
+    )
+    normalized = [{"field": key, "op": "equals", "value": value} for key, value in filters.items()]
+    conditions, exact = _pushdown_conditions(db, normalized)
+    for condition in conditions:
+        query = query.filter(condition)
+    return query, exact or not filters
+
+
+def _logic_object_stream(db: Session, object_type_id: str, filters: Dict[str, Any], project_id: Any = None):
+    """Every row `_logic_object_rows` would match, read in batches instead of held as one list.
+
+    For a caller that folds the rows into a count, a table or a few values: the rows are
+    column tuples, so neither the session nor the caller keeps more than a batch.
+    """
+    filters = filters or {}
+    query, exact = _logic_object_query(db, object_type_id, filters, project_id)
+    source = (query.with_entities(*_OBJECT_COLUMNS)
+              .execution_options(stream_results=True)
+              .yield_per(_STREAM_BATCH))
+    for row in source:
+        if exact or all((row.properties or {}).get(key) == value for key, value in filters.items()):
+            yield row
+
+
 def _logic_object_rows(db: Session, object_type_id: str, filters: Dict[str, Any], limit: int = 1000,
                        project_id: Any = None):
     """Query an object set with simple equality filters (AIP Logic 'Query Objects').
@@ -4000,17 +4029,7 @@ def _logic_object_rows(db: Session, object_type_id: str, filters: Dict[str, Any]
     """
     filters = filters or {}
     bounded = max(0, int(limit))
-    query = db.query(models.ObjectInstance).filter(
-        models.ObjectInstance.object_type_id == object_type_id,
-        *_project_condition(project_id),
-    )
-
-    normalized = [{"field": key, "op": "equals", "value": value} for key, value in filters.items()]
-    conditions, exact = _pushdown_conditions(db, normalized)
-    for condition in conditions:
-        query = query.filter(condition)
-    if not filters:
-        exact = True
+    query, exact = _logic_object_query(db, object_type_id, filters, project_id)
 
     if exact:
         # count(*) rather than len(list): the total was the reason callers asked
@@ -4088,7 +4107,8 @@ def _eval_logic_condition(condition: Dict[str, Any], scope: Dict[str, Any], db: 
     if "object_count" in condition:
         spec = condition["object_count"]
         _logic_refuse(mask, spec.get("object_type_id"), {"filter": _logic_filter_fields(spec.get("filters", {}))})
-        _, count = _logic_object_rows(db, spec.get("object_type_id"), spec.get("filters", {}), limit=10 ** 9,
+        # Only the total is compared, so no row is fetched.
+        _, count = _logic_object_rows(db, spec.get("object_type_id"), spec.get("filters", {}), limit=0,
                                       project_id=project_id)
         return _logic_cmp(condition.get("op", "gt"), count, condition.get("value", 0))
     left = resolve_value(condition.get("left"), scope)
@@ -4222,15 +4242,19 @@ def _exec_logic_block_list(
                 "filter": _logic_filter_fields(block.get("filters", {})),
                 "aggregate": [field] if op in {"sum", "avg", "min", "max"} else [],
             })
-            rows, count = _logic_object_rows(
-                db, block.get("object_type_id"), block.get("filters", {}), limit=10 ** 9,
-                project_id=logic_function.project_id,
-            )
-            nums = [
-                (i.properties or {}).get(field)
-                for i in rows
-                if isinstance((i.properties or {}).get(field), (int, float)) and not isinstance((i.properties or {}).get(field), bool)
-            ]
+            # A count is the total alone; the value ops fold the rows as they stream past.
+            nums: List[Any] = []
+            if op in {"sum", "avg", "min", "max"}:
+                count = 0
+                for row in _logic_object_stream(db, block.get("object_type_id"), block.get("filters", {}),
+                                                project_id=logic_function.project_id):
+                    count += 1
+                    number = (row.properties or {}).get(field)
+                    if isinstance(number, (int, float)) and not isinstance(number, bool):
+                        nums.append(number)
+            else:
+                _, count = _logic_object_rows(db, block.get("object_type_id"), block.get("filters", {}), limit=0,
+                                              project_id=logic_function.project_id)
             if op == "count":
                 value: Any = count
             elif op == "sum":

@@ -63,7 +63,7 @@ _TOOLS: List[Dict[str, Any]] = [
     {"name": "search_foundry_ontology", "description": "Search object and link types by keyword.",
      "input_schema": {"keyword": "string"}},
     {"name": "query_foundry_objects", "description": "Filter object instances of a type.",
-     "input_schema": {"object_type_id": "string", "filters": "object?"}},
+     "input_schema": {"object_type_id": "string", "filters": "object?", "limit": "number?"}},
     {"name": "aggregate_foundry_objects", "description": "Group-by count/sum over a property.",
      "input_schema": {"object_type_id": "string", "group_by": "string", "metric": "string?", "agg": "string?"}},
     {"name": "run_sql_query_on_foundry_dataset", "description": "SELECT/WHERE/GROUP BY over a dataset's rows.",
@@ -143,10 +143,24 @@ def _t_query(db: Session, args: Dict[str, Any], mask: property_masking.PropertyM
     object_type = _object_type(db, otid, scope)
     # Which objects a filter keeps answers the value it names.
     mask.refuse(otid, {"filter": property_masking.filter_fields(args.get("filters") or {})})
-    rows, _ = runtime._logic_object_rows(db, otid, args.get("filters") or {}, limit=10 ** 9,
-                                         project_id=_row_projects(object_type))
-    return {"object_type_id": otid, "count": len(rows),
+    # `count` is every match; `objects` is the first `limit` of them, so a large type is
+    # not shipped whole to the client.
+    rows, total = runtime._logic_object_rows(db, otid, args.get("filters") or {}, limit=_query_limit(args),
+                                             project_id=_row_projects(object_type))
+    return {"object_type_id": otid, "count": total, "returned": len(rows), "truncated": len(rows) < total,
             "objects": [{"id": r.id, "properties": mask.properties(otid, r.properties or {})} for r in rows]}
+
+
+QUERY_LIMIT_DEFAULT = 100
+QUERY_LIMIT_MAX = 1000
+
+
+def _query_limit(args: Dict[str, Any]) -> int:
+    """The objects a query returns: `limit` if it is a whole number, within 0..QUERY_LIMIT_MAX."""
+    value = args.get("limit")
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value != int(value):
+        return QUERY_LIMIT_DEFAULT
+    return max(0, min(int(value), QUERY_LIMIT_MAX))
 
 
 def _t_aggregate(db: Session, args: Dict[str, Any], mask: property_masking.PropertyMask, scope: Scope = None) -> Dict[str, Any]:
@@ -161,10 +175,9 @@ def _t_aggregate(db: Session, args: Dict[str, Any], mask: property_masking.Prope
         "group_by": [group_by] if group_by else [],
         "aggregate": [metric] if metric and agg in _VALUE_AGGS else [],
     })
-    rows, _ = runtime._logic_object_rows(db, otid, args.get("filters") or {}, limit=10 ** 9,
-                                         project_id=_row_projects(object_type))
+    # The rows stream past; only the groups are kept.
     groups: Dict[str, Dict[str, Any]] = {}
-    for r in rows:
+    for r in runtime._logic_object_stream(db, otid, args.get("filters") or {}, project_id=_row_projects(object_type)):
         props = r.properties or {}
         key = str(props.get(group_by))
         g = groups.setdefault(key, {"count": 0, "_vals": []})

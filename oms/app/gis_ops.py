@@ -219,52 +219,56 @@ def route(body: RouteRequest, db: Session = Depends(get_db),
     # Edge weights are distances between geometries, so a masked geometry refuses the route.
     mask = _mask(db, principal, object_type)
     mask.refuse(object_type.id, {"spatial": mask.geometry_masked(object_type.id, body.geometry_field)})
-    objs = {
-        o.id: o for o in db.query(models.ObjectInstance)
-        .filter(models.ObjectInstance.object_type_id == body.object_type_id,
-                models.ObjectInstance.project_id == object_type.project_id).all()
-    }
-    if body.start_object_id not in objs or body.end_object_id not in objs:
+    # The route needs each object's point and each link's two ends, so it reads those
+    # columns in batches; it used to hold every object and link of the type as entities.
+    objects = db.query(models.ObjectInstance).filter(
+        models.ObjectInstance.object_type_id == body.object_type_id,
+        models.ObjectInstance.project_id == object_type.project_id,
+    )
+    found = {row_id for (row_id,) in objects.with_entities(models.ObjectInstance.id).filter(
+        models.ObjectInstance.id.in_({body.start_object_id, body.end_object_id}))}
+    if body.start_object_id not in found or body.end_object_id not in found:
         raise HTTPException(status_code=404, detail="start/end object not found in object type")
 
-    def coord(oid: str):
-        g = (objs[oid].properties or {}).get(body.geometry_field)
+    points: Dict[str, Tuple[Any, ...]] = {}
+    for object_id, properties in objects.with_entities(models.ObjectInstance.id, models.ObjectInstance.properties).yield_per(1000):
+        g = (properties or {}).get(body.geometry_field)
         if isinstance(g, dict) and g.get("type") == "Point":
-            return tuple(g.get("coordinates", [None, None]))
-        return None
+            point = tuple(g.get("coordinates", [None, None]))
+            if point:
+                points[object_id] = point
 
-    link_q = db.query(models.LinkInstance).filter(models.LinkInstance.project_id == object_type.project_id)
+    link_q = db.query(models.LinkInstance.source_object_id, models.LinkInstance.target_object_id).filter(
+        models.LinkInstance.project_id == object_type.project_id)
     if body.link_type_id:
         link_q = link_q.filter(models.LinkInstance.link_type_id == body.link_type_id)
-    adjacency: Dict[str, List[Tuple[str, float]]] = {oid: [] for oid in objs}
+    adjacency: Dict[str, List[Tuple[str, float]]] = {}
     edges = 0
-    for link in link_q.all():
-        a, b = link.source_object_id, link.target_object_id
-        if a in objs and b in objs and coord(a) and coord(b):
-            w = runtime.haversine_distance_meters(coord(a), coord(b))
-            adjacency[a].append((b, w))
-            adjacency[b].append((a, w))  # treat links as bidirectional for routing
+    for a, b in link_q.yield_per(1000):
+        if a in points and b in points:
+            w = runtime.haversine_distance_meters(points[a], points[b])
+            adjacency.setdefault(a, []).append((b, w))
+            adjacency.setdefault(b, []).append((a, w))  # treat links as bidirectional for routing
             edges += 1
 
-    # Dijkstra
-    dist = {oid: math.inf for oid in objs}
-    prev: Dict[str, Optional[str]] = {oid: None for oid in objs}
-    dist[body.start_object_id] = 0.0
+    # Dijkstra, keeping distances only for the objects it reaches.
+    dist: Dict[str, float] = {body.start_object_id: 0.0}
+    prev: Dict[str, Optional[str]] = {body.start_object_id: None}
     pq: List[Tuple[float, str]] = [(0.0, body.start_object_id)]
     while pq:
         d, node = heapq.heappop(pq)
-        if d > dist[node]:
+        if d > dist.get(node, math.inf):
             continue
         if node == body.end_object_id:
             break
-        for nbr, w in adjacency[node]:
+        for nbr, w in adjacency.get(node, []):
             nd = d + w
-            if nd < dist[nbr]:
+            if nd < dist.get(nbr, math.inf):
                 dist[nbr] = nd
                 prev[nbr] = node
                 heapq.heappush(pq, (nd, nbr))
 
-    if dist[body.end_object_id] == math.inf:
+    if dist.get(body.end_object_id, math.inf) == math.inf:
         return {"reachable": False, "edges": edges, "path": [], "total_distance_m": None}
     path = []
     cur: Optional[str] = body.end_object_id

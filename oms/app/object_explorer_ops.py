@@ -135,8 +135,9 @@ class PropertyStatsRequest(BaseModel):
 
 
 def _values(db: Session, body, project_id: str) -> List[Any]:
-    rows, _ = runtime._logic_object_rows(db, body.object_type_id, body.filters, limit=10 ** 9, project_id=project_id)
-    return [(r.properties or {}).get(body.field) for r in rows]
+    # The field's values only: the rows stream past instead of being held whole.
+    return [(r.properties or {}).get(body.field)
+            for r in runtime._logic_object_stream(db, body.object_type_id, body.filters, project_id=project_id)]
 
 
 def _is_num(v):
@@ -451,8 +452,8 @@ class GridPlotRequest(BaseModel):
 
 
 def _field_values(db: Session, object_type_id: str, field: str, filters: Dict[str, Any], project_id: str) -> List[Any]:
-    rows, _ = runtime._logic_object_rows(db, object_type_id, filters, limit=10 ** 9, project_id=project_id)
-    return [(r.properties or {}).get(field) for r in rows]
+    return [(r.properties or {}).get(field)
+            for r in runtime._logic_object_stream(db, object_type_id, filters, project_id=project_id)]
 
 
 @router.post("/object-explorer/listogram")
@@ -482,10 +483,15 @@ def statistics_table(body: StatisticsTableRequest, db: Session = Depends(get_db)
     """Per-field count/min/max/avg/sum table over the object set."""
     object_type = _require_object_type(db, body.object_type_id, principal)
     _refuse_masked(db, principal, object_type, body.fields, body.filters)
-    rows, _ = runtime._logic_object_rows(db, body.object_type_id, body.filters, limit=10 ** 9, project_id=object_type.project_id)
+    # One pass over the streamed rows, keeping each field's values rather than every row.
+    columns: Dict[str, List[Any]] = {field: [] for field in body.fields}
+    for r in runtime._logic_object_stream(db, body.object_type_id, body.filters, project_id=object_type.project_id):
+        props = r.properties or {}
+        for field in columns:
+            columns[field].append(props.get(field))
     table = []
     for field in body.fields:
-        vals = [(r.properties or {}).get(field) for r in rows]
+        vals = columns[field]
         non_null = [v for v in vals if v is not None]
         nums = [v for v in non_null if _is_num(v)]
         entry: Dict[str, Any] = {"field": field, "count": len(non_null), "distinct": len({str(v) for v in non_null})}
@@ -529,10 +535,9 @@ def grid_plot(body: GridPlotRequest, db: Session = Depends(get_db),
     """Two-way (row_field x col_field) count grid."""
     object_type = _require_object_type(db, body.object_type_id, principal)
     _refuse_masked(db, principal, object_type, [body.row_field, body.col_field], body.filters)
-    rows, _ = runtime._logic_object_rows(db, body.object_type_id, body.filters, limit=10 ** 9, project_id=object_type.project_id)
     grid: Dict[str, Dict[str, int]] = {}
     row_keys, col_keys = set(), set()
-    for r in rows:
+    for r in runtime._logic_object_stream(db, body.object_type_id, body.filters, project_id=object_type.project_id):
         props = r.properties or {}
         rk = str(props.get(body.row_field))
         ck = str(props.get(body.col_field))

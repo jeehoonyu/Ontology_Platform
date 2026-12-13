@@ -1289,7 +1289,10 @@ def ontology_change_impact(body: OntologyImpactRequest, principal: Principal = D
     ]
     populated_values = 0
     if affected_property_names:
-        for instance in db.query(models.ObjectInstance).filter(models.ObjectInstance.object_type_id == body.object_type_id).all():
+        # Only each row's property map, read in batches: the count is all that is kept.
+        for instance in (db.query(models.ObjectInstance.properties)
+                         .filter(models.ObjectInstance.object_type_id == body.object_type_id)
+                         .yield_per(1000)):
             populated_values += sum(1 for name in affected_property_names if name and name in (instance.properties or {}))
     severity = "HIGH" if destructive and (objects or populated_values) else "MEDIUM" if destructive else "LOW"
     warnings = []

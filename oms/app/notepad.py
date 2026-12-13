@@ -321,9 +321,11 @@ def render_document(document_id: str, db: Session = Depends(get_db),
         elif btype in ("object_table", "metric"):
             otype = block.get("object_type_id")
             project = scope.type_project(otype)
+            # A block shows a count, a few sample ids or one folded number, so the
+            # type's objects are counted and streamed in SQL, never loaded whole.
             instances = (db.query(models.ObjectInstance)
                          .filter(models.ObjectInstance.object_type_id == otype,
-                                 models.ObjectInstance.project_id == project).all()) if project else []
+                                 models.ObjectInstance.project_id == project)) if project else None
             if btype == "metric":
                 field = block.get("field")
                 masked = scope.masked(otype, [field]) if field and block.get("agg", "count") != "count" else []
@@ -331,15 +333,25 @@ def render_document(document_id: str, db: Session = Depends(get_db),
                     resolved.append({"type": "metric", "object_type_id": otype, "agg": block.get("agg", "count"),
                                      "field": field, "value": None, "masked_fields": masked})
                     continue
-                vals = [i.properties.get(field) for i in instances if isinstance(i.properties.get(field), (int, float))] if field else []
                 agg = block.get("agg", "count")
-                value = len(instances) if agg == "count" else (sum(vals) if agg == "sum" else (sum(vals) / len(vals) if vals else 0))
+                if agg == "count":
+                    value = instances.count() if instances is not None else 0
+                else:
+                    total, numbers = 0, 0
+                    if field and instances is not None:
+                        for (properties,) in instances.with_entities(models.ObjectInstance.properties).yield_per(1000):
+                            item = (properties or {}).get(field)
+                            if isinstance(item, (int, float)):
+                                total += item
+                                numbers += 1
+                    value = total if agg == "sum" else (total / numbers if numbers else 0)
                 resolved.append({"type": "metric", "object_type_id": otype, "agg": agg, "field": field, "value": value})
             else:
                 resolved.append({
                     "type": "object_table", "object_type_id": otype,
-                    "row_count": len(instances),
-                    "sample_ids": [i.id for i in instances[:5]],
+                    "row_count": instances.count() if instances is not None else 0,
+                    "sample_ids": [row_id for (row_id,) in instances.with_entities(models.ObjectInstance.id).limit(5)]
+                    if instances is not None else [],
                 })
         else:
             resolved.append(dict(block))

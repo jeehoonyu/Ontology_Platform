@@ -30,9 +30,25 @@ from __future__ import annotations
 from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import HTTPException
+from sqlalchemy import Text, cast
 from sqlalchemy.orm import Session
 
 from . import models
+
+
+def holding_value(db: Session, object_type_id: str, key: str, value: Any) -> List[models.ObjectInstance]:
+    """The objects of a type whose `key` property equals `value`, as Python's `==` judges it.
+
+    A primary-key check used to load every object of the type and compare in Python, so
+    each create read the whole type. For a string or an integer the database narrows the
+    rows first, by the property's text, and Python still makes the final comparison, so
+    `5` and `"5"` stay distinct as they were. Any other value keeps the full scan, because
+    its text form differs between databases and a narrowing must never drop a match.
+    """
+    query = db.query(models.ObjectInstance).filter(models.ObjectInstance.object_type_id == object_type_id)
+    if isinstance(value, (str, int)) and not isinstance(value, bool):
+        query = query.filter(cast(models.ObjectInstance.properties[key].as_string(), Text) == str(value))
+    return [row for row in query.all() if (row.properties or {}).get(key) == value]
 
 
 def _now() -> int:

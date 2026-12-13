@@ -63,13 +63,20 @@ def _assert_object_type_project(db: Session, object_type_id: Optional[str], proj
 # ---------------------------------------------------------------------------
 # Variable resolution
 # ---------------------------------------------------------------------------
+# The aggregation ops that read a field's values; any other op counts rows.
+VALUE_OPS = frozenset({"sum", "avg", "min", "max"})
+
+
 def _aggregate(instances, op: str, field: Optional[str]) -> Any:
-    nums = [
-        (i.properties or {}).get(field) for i in instances
-        if isinstance((i.properties or {}).get(field), (int, float)) and not isinstance((i.properties or {}).get(field), bool)
-    ]
+    # One pass, so a stream of rows works as well as a list.
+    count, nums = 0, []
+    for instance in instances:
+        count += 1
+        value = (instance.properties or {}).get(field)
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            nums.append(value)
     if op == "count":
-        return len(instances)
+        return count
     if op == "sum":
         return sum(nums)
     if op == "avg":
@@ -78,7 +85,7 @@ def _aggregate(instances, op: str, field: Optional[str]) -> Any:
         return min(nums) if nums else None
     if op == "max":
         return max(nums) if nums else None
-    return len(instances)
+    return count
 
 
 def _deps(spec: Dict[str, Any]) -> List[str]:
@@ -163,9 +170,14 @@ def _resolve_one(db: Session, spec: Dict[str, Any], state: Dict[str, Any], resol
         op = spec.get("op", "count")
         if _masked_value(mask, type_id, op, spec.get("field"), spec.get("filters", {})):
             return None
-        rows, _ = runtime._logic_object_rows(db, type_id, spec.get("filters", {}), limit=10 ** 9,
-                                            project_id=_row_projects(db, type_id, project_id))
-        return _aggregate(rows, op, spec.get("field"))
+        if op not in VALUE_OPS:
+            # A count is the total the database already returns; fetching every row to
+            # take its length read the whole set.
+            return runtime._logic_object_rows(db, type_id, spec.get("filters", {}), limit=0,
+                                              project_id=_row_projects(db, type_id, project_id))[1]
+        return _aggregate(runtime._logic_object_stream(db, type_id, spec.get("filters", {}),
+                                                       project_id=_row_projects(db, type_id, project_id)),
+                          op, spec.get("field"))
     if dt == "object_property":
         oid = None
         if spec.get("object_id_var"):
@@ -186,11 +198,15 @@ def _resolve_one(db: Session, spec: Dict[str, Any], state: Dict[str, Any], resol
         op = expr.get("op", "count")
         if fn.object_type_id and _masked_value(mask, fn.object_type_id, op, expr.get("field")):
             return None
-        insts = db.query(models.ObjectInstance).filter(
+        if not fn.object_type_id:
+            return _aggregate([], op, expr.get("field"))
+        query = db.query(models.ObjectInstance).filter(
             models.ObjectInstance.object_type_id == fn.object_type_id,
             models.ObjectInstance.project_id.in_(_row_projects(db, fn.object_type_id, project_id)),
-        ).all() if fn.object_type_id else []
-        return _aggregate(insts, op, expr.get("field"))
+        )
+        if op not in VALUE_OPS:
+            return query.count()
+        return _aggregate(query.with_entities(models.ObjectInstance.properties).yield_per(1000), op, expr.get("field"))
     if dt == "variable_transformation":
         return _transform(spec, resolved, state)
     return spec.get("value")

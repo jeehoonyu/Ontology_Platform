@@ -16,7 +16,7 @@ import time
 import uuid
 from typing import Optional, List, Any, Dict
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import String, Integer, JSON, Boolean
 from sqlalchemy.orm import Mapped, mapped_column, Session
 from pydantic import BaseModel, ConfigDict, Field
@@ -263,14 +263,18 @@ def list_state_rules(board_id: str, db: Session = Depends(get_db),
 
 
 @router.get("/autopilot/boards/{board_id}/kanban")
-def board_kanban(board_id: str, db: Session = Depends(get_db),
+def board_kanban(board_id: str, cards: int = Query(100, ge=0, le=1000), db: Session = Depends(get_db),
                  principal: Principal = Depends(production_auth.current_principal)):
     """Group the board's objects into state columns (inferred via rules or a state property).
     Only objects that live in the tracked type's own project are placed.
 
     A caller without `view_sensitive` reads each card's sensitive properties as `***`, and a
     board whose state rules or state property read a masked property is refused (403), since
-    the column an object lands in would reveal the hidden value."""
+    the column an object lands in would reveal the hidden value.
+
+    Each column counts every object in it but shows at most `cards` of them (default 100,
+    at most 1000), in id order, and says when it holds more; the board used to load and
+    return every object of the type."""
     board = _board(db, board_id, principal)
     rules = db.query(ApStateRule).filter(ApStateRule.board_id == board_id).all()
     project = _type_project(db, board.object_type_id)
@@ -278,9 +282,9 @@ def board_kanban(board_id: str, db: Session = Depends(get_db),
                                           object_type_ids=[board.object_type_id])
     state_fields = [r.prop for r in rules] if rules else ([board.state_property] if board.state_property else [])
     mask.refuse(board.object_type_id, {"state": state_fields})
-    objs = db.query(models.ObjectInstance).filter(
+    objs = db.query(models.ObjectInstance.id, models.ObjectInstance.properties).filter(
         models.ObjectInstance.object_type_id == board.object_type_id,
-        models.ObjectInstance.project_id == _type_project(db, board.object_type_id)).all()
+        models.ObjectInstance.project_id == project).order_by(models.ObjectInstance.id)
 
     columns = list(board.columns or [])
     # if no explicit columns, derive them from the rule states (in order)
@@ -292,20 +296,29 @@ def board_kanban(board_id: str, db: Session = Depends(get_db),
         columns = seen
 
     buckets: Dict[str, List[Dict[str, Any]]] = {c: [] for c in columns}
+    counts: Dict[str, int] = {c: 0 for c in columns}
     unassigned: List[Dict[str, Any]] = []
-    for o in objs:
-        state = _infer_state(board, rules, o.properties or {})
-        card = {"id": o.id, "state": state, "properties": mask.properties(board.object_type_id, o.properties or {})}
+    unassigned_count = 0
+    total = 0
+    for object_id, properties in objs.yield_per(1000):
+        total += 1
+        state = _infer_state(board, rules, properties or {})
         if state in buckets:
-            buckets[state].append(card)
+            counts[state] += 1
+            shown = buckets[state]
         else:
-            unassigned.append(card)
+            unassigned_count += 1
+            shown = unassigned
+        if len(shown) < cards:
+            shown.append({"id": object_id, "state": state,
+                          "properties": mask.properties(board.object_type_id, properties or {})})
     return {
         "board_id": board_id,
         "object_type_id": board.object_type_id,
-        "columns": [{"state": c, "count": len(buckets[c]), "objects": buckets[c]} for c in columns],
-        "unassigned": {"count": len(unassigned), "objects": unassigned},
-        "total": len(objs),
+        "columns": [{"state": c, "count": counts[c], "objects": buckets[c], "truncated": counts[c] > len(buckets[c])}
+                    for c in columns],
+        "unassigned": {"count": unassigned_count, "objects": unassigned, "truncated": unassigned_count > len(unassigned)},
+        "total": total,
     }
 
 

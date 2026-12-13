@@ -788,14 +788,16 @@ def _object_type_manager_state(db: Session, object_type_id: str) -> Dict[str, An
         models.ObjectInstance.object_type_id == object_type_id,
         models.ObjectInstance.project_id == obj_type.project_id,
     ).count()
-    source_asset_ids = sorted({
-        row.source_asset_id
-        for row in db.query(models.ObjectInstance).filter(
+    # The datasources card lists the distinct source assets, so SQL returns those alone
+    # instead of every object of the type.
+    source_asset_ids = sorted(
+        row_asset for (row_asset,) in db.query(models.ObjectInstance.source_asset_id).filter(
             models.ObjectInstance.object_type_id == object_type_id,
             models.ObjectInstance.project_id == obj_type.project_id,
-        ).all()
-        if row.source_asset_id
-    })
+            models.ObjectInstance.source_asset_id.isnot(None),
+        ).distinct()
+        if row_asset
+    )
     manager_config = (obj_type.properties or {}).get("__manager", {}) if isinstance(obj_type.properties, dict) else {}
     saved_mappings = list(manager_config.get("datasource_mappings") or []) if isinstance(manager_config, dict) else []
     pipeline_dependents: List[Dict[str, Any]] = []
@@ -2068,21 +2070,33 @@ def validate_primary_key(object_type_id: str, body: ValidatePrimaryKeyRequest,
         raise HTTPException(status_code=422,
                             detail={"errors": [f"primary_key '{pk}' is missing from supplied properties"]})
     pk_value = body.properties[pk]
+    # A primary key the caller may not see would be answered by this check: ask about a
+    # value and "duplicate" says some object holds it, and the ids say which. So a caller
+    # without `view_sensitive` may not probe a masked primary key at all.
+    reader = semantic_scope.effective_principal(principal)
+    property_masking.for_principal(
+        db, reader, project_ids=[semantic_scope.object_type_project(obj_type)],
+        object_type_ids=[object_type_id]).refuse(object_type_id, {"primary_key": [pk]})
 
     # The scan itself stays across projects, for the reason `delete_object_type`'s count
     # does: this is a uniqueness check, and narrowing it would report "unique" for a value
-    # already taken rather than scope anything.
+    # already taken rather than scope anything. The ids it names are another matter: an
+    # object in a project the caller cannot see is counted, not named.
+    visible = tenancy.accessible_project_ids(db, reader)
     duplicates: List[str] = []
-    for inst in db.query(models.ObjectInstance).filter(
-            models.ObjectInstance.object_type_id == object_type_id).all():
-        if (inst.properties or {}).get(pk) == pk_value:
+    hidden = 0
+    for inst in object_writes.holding_value(db, object_type_id, pk, pk_value):
+        if visible is None or inst.project_id in visible:
             duplicates.append(inst.id)
+        else:
+            hidden += 1
 
     return {
         "object_type_id": object_type_id,
         "primary_key": pk,
         "value": pk_value,
-        "unique": len(duplicates) == 0,
-        "duplicate": len(duplicates) > 0,
+        "unique": not duplicates and not hidden,
+        "duplicate": bool(duplicates or hidden),
         "conflicting_object_ids": duplicates,
+        "conflicts_in_other_projects": hidden,
     }

@@ -170,8 +170,9 @@ def _upstream_inputs(db: Session, kind: str, resource_id: str,
             models.ObjectInstance.object_type_id == resource_id)
         if project_id is not None:
             instances = instances.filter(models.ObjectInstance.project_id == project_id)
-        for inst in instances.all():
-            if getattr(inst, "source_asset_id", None):
+        # Only the source column, in batches: a large type is not loaded to name its datasets.
+        for inst in instances.with_entities(models.ObjectInstance.source_asset_id).yield_per(1000):
+            if inst.source_asset_id:
                 _add("dataset", inst.source_asset_id)
     return upstreams
 
