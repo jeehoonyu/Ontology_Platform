@@ -344,8 +344,8 @@ def _backlogs(db: Session, processors: List[StreamProcessor]) -> Dict[str, int]:
     """`_backlog` of each processor, in one grouped count per 500 processors."""
     counts: Dict[str, int] = {}
     ids = [processor.id for processor in processors]
-    project_ids = {processor.project_id for processor in processors}
     for start in range(0, len(ids), 500):
+        project_ids = {processor.project_id for processor in processors[start:start + 500]}
         handled = exists().where(
             StreamProcessingReceipt.processor_id == StreamProcessor.id,
             StreamProcessingReceipt.record_id == streaming.StreamRecord.id,

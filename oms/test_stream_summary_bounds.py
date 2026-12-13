@@ -141,4 +141,17 @@ with engine.begin() as conn:
 body = summary("one processor just under its limit")
 check(body["backpressure_active"] is False, "one record under the limit leaves backpressure off", body)
 
+# The platform's event-consistency check counts the same backlogs across every project, once each.
+with StatementCount() as statements:
+    response = client.get("/system/event-consistency")
+check(response.status_code == 200, "event consistency responds", response.text)
+counts = next(value for value in response.json().values() if isinstance(value, dict) and "stream_processing_backlog" in value)
+print(f"event consistency: backlog {counts['stream_processing_backlog']}, {statements.count} statements")
+beta_backlog = RECORDS  # the beta copy of proc_0001 has no receipts of its own
+check(counts["stream_processing_backlog"] == sum(expected.values()) + beta_backlog,
+      "event consistency sums every processor's backlog", counts)
+over = 2  # proc_0005 (disabled, limit 1) and proc_beta (limit 1); proc_0011 sits one under its limit
+check(counts["stream_processors_over_capacity"] == over, "processors at or over their limit, enabled or not", counts)
+check(statements.count <= 200, "event consistency stays under 200 statements", statements.count)
+
 print(f"Stream summary bounds verified: {passed} checks passed.")
