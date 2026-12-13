@@ -818,13 +818,18 @@ def execute_runbook_inline(
                 object_type_id = _resolve(step.get("object_type_id"), context)
                 filters = _resolve(step.get("filters") or {}, context)
                 limit = int(step.get("limit") or 25)
-                rows = [
-                    obj for obj in db.query(models.ObjectInstance).filter(
-                        models.ObjectInstance.project_id == runbook.project_id,
-                        models.ObjectInstance.object_type_id == object_type_id,
-                    ).all()
-                    if _object_matches(obj, filters)
-                ][:limit]
+                # The step keeps its first `limit` matches; reading the whole type to keep
+                # them made each run cost the size of the table. Stop at the limit.
+                rows = []
+                if limit > 0:
+                    for obj in db.query(models.ObjectInstance).filter(
+                            models.ObjectInstance.project_id == runbook.project_id,
+                            models.ObjectInstance.object_type_id == object_type_id,
+                    ).yield_per(500):
+                        if _object_matches(obj, filters):
+                            rows.append(obj)
+                            if len(rows) >= limit:
+                                break
                 raw = [{"id": obj.id, "object_type_id": obj.object_type_id, "properties": obj.properties or {}} for obj in rows]
                 shown = mask if mask is not None else property_masking.uncleared(
                     db, project_ids=[runbook.project_id], object_type_ids=[str(object_type_id)])
