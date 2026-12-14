@@ -11,11 +11,11 @@ day after it is written.
 | Population | Handlers | Meaning |
 | --- | --- | --- |
 | Dual-registered | 35 | Typed route exists; the plain path is compatibility and is retirable once callers move |
-| Generated same-handler aliases | 895 | The assembly-time adapter adds typed `/api/v1` paths backed by the exact legacy endpoint and dependencies |
-| Explicit v1 successors | 4 | An explicit v1 route owns the same method/shape; generation correctly defers to it |
+| Generated same-handler aliases | 919 | The assembly-time adapter adds typed `/api/v1` paths backed by the exact legacy endpoint and dependencies |
+| Explicit v1 successors | 1 | An explicit v1 route owns the same method/shape; generation correctly defers to it |
 | `/api/v1` only | 76 | Already typed; nothing owed |
 | Deliberately unversioned | 11 | Browser, authentication, probe, documentation, or deployment surfaces excluded from product API versioning |
-| **Total handlers** | **1021** | |
+| **Total handlers** | **1042** | |
 
 Generated aliases are real FastAPI `APIRoute` contracts, not HTTP forwarding:
 request validation, response models, dependencies, status codes, and endpoint
@@ -132,7 +132,7 @@ identity are cloned while explicit v1 route-shape collisions remain authoritativ
 
 ## Generated same-handler compatibility aliases
 
-895 handlers receive additive typed aliases from
+919 handlers receive additive typed aliases from
 `oms/app/api_v1_compat.py` after application assembly. The source path remains
 available during migration and an explicit v1 implementation always wins a
 method/route-shape collision.
@@ -180,6 +180,7 @@ method/route-shape collision.
 - `aip_agents.py:invoke_agent`: `POST /aip/agents/{agent_id}/invoke`
 - `aip_agents.py:list_agent_runs`: `GET /aip/agents/{agent_id}/runs`
 - `aip_agents.py:run_next_agent_job`: `POST /aip/agents/workers/run-next`
+- `aip_content_sources.py:assign_source_project`: `POST /aip/assist/sources/{source_id}/project`
 - `aip_content_sources.py:create_source`: `POST /aip/assist/sources`
 - `aip_content_sources.py:delete_source`: `DELETE /aip/assist/sources/{source_id}`
 - `aip_content_sources.py:get_content`: `GET /aip/assist/sources/{source_id}/content`
@@ -202,6 +203,7 @@ method/route-shape collision.
 - `aip_evals.py:grade_one`: `POST /aip/evals/grade-one`
 - `aip_evals.py:grader_types`: `GET /aip/evals/grader-types`
 - `aip_evals.py:list_eval_runs`: `GET /aip/evals/runs`
+- `aip_extras.py:assign_compute_module_project`: `POST /compute-modules/{module_id}/project`
 - `aip_extras.py:create_compute_module`: `POST /compute-modules`
 - `aip_extras.py:generate_osdk`: `POST /osdk/generate`
 - `aip_extras.py:invoke_compute_module`: `POST /compute-modules/{module_id}/invoke`
@@ -217,6 +219,8 @@ method/route-shape collision.
 - `analytics.py:list_fusion`: `GET /analytics/fusion`
 - `analytics.py:list_quiver`: `GET /analytics/quiver`
 - `analytics.py:run_contour`: `POST /analytics/contour/{analysis_id}/run`
+- `apps.py:assign_carbon_workspace_project`: `POST /apps/carbon/{workspace_id}/project`
+- `apps.py:assign_slate_app_project`: `POST /apps/slate/{app_id}/project`
 - `apps.py:create_carbon_workspace`: `POST /apps/carbon`
 - `apps.py:create_slate_app`: `POST /apps/slate`
 - `apps.py:create_workshop_module`: `POST /apps/workshop`
@@ -251,6 +255,7 @@ method/route-shape collision.
 - `automate_ops.py:add_condition`: `POST /automations/{automation_id}/conditions`
 - `automate_ops.py:add_dependency`: `POST /automations/{automation_id}/dependencies`
 - `automate_ops.py:add_effect`: `POST /automations/{automation_id}/effects`
+- `automate_ops.py:assign_automation_project`: `POST /automations/{automation_id}/project`
 - `automate_ops.py:automation_history`: `GET /automations/{automation_id}/history`
 - `automate_ops.py:create_automation`: `POST /automations`
 - `automate_ops.py:cron_preview`: `POST /automations/cron/preview`
@@ -273,6 +278,7 @@ method/route-shape collision.
 - `automate_ops.py:validate_effect`: `POST /automations/effects/validate`
 - `autopilot_ops.py:add_state_rule`: `POST /autopilot/boards/{board_id}/state-rules`
 - `autopilot_ops.py:add_step`: `POST /autopilot/workflows/{workflow_id}/steps`
+- `autopilot_ops.py:assign_workflow_project`: `POST /autopilot/workflows/{workflow_id}/project`
 - `autopilot_ops.py:board_kanban`: `GET /autopilot/boards/{board_id}/kanban`
 - `autopilot_ops.py:create_board`: `POST /autopilot/boards`
 - `autopilot_ops.py:create_workflow`: `POST /autopilot/workflows`
@@ -358,6 +364,10 @@ method/route-shape collision.
 - `decision_intelligence.py:run_decision_scenario`: `POST /decision/scenarios/{scenario_id}/run`
 - `decision_intelligence.py:split_entity_object`: `POST /entity-resolution/objects/{object_id}/split`
 - `dev_toolchain.py:approve_pull_request`: `POST /code-repositories/{repository_id}/pull-requests/{pr_id}/approve`
+- `dev_toolchain.py:assign_compute_module_project`: `POST /devtools/compute-modules/{module_id}/project`
+- `dev_toolchain.py:assign_repository_project`: `POST /code-repositories/{repository_id}/project`
+- `dev_toolchain.py:assign_workbook_project`: `POST /code-workbooks/{workbook_id}/project`
+- `dev_toolchain.py:assign_workspace_project`: `POST /code-workspaces/{workspace_id}/project`
 - `dev_toolchain.py:compute_module_lifecycle`: `POST /devtools/compute-modules/{module_id}/lifecycle`
 - `dev_toolchain.py:compute_module_status`: `GET /devtools/compute-modules/{module_id}/status`
 - `dev_toolchain.py:create_branch`: `POST /code-repositories/{repository_id}/branches`
@@ -389,6 +399,7 @@ method/route-shape collision.
 - `dev_toolchain.py:run_workbook`: `POST /code-workbooks/{workbook_id}/run`
 - `dev_toolchain.py:set_branch_protection`: `PUT /code-repositories/{repository_id}/branch-protection`
 - `dev_toolchain.py:set_workspace_status`: `POST /code-workspaces/{workspace_id}/status`
+- `fusion_ops.py:assign_workbook_project`: `POST /fusion/workbooks/{workbook_id}/project`
 - `fusion_ops.py:create_sheet`: `POST /fusion/sheets`
 - `fusion_ops.py:create_workbook`: `POST /fusion/workbooks`
 - `fusion_ops.py:evaluate_formula_stateless`: `POST /fusion/formula/evaluate`
@@ -407,6 +418,7 @@ method/route-shape collision.
 - `fusion_ops.py:materialize_reference`: `POST /fusion/sheets/{sheet_id}/references`
 - `fusion_ops.py:set_cells`: `PUT /fusion/sheets/{sheet_id}/cells`
 - `gis_ops.py:area`: `POST /gis/ops/area`
+- `gis_ops.py:assign_gis_display_project`: `POST /gis/displays/{display_id}/project`
 - `gis_ops.py:bbox`: `POST /gis/ops/bbox`
 - `gis_ops.py:buffer`: `POST /gis/ops/buffer`
 - `gis_ops.py:centroid`: `POST /gis/ops/centroid`
@@ -470,6 +482,7 @@ method/route-shape collision.
 - `lineage_ops.py:set_marking`: `POST /lineage/dataset/{dataset_id}/markings`
 - `main.py:add_thread_message`: `POST /threads/{thread_id}/messages`
 - `main.py:aggregate_object_sets`: `POST /object-sets/aggregate`
+- `main.py:assign_thread_project`: `POST /threads/{thread_id}/project`
 - `main.py:bootstrap_maintenance_domain`: `POST /domains/maintenance/bootstrap`
 - `main.py:bootstrap_sentinel_domain`: `POST /domains/sentinel/bootstrap`
 - `main.py:create_agent`: `POST /agents`
@@ -543,6 +556,7 @@ method/route-shape collision.
 - `main.py:update_action_type`: `PATCH /action-types/{action_type_id}`
 - `main.py:update_link_type`: `PATCH /link-types/{link_type_id}`
 - `main.py:validate_ontology`: `GET /ontology/validate`
+- `marketplace.py:assign_product_project`: `POST /devops/products/{product_id}/project`
 - `marketplace.py:create_devops_product`: `POST /devops/products`
 - `marketplace.py:create_product_release`: `POST /devops/products/{product_id}/releases`
 - `marketplace.py:delete_installation`: `DELETE /installations/{installation_id}`
@@ -628,6 +642,8 @@ method/route-shape collision.
 - `modelops.py:patch_monitor`: `PATCH /modelops/monitors/{monitor_id}`
 - `modelops.py:run_monitor`: `POST /modelops/monitors/{monitor_id}/run`
 - `notepad.py:add_blocks_from_template`: `POST /notepad/documents/{document_id}/blocks/from-template`
+- `notepad.py:assign_document_project`: `POST /notepad/documents/{document_id}/project`
+- `notepad.py:assign_template_project`: `POST /notepad/templates/{template_id}/project`
 - `notepad.py:create_document`: `POST /notepad/documents`
 - `notepad.py:create_template`: `POST /notepad/templates`
 - `notepad.py:export_document`: `POST /notepad/documents/{document_id}/export`
@@ -672,6 +688,7 @@ method/route-shape collision.
 - `object_views_ops.py:update_view`: `PATCH /object-views/view/{view_id}`
 - `object_views_ops.py:update_widget`: `PATCH /object-views/widgets/{widget_id}`
 - `object_views_ops.py:upsert_sidebar`: `POST /object-views/view/{view_id}/sidebar`
+- `observability.py:assign_monitoring_view_project`: `POST /observability/monitoring-views/{view_id}/project`
 - `observability.py:create_metric`: `POST /observability/metrics`
 - `observability.py:create_monitoring_view`: `POST /observability/monitoring-views`
 - `observability.py:create_trace`: `POST /observability/traces`
@@ -719,6 +736,7 @@ method/route-shape collision.
 - `ontology_generator.py:create_draft`: `POST /ontology-generator/drafts`
 - `ontology_generator.py:get_draft`: `GET /ontology-generator/drafts/{draft_id}`
 - `ontology_generator.py:list_drafts`: `GET /ontology-generator/drafts`
+- `ontology_generator.py:suggest_link_types`: `POST /ontology-generator/link-suggestions`
 - `ontology_generator.py:validate_draft`: `POST /ontology-generator/drafts/{draft_id}/validate`
 - `ontology_health.py:generate_standard_object_view`: `POST /ontology/object-types/{object_type_id}/generate-standard-view`
 - `ontology_health.py:get_ontology_health_run`: `GET /ontology/health/runs/{run_id}`
@@ -833,6 +851,7 @@ method/route-shape collision.
 - `pipeline_builder_ops.py:update_pipeline_node`: `PATCH /pipeline-builder/graphs/{graph_id}/nodes/{node_id}`
 - `pipeline_builder_ops.py:validate_graph`: `POST /pipeline-builder/graphs/{graph_id}/validate`
 - `platform_core.py:activity_timeline`: `GET /activity/timeline`
+- `platform_core.py:assign_event_subscription_project`: `POST /events/subscriptions/{subscription_id}/project`
 - `platform_core.py:create_event_subscription`: `POST /events/subscriptions`
 - `platform_core.py:create_policy`: `POST /policies`
 - `platform_core.py:evaluate_event_subscription`: `POST /events/subscriptions/{subscription_id}/evaluate`
@@ -879,6 +898,7 @@ method/route-shape collision.
 - `platform_runtime.py:ontology_change_impact`: `POST /ontology/changes/impact`
 - `platform_runtime.py:preview_artifact`: `POST /artifacts/{artifact_id}/preview`
 - `platform_runtime.py:publish_artifact`: `POST /artifacts/{artifact_id}/publish`
+- `platform_runtime.py:published_workshop`: `GET /artifacts/{artifact_id}/published`
 - `platform_runtime.py:restore_artifact`: `POST /artifacts/{artifact_id}/versions/{version}/restore`
 - `platform_runtime.py:retry_job`: `POST /jobs/{job_id}/retry`
 - `platform_runtime.py:stream_artifact_collaboration_events`: `GET /artifacts/{artifact_id}/collaboration/stream`
@@ -986,6 +1006,8 @@ method/route-shape collision.
 - `tenancy.py:list_project_members`: `GET /tenancy/projects/{project_id}/members`
 - `tenancy.py:list_projects`: `GET /tenancy/projects`
 - `tenancy.py:upsert_project_member`: `PUT /tenancy/projects/{project_id}/members/{principal_id}`
+- `vertex_ops.py:assign_graph_project`: `POST /vertex/graphs/{graph_id}/project`
+- `vertex_ops.py:assign_template_project`: `POST /vertex/templates/{template_id}/project`
 - `vertex_ops.py:configure_events`: `POST /vertex/graphs/{graph_id}/events`
 - `vertex_ops.py:create_graph`: `POST /vertex/graphs`
 - `vertex_ops.py:create_scenario`: `POST /vertex/graphs/{graph_id}/scenarios`
@@ -1028,6 +1050,8 @@ method/route-shape collision.
 - `worker_control.py:resume_worker`: `POST /runtime/workers/{worker_name}/resume`
 - `worker_control.py:upsert_queue_policy`: `PUT /runtime/queues/{project_id}`
 - `worker_control.py:worker_fleet_ui_state`: `GET /ui-state/worker-fleet`
+- `workshop_data.py:catalog`: `GET /workshop-data/catalog`
+- `workshop_data.py:query`: `POST /workshop-data/query`
 - `workshop_runtime.py:fire_events`: `POST /apps/workshop/{module_id}/event`
 - `workshop_runtime.py:render_live`: `POST /apps/workshop/{module_id}/render-live`
 - `workshop_runtime.py:resolve_variables`: `POST /apps/workshop/{module_id}/resolve`
@@ -1035,7 +1059,7 @@ method/route-shape collision.
 
 ## Plain handlers covered by explicit v1 successors
 
-4 handlers are not cloned because an explicit v1 route already
+1 handlers are not cloned because an explicit v1 route already
 owns the same method and normalized route shape.
 
 

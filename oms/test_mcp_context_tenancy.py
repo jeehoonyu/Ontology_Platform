@@ -66,6 +66,9 @@ with SessionLocal() as db:
                                     approval_required=False, created_at=1, updated_at=1))
         db.add(models.EvalSuite(id=f"{p}_suite", project_id=project_id, display_name=f"{p} suite",
                                 target_agent_id=f"{p}_agent", created_at=1, updated_at=1))
+        db.add(models.AutomationDefinition(id=f"{p}_watch", project_id=project_id, display_name=f"{p} watch",
+                                           description="", trigger={}, condition={}, effect={}, enabled=True,
+                                           created_at=1, updated_at=1))
     db.commit()
 
 ALPHA = production_auth.Principal("alpha-mcp-user", "Alpha", None, ["operator"], ["view", "edit", "execute"],
@@ -88,8 +91,8 @@ def only_alpha(context, label):
     check(all(summary[key] == 1 for key in ("link_types", "action_types", "data_assets", "pipelines", "agents",
                                             "saved_object_sets", "map_layers", "logic_functions", "eval_suites")),
           f"{label}: one of each in alpha", summary)
-    check("automations" not in summary, f"{label}: automations record no project, so a scoped summary cannot count them",
-          summary)
+    # Legacy automations record their project since migration 0070, so a scoped summary counts its own.
+    check(summary["automations"] == 1, f"{label}: alpha's one legacy automation", summary)
 
 
 app.dependency_overrides[production_auth.current_principal] = lambda: ALPHA
