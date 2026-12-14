@@ -552,3 +552,26 @@ reader does not "fix" them.
 
 T3, T4, T5 and T6 were independent of that ordering and independent of each other. Each was a
 specific hole with a named route, and none was large.
+
+## T10, 2026-12-14: legacy automations record their project
+
+`automation_definitions` was one of the tables that held tenant work without naming the
+tenant. Migration 0070 adds a nullable `project_id` and backfills it from what each row
+names: one project from its condition's object type and its effect's action, pipeline or
+logic function, `default` when it names nothing, and NULL when the references disagree,
+because guessing there would move a row into a tenant it may not belong to.
+
+- **What changed for a caller.** The project summary counts only the project's own legacy
+  automations, and validation reads the recorded project before it falls back to deriving
+  one. The demo bootstrap records `default` and returns 409 on an id another project holds.
+- **Counts.** `tenant_orphan_ceiling` fell 6 → 5. `unscoped_reads_ceiling` rose 234 → 235,
+  and the rise is the census becoming able to see, not a new read: giving the model a
+  project made four existing id lookups count. Three were the `/automations` handlers in
+  `main.py` that `automate_ops` shadows, which were removed; the fourth is the bootstrap's
+  id-is-taken lookup, counted exactly like the eight other upserts beside it.
+  `test_aip_runtime.py` and `test_maintenance_copilot.py` called those handlers as functions;
+  they now call `evaluate_automation`, which is what they were checking.
+- **Proven by** `oms/test_legacy_automation_project.py` (9 checks) and
+  `oms/test_legacy_automation_project_migration.py`. Both fail against the code
+  before the column.
+

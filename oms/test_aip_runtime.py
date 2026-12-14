@@ -7,9 +7,9 @@ os.environ["DATABASE_URL"] = f"sqlite:///{os.path.join(tmpdir.name, 'aip_runtime
 
 from app import models, models_action, schemas  # noqa: E402
 from app.database import SessionLocal, engine  # noqa: E402
+from app.runtime import evaluate_automation  # noqa: E402
 from app.main import (  # noqa: E402
     add_thread_message,
-    create_automation,
     create_action_type,
     create_agent,
     create_data_asset,
@@ -26,7 +26,6 @@ from app.main import (  # noqa: E402
     get_mcp_context,
     list_aip_tools,
     query_assist,
-    run_automation,
     run_agent_session,
     run_eval_suite,
     run_logic_function,
@@ -319,28 +318,34 @@ def main():
         assert logic_run.status == "ACTION_PROPOSED"
         assert logic_run.proposed_actions[0]["action_type_id"] == "close_work_order"
 
-        create_automation(
-            schemas.AutomationDefinitionCreate(
-                id="open_work_order_monitor",
-                display_name="Open Work Order Monitor",
-                condition={
-                    "type": "object_count",
-                    "object_type_id": "work_order",
-                    "filters": {"status": "CLOSED"},
-                    "operator": ">=",
-                    "threshold": 1,
-                },
-                effect={
-                    "type": "request_approval",
-                    "action_type_id": "close_work_order",
-                    "parameters": {"work_order_id": "wo_1", "resolution": "Automation review."},
-                },
-            ),
-            db,
+        # The legacy /automations routes in main.py were shadowed by automate_ops and never
+        # reachable; what this scenario exercises is the evaluation itself.
+        automation = models.AutomationDefinition(
+            id="open_work_order_monitor",
+            display_name="Open Work Order Monitor",
+            description="",
+            trigger={},
+            condition={
+                "type": "object_count",
+                "object_type_id": "work_order",
+                "filters": {"status": "CLOSED"},
+                "operator": ">=",
+                "threshold": 1,
+            },
+            effect={
+                "type": "request_approval",
+                "action_type_id": "close_work_order",
+                "parameters": {"work_order_id": "wo_1", "resolution": "Automation review."},
+            },
+            enabled=True,
+            created_at=1,
+            updated_at=1,
         )
-        automation_run = run_automation("open_work_order_monitor", db=db)
-        assert automation_run.status == "TRIGGERED"
-        assert automation_run.effect_result["status"] == "APPROVAL_REQUESTED"
+        db.add(automation)
+        db.flush()
+        automation_result = evaluate_automation(db, automation=automation)
+        assert automation_result["condition_result"] is True
+        assert automation_result["effect_result"]["status"] == "APPROVAL_REQUESTED"
 
         outbox_count = db.query(models_action.OutboxEvent).count()
         audit_count = db.query(models_action.AuditLog).count()

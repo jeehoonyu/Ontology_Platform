@@ -7,13 +7,13 @@ os.environ["DATABASE_URL"] = f"sqlite:///{os.path.join(tmpdir.name, 'maintenance
 
 from app import models, models_action, production_auth, schemas  # noqa: E402
 from app.database import SessionLocal, engine  # noqa: E402
+from app.runtime import evaluate_automation  # noqa: E402
 from app.main import (  # noqa: E402
     bootstrap_maintenance_domain,
     decide_approval,
     execute_action,
     get_maintenance_summary,
     run_agent_session,
-    run_automation,
     run_eval_suite,
     run_logic_function,
 )
@@ -45,9 +45,11 @@ def main():
         assert priority_by_work_order["wo_pump_urgent"] == "critical"
         assert priority_by_work_order["wo_chiller_inspect"] == "normal"
 
-        automation_run = run_automation("maintenance_critical_work_order_monitor", db=db)
-        assert automation_run.status == "TRIGGERED"
-        assert automation_run.effect_result["status"] == "APPROVAL_REQUESTED"
+        automation = db.get(models.AutomationDefinition, "maintenance_critical_work_order_monitor")
+        assert automation.project_id == "default"
+        automation_result = evaluate_automation(db, automation=automation)
+        assert automation_result["condition_result"] is True
+        assert automation_result["effect_result"]["status"] == "APPROVAL_REQUESTED"
 
         agent_session = run_agent_session(
             "maintenance_ops_agent",

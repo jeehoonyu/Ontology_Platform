@@ -1,8 +1,8 @@
 {
   "provenance": {
-    "recorded_at": "2026-09-26T03:15:18Z",
+    "recorded_at": "2026-12-13T23:56:21Z",
     "stale_after": "recomputed each run"
   },
   "note": "Raw className=\"empty\" sites not yet routed through EmptyState. May fall, must never rise.",
-  "raw_empty_ceiling": 7
+  "raw_empty_ceiling": 0
 }

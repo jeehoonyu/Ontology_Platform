@@ -21,6 +21,7 @@ record was the code that judges them.
 """
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import time
@@ -336,6 +337,20 @@ def _stamp_rewritten_baselines(before: Dict[str, float]) -> None:
         path.write_text(json.dumps(payload, indent=2) + chr(10), encoding="utf-8")
 
 
+def _tagging_argparse_exit(original: Callable[..., Any]) -> Callable[..., Any]:
+    """Wrap `ArgumentParser.exit` so the SystemExit it raises is marked as argparse's."""
+
+    def exit_from_argparse(self: argparse.ArgumentParser, status: int = 0,
+                           message: Optional[str] = None) -> Any:
+        try:
+            return original(self, status, message)
+        except SystemExit as exit_request:
+            exit_request._from_argparse = True  # type: ignore[attr-defined]
+            raise
+
+    return exit_from_argparse
+
+
 def recording(check: str, main: Callable[[], int]) -> int:
     """Run a check's `main` and record that it ran, whatever the outcome.
 
@@ -344,6 +359,13 @@ def recording(check: str, main: Callable[[], int]) -> int:
     run. Recorded on an exception for the same reason -- a check that crashed is
     a check that executed and needs looking at, not a check that is silently
     absent.
+
+    Not recorded when argparse itself ends the run: a usage error (exit 2) or
+    `--help` (exit 0). Then the check rejected its arguments, or only printed
+    them, and never looked at the tree, so neither FAIL nor PASS is a verdict it
+    reached, and writing one would overwrite the last real result (K9). A check
+    that exits non-zero on its own, by returning it or by `raise SystemExit(n)`,
+    is still a FAIL.
     """
     # Every audit that records a baseline goes through here, and none of them
     # stamped the file with when it was recorded. Rather than teach eight writers
@@ -352,22 +374,33 @@ def recording(check: str, main: Callable[[], int]) -> int:
     # stale, so it never expires -- the argument `audit_evidence_corpus` already
     # makes about evidence, applied to the files holding the ratchets.
     _before = _baseline_mtimes()
-    verdict, code = "ERROR", 1
+    verdict: Optional[str] = "ERROR"
+    code = 1
+    original_exit = argparse.ArgumentParser.exit
+    argparse.ArgumentParser.exit = _tagging_argparse_exit(original_exit)  # type: ignore[method-assign]
     try:
         code = int(main() or 0)
         verdict = "PASS" if code == 0 else "FAIL"
         return code
     except SystemExit as exit_request:  # argparse and `raise SystemExit(...)`
-        raw = exit_request.code
-        code = 0 if raw is None else (raw if isinstance(raw, int) else 1)
-        verdict = "PASS" if code == 0 else "FAIL"
+        if getattr(exit_request, "_from_argparse", False):
+            verdict = None  # the check never started; keep the last real verdict
+        else:
+            raw = exit_request.code
+            code = 0 if raw is None else (raw if isinstance(raw, int) else 1)
+            verdict = "PASS" if code == 0 else "FAIL"
         raise
     finally:
+        argparse.ArgumentParser.exit = original_exit  # type: ignore[method-assign]
         try:
             _stamp_rewritten_baselines(_before)
         except Exception as error:  # dating is bookkeeping, never the check
             print(f"[enforcement-runs] could not date a baseline: {error}")
-        try:
-            record(check, verdict=verdict)
-        except Exception as error:  # never let bookkeeping mask the check itself
-            print(f"[enforcement-runs] could not record {check}: {error}")
+        if verdict is None:
+            print(f"[enforcement-runs] {check} stopped at its arguments; "
+                  "ledger left at its last real verdict")
+        else:
+            try:
+                record(check, verdict=verdict)
+            except Exception as error:  # never let bookkeeping mask the check itself
+                print(f"[enforcement-runs] could not record {check}: {error}")

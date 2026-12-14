@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type CSSProperties, type ReactNode } from "react";
 import { Inbox } from "lucide-react";
 import { asString, classNames, formatValue } from "../../utils/format";
 import { renderPropertyValue, type PropertySpec } from "../../utils/semanticRender";
@@ -41,16 +41,21 @@ export function LoadingState({ label = "Loading workspace data..." }: { label?: 
  * The card is the original's NonIdealState (GOAL_LOOK U10): centred in the
  * space it replaces, with a 48px muted icon over the title and one line.
  */
-export function EmptyState({ title, description, action, inline, compact, children }: {
+export function EmptyState({ title, description, action, inline, compact, as = "div", style, children }: {
   title?: string;
   description?: string;
   action?: ReactNode;
   inline?: boolean;
   compact?: boolean;
+  /** The inline form's element. A `p` or `span` keeps the markup a screen already had. */
+  as?: "div" | "p" | "span";
+  /** The inline form's own spacing, for a line sitting in a toolbar or under a heading. */
+  style?: CSSProperties;
   children?: ReactNode;
 }) {
   if (inline) {
-    return <div className={compact ? "empty compact" : "empty"}>{children ?? description}</div>;
+    const Tag = as;
+    return <Tag className={compact ? "empty compact" : "empty"} style={style}>{children ?? description}</Tag>;
   }
   return (
     <div className="state-block empty-state-card">
@@ -66,6 +71,15 @@ export function EmptyState({ title, description, action, inline, compact, childr
  * An id a URL named that this person cannot open (GOAL_FOUNDATIONS A6): named, never swapped for
  * the first item. A 403 reads as a 404, so the wording tells nobody what another project holds.
  */
+/**
+ * A muted line of help beside a control: what an upload accepts, what a formula field takes.
+ * It is not an empty state, but it has always worn the same bare `.empty` look, so it renders
+ * through EmptyState inline and stays countable and changeable in one place (GOAL_CONTINUOUS K2).
+ */
+export function Hint({ as = "p", style, children }: { as?: "div" | "p" | "span"; style?: CSSProperties; children?: ReactNode }) {
+  return <EmptyState inline as={as} style={style}>{children}</EmptyState>;
+}
+
 export function UnknownResource({ noun, id, scope, action }: { noun: string; id: string; scope?: string; action?: ReactNode }) {
   return <EmptyState title={scope ? `${scope} has no ${noun} named "${id}"` : `No ${noun} named "${id}"`}
     description={scope ? "Choose one of those listed here." : "It does not exist, or it is in a project you cannot open."} action={action} />;

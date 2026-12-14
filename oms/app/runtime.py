@@ -3274,7 +3274,12 @@ def validate_ontology_integrity(db: Session, project_id: Optional[str] = None) -
     # A legacy automation records no project; it runs in the project its condition and
     # effect name (see `_legacy_automation_project_id`), so it is validated there only.
     automations = []
-    for automation in db.query(models.AutomationDefinition).all():
+    automation_query = db.query(models.AutomationDefinition)
+    if project_id is not None:
+        # Rows recorded in another project are skipped in SQL; only one with none is worked out.
+        automation_query = automation_query.filter(or_(models.AutomationDefinition.project_id == project_id,
+                                                       models.AutomationDefinition.project_id.is_(None)))
+    for automation in automation_query.all():
         if project_id is not None:
             try:
                 if _legacy_automation_project_id(db, automation) != project_id:
@@ -3736,8 +3741,8 @@ def _within(query: Any, model: Any, project_ids: Optional[Iterable[str]]) -> Any
 def summarize_platform(db: Session, project_ids: Optional[Iterable[str]] = None) -> Dict[str, Any]:
     """Counts over the projects named, or every project for None. T2 of GOAL_TENANCY_2026-08-27.
 
-    Automations record no project, so no per-project count of them exists; they are counted only
-    when every project is.
+    Legacy automations record their project since migration 0070, so they are counted per
+    project too; before, they were counted only when every project was.
     """
     summary = {
         "object_types": _within(db.query(models.ObjectType), models.ObjectType, project_ids).count(),
@@ -3753,8 +3758,8 @@ def summarize_platform(db: Session, project_ids: Optional[Iterable[str]] = None)
         "eval_suites": _within(db.query(models.EvalSuite), models.EvalSuite, project_ids).count(),
         "tools": len(AIP_TOOL_CATALOG),
     }
-    if project_ids is None:
-        summary["automations"] = db.query(models.AutomationDefinition).count()
+    summary["automations"] = _within(db.query(models.AutomationDefinition), models.AutomationDefinition,
+                                     project_ids).count()
     return summary
 
 
@@ -4596,6 +4601,17 @@ def _compare_count(count: int, operator: str, threshold: int) -> bool:
 
 
 def _legacy_automation_project_id(db: Session, automation: models.AutomationDefinition) -> str:
+    # Recorded since migration 0070. Worked out below only for a row that has none yet.
+    if getattr(automation, "project_id", None):
+        return str(automation.project_id)
+    return legacy_automation_references_project(db, automation)
+
+
+def legacy_automation_references_project(db: Session, automation) -> str:
+    """The one project an automation's condition and effect name; `default` when none.
+
+    Raises ValueError when they name resources in different projects.
+    """
     project_ids = set()
     condition = automation.condition or {}
     effect = automation.effect or {}

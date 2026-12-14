@@ -18,7 +18,9 @@ dual, v1_only, generated, authoritative, unversioned = classify(
 
 assert len(generated) >= 890, len(generated)
 assert len(v1_only) >= 70, len(v1_only)
-assert len(authoritative) >= 4, len(authoritative)
+# Four until 2026-12-14: three were main.py's /automations handlers, which automate_ops
+# shadowed and which were removed rather than kept as unreachable successors.
+assert len(authoritative) >= 1, len(authoritative)
 assert len(unversioned) <= 11, unversioned
 assert all(
     route.split(" ", 1)[1].startswith(("/workspace", "/auth/", "/health/", "/metrics"))
