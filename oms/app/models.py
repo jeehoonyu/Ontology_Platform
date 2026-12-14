@@ -416,6 +416,9 @@ class AutomationDefinition(Base):
     __tablename__ = "automation_definitions"
 
     id: Mapped[str] = mapped_column(String, primary_key=True)
+    # The project its condition and effect name (migration 0070). None for a row whose
+    # references disagree, which only a principal holding every project can reach.
+    project_id: Mapped[Optional[str]] = mapped_column(String, nullable=True, index=True)
     display_name: Mapped[str] = mapped_column(String)
     description: Mapped[Optional[str]] = mapped_column(String)
     trigger: Mapped[dict] = mapped_column(JSON, default=dict)

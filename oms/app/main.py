@@ -2662,68 +2662,8 @@ def run_logic_function(
         return db_model
 
 
-@app.post("/automations", dependencies=[Depends(production_auth.require_permission("edit"))], response_model=schemas.AutomationDefinition, include_in_schema=False)
-def create_automation(automation: schemas.AutomationDefinitionCreate, db: Session = Depends(get_db),
-                      principal: production_auth.Principal = Depends(production_auth.current_principal)):
-    existing = db.query(models.AutomationDefinition).filter(models.AutomationDefinition.id == automation.id).first()
-    if existing:
-        raise HTTPException(status_code=400, detail="AutomationDefinition already exists")
-    now = now_ts()
-    db_model = models.AutomationDefinition(**automation.model_dump(), created_at=now, updated_at=now)
-    db.add(db_model)
-    create_audit_log(
-        db,
-        actor=semantic_scope.principal_id(principal),
-        event_type="automation.created",
-        subject_type="automation",
-        subject_id=automation.id,
-        payload={"trigger": automation.trigger, "condition": automation.condition, "effect": automation.effect},
-    )
-    db.commit()
-    db.refresh(db_model)
-    return db_model
-
-
-@app.get("/automations", response_model=List[schemas.AutomationDefinition], include_in_schema=False)
-def list_automations(db: Session = Depends(get_db)):
-    return db.query(models.AutomationDefinition).all()
-
-
-@app.post(
-    "/automations/{automation_id}/run", dependencies=[Depends(production_auth.require_permission("execute"))],
-    response_model=schemas.AutomationRun,
-    include_in_schema=False,
-)
-def run_automation(automation_id: str, actor: str = "automation", db: Session = Depends(get_db),
-                   principal: production_auth.Principal = Depends(production_auth.current_principal)):
-    actor = production_auth.acting_as(principal, actor)
-    automation = db.query(models.AutomationDefinition).filter(models.AutomationDefinition.id == automation_id).first()
-    if not automation:
-        _not_found("AutomationDefinition", automation_id)
-
-    result = evaluate_automation(db, automation=automation, actor=actor)
-    run_id = str(uuid.uuid4())
-    db_model = models.AutomationRun(
-        id=run_id,
-        automation_id=automation.id,
-        status="TRIGGERED" if result["condition_result"] else "SKIPPED",
-        condition_result=result["condition_result"],
-        effect_result=result["effect_result"],
-        created_at=now_ts(),
-        completed_at=now_ts(),
-    )
-    db.add(db_model)
-    create_audit_log(
-        db,
-        actor=actor,
-        event_type="automation.run_completed",
-        subject_type="automation_run",
-        subject_id=run_id,
-        payload=result,
-    )
-    db.commit()
-    db.refresh(db_model)
-    return db_model
+# POST/GET /automations and POST /automations/{id}/run are served by automate_ops,
+# which registers them first. Copies here could never be reached, so they were removed.
 
 
 @app.post("/eval-suites", response_model=schemas.EvalSuite)

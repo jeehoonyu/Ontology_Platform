@@ -291,13 +291,17 @@ def _upsert_automation(
         "effect": effect,
         "enabled": True,
     }
+    # Recorded since migration 0070. The demo's automation lives in the demo's project, and an
+    # id another project already holds is that project's, as for every other upsert here.
+    _refuse_other_project(existing, "automation", id)
+    row = existing or models.AutomationDefinition(id=id, created_at=now_ts())
+    for key, value in payload.items():
+        setattr(row, key, value)
+    row.updated_at = now_ts()
+    row.project_id = BOOTSTRAP_PROJECT_ID
     if existing:
-        for key, value in payload.items():
-            setattr(existing, key, value)
-        existing.updated_at = now_ts()
         return _resource_summary("automation", id, "updated")
-
-    db.add(models.AutomationDefinition(id=id, **payload, created_at=now_ts(), updated_at=now_ts()))
+    db.add(row)
     return _resource_summary("automation", id, "created")
 
 
