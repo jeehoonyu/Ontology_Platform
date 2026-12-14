@@ -27,6 +27,7 @@ Seven workspaces hand-rolled their empty states while `EmptyState` sat in
 | `PaneHost` | `components/layout/Pane.tsx` | **3** — OntologyManager, PipelineBuilder, VisualBuilder |
 | `SegmentedControl` | `components/layout/Tabs.tsx` | **3** — Home, OntologyHealthPanel, VisualBuilder |
 | `DragHandle` | `components/dnd/DragKit.tsx` | **2** — OntologyManager, VisualBuilder |
+| `Hint` | `components/data/DataDisplay.tsx` | **2** — DataMedia, Fusion |
 | `ArtifactReviewPanel` | `components/workbench/ArtifactReviewPanel.tsx` | **1** — VisualBuilder |
 | `BottomDrawer` | `components/canvas/PipelineCanvas.tsx` | **1** — PipelineBuilder |
 | `EvidenceList` | `components/data/DataDisplay.tsx` | **1** — App |

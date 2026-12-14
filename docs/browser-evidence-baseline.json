@@ -1,12 +1,12 @@
 {
   "provenance": {
-    "migration_head": "0069_agent_tool_project",
-    "bundle_source_hash": "7ae97edb5e2f454c1366fe353f33fff26b322694f2adc26cd0b3ea6f3a957278",
+    "migration_head": "0070_legacy_automation_project",
+    "bundle_source_hash": "4c91366509465c2420688c573b8a351e093ca7fcebe8f58ec1ed4e0c35204586",
     "dependencies": {
       "digest": "b63ce531d6d24863",
       "closure": 45
     },
-    "recorded_at": "2026-12-13T01:51:20Z",
+    "recorded_at": "2026-12-14T01:36:56Z",
     "stale_after": "migration head"
   },
   "known_failing": {},
