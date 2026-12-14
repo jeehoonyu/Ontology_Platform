@@ -87,7 +87,7 @@ def read() -> Dict[str, Any]:
     from fastapi.routing import APIRoute
 
     from app.main import app
-    from app.production_auth import PUBLIC_PREFIXES
+    from app.production_auth import PUBLIC_PREFIXES, sender_authenticated
 
     handlers: Dict[Any, Dict[str, Any]] = {}
     for route in app.routes:
@@ -114,6 +114,11 @@ def read() -> Dict[str, Any]:
         # them. A handler gated on its legacy path and open on its generated
         # /api/v1 twin is an open handler, and taking the optimistic reading
         # would have reported it as covered.
+        # The inbound webhook receiver authenticates its *sender* by the listener's own
+        # secret, and the middleware lets exactly that method and path through for it.
+        # It is authorized, by a different party than a platform principal.
+        if all(sender_authenticated(method, path) for method in (route.methods or {"GET"})):
+            continue
         if not _authorizes(route.dependant, set()):
             entry["authorized"] = False
 

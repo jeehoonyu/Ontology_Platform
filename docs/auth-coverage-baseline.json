@@ -1,9 +1,9 @@
 {
   "provenance": {
-    "recorded_at": "2026-12-13T02:38:13Z",
+    "recorded_at": "2026-12-14T00:01:56Z",
     "stale_after": "recomputed each run"
   },
   "note": "Ratchet. Mutating handlers with no permission dependency of their own, falling back to a middleware that disables itself outside AUTH_MODE=oidc. This count may fall and must never rise. Unauthorized reads are reported, not gated.",
-  "unauthorized_mutating_ceiling": 2,
+  "unauthorized_mutating_ceiling": 0,
   "unauthorized_read_reference": 10
 }

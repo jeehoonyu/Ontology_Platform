@@ -11,6 +11,7 @@ import base64
 import hashlib
 import json
 import os
+import re
 import secrets
 import time
 import urllib.parse
@@ -233,6 +234,20 @@ PUBLIC_PREFIXES = ("/auth/", "/health/", "/workspace", "/react/", "/ui/",
                    "/docs", "/redoc", "/openapi.json")
 # Viewer POSTs for personal favorites and read-only dashboard queries. Exact paths only.
 VIEW_WRITES = frozenset({"/ui-state/favorites", "/workshop-data/query"})
+
+# Inbound webhook delivery: `POST /listeners/{id}/events`, and its /api/v1 twin. The
+# handler authenticates the *sender* with the listener's own HMAC, bearer or API-key
+# secret, because an external system has no platform principal to present. Under
+# AUTH_MODE=oidc this middleware asked for one anyway, so every real delivery got a 401
+# before the handler could check its signature -- and a bearer listener's secret was read
+# as a platform token and refused. Only POST to exactly this shape passes through; listing
+# a listener's events (GET) still needs a principal.
+_SENDER_AUTHENTICATED = re.compile(r"^(?:/api/v1)?/listeners/[^/]+/events/?$")
+
+
+def sender_authenticated(method: str, path: str) -> bool:
+    """A request whose handler authenticates the sender itself, not a platform principal."""
+    return method.upper() == "POST" and bool(_SENDER_AUTHENTICATED.match(path))
 
 
 def require_permission(permission: str):
@@ -516,6 +531,8 @@ class ProductionAuthorizationMiddleware(BaseHTTPMiddleware):
             return await call_next(request)
         path = request.url.path
         if path == "/" or path.startswith(PUBLIC_PREFIXES):
+            return await call_next(request)
+        if sender_authenticated(request.method, path):
             return await call_next(request)
         db = SessionLocal()
         try:

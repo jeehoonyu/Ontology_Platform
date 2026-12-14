@@ -338,7 +338,10 @@ def list_base_types():
 
 
 @router.post("/ontology/validate-api-name")
-def validate_api_name_endpoint(body: ApiNameRequest):
+def validate_api_name_endpoint(body: ApiNameRequest,
+                               principal: production_auth.Principal = Depends(production_auth.require_permission("view"))):
+    # Pure: it checks a name against the naming rules and writes nothing, so `view` is the
+    # tier, though it is a POST. It had no permission of its own at all (R6).
     style = "camel" if body.style == "camel" else "pascal"
     errors = validate_api_name(body.name, style)
     return {"name": body.name, "style": style, "valid": not errors, "errors": errors}
