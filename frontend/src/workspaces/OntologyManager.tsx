@@ -449,6 +449,7 @@ function DraftReview({ draft, busy, error, onCancel, onApply }: {
     ? asString((errors[0] as JsonObject).message)
     : "";
   const applied = asString(draft.status).toUpperCase() === "APPLIED";
+  const propertyCount = properties.length;
   return (
     <div className="draft-review" role="group" aria-label={`Review draft ${id}`}>
       <strong>Review draft</strong>
@@ -457,7 +458,7 @@ function DraftReview({ draft, busy, error, onCancel, onApply }: {
         status: draft.status,
         asset_id: draft.asset_id,
         object_type_id: objectTypeId,
-        properties: properties.length,
+        property_count: propertyCount,
         pipeline_nodes: graphNodes.length,
         validation: validation.status,
         validation_errors: errors.length,
