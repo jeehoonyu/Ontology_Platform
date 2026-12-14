@@ -897,10 +897,23 @@ test("object_type: selecting a draft writes nothing and Apply draft writes once"
   await page.waitForTimeout(400);
   expect(applied, "selecting a draft applied it").toHaveLength(0);
 
-  const first = page.waitForResponse((response) => new URL(response.url()).pathname === `/ontology-generator/drafts/${draftId}/apply`);
-  await review.getByRole("button", { name: "Apply draft" }).click();
-  // A second activation while the request is in flight must not send a second write.
-  await review.getByRole("button", { name: /Applying|Apply draft/ }).click({ force: true }).catch(() => undefined);
+  // Keep the review mounted until the duplicate activation has been exercised.
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const path = `/ontology-generator/drafts/${draftId}/apply`;
+  await page.route("**" + path, async route => {
+    await gate;
+    await route.continue();
+  });
+  const first = page.waitForResponse(response => new URL(response.url()).pathname === path);
+  try {
+    await review.getByRole("button", { name: "Apply draft" }).click();
+    const busy = review.getByRole("button", { name: /Applying/ });
+    await expect(busy).toBeDisabled();
+    await busy.click({ force: true });
+  } finally {
+    release();
+  }
   expect((await first).ok(), "the apply failed").toBeTruthy();
   await expect.poll(() => applied.length, { message: "Apply draft did not send exactly one write" }).toBe(1);
 });
