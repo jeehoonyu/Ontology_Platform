@@ -1036,8 +1036,44 @@ test("visual builder supports typed configuration, preview, save, and publish", 
   await page.getByLabel("Bind data").selectOption(source);
   await page.getByRole("button", { name: /Save/ }).click();
   await expect(page.locator(".operation-message")).toContainText(/Saved revision/);
+
+  // A revision restore asks before replacing the draft, and Escape writes nothing.
+  const history = page.locator("details.version-history").filter({ hasText: "Version history" });
+  await history.locator("summary").click();
+  const restore = history.locator(".version-row").filter({ hasText: "Revision 1" })
+    .getByRole("button", { name: "Restore", exact: true });
+  await expect(restore).toBeVisible();
+  const restores: string[] = [];
+  page.on("request", (request) => {
+    if (request.method() === "POST" && new URL(request.url()).pathname.endsWith("/versions/1/restore")) restores.push(request.url());
+  });
+  await restore.click();
+  const confirm = page.getByRole("dialog", { name: "Restore revision 1?" });
+  await expect(confirm).toBeVisible();
+  await expect(confirm).toContainText(/The draft currently holds revision \d+/);
+  // A rejected restore keeps the dialog and shows why; Escape then leaves state alone.
+  await page.route("**/versions/1/restore", (route) =>
+    route.fulfill({ status: 500, json: { detail: "Restore blocked by test." } }));
+  await confirm.getByRole("button", { name: "Restore revision 1" }).click();
+  await expect(confirm, "a failed restore closed the dialog").toBeVisible();
+  await expect(confirm).toContainText("Restore blocked by test.");
+  await page.unroute("**/versions/1/restore");
+  expect(restores, "a failed restore sent more than one request").toHaveLength(1);
+  await page.keyboard.press("Escape");
+  await expect(confirm).toBeHidden();
+  await page.waitForTimeout(300);
+  expect(restores, "closing the restore dialog restored anyway").toHaveLength(1);
+
   await page.getByRole("button", { name: "Validate graph" }).click();
-  await expect(page.locator(".builder-execution-drawer")).toContainText(/\d+ nodes/);
+  const drawer = page.locator(".builder-execution-drawer");
+  await expect(drawer).toContainText(/\d+ nodes/);
+  // The endpoint returns a structural response; it does not execute. The drawer
+  // must not present READY or SUCCEEDED as an execution outcome.
+  await expect(drawer).toContainText("Structure check only");
+  await expect(drawer).toContainText("Nothing ran");
+  await expect(drawer.locator(".preview-row-list")).toContainText("NOT_EXECUTED");
+  await expect(drawer).not.toContainText("SUCCEEDED");
+  await expect(drawer).not.toContainText("READY");
   await page.getByRole("button", { name: /Publish/ }).click();
   await expect(page.locator(".operation-message")).toContainText(/Published revision/);
 });
@@ -1193,6 +1229,26 @@ test("ontology release studio reviews a semantic change before publication", asy
   await expect(contractHealth).toContainText("FAIL");
   await expect(contractHealth).toContainText("BROKEN");
   await expect(contractHealth).toContainText(consumerId);
+
+  // Restoring an earlier revision asks first, reports a failure in place, and closes
+  // only after the server confirms the write.
+  const history = studio.locator(".ontology-revision-history");
+  const superseded = history.locator(".release-table-row").filter({ hasText: "SUPERSEDED" }).first();
+  const restoreButton = superseded.getByRole("button", { name: "Restore", exact: true });
+  await expect(restoreButton).toBeEnabled();
+  await restoreButton.click();
+  const confirm = page.getByRole("dialog", { name: /Restore production from revision \d+\?/ });
+  await expect(confirm).toBeVisible();
+  await expect(confirm).toContainText(/Production currently serves revision \d+/);
+  await page.route("**/ontology/environments/production/rollback", (route) =>
+    route.fulfill({ status: 500, json: { detail: "Restore blocked by test." } }));
+  await confirm.getByRole("button", { name: /^Restore revision/ }).click();
+  await expect(confirm, "a failed restore closed the dialog").toBeVisible();
+  await expect(confirm).toContainText("Restore blocked by test.");
+  await page.unroute("**/ontology/environments/production/rollback");
+  await confirm.getByRole("button", { name: /^Restore revision/ }).click();
+  await expect(confirm).toBeHidden();
+  await expect(studio.getByRole("status")).toContainText("Production restored from revision");
 });
 
 test("ontology health center evaluates, remediates, and simulates policy", async ({ page }, testInfo) => {
@@ -1294,7 +1350,7 @@ test("pipeline creates a graph and accepts a dragged node", async ({ page }, tes
   await page.goto("/workspace/pipeline");
   await page.getByRole("button", { name: "New pipeline" }).click();
   await expect(page.getByText(/Pipeline draft created/)).toBeVisible();
-  await expect(page.getByRole("button", { name: "Propose" })).toBeEnabled();
+  await expect(page.getByRole("button", { name: "Validate", exact: true })).toBeEnabled();
   const canvas = page.locator(".pipeline-canvas");
   const source = page.getByRole("button", { name: "Input Dataset input" });
   const canvasBox = await canvas.boundingBox();

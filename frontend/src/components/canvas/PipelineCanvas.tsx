@@ -9,6 +9,7 @@ import type {
   NodePreview,
   NodeSuggestions,
   PipelineCanvasState,
+  PipelineEdge,
   PipelineNode,
   PipelineNodeDetails,
   TableRow
@@ -78,7 +79,8 @@ export function PipelineCanvas({
   details?: PipelineNodeDetails | null;
   onSelect: (nodeId: string, extend?: boolean) => void;
   containerRef: MutableRefObject<HTMLDivElement | null>;
-  onInsertEdge: () => void;
+  /** The edge whose "+" was clicked. The builder inserts into that connection. */
+  onInsertEdge: (edge: PipelineEdge) => void;
   onAddFirst?: () => void;
   quickAddType?: string;
   onContextInsert: (nodeType: string) => void;
@@ -325,8 +327,9 @@ export function PipelineCanvas({
               <button
                 className="edge-insert"
                 style={{ left: (source.position.x + target.position.x) / 2 + 78, top: (source.position.y + target.position.y) / 2 + 22 }}
-                onClick={onInsertEdge}
-                aria-label="Insert selected node type"
+                onClick={() => onInsertEdge(edge)}
+                aria-label={`Insert selected node type into ${edge.source} to ${edge.target}`}
+                title={`Insert selected node type into ${edge.source} → ${edge.target}`}
               >
                 +
               </button>

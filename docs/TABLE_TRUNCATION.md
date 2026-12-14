@@ -34,15 +34,15 @@ way to the rest names items nobody can reach.
 
 | File | Line | In | Cuts | How | Note from the true total | Rest reachable |
 | --- | --- | --- | --- | --- | --- | --- |
-| `components/canvas/PipelineCanvas.tsx` | 581 | `MiniGraph` | `nodes` (slice) | held as shown | **no** | **no** |
-| `components/canvas/PipelineCanvas.tsx` | 590 | `MiniGraph` | `edges` (slice) | mapped | **no** | **no** |
+| `components/canvas/PipelineCanvas.tsx` | 584 | `MiniGraph` | `nodes` (slice) | held as shown | **no** | **no** |
+| `components/canvas/PipelineCanvas.tsx` | 593 | `MiniGraph` | `edges` (slice) | mapped | **no** | **no** |
 | `components/shell/Sidebar.tsx` | 286 | `RecentList` | `recents` (slice) | held as shownRecents, all on request | yes | yes |
 | `workspaces/DecisionWorkspace.tsx` | 129 | `RiskBoard` | `finding.risk.drivers` (slice) | mapped | **no** | **no** |
 | `workspaces/Home.tsx` | 163 | `ProjectList` | `projects` (slice) | held as shownProjects, all on request | yes | yes |
 | `workspaces/Home.tsx` | 193 | `AppGrid` | `APPS` (slice) | held as shownApps, all on request | yes | yes |
 | `workspaces/MapWorkspace.tsx` | 239 | `MapWorkspace` | `features` (slice) | held as listedFeatures, all on request | yes | yes |
 | `workspaces/ObjectExplorer.tsx` | 77 | `FacetCard` | `facet.buckets` (slice) | held as shown, all on request | yes | yes |
-| `workspaces/OntologyManager.tsx` | 323 | `OntologyManager` | `draftList` (slice) | mapped, all on request | yes | yes |
+| `workspaces/OntologyManager.tsx` | 344 | `OntologyManager` | `draftList` (slice) | mapped, all on request | yes | yes |
 
 ## Found and not placed
 
@@ -107,7 +107,7 @@ A view that leaves out what someone hid, read by the name of the set it drops. I
 
 | File | Line | In | Leaves out | Says how many | Show all |
 | --- | --- | --- | --- | --- | --- |
-| `components/canvas/PipelineCanvas.tsx` | 216 | `PipelineCanvas` | `hiddenNodes` | yes | yes |
+| `components/canvas/PipelineCanvas.tsx` | 218 | `PipelineCanvas` | `hiddenNodes` | yes | yes |
 
 ## Declared not a list
 
@@ -122,34 +122,34 @@ A view that leaves out what someone hid, read by the name of the set it drops. I
 | File | Line | In | Slice of | Read as |
 | --- | --- | --- | --- | --- |
 | `api.ts` | 25 | `request` | `text` | text |
-| `components/canvas/PipelineCanvas.tsx` | 143 | `PipelineCanvas` | `started` | prefix dropped |
-| `components/canvas/PipelineCanvas.tsx` | 178 | `PipelineCanvas` | `id` | text |
-| `components/canvas/PipelineCanvas.tsx` | 181 | `PipelineCanvas` | `id` | prefix dropped |
-| `components/canvas/PipelineCanvas.tsx` | 376 | `PipelineCanvas` | `action.label` | text |
-| `components/canvas/PipelineCanvas.tsx` | 599 | `MiniGraph` | `asString(node.kind || node.type || "?")` | text |
+| `components/canvas/PipelineCanvas.tsx` | 145 | `PipelineCanvas` | `started` | prefix dropped |
+| `components/canvas/PipelineCanvas.tsx` | 180 | `PipelineCanvas` | `id` | text |
+| `components/canvas/PipelineCanvas.tsx` | 183 | `PipelineCanvas` | `id` | prefix dropped |
+| `components/canvas/PipelineCanvas.tsx` | 379 | `PipelineCanvas` | `action.label` | text |
+| `components/canvas/PipelineCanvas.tsx` | 602 | `MiniGraph` | `asString(node.kind || node.type || "?")` | text |
 | `components/layout/Pane.tsx` | 385 | `usePaneLayout` | `active` | prefix dropped |
 | `components/layout/Pane.tsx` | 386 | `usePaneLayout` | `over` | prefix dropped |
 | `lib/builderKernel.ts` | 17 | `duplicateSelection` | `crypto.randomUUID()` | text |
 | `lib/builderKernel.ts` | 22 | `duplicateSelection` | `crypto.randomUUID()` | text |
 | `workspaces/Analytics.tsx` | 62 | `truncate` | `text` | text |
 | `workspaces/Automate.tsx` | 316 | `Automate` | `run.id` | text |
-| `workspaces/OntologyManager.tsx` | 544 | `ActionTypeEditor` | ``${objectTypeId}_${displayName}`.toLowerCase().replace(/[^a-z0-9_]+/g, "_").replace(/^_+|_+$/g, "")` | text |
-| `workspaces/OntologyManager.tsx` | 792 | `OntologyRelationshipDesigner` | ``${connection.source}_${connection.target}_link`.replace(/[^a-zA-Z0-9_]/g, "_")` | text |
+| `workspaces/OntologyManager.tsx` | 658 | `ActionTypeEditor` | ``${objectTypeId}_${displayName}`.toLowerCase().replace(/[^a-z0-9_]+/g, "_").replace(/^_+|_+$/g, "")` | text |
+| `workspaces/OntologyManager.tsx` | 906 | `OntologyRelationshipDesigner` | ``${connection.source}_${connection.target}_link`.replace(/[^a-zA-Z0-9_]/g, "_")` | text |
 | `workspaces/OntologyPackagePanel.tsx` | 156 | `PackageVersionRow` | `version.checksum` | text |
 | `workspaces/OntologyRegistryPanel.tsx` | 152 | `OntologyRegistryPanel` | `selected.checksum?` | text |
 | `workspaces/OntologyRegistryPanel.tsx` | 177 | `OntologyRegistryPanel` | `packageInfo.sha256` | text |
 | `workspaces/OpsWorkspace.tsx` | 142 | `IncidentsTab` | `alerts` | request payload |
-| `workspaces/PipelineBuilder.tsx` | 622 | `PipelineBuilder` | `current` | last dropped |
-| `workspaces/PipelineBuilder.tsx` | 778 | `PipelineBuilder` | `id` | prefix dropped |
-| `workspaces/PipelineBuilder.tsx` | 778 | `PipelineBuilder` | `over` | prefix dropped |
-| `workspaces/PipelineBuilder.tsx` | 783 | `PipelineBuilder` | `id` | prefix dropped |
-| `workspaces/PipelineBuilder.tsx` | 900 | `PipelineBuilder` | `id` | prefix dropped |
-| `workspaces/VisualBuilder.tsx` | 183 | `collaborationClientId` | `Math.random().toString(36)` | text |
-| `workspaces/VisualBuilder.tsx` | 613 | `ArtifactEditor` | `crypto.randomUUID()` | text |
-| `workspaces/VisualBuilder.tsx` | 718 | `ArtifactEditor` | `crypto.randomUUID()` | text |
-| `workspaces/VisualBuilder.tsx` | 723 | `ArtifactEditor` | `crypto.randomUUID()` | text |
-| `workspaces/VisualBuilder.tsx` | 856 | `ArtifactEditor` | `participant.display_name` | text |
-| `workspaces/VisualBuilder.tsx` | 940 | `ArtifactEditor` | `String(event.active.id)` | text |
+| `workspaces/PipelineBuilder.tsx` | 665 | `PipelineBuilder` | `current` | last dropped |
+| `workspaces/PipelineBuilder.tsx` | 841 | `PipelineBuilder` | `id` | prefix dropped |
+| `workspaces/PipelineBuilder.tsx` | 841 | `PipelineBuilder` | `over` | prefix dropped |
+| `workspaces/PipelineBuilder.tsx` | 846 | `PipelineBuilder` | `id` | prefix dropped |
+| `workspaces/PipelineBuilder.tsx` | 965 | `PipelineBuilder` | `id` | prefix dropped |
+| `workspaces/VisualBuilder.tsx` | 185 | `collaborationClientId` | `Math.random().toString(36)` | text |
+| `workspaces/VisualBuilder.tsx` | 624 | `ArtifactEditor` | `crypto.randomUUID()` | text |
+| `workspaces/VisualBuilder.tsx` | 729 | `ArtifactEditor` | `crypto.randomUUID()` | text |
+| `workspaces/VisualBuilder.tsx` | 734 | `ArtifactEditor` | `crypto.randomUUID()` | text |
+| `workspaces/VisualBuilder.tsx` | 867 | `ArtifactEditor` | `participant.display_name` | text |
+| `workspaces/VisualBuilder.tsx` | 996 | `ArtifactEditor` | `String(event.active.id)` | text |
 
 ## What this does not see
 

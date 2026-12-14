@@ -116,6 +116,12 @@ export function OntologyManager() {
   // A user's choice of section or page, which writes the type too.
   const openSection = (item: string) => navigate("ontology", ONTOLOGY_PAGES.includes(item) ? { type: selectedId, page: item } : { type: selectedId, section: item });
   const [allDrafts, setAllDrafts] = useState(false);
+  // A draft is reviewed before anything is written. Selecting a row used to post
+  // `/apply` immediately, so one click could create an object type, actions and a
+  // pipeline. The row now only chooses a draft; Apply draft is the one write.
+  const [reviewDraftId, setReviewDraftId] = useState("");
+  const [draftBusy, setDraftBusy] = useState(false);
+  const [draftError, setDraftError] = useState("");
   // The package panel's choices and typing, held here and handed back in. The panel
   // sits in the Resources pane, and a pane moved to another slot is a new parent:
   // React remounts what it holds, and a typed version, a namespace and every select
@@ -130,6 +136,7 @@ export function OntologyManager() {
   const drafts = useAsyncState<TableRow[]>(() => api<TableRow[]>("/ontology-generator/drafts"), [refreshKey]);
   // Every draft the server holds, newest first: the endpoint neither pages nor caps them.
   const draftList = drafts.value || [];
+  const reviewedDraft = draftList.find((draft) => asString(draft.id) === reviewDraftId) || null;
   // Discover lists every object type this person can see, uncapped: the ontology's
   // resources, where Drafts holds generator drafts not yet applied and Resource
   // Navigation one type's sections. So the search narrows Discover, by name or id.
@@ -209,28 +216,42 @@ export function OntologyManager() {
       include_actions: true,
       create_pipeline_graph: true
     });
-    // A draft creates no object type until it is applied, so nothing is opened for it.
-    void draft;
+    // A draft creates no object type until it is applied, so selecting it opens the
+    // review card rather than a resource.
+    setReviewDraftId(asString(draft.id));
+    setDraftError("");
     setRefreshKey((key) => key + 1);
   }
 
   async function applyDraft(id: string) {
+    if (draftBusy) return;
+    setDraftBusy(true);
+    setDraftError("");
     // Where the user was when they asked: if they have gone elsewhere by the time the type
     // exists, it is not opened over their choice.
     const askedAt = window.location.pathname + window.location.search;
-    const result = await postJson<TableRow>(`/ontology-generator/drafts/${encodeURIComponent(id)}/apply`, {
-      actor: "react",
-      create_actions: true,
-      create_pipeline_graph: true
-    });
-    const objectType = result.object_type;
-    const appliedObjectTypeId = typeof objectType === "object" && objectType !== null && !Array.isArray(objectType)
-      ? (objectType as JsonObject).id
-      : undefined;
-    if (window.location.pathname + window.location.search === askedAt) {
-      openResource("object_type", asString(result.object_type_id || appliedObjectTypeId, selectedId));
+    try {
+      const result = await postJson<TableRow>(`/ontology-generator/drafts/${encodeURIComponent(id)}/apply`, {
+        actor: "react",
+        create_actions: true,
+        create_pipeline_graph: true
+      });
+      const objectType = result.object_type;
+      const appliedObjectTypeId = typeof objectType === "object" && objectType !== null && !Array.isArray(objectType)
+        ? (objectType as JsonObject).id
+        : undefined;
+      setReviewDraftId((current) => current === id ? "" : current);
+      if (window.location.pathname + window.location.search === askedAt) {
+        openResource("object_type", asString(result.object_type_id || appliedObjectTypeId, selectedId));
+      }
+      setRefreshKey((key) => key + 1);
+    } catch (error) {
+      // The review stays open with its reason, so Apply can be tried again without
+      // hunting for the draft.
+      setDraftError(error instanceof Error ? error.message : "The draft could not be applied.");
+    } finally {
+      setDraftBusy(false);
     }
-    setRefreshKey((key) => key + 1);
   }
 
   async function markIndexed() {
@@ -321,15 +342,35 @@ export function OntologyManager() {
               <p className="table-truncated" role="note">Showing the {RECENT_DRAFTS} most recently updated of {draftList.length.toLocaleString()} drafts</p>
             ) : null}
             {(allDrafts ? draftList : draftList.slice(0, RECENT_DRAFTS)).map((draft) => (
-              <button key={asString(draft.id)} className="resource-row" onClick={() => applyDraft(asString(draft.id))}>
+              <button
+                key={asString(draft.id)}
+                className={classNames("resource-row", reviewDraftId === asString(draft.id) && "selected")}
+                aria-pressed={reviewDraftId === asString(draft.id)}
+                onClick={() => {
+                  setReviewDraftId(asString(draft.id));
+                  setDraftError("");
+                }}
+              >
                 <strong>{formatValue(draft.id)}</strong>
-                <span>{formatValue(draft.status)}</span>
+                <span>{formatValue(draft.status)} · Select to review</span>
               </button>
             ))}
             {draftList.length > RECENT_DRAFTS ? (
               <button type="button" aria-expanded={allDrafts} onClick={() => setAllDrafts((shown) => !shown)}>
                 {allDrafts ? `Show only the ${RECENT_DRAFTS} most recent` : `Show all ${draftList.length.toLocaleString()} drafts`}
               </button>
+            ) : null}
+            {reviewedDraft ? (
+              <DraftReview
+                draft={reviewedDraft}
+                busy={draftBusy}
+                error={draftError}
+                onCancel={() => {
+                  setReviewDraftId("");
+                  setDraftError("");
+                }}
+                onApply={() => void applyDraft(asString(reviewedDraft.id))}
+              />
             ) : null}
           </Panel>
           <OntologyPackagePanel objectTypeId={typeMissing ? "" : selectedId} objectTypeName={manager?.object_type.display_name || (typeMissing ? "" : selectedId) || "Ontology"} form={packageForm} onForm={setPackageForm} />
@@ -372,6 +413,79 @@ export function OntologyManager() {
         </DndContext>
       </div>
     </section>
+  );
+}
+
+/**
+ * A draft's read-only review. Selecting a draft used to apply it, which created an
+ * object type, actions and a pipeline from one click. This card names what Apply
+ * will create and keeps the draft selected if the write fails.
+ */
+function DraftReview({ draft, busy, error, onCancel, onApply }: {
+  draft: TableRow;
+  busy: boolean;
+  error: string;
+  onCancel: () => void;
+  onApply: () => void;
+}) {
+  const id = asString(draft.id);
+  const payload: JsonObject = draft.draft && typeof draft.draft === "object" && !Array.isArray(draft.draft)
+    ? draft.draft as JsonObject
+    : {};
+  const properties = Array.isArray(payload.properties) ? payload.properties : [];
+  const graph: JsonObject = payload.pipeline_graph && typeof payload.pipeline_graph === "object" && !Array.isArray(payload.pipeline_graph)
+    ? payload.pipeline_graph as JsonObject
+    : {};
+  const graphNodes = Array.isArray(graph.nodes) ? graph.nodes : [];
+  const objectTypeId = asString(draft.object_type_id);
+  // The draft's stored validation is the last word the server gave. Apply validates
+  // again against current data, so this is reported, not a verdict.
+  const validation: JsonObject = draft.validation && typeof draft.validation === "object" && !Array.isArray(draft.validation)
+    ? draft.validation as JsonObject
+    : {};
+  const errors = Array.isArray(validation.errors) ? validation.errors : [];
+  const warnings = Array.isArray(validation.warnings) ? validation.warnings : [];
+  const firstError = errors.length && typeof errors[0] === "object" && errors[0] !== null
+    ? asString((errors[0] as JsonObject).message)
+    : "";
+  const applied = asString(draft.status).toUpperCase() === "APPLIED";
+  return (
+    <div className="draft-review" role="group" aria-label={`Review draft ${id}`}>
+      <strong>Review draft</strong>
+      <KeyValueGrid data={{
+        draft_id: id,
+        status: draft.status,
+        asset_id: draft.asset_id,
+        object_type_id: objectTypeId,
+        properties: properties.length,
+        pipeline_nodes: graphNodes.length,
+        validation: validation.status,
+        validation_errors: errors.length,
+        validation_warnings: warnings.length
+      }} />
+      <p role="note">
+        {applied ? (
+          <>This draft was applied. Applying it again updates object type <code>{objectTypeId || "named by the draft"}</code>
+            and rewrites its pipeline graph from the same draft.</>
+        ) : (
+          <>Applying writes to the ontology. It creates or updates object type <code>{objectTypeId || "named by the draft"}</code>,
+            its properties, its actions, and its pipeline graph. Nothing has been written yet.</>
+        )}
+      </p>
+      {errors.length ? (
+        <p className="table-truncated" role="note">
+          The last validation reported {errors.length} error{errors.length === 1 ? "" : "s"}
+          {firstError ? `: ${firstError}` : ""}. Apply validates against current data again.
+        </p>
+      ) : null}
+      {error ? <p className="inline-form-error" role="alert">{error}</p> : null}
+      <div className="button-row">
+        <button type="button" onClick={onCancel} disabled={busy}>Cancel</button>
+        <button type="button" className="primary" onClick={onApply} disabled={busy}>
+          {busy ? "Applying..." : applied ? "Apply again" : "Apply draft"}
+        </button>
+      </div>
+    </div>
   );
 }
 

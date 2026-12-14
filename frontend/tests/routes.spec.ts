@@ -871,6 +871,40 @@ test("object_type: ?type=&section=&page= open that type, section and page, Back 
   await page.unrouteAll({ behavior: "ignoreErrors" });
 });
 
+test("object_type: selecting a draft writes nothing and Apply draft writes once", async ({ page }, testInfo) => {
+  desktopOnly(testInfo);
+  const s = stamp();
+  await post(page, "/data-assets", { id: `route_review_asset_${s}`, display_name: `Route review asset ${s}`, kind: "dataset",
+    asset_schema: { name: "string" }, records: [{ name: "one" }] });
+  const draftId = `route_review_${s}`;
+  await post(page, "/ontology-generator/drafts", { id: draftId, asset_id: `route_review_asset_${s}`, object_type_id: `route_review_type_${s}`,
+    include_actions: false, create_pipeline_graph: false });
+  const applied: string[] = [];
+  page.on("request", (request) => {
+    const path = new URL(request.url()).pathname;
+    if (request.method() === "POST" && path === `/ontology-generator/drafts/${draftId}/apply`) applied.push(path);
+  });
+  await page.goto("/workspace/ontology");
+  const panel = page.locator(".panel").filter({ has: page.getByRole("heading", { name: "Drafts" }) });
+  const row = panel.locator(".resource-row").filter({ hasText: draftId });
+  await expect(row).toBeVisible();
+  await row.click();
+  const review = panel.getByRole("group", { name: `Review draft ${draftId}` });
+  await expect(review, "selecting a draft did not open its review").toBeVisible();
+  // The review names the write before it happens.
+  await expect(review).toContainText("Nothing has been written yet");
+  await expect(review).toContainText(`route_review_type_${s}`);
+  await page.waitForTimeout(400);
+  expect(applied, "selecting a draft applied it").toHaveLength(0);
+
+  const first = page.waitForResponse((response) => new URL(response.url()).pathname === `/ontology-generator/drafts/${draftId}/apply`);
+  await review.getByRole("button", { name: "Apply draft" }).click();
+  // A second activation while the request is in flight must not send a second write.
+  await review.getByRole("button", { name: /Applying|Apply draft/ }).click({ force: true }).catch(() => undefined);
+  expect((await first).ok(), "the apply failed").toBeTruthy();
+  await expect.poll(() => applied.length, { message: "Apply draft did not send exactly one write" }).toBe(1);
+});
+
 test("object_type: a draft applied after the user has moved on does not pull them back", async ({ page }, testInfo) => {
   desktopOnly(testInfo);
   const s = stamp();
@@ -887,8 +921,12 @@ test("object_type: a draft applied after the user has moved on does not pull the
     await new Promise((resolve) => setTimeout(resolve, 1500));
     await route.continue();
   });
-  const applied = page.waitForResponse((response) => new URL(response.url()).pathname === `/ontology-generator/drafts/${draftId}/apply`);
+  // Selecting a draft opens its review and writes nothing; Apply draft is the write.
   await row.click();
+  const review = drafts.getByRole("group", { name: `Review draft ${draftId}` });
+  await expect(review, "selecting a draft did not open its review").toBeVisible();
+  const applied = page.waitForResponse((response) => new URL(response.url()).pathname === `/ontology-generator/drafts/${draftId}/apply`);
+  await review.getByRole("button", { name: "Apply draft" }).click();
   await openApp(page, "Operational Control");
   await expect(page).toHaveURL(/\/workspace\/ops$/);
   expect((await applied).ok(), "the apply failed, so this proves nothing").toBeTruthy();
@@ -901,9 +939,13 @@ test("object_type: a draft applied after the user has moved on does not pull the
   await post(page, "/ontology-generator/drafts", { id: secondId, asset_id: `route_draft_asset_${s}`, object_type_id: `route_draft_type_two_${s}`,
     include_actions: false, create_pipeline_graph: false });
   await page.goto("/workspace/ontology");
-  const secondRow = page.locator(".panel").filter({ has: page.getByRole("heading", { name: "Drafts" }) }).locator(".resource-row").filter({ hasText: secondId });
-  const secondApplied = page.waitForResponse((response) => new URL(response.url()).pathname === `/ontology-generator/drafts/${secondId}/apply`);
+  const secondPanel = page.locator(".panel").filter({ has: page.getByRole("heading", { name: "Drafts" }) });
+  const secondRow = secondPanel.locator(".resource-row").filter({ hasText: secondId });
   await secondRow.click();
+  const secondReview = secondPanel.getByRole("group", { name: `Review draft ${secondId}` });
+  await expect(secondReview).toBeVisible();
+  const secondApplied = page.waitForResponse((response) => new URL(response.url()).pathname === `/ontology-generator/drafts/${secondId}/apply`);
+  await secondReview.getByRole("button", { name: "Apply draft" }).click();
   expect((await secondApplied).ok(), "the second apply failed").toBeTruthy();
   await expect(page, "an applied draft did not open its type").toHaveURL(new RegExp(`\\?type=route_draft_type_two_${s}$`));
 });

@@ -2,6 +2,8 @@
 
 11 December 2026 · Source revision `5961f12` · Follow-up to the [September roadmap](FOUNDRY_UI_PLAN_2026-09-24.md) and [illustrated interaction research](FOUNDRY_UI_RESEARCH_2026-09-12.md)
 
+> Execution continues in the [14 December correctness revision](UI_DELIVERY_PLAN_2026-12-14.md), which reconciles this page against the current tree. This page is kept for its findings and release history.
+
 ## Chart, map and aggregation release
 
 **Charts** · Choose Bar, Donut, Line or Area under Dashboard. Group by a category or date and select Count, Sum or Average. Sum and Average use the selected measure and skip missing or nonnumeric entries. Bars and donuts show the top 20 groups. Line and area charts show the first 100 groups in numeric then lexical order. Use ISO dates for chronological order.
