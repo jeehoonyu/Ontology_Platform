@@ -1,0 +1,699 @@
+{
+  "facts": [
+    {
+      "id": "r1",
+      "kind": "story_issuer",
+      "source": "story-1",
+      "target": "issuer-A",
+      "start": "2026-01-01T00:00:00Z",
+      "published": "2026-03-10T00:00:00Z",
+      "seen": "2026-03-10T00:00:00Z",
+      "available": "2026-03-10T00:00:00Z",
+      "reviewed": "2026-03-10T00:00:00Z",
+      "review": "approved",
+      "license": "synthetic",
+      "backfilled": false,
+      "evidence": "fixture/r1"
+    },
+    {
+      "id": "r2",
+      "kind": "story_issuer",
+      "source": "story-1",
+      "target": "issuer-B",
+      "start": "2026-01-01T00:00:00Z",
+      "published": "2026-04-02T00:00:00Z",
+      "seen": "2026-04-02T00:00:00Z",
+      "available": "2026-04-02T00:00:00Z",
+      "reviewed": "2026-04-02T00:00:00Z",
+      "review": "approved",
+      "license": "synthetic",
+      "backfilled": false,
+      "evidence": "fixture/r2",
+      "supersedes": "r1"
+    },
+    {
+      "id": "sA",
+      "kind": "issuer_security",
+      "source": "issuer-A",
+      "target": "sec-A",
+      "start": "2026-01-01T00:00:00Z",
+      "published": "2026-01-01T00:00:00Z",
+      "seen": "2026-01-01T00:00:00Z",
+      "available": "2026-01-01T00:00:00Z",
+      "reviewed": "2026-01-01T00:00:00Z",
+      "review": "approved",
+      "license": "synthetic",
+      "backfilled": false,
+      "evidence": "fixture/sA"
+    },
+    {
+      "id": "lA",
+      "kind": "security_listing",
+      "source": "sec-A",
+      "target": "XNAS:DEMOA",
+      "start": "2026-01-01T00:00:00Z",
+      "published": "2026-01-01T00:00:00Z",
+      "seen": "2026-01-01T00:00:00Z",
+      "available": "2026-01-01T00:00:00Z",
+      "reviewed": "2026-01-01T00:00:00Z",
+      "review": "approved",
+      "license": "synthetic",
+      "backfilled": false,
+      "evidence": "fixture/lA",
+      "end": "2026-07-01T00:00:00Z"
+    },
+    {
+      "id": "sB",
+      "kind": "issuer_security",
+      "source": "issuer-B",
+      "target": "sec-B",
+      "start": "2026-01-01T00:00:00Z",
+      "published": "2026-01-01T00:00:00Z",
+      "seen": "2026-01-01T00:00:00Z",
+      "available": "2026-01-01T00:00:00Z",
+      "reviewed": "2026-01-01T00:00:00Z",
+      "review": "approved",
+      "license": "synthetic",
+      "backfilled": false,
+      "evidence": "fixture/sB"
+    },
+    {
+      "id": "lB",
+      "kind": "security_listing",
+      "source": "sec-B",
+      "target": "XNAS:DEMOB",
+      "start": "2026-01-01T00:00:00Z",
+      "published": "2026-01-01T00:00:00Z",
+      "seen": "2026-01-01T00:00:00Z",
+      "available": "2026-01-01T00:00:00Z",
+      "reviewed": "2026-01-01T00:00:00Z",
+      "review": "approved",
+      "license": "synthetic",
+      "backfilled": false,
+      "evidence": "fixture/lB"
+    },
+    {
+      "id": "pending",
+      "kind": "story_issuer",
+      "source": "story-1",
+      "target": "issuer-A",
+      "start": "2026-01-01T00:00:00Z",
+      "published": "2026-04-03T00:00:00Z",
+      "seen": "2026-04-03T00:00:00Z",
+      "available": "2026-04-03T00:00:00Z",
+      "reviewed": "2026-04-03T00:00:00Z",
+      "review": "candidate",
+      "license": "synthetic",
+      "backfilled": false,
+      "evidence": "fixture/pending"
+    },
+    {
+      "id": "dual",
+      "kind": "security_listing",
+      "source": "sec-B",
+      "target": "XTSE:DEMOB",
+      "start": "2026-05-01T00:00:00Z",
+      "published": "2026-05-01T00:00:00Z",
+      "seen": "2026-05-01T00:00:00Z",
+      "available": "2026-05-01T00:00:00Z",
+      "reviewed": "2026-05-01T00:00:00Z",
+      "review": "approved",
+      "license": "synthetic",
+      "backfilled": false,
+      "evidence": "fixture/dual",
+      "end": "2026-05-10T00:00:00Z"
+    },
+    {
+      "id": "late",
+      "kind": "story_issuer",
+      "source": "story-2",
+      "target": "issuer-A",
+      "start": "2026-01-01T00:00:00Z",
+      "published": "2026-01-02T00:00:00Z",
+      "seen": "2026-03-01T00:00:00Z",
+      "available": "2026-03-02T00:00:00Z",
+      "reviewed": "2026-03-03T00:00:00Z",
+      "review": "approved",
+      "license": "synthetic",
+      "backfilled": false,
+      "evidence": "fixture/late"
+    },
+    {
+      "id": "back",
+      "kind": "story_issuer",
+      "source": "story-3",
+      "target": "issuer-B",
+      "start": "2026-01-01T00:00:00Z",
+      "published": "2026-01-01T00:00:00Z",
+      "seen": "2026-01-01T00:00:00Z",
+      "available": "2026-01-01T00:00:00Z",
+      "reviewed": "2026-01-01T00:00:00Z",
+      "review": "approved",
+      "license": "synthetic",
+      "backfilled": true,
+      "evidence": "fixture/back"
+    },
+    {
+      "id": "withdraw",
+      "kind": "story_issuer",
+      "source": "story-1",
+      "target": "issuer-B",
+      "start": "2026-01-01T00:00:00Z",
+      "published": "2026-06-01T00:00:00Z",
+      "seen": "2026-06-01T00:00:00Z",
+      "available": "2026-06-01T00:00:00Z",
+      "reviewed": "2026-06-01T00:00:00Z",
+      "review": "retracted",
+      "license": "synthetic",
+      "backfilled": false,
+      "evidence": "fixture/withdraw",
+      "supersedes": "r2"
+    },
+    {
+      "id": "reuse",
+      "kind": "security_listing",
+      "source": "sec-B",
+      "target": "XNAS:DEMOA",
+      "start": "2026-07-01T00:00:00Z",
+      "published": "2026-01-01T00:00:00Z",
+      "seen": "2026-01-01T00:00:00Z",
+      "available": "2026-01-01T00:00:00Z",
+      "reviewed": "2026-01-01T00:00:00Z",
+      "review": "approved",
+      "license": "synthetic",
+      "backfilled": false,
+      "evidence": "fixture/reuse"
+    },
+    {
+      "id": "new",
+      "kind": "story_issuer",
+      "source": "story-4",
+      "target": "issuer-B",
+      "start": "2026-01-01T00:00:00Z",
+      "published": "2026-04-02T00:00:00Z",
+      "seen": "2026-04-02T00:00:00Z",
+      "available": "2026-04-02T00:00:00Z",
+      "reviewed": "2026-04-02T00:00:00Z",
+      "review": "approved",
+      "license": "synthetic",
+      "backfilled": false,
+      "evidence": "fixture/new"
+    },
+    {
+      "id": "conflict",
+      "kind": "security_listing",
+      "source": "sec-A",
+      "target": "XNAS:DEMOB",
+      "start": "2026-08-01T00:00:00Z",
+      "published": "2026-01-01T00:00:00Z",
+      "seen": "2026-01-01T00:00:00Z",
+      "available": "2026-01-01T00:00:00Z",
+      "reviewed": "2026-01-01T00:00:00Z",
+      "review": "approved",
+      "license": "synthetic",
+      "backfilled": false,
+      "evidence": "fixture/conflict",
+      "end": "2026-09-01T00:00:00Z"
+    }
+  ],
+  "cases": [
+    {
+      "name": "before disclosure 01-01",
+      "query": {
+        "story": "story-1",
+        "cutoff": "2026-01-01T00:00:00Z"
+      },
+      "expected": []
+    },
+    {
+      "name": "before disclosure 02-01",
+      "query": {
+        "story": "story-1",
+        "cutoff": "2026-02-01T00:00:00Z"
+      },
+      "expected": []
+    },
+    {
+      "name": "before disclosure 03-09",
+      "query": {
+        "story": "story-1",
+        "cutoff": "2026-03-09T00:00:00Z"
+      },
+      "expected": []
+    },
+    {
+      "name": "original 03-10",
+      "query": {
+        "story": "story-1",
+        "cutoff": "2026-03-10T00:00:00Z"
+      },
+      "expected": [
+        [
+          "issuer-A",
+          "sec-A",
+          "XNAS:DEMOA",
+          "r1",
+          "sA",
+          "lA"
+        ]
+      ]
+    },
+    {
+      "name": "original 03-15",
+      "query": {
+        "story": "story-1",
+        "cutoff": "2026-03-15T00:00:00Z"
+      },
+      "expected": [
+        [
+          "issuer-A",
+          "sec-A",
+          "XNAS:DEMOA",
+          "r1",
+          "sA",
+          "lA"
+        ]
+      ]
+    },
+    {
+      "name": "original 04-01",
+      "query": {
+        "story": "story-1",
+        "cutoff": "2026-04-01T00:00:00Z"
+      },
+      "expected": [
+        [
+          "issuer-A",
+          "sec-A",
+          "XNAS:DEMOA",
+          "r1",
+          "sA",
+          "lA"
+        ]
+      ]
+    },
+    {
+      "name": "corrected 04-02",
+      "query": {
+        "story": "story-1",
+        "cutoff": "2026-04-02T00:00:00Z"
+      },
+      "expected": [
+        [
+          "issuer-B",
+          "sec-B",
+          "XNAS:DEMOB",
+          "r2",
+          "sB",
+          "lB"
+        ]
+      ]
+    },
+    {
+      "name": "corrected 04-03",
+      "query": {
+        "story": "story-1",
+        "cutoff": "2026-04-03T00:00:00Z"
+      },
+      "expected": [
+        [
+          "issuer-B",
+          "sec-B",
+          "XNAS:DEMOB",
+          "r2",
+          "sB",
+          "lB"
+        ]
+      ]
+    },
+    {
+      "name": "corrected 04-30",
+      "query": {
+        "story": "story-1",
+        "cutoff": "2026-04-30T00:00:00Z"
+      },
+      "expected": [
+        [
+          "issuer-B",
+          "sec-B",
+          "XNAS:DEMOB",
+          "r2",
+          "sB",
+          "lB"
+        ]
+      ]
+    },
+    {
+      "name": "corrected 05-10",
+      "query": {
+        "story": "story-1",
+        "cutoff": "2026-05-10T00:00:00Z"
+      },
+      "expected": [
+        [
+          "issuer-B",
+          "sec-B",
+          "XNAS:DEMOB",
+          "r2",
+          "sB",
+          "lB"
+        ]
+      ]
+    },
+    {
+      "name": "corrected 05-31",
+      "query": {
+        "story": "story-1",
+        "cutoff": "2026-05-31T00:00:00Z"
+      },
+      "expected": [
+        [
+          "issuer-B",
+          "sec-B",
+          "XNAS:DEMOB",
+          "r2",
+          "sB",
+          "lB"
+        ]
+      ]
+    },
+    {
+      "name": "dual listing 05-01",
+      "query": {
+        "story": "story-1",
+        "cutoff": "2026-05-01T00:00:00Z"
+      },
+      "expected": [
+        [
+          "issuer-B",
+          "sec-B",
+          "XTSE:DEMOB",
+          "r2",
+          "sB",
+          "dual"
+        ],
+        [
+          "issuer-B",
+          "sec-B",
+          "XNAS:DEMOB",
+          "r2",
+          "sB",
+          "lB"
+        ]
+      ]
+    },
+    {
+      "name": "dual listing 05-09",
+      "query": {
+        "story": "story-1",
+        "cutoff": "2026-05-09T00:00:00Z"
+      },
+      "expected": [
+        [
+          "issuer-B",
+          "sec-B",
+          "XTSE:DEMOB",
+          "r2",
+          "sB",
+          "dual"
+        ],
+        [
+          "issuer-B",
+          "sec-B",
+          "XNAS:DEMOB",
+          "r2",
+          "sB",
+          "lB"
+        ]
+      ]
+    },
+    {
+      "name": "withdrawn",
+      "query": {
+        "story": "story-1",
+        "cutoff": "2026-06-01T00:00:00Z"
+      },
+      "expected": []
+    },
+    {
+      "name": "corrected historical view",
+      "query": {
+        "story": "story-1",
+        "cutoff": "2026-04-05T00:00:00Z",
+        "effective": "2026-01-01T00:00:00Z"
+      },
+      "expected": [
+        [
+          "issuer-B",
+          "sec-B",
+          "XNAS:DEMOB",
+          "r2",
+          "sB",
+          "lB"
+        ]
+      ]
+    },
+    {
+      "name": "late 01-02",
+      "query": {
+        "story": "story-2",
+        "cutoff": "2026-01-02T00:00:00Z"
+      },
+      "expected": []
+    },
+    {
+      "name": "late 02-28",
+      "query": {
+        "story": "story-2",
+        "cutoff": "2026-02-28T00:00:00Z"
+      },
+      "expected": []
+    },
+    {
+      "name": "late 03-01",
+      "query": {
+        "story": "story-2",
+        "cutoff": "2026-03-01T00:00:00Z"
+      },
+      "expected": []
+    },
+    {
+      "name": "late 03-02",
+      "query": {
+        "story": "story-2",
+        "cutoff": "2026-03-02T00:00:00Z"
+      },
+      "expected": []
+    },
+    {
+      "name": "late 03-03",
+      "query": {
+        "story": "story-2",
+        "cutoff": "2026-03-03T00:00:00Z"
+      },
+      "expected": [
+        [
+          "issuer-A",
+          "sec-A",
+          "XNAS:DEMOA",
+          "late",
+          "sA",
+          "lA"
+        ]
+      ]
+    },
+    {
+      "name": "unknown",
+      "query": {
+        "story": "unknown",
+        "cutoff": "2026-05-03T00:00:00Z"
+      },
+      "expected": []
+    },
+    {
+      "name": "exclude backfill",
+      "query": {
+        "story": "story-3",
+        "cutoff": "2026-04-02T00:00:00Z"
+      },
+      "expected": []
+    },
+    {
+      "name": "historical backfill",
+      "query": {
+        "story": "story-3",
+        "cutoff": "2026-04-02T00:00:00Z",
+        "prospective": false
+      },
+      "expected": [
+        [
+          "issuer-B",
+          "sec-B",
+          "XNAS:DEMOB",
+          "back",
+          "sB",
+          "lB"
+        ]
+      ]
+    },
+    {
+      "name": "before reuse",
+      "query": {
+        "story": "story-4",
+        "cutoff": "2026-06-30T23:59:59.999999Z"
+      },
+      "expected": [
+        [
+          "issuer-B",
+          "sec-B",
+          "XNAS:DEMOB",
+          "new",
+          "sB",
+          "lB"
+        ]
+      ]
+    },
+    {
+      "name": "ticker reused",
+      "query": {
+        "story": "story-4",
+        "cutoff": "2026-07-01T00:00:00Z"
+      },
+      "expected": [
+        [
+          "issuer-B",
+          "sec-B",
+          "XNAS:DEMOB",
+          "new",
+          "sB",
+          "lB"
+        ],
+        [
+          "issuer-B",
+          "sec-B",
+          "XNAS:DEMOA",
+          "new",
+          "sB",
+          "reuse"
+        ]
+      ]
+    },
+    {
+      "name": "same instant west",
+      "query": {
+        "story": "story-4",
+        "cutoff": "2026-06-30T17:00:00-07:00"
+      },
+      "expected": [
+        [
+          "issuer-B",
+          "sec-B",
+          "XNAS:DEMOB",
+          "new",
+          "sB",
+          "lB"
+        ],
+        [
+          "issuer-B",
+          "sec-B",
+          "XNAS:DEMOA",
+          "new",
+          "sB",
+          "reuse"
+        ]
+      ]
+    },
+    {
+      "name": "same instant east",
+      "query": {
+        "story": "story-4",
+        "cutoff": "2026-07-01T02:00:00+02:00"
+      },
+      "expected": [
+        [
+          "issuer-B",
+          "sec-B",
+          "XNAS:DEMOB",
+          "new",
+          "sB",
+          "lB"
+        ],
+        [
+          "issuer-B",
+          "sec-B",
+          "XNAS:DEMOA",
+          "new",
+          "sB",
+          "reuse"
+        ]
+      ]
+    },
+    {
+      "name": "before ambiguity",
+      "query": {
+        "story": "story-4",
+        "cutoff": "2026-07-31T23:59:59Z"
+      },
+      "expected": [
+        [
+          "issuer-B",
+          "sec-B",
+          "XNAS:DEMOB",
+          "new",
+          "sB",
+          "lB"
+        ],
+        [
+          "issuer-B",
+          "sec-B",
+          "XNAS:DEMOA",
+          "new",
+          "sB",
+          "reuse"
+        ]
+      ]
+    },
+    {
+      "name": "conflicting listing",
+      "query": {
+        "story": "story-4",
+        "cutoff": "2026-08-01T00:00:00Z"
+      },
+      "expected": [
+        [
+          "issuer-B",
+          "sec-B",
+          "XNAS:DEMOA",
+          "new",
+          "sB",
+          "reuse"
+        ]
+      ]
+    },
+    {
+      "name": "ambiguity ends",
+      "query": {
+        "story": "story-4",
+        "cutoff": "2026-09-01T00:00:00Z"
+      },
+      "expected": [
+        [
+          "issuer-B",
+          "sec-B",
+          "XNAS:DEMOB",
+          "new",
+          "sB",
+          "lB"
+        ],
+        [
+          "issuer-B",
+          "sec-B",
+          "XNAS:DEMOA",
+          "new",
+          "sB",
+          "reuse"
+        ]
+      ]
+    }
+  ]
+}
