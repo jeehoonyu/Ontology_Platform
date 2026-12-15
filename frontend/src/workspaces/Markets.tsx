@@ -3,7 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { api } from "../api";
 
 type Snapshot = {
-  symbol: string; fetched: number;
+  symbol: string; fetched: number; inference?: string;
   quote: null | {name:string; currency:string; price:number; asof:number; points:[number,number][]};
   stories: null | {item_id:string; title:string; url:string; published:number; score:number|null; method:string; modeled:boolean}[];
 };
@@ -73,6 +73,7 @@ export function Markets() {
           <h2>News sentiment</h2>
           <strong className="market-price">{scores.length ? signed(scores.reduce((a,b)=>a+b,0)/scores.length) : "No scores"}</strong>
           <p>{scores.length} of {stories.length} headlines scored · {stories.filter(s=>s.modeled).length} model scores</p>
+          {data.inference && <p>Automatic scoring · {data.inference}</p>}
           <small>Mean score from −1 to +1. Headline words measure tone only. Stories may mention multiple companies.</small>
           <p><label>Sentiment <select value={tone} onChange={e => setTone(e.target.value)}>
             {["All","Positive","Neutral","Negative","Unscored"].map(t => <option key={t}>{t}</option>)}

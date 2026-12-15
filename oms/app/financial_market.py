@@ -6,6 +6,8 @@ import math
 import os
 import re
 import time
+from functools import lru_cache
+from threading import Lock
 import xml.etree.ElementTree as ET
 from email.utils import parsedate_to_datetime
 from pathlib import Path
@@ -18,6 +20,39 @@ from .production_auth import require_permission
 
 router = APIRouter(dependencies=[Depends(require_permission("view"))])
 CACHE = {}
+TRAIN_LOCK = Lock()
+
+
+@lru_cache(maxsize=1)
+def trained(path, modified):
+    from newsent.model import TargetSentimentModel, load_training_csv
+    frame = load_training_csv(path)
+    if set(frame.label) != {-1, 0, 1} or frame.published_at.max().timestamp() > time.time():
+        raise ValueError("Expected three classes and no future labels")
+    return TargetSentimentModel().fit(frame), frame.published_at.max().timestamp(), set(frame.target)
+
+
+def enrich(raw, symbol):
+    items = headlines(raw, symbol, scores(symbol))
+    path = os.getenv("NEWSENT_TRAINING_CSV")
+    pending = [item for item in items if not item["modeled"]]
+    if not path or not pending:
+        return items, "disabled" if not path else "idle"
+    try:
+        with TRAIN_LOCK:
+            classifier, cutoff, targets = trained(path, Path(path).stat().st_mtime_ns)
+        if symbol not in targets:
+            return items, "unknown target"
+        eligible = [item for item in pending if item["published"] > cutoff]
+        if not eligible:
+            return items, "no eligible stories"
+        predictions = classifier.predict_proba([symbol] * len(eligible), [item["title"] for item in eligible])
+        for item, row in zip(eligible, predictions.itertuples(), strict=True):
+            item.update(score=float(row.p_positive - row.p_negative), method="newsent · automatic", modeled=True)
+        return items, "ready"
+    except Exception:
+        # Keep the independent price feed and imported scores usable on model failure.
+        return items, "unavailable"
 POS = set("beat beats growth gains gain surges surge rises rise upgrade upgrades strong record rally profits jumps".split())
 NEG = set("miss misses falls fall drops drop losses loss weak cuts downgrade downgrades lawsuit plunges slump declines".split())
 
@@ -100,7 +135,10 @@ async def market(symbol: str = Query(pattern=r"^[A-Z][A-Z0-9.-]{0,11}$")):
         if isinstance(raw, Exception):
             continue
         try:
-            result[key] = prices(raw, symbol) if key == "quote" else headlines(raw, symbol, await asyncio.to_thread(scores, symbol))
+            if key == "quote":
+                result[key] = prices(raw, symbol)
+            else:
+                result[key], result["inference"] = await asyncio.to_thread(enrich, raw, symbol)
         except (ValueError, TypeError, IndexError, KeyError, ET.ParseError, AttributeError):
             continue
     if result["quote"] and result["stories"] is not None:
