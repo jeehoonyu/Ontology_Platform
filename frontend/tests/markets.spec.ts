@@ -24,7 +24,7 @@ test("Markets filters sentiment and recovers from unavailable feeds", async ({pa
   await expect(panel.getByRole("img",{name:"MSFT daily prices"})).toBeVisible();
   await panel.getByLabel("Price history").selectOption("5");
   await panel.getByLabel("Refresh every minute").uncheck();
-  await expect(panel.getByRole("link")).toHaveCount(2);
+  await expect(panel.locator("article").getByRole("link")).toHaveCount(2);
   expect(await panel.evaluate(el=>el.scrollWidth-el.clientWidth)).toBeLessThanOrEqual(2);
 });
 test("Markets uses the most probable class even when the signed score is positive", async ({page}) => {
@@ -69,4 +69,26 @@ test("Company evidence and returns follow the price window", async ({page}) => {
   await expect(panel.getByText(/No directional outcomes/)).toBeVisible();
   await expect(panel.getByText(/Pending/)).toBeVisible();
   await expect(panel.getByText(/0.99%/)).toHaveCount(0);
+});
+
+test("Saved history remains accessible when live quotes fail", async ({page})=>{
+  await page.route("**/financial/market?*", route=>route.abort());
+  await page.route("**/financial/archive?*", route=>route.fulfill({json:{archive:{
+    listing:{issuer:"Apple",cik:"320193",security:"Common stock",exchange:"Nasdaq",
+      filing:"https://www.sec.gov/",verified:1700000000},closes:30,count:1,
+    recent:[{digest:"a",title:"Apple earnings",url:"https://example.org/",published:1699900000,seen:1700000000}],
+    observed:{samples:0,folds:[],hits:0,majority:0},
+    backfill:{samples:7,hits:1,majority:0,folds:[{time:1700000000,train:5,predicted:true,actual:true,baseline:false}]}
+  }}}));
+  await page.goto("/workspace/decision");
+  await page.getByText("Markets",{exact:true}).click();
+  const panel=page.getByRole("region",{name:"Saved financial history"});
+  await expect(panel.getByText(/Waiting for five/)).toBeVisible();
+  await panel.getByLabel("News timing").selectOption("published");
+  await panel.getByText("Inspect predictions").click();
+  await expect(panel.getByText(/Forecast up/)).toBeVisible();
+  await panel.getByText(/Latest saved headlines/).click();
+  await expect(panel.getByText(/First seen/)).toBeVisible();
+  await panel.getByLabel("News timing").selectOption("seen");
+  await expect(panel.getByText(/Forecast up/)).toHaveCount(0);
 });

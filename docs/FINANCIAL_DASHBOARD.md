@@ -46,3 +46,17 @@ For optional CPU inference install onnxruntime==1.32.0 and tokenizers==0.23.3 wi
 Set MARKET_NEWS_HISTORY=1 to send the public ticker to Google News for up to 100 search results over 90 days. The optional search supplements Yahoo only for history. Exact case-folded headline duplicates are skipped after stripping Google publisher suffixes. Syndicated variants can remain. Feed outages and missing sessions reduce coverage.
 
 Each session uses the mean positive-minus-negative probability or signed target score from the previous session's UTC date through midnight exclusive on the session date. The first point allows one preceding day. The return runs from that session's close to the next session's close. Current UTC day outcomes remain pending. Zero returns and zero scores are excluded from direction counts. Expand Historical validation to inspect dates and source links. The window changes with Price history. Search results are retrospective, selected today, and lack first-seen timestamps. No trading performance or point-in-time coverage is implied.
+
+## Persistent archive and independent direction checks
+
+Set MARKET_DB to an absolute writable SQLite file outside the checkout for the collector and the same path for the API. Configure FINBERT_DIR and the optional dependencies above. From oms run the following once per collection, preferably after US market close and again after UTC midnight.
+
+    python collect_markets.py
+
+This is a one-shot job. No background schedule is installed. It queries Yahoo and Google for four symbols. Repeated runs retain the first version per ticker and normalized title and the first completed close per UTC session date. Missing feeds may leave gaps. Keep a consistent FinBERT version per database. The archive is shared public market data visible to viewers through GET /financial/archive?symbol=NVDA. The dashboard shows the latest ten stored stories and full-history validation regardless of the live chart window.
+
+Listing evidence comes from the linked SEC Form 10-K records in app/market_archive.py. Each row ties issuer CIK to common stock and a Nasdaq symbol as reported in that filing. Check for changes before extending coverage. News associations are candidates. Do not treat those as verified issuer statements.
+
+The [December 15 snapshot](market-walk-forward.json) includes all chronological folds and source links. NVIDIA and Amazon were reserved before this run because Apple and Microsoft were inspected during development. The independent outcomes are Yahoo close directions, not human sentiment labels. FinBERT is frozen. For each issuer, aggregate matched scores from the preceding session date up to the new UTC session date. Exclude zero sums and unchanged returns. After five eligible prior outcomes, choose the sign orientation with better past accuracy (direct on ties). The baseline predicts the past majority direction (up on ties). Both wait until the UTC day after the outcome close. First-observed mode additionally waits for both price records to be collected and requires publication and observation inside the signal window.
+
+The initial publication-time evaluation matched 3/7 for NVDA and 5/9 for AMZN versus 3/7 and 2/9 for the baseline. The sample is small, historical search is selective and price data can be revised. First-observed mode has no settled predictions yet. The two development symbols are excluded from the independent total. Raw news and weights stay local.

@@ -1,0 +1,596 @@
+{
+  "AAPL": {
+    "listing": {
+      "symbol": "AAPL",
+      "issuer": "Apple Inc.",
+      "cik": "320193",
+      "security": "Common stock",
+      "exchange": "Nasdaq",
+      "filing": "https://www.sec.gov/Archives/edgar/data/320193/000032019325000079/aapl-20250927.htm",
+      "verified": 1797378238
+    },
+    "closes": 63,
+    "count": 109,
+    "backfill": {
+      "samples": 27,
+      "folds": [
+        {
+          "time": 1794441600,
+          "train": 5,
+          "predicted": false,
+          "actual": true,
+          "baseline": false
+        },
+        {
+          "time": 1794528000,
+          "train": 6,
+          "predicted": true,
+          "actual": false,
+          "baseline": false
+        },
+        {
+          "time": 1794787200,
+          "train": 7,
+          "predicted": false,
+          "actual": false,
+          "baseline": false
+        },
+        {
+          "time": 1794873600,
+          "train": 8,
+          "predicted": false,
+          "actual": true,
+          "baseline": false
+        },
+        {
+          "time": 1794960000,
+          "train": 9,
+          "predicted": false,
+          "actual": false,
+          "baseline": false
+        },
+        {
+          "time": 1795046400,
+          "train": 10,
+          "predicted": false,
+          "actual": false,
+          "baseline": false
+        },
+        {
+          "time": 1795132800,
+          "train": 11,
+          "predicted": true,
+          "actual": true,
+          "baseline": false
+        },
+        {
+          "time": 1795392000,
+          "train": 12,
+          "predicted": false,
+          "actual": true,
+          "baseline": false
+        },
+        {
+          "time": 1795478400,
+          "train": 13,
+          "predicted": false,
+          "actual": true,
+          "baseline": false
+        },
+        {
+          "time": 1795564800,
+          "train": 14,
+          "predicted": false,
+          "actual": true,
+          "baseline": false
+        },
+        {
+          "time": 1795737600,
+          "train": 15,
+          "predicted": false,
+          "actual": false,
+          "baseline": false
+        },
+        {
+          "time": 1795996800,
+          "train": 16,
+          "predicted": false,
+          "actual": false,
+          "baseline": true
+        },
+        {
+          "time": 1796083200,
+          "train": 17,
+          "predicted": false,
+          "actual": false,
+          "baseline": false
+        },
+        {
+          "time": 1796169600,
+          "train": 18,
+          "predicted": false,
+          "actual": false,
+          "baseline": false
+        },
+        {
+          "time": 1796256000,
+          "train": 19,
+          "predicted": false,
+          "actual": false,
+          "baseline": false
+        },
+        {
+          "time": 1796342400,
+          "train": 20,
+          "predicted": false,
+          "actual": true,
+          "baseline": false
+        },
+        {
+          "time": 1796601600,
+          "train": 21,
+          "predicted": false,
+          "actual": true,
+          "baseline": false
+        },
+        {
+          "time": 1796688000,
+          "train": 22,
+          "predicted": true,
+          "actual": false,
+          "baseline": false
+        },
+        {
+          "time": 1796774400,
+          "train": 23,
+          "predicted": false,
+          "actual": false,
+          "baseline": false
+        },
+        {
+          "time": 1796860800,
+          "train": 24,
+          "predicted": false,
+          "actual": false,
+          "baseline": false
+        },
+        {
+          "time": 1796947200,
+          "train": 25,
+          "predicted": false,
+          "actual": false,
+          "baseline": false
+        }
+      ],
+      "hits": 12,
+      "majority": 12
+    },
+    "observed": {
+      "samples": 0,
+      "folds": [],
+      "hits": 0,
+      "majority": 0
+    }
+  },
+  "MSFT": {
+    "listing": {
+      "symbol": "MSFT",
+      "issuer": "Microsoft Corporation",
+      "cik": "789019",
+      "security": "Common stock",
+      "exchange": "Nasdaq",
+      "filing": "https://www.sec.gov/Archives/edgar/data/789019/000095017025100235/msft-20250630.htm",
+      "verified": 1797378239
+    },
+    "closes": 63,
+    "count": 114,
+    "backfill": {
+      "samples": 39,
+      "folds": [
+        {
+          "time": 1792627200,
+          "train": 5,
+          "predicted": false,
+          "actual": true,
+          "baseline": true
+        },
+        {
+          "time": 1792713600,
+          "train": 6,
+          "predicted": true,
+          "actual": true,
+          "baseline": true
+        },
+        {
+          "time": 1792972800,
+          "train": 7,
+          "predicted": false,
+          "actual": false,
+          "baseline": true
+        },
+        {
+          "time": 1793059200,
+          "train": 8,
+          "predicted": false,
+          "actual": false,
+          "baseline": true
+        },
+        {
+          "time": 1793232000,
+          "train": 10,
+          "predicted": true,
+          "actual": false,
+          "baseline": true
+        },
+        {
+          "time": 1793318400,
+          "train": 10,
+          "predicted": false,
+          "actual": false,
+          "baseline": true
+        },
+        {
+          "time": 1793577600,
+          "train": 11,
+          "predicted": false,
+          "actual": true,
+          "baseline": false
+        },
+        {
+          "time": 1793664000,
+          "train": 12,
+          "predicted": false,
+          "actual": true,
+          "baseline": false
+        },
+        {
+          "time": 1793750400,
+          "train": 13,
+          "predicted": false,
+          "actual": false,
+          "baseline": false
+        },
+        {
+          "time": 1793836800,
+          "train": 14,
+          "predicted": false,
+          "actual": false,
+          "baseline": true
+        },
+        {
+          "time": 1793923200,
+          "train": 15,
+          "predicted": false,
+          "actual": true,
+          "baseline": false
+        },
+        {
+          "time": 1794182400,
+          "train": 16,
+          "predicted": true,
+          "actual": false,
+          "baseline": false
+        },
+        {
+          "time": 1794355200,
+          "train": 18,
+          "predicted": false,
+          "actual": true,
+          "baseline": false
+        },
+        {
+          "time": 1794441600,
+          "train": 18,
+          "predicted": false,
+          "actual": true,
+          "baseline": false
+        },
+        {
+          "time": 1794528000,
+          "train": 19,
+          "predicted": true,
+          "actual": false,
+          "baseline": false
+        },
+        {
+          "time": 1794787200,
+          "train": 20,
+          "predicted": true,
+          "actual": false,
+          "baseline": true
+        },
+        {
+          "time": 1794873600,
+          "train": 21,
+          "predicted": false,
+          "actual": true,
+          "baseline": false
+        },
+        {
+          "time": 1794960000,
+          "train": 22,
+          "predicted": false,
+          "actual": false,
+          "baseline": false
+        },
+        {
+          "time": 1795046400,
+          "train": 23,
+          "predicted": true,
+          "actual": false,
+          "baseline": false
+        },
+        {
+          "time": 1795132800,
+          "train": 24,
+          "predicted": true,
+          "actual": true,
+          "baseline": false
+        },
+        {
+          "time": 1795478400,
+          "train": 26,
+          "predicted": true,
+          "actual": false,
+          "baseline": false
+        },
+        {
+          "time": 1795564800,
+          "train": 26,
+          "predicted": true,
+          "actual": true,
+          "baseline": false
+        },
+        {
+          "time": 1795737600,
+          "train": 27,
+          "predicted": false,
+          "actual": false,
+          "baseline": false
+        },
+        {
+          "time": 1795996800,
+          "train": 28,
+          "predicted": false,
+          "actual": false,
+          "baseline": false
+        },
+        {
+          "time": 1796083200,
+          "train": 29,
+          "predicted": true,
+          "actual": true,
+          "baseline": false
+        },
+        {
+          "time": 1796169600,
+          "train": 30,
+          "predicted": false,
+          "actual": false,
+          "baseline": false
+        },
+        {
+          "time": 1796256000,
+          "train": 31,
+          "predicted": false,
+          "actual": false,
+          "baseline": false
+        },
+        {
+          "time": 1796342400,
+          "train": 32,
+          "predicted": true,
+          "actual": true,
+          "baseline": false
+        },
+        {
+          "time": 1796601600,
+          "train": 33,
+          "predicted": false,
+          "actual": true,
+          "baseline": false
+        },
+        {
+          "time": 1796688000,
+          "train": 34,
+          "predicted": false,
+          "actual": false,
+          "baseline": false
+        },
+        {
+          "time": 1796774400,
+          "train": 35,
+          "predicted": false,
+          "actual": false,
+          "baseline": false
+        },
+        {
+          "time": 1796860800,
+          "train": 36,
+          "predicted": false,
+          "actual": false,
+          "baseline": false
+        },
+        {
+          "time": 1796947200,
+          "train": 37,
+          "predicted": false,
+          "actual": false,
+          "baseline": false
+        }
+      ],
+      "hits": 19,
+      "majority": 16
+    },
+    "observed": {
+      "samples": 0,
+      "folds": [],
+      "hits": 0,
+      "majority": 0
+    }
+  },
+  "NVDA": {
+    "listing": {
+      "symbol": "NVDA",
+      "issuer": "NVIDIA Corporation",
+      "cik": "1045810",
+      "security": "Common stock",
+      "exchange": "Nasdaq",
+      "filing": "https://www.sec.gov/Archives/edgar/data/1045810/000104581026000021/nvda-20260125.htm",
+      "verified": 1797378241
+    },
+    "closes": 63,
+    "count": 102,
+    "backfill": {
+      "samples": 13,
+      "folds": [
+        {
+          "time": 1796256000,
+          "train": 6,
+          "predicted": false,
+          "actual": false,
+          "baseline": true
+        },
+        {
+          "time": 1796342400,
+          "train": 6,
+          "predicted": true,
+          "actual": false,
+          "baseline": true
+        },
+        {
+          "time": 1796601600,
+          "train": 7,
+          "predicted": false,
+          "actual": false,
+          "baseline": false
+        },
+        {
+          "time": 1796688000,
+          "train": 8,
+          "predicted": false,
+          "actual": true,
+          "baseline": false
+        },
+        {
+          "time": 1796774400,
+          "train": 9,
+          "predicted": true,
+          "actual": false,
+          "baseline": false
+        },
+        {
+          "time": 1796860800,
+          "train": 10,
+          "predicted": false,
+          "actual": true,
+          "baseline": false
+        },
+        {
+          "time": 1796947200,
+          "train": 11,
+          "predicted": false,
+          "actual": false,
+          "baseline": false
+        }
+      ],
+      "hits": 3,
+      "majority": 3
+    },
+    "observed": {
+      "samples": 0,
+      "folds": [],
+      "hits": 0,
+      "majority": 0
+    }
+  },
+  "AMZN": {
+    "listing": {
+      "symbol": "AMZN",
+      "issuer": "Amazon.com, Inc.",
+      "cik": "1018724",
+      "security": "Common stock",
+      "exchange": "Nasdaq",
+      "filing": "https://www.sec.gov/Archives/edgar/data/1018724/000101872426000004/amzn-20251231.htm",
+      "verified": 1797378241
+    },
+    "closes": 63,
+    "count": 109,
+    "backfill": {
+      "samples": 14,
+      "folds": [
+        {
+          "time": 1794960000,
+          "train": 5,
+          "predicted": false,
+          "actual": false,
+          "baseline": true
+        },
+        {
+          "time": 1795132800,
+          "train": 6,
+          "predicted": true,
+          "actual": true,
+          "baseline": true
+        },
+        {
+          "time": 1795392000,
+          "train": 6,
+          "predicted": false,
+          "actual": false,
+          "baseline": true
+        },
+        {
+          "time": 1795478400,
+          "train": 7,
+          "predicted": true,
+          "actual": false,
+          "baseline": true
+        },
+        {
+          "time": 1795996800,
+          "train": 9,
+          "predicted": false,
+          "actual": true,
+          "baseline": false
+        },
+        {
+          "time": 1796169600,
+          "train": 10,
+          "predicted": false,
+          "actual": false,
+          "baseline": true
+        },
+        {
+          "time": 1796256000,
+          "train": 10,
+          "predicted": false,
+          "actual": false,
+          "baseline": true
+        },
+        {
+          "time": 1796601600,
+          "train": 12,
+          "predicted": false,
+          "actual": true,
+          "baseline": false
+        },
+        {
+          "time": 1796688000,
+          "train": 12,
+          "predicted": true,
+          "actual": false,
+          "baseline": false
+        }
+      ],
+      "hits": 5,
+      "majority": 2
+    },
+    "observed": {
+      "samples": 0,
+      "folds": [],
+      "hits": 0,
+      "majority": 0
+    }
+  }
+}

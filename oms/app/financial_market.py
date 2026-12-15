@@ -185,3 +185,8 @@ async def market(symbol: str = Query(pattern=r"^[A-Z][A-Z0-9.-]{0,11}$")):
             CACHE.pop(next(iter(CACHE)))
         CACHE[symbol] = result
     return result
+
+@router.get("/financial/archive")
+async def archive(symbol: str = Query(pattern=r"^[A-Z][A-Z0-9.-]{0,11}$")):
+    from .market_archive import report
+    return {"archive": await asyncio.to_thread(report, symbol)}

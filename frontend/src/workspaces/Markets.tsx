@@ -14,6 +14,57 @@ type Snapshot = {
 const date = (seconds:number) => new Date(seconds*1000).toLocaleString();
 const signed = (n:number) => (n > 0 ? "+" : "") + n.toFixed(2);
 
+type Trial = {
+  samples:number; hits:number; majority:number;
+  folds:{time:number; train:number; predicted:boolean; actual:boolean; baseline:boolean}[];
+};
+type Archive = {
+  listing:{issuer:string; cik:string; security:string; exchange:string; filing:string; verified:number};
+  closes:number; count:number; observed:Trial; backfill:Trial;
+  recent:{digest:string; title:string; url:string; published:number; seen:number; clause?:string}[];
+};
+
+function ArchivePanel({symbol}:{symbol:string}) {
+  const [observed,setObserved] = useState(true);
+  const query = useQuery({
+    queryKey:["financial-archive",symbol],
+    queryFn:()=>api<{archive:Archive|null}>("/financial/archive?symbol="+encodeURIComponent(symbol)),
+    refetchInterval:60000, retry:false
+  });
+  const data = query.data?.archive;
+  if (query.isError) return <p>Archive unavailable.</p>;
+  if (!data) return query.isLoading ? null : <p>No saved history for {symbol}.</p>;
+  const {listing,recent} = data;
+  const trial = observed ? data.observed : data.backfill;
+  const n = trial.folds.length;
+  return <section aria-label="Saved financial history">
+    <h3>Saved history · {symbol}</h3>
+    <p>{data.count} news records · {data.closes} daily closes</p>
+    <p>{listing.issuer} (CIK {listing.cik}) → {listing.security} → {listing.exchange} · {symbol}</p>
+    <a href={listing.filing} target="_blank" rel="noopener noreferrer">Verified in SEC filing</a>
+    <p><small>Verified {date(listing.verified)}. Story mentions remain unverified.</small></p>
+    <h3>Walk-forward validation</h3>
+    <label>News timing <select value={observed?"seen":"published"} onChange={e=>setObserved(e.target.value==="seen")}>
+      <option value="seen">First observed</option><option value="published">Publication time (backfill)</option>
+    </select></label>
+    {!observed && <p>Retrospective search. Historical availability is unknown.</p>}
+    <p>{trial.samples} completed signals · {n} predictions</p>
+    {n ? <>
+      <strong>Direction matched {trial.hits}/{n} · Majority baseline {trial.majority}/{n}</strong>
+      <details><summary>Inspect predictions</summary>
+        {[...trial.folds].reverse().map(f=><p key={f.time}>
+          {new Date(f.time*1000).toLocaleDateString("en-CA",{timeZone:"UTC"})} · {f.train} training examples · Forecast {f.predicted?"up":"down"} · Actual {f.actual?"up":"down"} · Baseline {f.baseline?"up":"down"}
+        </p>)}
+      </details>
+    </> : <p>Waiting for five settled training signals and a later test outcome.</p>}
+    <small>Each session uses earlier settled returns to choose direct or inverse FinBERT sentiment. Only nonzero signals and returns count.</small>
+    <details><summary>Latest saved headlines ({recent.length})</summary>
+      {recent.map(s=><p key={s.digest}><a href={s.url} target="_blank" rel="noopener noreferrer">{s.title}</a>
+        <br/>Published {date(s.published)} · First seen {date(s.seen)}<br/>{s.clause?"Candidate mention":"No explicit match"}</p>)}
+    </details>
+  </section>;
+}
+
 export function Markets() {
   const [ticker, setTicker] = useState("AAPL");
   const [symbol, setSymbol] = useState(ticker);
@@ -54,6 +105,7 @@ export function Markets() {
     </form>
     {query.isFetching && <p role="status">Updating {symbol}…</p>}
     {query.isError && <p role="alert">Update failed. {data && "Showing the previous snapshot."} Try Refresh.</p>}
+    {!data && <ArchivePanel key={symbol} symbol={symbol} />}
     {data && <>
       <p>Yahoo Finance · May be delayed · Checked {date(data.fetched)} · Cached for up to one minute</p>
       <div className="market-grid">
@@ -99,6 +151,7 @@ export function Markets() {
               </details>
             </> : <p>Insufficient price history.</p>}
           </> : <p>Check the ticker or retry when the feed is available.</p>}
+          <ArchivePanel key={symbol} symbol={symbol} />
         </section>
         <section>
           <h2>News sentiment</h2>
