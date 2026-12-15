@@ -245,6 +245,8 @@ function Splitter({ slot, size, onResize, onStart, onPreview, onCommit, onCancel
   // The direction the pointer has to travel to make this slot wider: a right
   // slot grows when the pointer moves left. Getting this backwards makes the
   // control feel broken rather than look broken.
+  const vertical = slot === "bottom";
+  const startY = useRef(0);
   const sign = slot === "right" ? -1 : 1;
 
   useEffect(() => {
@@ -253,6 +255,7 @@ function Splitter({ slot, size, onResize, onStart, onPreview, onCommit, onCancel
       const host = document.querySelector(`.pane-slot-${slot}`);
       if (!host) return;
       const rect = host.getBoundingClientRect();
+      if (vertical) return onPreview(startY.current - event.clientY);
       onPreview(sign > 0 ? event.clientX - rect.left : rect.right - event.clientX);
     };
     const stop = () => {
@@ -278,26 +281,27 @@ function Splitter({ slot, size, onResize, onStart, onPreview, onCommit, onCancel
       window.removeEventListener("pointercancel", cancel);
       window.removeEventListener("keydown", escape);
     };
-  }, [dragging, slot, sign, onPreview, onCommit, onCancel]);
+  }, [dragging, slot, vertical, sign, onPreview, onCommit, onCancel]);
 
   return (
     <button
       type="button"
       className="pane-splitter"
       role="separator"
-      aria-orientation="vertical"
+      aria-orientation={vertical ? "horizontal" : "vertical"}
       aria-label={`Resize ${slot} pane`}
       aria-valuenow={size}
       aria-valuemin={MIN_SLOT_PX}
       aria-valuemax={MAX_SLOT_PX}
-      onPointerDown={() => {
+      onPointerDown={(event) => {
+        startY.current = event.clientY + size;
         onStart();
         setDragging(true);
       }}
       onKeyDown={(event) => {
         const step = event.shiftKey ? 48 : 16;
-        if (event.key === "ArrowRight") onResize(size + sign * step);
-        else if (event.key === "ArrowLeft") onResize(size - sign * step);
+        if (event.key === (vertical ? "ArrowUp" : "ArrowRight")) onResize(size + sign * step);
+        else if (event.key === (vertical ? "ArrowDown" : "ArrowLeft")) onResize(size - sign * step);
         else if (event.key === "Home") onResize(MIN_SLOT_PX);
         else if (event.key === "End") onResize(MAX_SLOT_PX);
         else return;
@@ -404,6 +408,7 @@ export function PaneHost({ state, render }: {
   // The row's width, which caps a side slot nobody has sized. Measured before
   // paint, so the first frame is already the capped one.
   const row = useRef<HTMLDivElement | null>(null);
+  const [focusCanvas, setFocusCanvas] = useState(false);
   const [rowWidth, setRowWidth] = useState(0);
   const mounted = layout !== null;
   useLayoutEffect(() => {
@@ -416,7 +421,9 @@ export function PaneHost({ state, render }: {
     return () => observer.disconnect();
   }, [mounted]);
   if (!layout) return null;
-  const widthOf = (slot: SlotName) => sideWidth(layout, panes, slot, rowWidth);
+  const pipeline = state.screen === "pipeline";
+  const bottomHeight = layout.sizes.bottom ?? 320;
+  const widthOf = (slot: SlotName) => slot === "bottom" ? bottomHeight : sideWidth(layout, panes, slot, rowWidth);
   const byId = new Map(panes.map((pane) => [pane.id, pane]));
   const hiddenPanes = layout.hidden.map((id) => byId.get(id)).filter(Boolean) as PaneSpec[];
   const occupied = (slot: SlotName) => layout.slots[slot].some((id) => !layout.hidden.includes(id));
@@ -437,7 +444,8 @@ export function PaneHost({ state, render }: {
   );
 
   return (
-      <div className="pane-host">
+      <div className={focusCanvas ? "pane-host canvas-focused" : "pane-host"}
+           style={pipeline && occupied("bottom") ? { "--bottom-height": bottomHeight + "px" } as CSSProperties : undefined}>
         <div className="pane-host-bar">
           {/* Nothing can be lost: a hidden pane is always one control away. */}
           <select
@@ -476,7 +484,10 @@ export function PaneHost({ state, render }: {
           {/* Named for what it touches: this screen's panes, in this browser. It was
               `Reset layout`, on a screen where the graph's node positions are also a
               layout and are shared with everyone who opens it. V8 of GOAL_MOVEMENT. */}
-          <button type="button" onClick={reset}>Reset panes</button>
+          {pipeline && <button type="button" aria-pressed={focusCanvas} onClick={() => setFocusCanvas(!focusCanvas)}>
+            {focusCanvas ? "Restore layout" : "Focus canvas"}
+          </button>}
+          <button type="button" onClick={() => { setFocusCanvas(false); reset(); }}>Reset panes</button>
         </div>
         <div className="pane-host-row" ref={row}>
           {(["left", "center", "right"] as SlotName[]).map((slot) => (
@@ -505,6 +516,14 @@ export function PaneHost({ state, render }: {
             </Fragment>
           ))}
         </div>
+        {pipeline && occupied("bottom") && <div className="bottom-size">
+          {splitter("bottom")}
+          <select aria-label="Bottom pane height" value={bottomHeight}
+                  onChange={event => update(setSize(layout, "bottom", Number(event.target.value)))}>
+            {Array.from(new Set([160, 220, 320, 480, bottomHeight])).sort((a,b) => a-b).map(px =>
+              <option value={px} key={px}>{px}px</option>)}
+          </select>
+        </div>}
         <Slot name="bottom">
           {layout.slots.bottom.filter((id) => !layout.hidden.includes(id)).map((id) => {
             const spec = byId.get(id);

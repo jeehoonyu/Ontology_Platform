@@ -218,6 +218,8 @@ export function PipelineCanvas({
   const nodes = allNodes.filter((node) => !hiddenNodes.has(node.id));
   const hiddenCount = allNodes.length - nodes.length;
   const byId = new Map(nodes.map((node) => [node.id, node]));
+  const stageWidth = nodes.reduce((w, n) => Math.max(w, n.position.x + NODE_WIDTH + 64), 1500);
+  const stageHeight = nodes.reduce((h, n) => Math.max(h, n.position.y + NODE_HEIGHT + 64), 700);
   const selectedNode = byId.get(selectedNodeId);
   const hiddenNeighbours = new Map<string, number>();
   for (const edge of canvas?.edges || []) {
@@ -261,7 +263,7 @@ export function PipelineCanvas({
       <div
         ref={droppable.setNodeRef}
         className="pipeline-canvas-drop"
-        style={{ minWidth: 1500 * zoom, minHeight: 700 * zoom }}
+        style={{ minWidth: stageWidth * zoom, minHeight: stageHeight * zoom }}
       >
       {/* These three rendered and did nothing, while a working copy of the same
           three sat in the document action row beside Deploy and Delete node --
@@ -291,14 +293,14 @@ export function PipelineCanvas({
         </p>
       ) : null}
       {!allNodes.length && <div className="empty canvas-empty">Generate an ontology draft or create a pipeline graph to start.</div>}
-      <div className="canvas-stage" ref={stageRef} style={{ transform: `translate(${offset.x}px, ${offset.y}px) scale(${zoom})` }}>
+      <div className="canvas-stage" ref={stageRef} style={{ width: stageWidth, height: stageHeight, transform: `translate(${offset.x}px, ${offset.y}px) scale(${zoom})` }}>
         <LassoSurface selecting={selecting} />
         {ghost && <div aria-hidden="true" className="canvas-drop-ghost"
           style={{ left: ghost.x, top: ghost.y, width: NODE_WIDTH, height: NODE_HEIGHT }}>{ghost.label}</div>}
         {lasso ? (
           <div className="canvas-lasso" style={{ left: lasso.x, top: lasso.y, width: lasso.width, height: lasso.height }} />
         ) : null}
-        <svg viewBox="0 0 1500 700" className="edge-layer">
+        <svg viewBox={`0 0 ${stageWidth} ${stageHeight}`} className="edge-layer">
           {(canvas?.edges || []).map((edge) => {
             const source = byId.get(edge.source);
             const target = byId.get(edge.target);

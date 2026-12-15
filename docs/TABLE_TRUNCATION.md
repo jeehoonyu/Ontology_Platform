@@ -34,8 +34,8 @@ way to the rest names items nobody can reach.
 
 | File | Line | In | Cuts | How | Note from the true total | Rest reachable |
 | --- | --- | --- | --- | --- | --- | --- |
-| `components/canvas/PipelineCanvas.tsx` | 584 | `MiniGraph` | `nodes` (slice) | held as shown | **no** | **no** |
-| `components/canvas/PipelineCanvas.tsx` | 593 | `MiniGraph` | `edges` (slice) | mapped | **no** | **no** |
+| `components/canvas/PipelineCanvas.tsx` | 586 | `MiniGraph` | `nodes` (slice) | held as shown | **no** | **no** |
+| `components/canvas/PipelineCanvas.tsx` | 595 | `MiniGraph` | `edges` (slice) | mapped | **no** | **no** |
 | `components/shell/Sidebar.tsx` | 286 | `RecentList` | `recents` (slice) | held as shownRecents, all on request | yes | yes |
 | `workspaces/DecisionWorkspace.tsx` | 129 | `RiskBoard` | `finding.risk.drivers` (slice) | mapped | **no** | **no** |
 | `workspaces/Home.tsx` | 163 | `ProjectList` | `projects` (slice) | held as shownProjects, all on request | yes | yes |
@@ -125,10 +125,10 @@ A view that leaves out what someone hid, read by the name of the set it drops. I
 | `components/canvas/PipelineCanvas.tsx` | 145 | `PipelineCanvas` | `started` | prefix dropped |
 | `components/canvas/PipelineCanvas.tsx` | 180 | `PipelineCanvas` | `id` | text |
 | `components/canvas/PipelineCanvas.tsx` | 183 | `PipelineCanvas` | `id` | prefix dropped |
-| `components/canvas/PipelineCanvas.tsx` | 379 | `PipelineCanvas` | `action.label` | text |
-| `components/canvas/PipelineCanvas.tsx` | 602 | `MiniGraph` | `asString(node.kind || node.type || "?")` | text |
-| `components/layout/Pane.tsx` | 385 | `usePaneLayout` | `active` | prefix dropped |
-| `components/layout/Pane.tsx` | 386 | `usePaneLayout` | `over` | prefix dropped |
+| `components/canvas/PipelineCanvas.tsx` | 381 | `PipelineCanvas` | `action.label` | text |
+| `components/canvas/PipelineCanvas.tsx` | 604 | `MiniGraph` | `asString(node.kind || node.type || "?")` | text |
+| `components/layout/Pane.tsx` | 389 | `usePaneLayout` | `active` | prefix dropped |
+| `components/layout/Pane.tsx` | 390 | `usePaneLayout` | `over` | prefix dropped |
 | `lib/builderKernel.ts` | 17 | `duplicateSelection` | `crypto.randomUUID()` | text |
 | `lib/builderKernel.ts` | 22 | `duplicateSelection` | `crypto.randomUUID()` | text |
 | `workspaces/Analytics.tsx` | 62 | `truncate` | `text` | text |
@@ -139,11 +139,11 @@ A view that leaves out what someone hid, read by the name of the set it drops. I
 | `workspaces/OntologyRegistryPanel.tsx` | 152 | `OntologyRegistryPanel` | `selected.checksum?` | text |
 | `workspaces/OntologyRegistryPanel.tsx` | 177 | `OntologyRegistryPanel` | `packageInfo.sha256` | text |
 | `workspaces/OpsWorkspace.tsx` | 142 | `IncidentsTab` | `alerts` | request payload |
-| `workspaces/PipelineBuilder.tsx` | 665 | `PipelineBuilder` | `current` | last dropped |
-| `workspaces/PipelineBuilder.tsx` | 841 | `PipelineBuilder` | `id` | prefix dropped |
-| `workspaces/PipelineBuilder.tsx` | 841 | `PipelineBuilder` | `over` | prefix dropped |
-| `workspaces/PipelineBuilder.tsx` | 846 | `PipelineBuilder` | `id` | prefix dropped |
-| `workspaces/PipelineBuilder.tsx` | 965 | `PipelineBuilder` | `id` | prefix dropped |
+| `workspaces/PipelineBuilder.tsx` | 667 | `PipelineBuilder` | `current` | last dropped |
+| `workspaces/PipelineBuilder.tsx` | 843 | `PipelineBuilder` | `id` | prefix dropped |
+| `workspaces/PipelineBuilder.tsx` | 843 | `PipelineBuilder` | `over` | prefix dropped |
+| `workspaces/PipelineBuilder.tsx` | 848 | `PipelineBuilder` | `id` | prefix dropped |
+| `workspaces/PipelineBuilder.tsx` | 967 | `PipelineBuilder` | `id` | prefix dropped |
 | `workspaces/VisualBuilder.tsx` | 185 | `collaborationClientId` | `Math.random().toString(36)` | text |
 | `workspaces/VisualBuilder.tsx` | 624 | `ArtifactEditor` | `crypto.randomUUID()` | text |
 | `workspaces/VisualBuilder.tsx` | 729 | `ArtifactEditor` | `crypto.randomUUID()` | text |

@@ -3233,8 +3233,8 @@ pre {
 .edge-layer {
   position: absolute;
   inset: 0;
-  width: 1500px;
-  height: 700px;
+  width: 100%;
+  height: 100%;
   pointer-events: none;
 }
 
@@ -8947,3 +8947,22 @@ pre {
   margin: 0;
   line-height: 1.5;
 }
+
+.canvas-tools > [role="group"] {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+  border-left: 1px solid var(--border-subtle-cool);
+  padding-left: 5px;
+}
+.pipeline-workbench-page .pane-host-bar { flex-wrap: wrap; }
+.bottom-size { display: flex; align-items: center; gap: 8px; }
+.bottom-size .pane-splitter { flex: 1; height: 10px; cursor: row-resize; }
+.pipeline-workbench-page .bottom-size + .pane-slot-bottom {
+  height: min(var(--bottom-height, 220px), 60vh);
+  overflow: auto;
+}
+.pipeline-workbench-page .pane-slot-bottom > .pane { flex: none; }
+.canvas-focused .pane-slot:not(.pane-slot-center),
+.canvas-focused .pane-splitter, .canvas-focused .bottom-size,
+.canvas-focused .pane-width { display: none; }
