@@ -35,6 +35,9 @@ Connect chart and map selections to dashboard filters. Show loading, failure and
 
 Use the [financial roadmap](https://github.com/jeehoonyu/Ontology_Platform/blob/codex/financial-ontology-roadmap/docs/FINANCIAL_ONTOLOGY_ROADMAP.md) to test which securities a story affected at a chosen date. Show the evidence for each reviewed link. Verify that later evidence and unreviewed candidates stay out of historical results.
 
-## Open questions
+## Release evidence
 
-No release sequencing questions remain.
+- [Phase 1](https://github.com/jeehoonyu/Ontology_Platform/pull/54) passed all 13 jobs. The local browser report recorded 721 passes and zero failures.
+- [Phase 2](https://github.com/jeehoonyu/Ontology_Platform/pull/55) passed all 13 jobs, including a graph beyond the initial canvas and pane height restoration.
+- [Phase 3](https://github.com/jeehoonyu/Ontology_Platform/pull/56) passed all 13 jobs, including dashboard filtering over 50,000 records and a published layout after draft edits.
+- Follow the [historical replay guide](FINANCIAL_REPLAY.md) to repeat the Phase 4 pilot and inspect its 30 synthetic cases.
