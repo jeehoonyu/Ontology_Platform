@@ -44,3 +44,29 @@ test("Markets uses the most probable class even when the signed score is positiv
   await filter.selectOption("Neutral");
   await expect(panel.getByText("Annual meeting")).toBeVisible();
 });
+
+test("Company evidence and returns follow the price window", async ({page}) => {
+  const points = Array.from({length:8}, (_,i)=>[1700000000+i*86400,100+i]);
+  await page.route("**/financial/market?*", route=>route.fulfill({json:{
+    symbol:"AAPL", fetched:1700900000, quote:{name:"Apple",currency:"USD",price:107,asof:1700800000,points},
+    stories:[{item_id:"a",title:"Apple rises while Microsoft falls",url:"https://example.org/",
+      published:1700000000,score:0,method:"Baseline",modeled:true,clause:"Apple rises",
+      company_score:0.8,company_method:"FinBERT",company_label:"Positive"}],
+    relationships:[{kind:"story_issuer",source:"a",target:"issuer:apple"}],
+    history:[{time:points[1][0],score:0.8,count:1,move:0.99,evidence:["a"]},
+             {time:points[7][0],score:-0.1,count:1,move:null}]
+  }}));
+  await page.goto("/workspace/decision");
+  await page.getByText("Markets",{exact:true}).click();
+  const panel=page.locator(".markets");
+  await expect(panel.getByText(/FinBERT.*Apple rises/)).toBeVisible();
+  await panel.getByText("Proposed ontology links").click();
+  await expect(panel.getByText(/issuer:apple/)).toBeVisible();
+  await expect(panel.getByRole("img",{name:"AAPL company sentiment trend"})).toBeVisible();
+  await panel.getByText(/1 of 1 directions matched/).click();
+  await expect(panel.getByText(/0.99%/)).toBeVisible();
+  await panel.getByLabel("Price history").selectOption("5");
+  await expect(panel.getByText(/No directional outcomes/)).toBeVisible();
+  await expect(panel.getByText(/Pending/)).toBeVisible();
+  await expect(panel.getByText(/0.99%/)).toHaveCount(0);
+});

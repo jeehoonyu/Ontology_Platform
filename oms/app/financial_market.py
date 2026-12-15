@@ -16,6 +16,7 @@ from urllib.parse import urlsplit
 import httpx
 from fastapi import APIRouter, Depends, Query
 
+from .company_sentiment import analyze
 from .production_auth import require_permission
 
 router = APIRouter(dependencies=[Depends(require_permission("view"))])
@@ -95,7 +96,7 @@ def scores(symbol):
     return result
 
 
-def headlines(raw, symbol, model):
+def headlines(raw, symbol, model, limit=20):
     if b"<!DOCTYPE" in raw.upper():
         raise ValueError()
     items = {}
@@ -114,7 +115,7 @@ def headlines(raw, symbol, model):
         score, method = model.get(key, ((pos-neg)/(pos+neg) if pos+neg else None, "Headline words"))
         items.setdefault(key, dict(item_id=key, target=symbol, title=title, url=link,
                                    published=published, score=score, method=method, modeled=key in model))
-    return sorted(items.values(), key=lambda i: -i["published"])[:20]
+    return sorted(items.values(), key=lambda i: -i["published"])[:limit]
 
 
 def prices(raw, symbol):
@@ -148,6 +149,8 @@ async def market(symbol: str = Query(pattern=r"^[A-Z][A-Z0-9.-]{0,11}$")):
         return cached
     urls = [f"https://query1.finance.yahoo.com/v8/finance/chart/{symbol}?range=3mo&interval=1d",
             f"https://feeds.finance.yahoo.com/rss/2.0/headline?s={symbol}&region=US&lang=en-US"]
+    if os.getenv("MARKET_NEWS_HISTORY") == "1":
+        urls.append(f"https://news.google.com/rss/search?q={symbol}+stock+when:90d&hl=en-US&gl=US&ceid=US:en")
     async with httpx.AsyncClient(timeout=8, headers={"User-Agent": "OntologyPlatform/1.0 (market research)"}) as client:
         responses = await asyncio.gather(*(fetch(client, url) for url in urls), return_exceptions=True)
     result = dict(symbol=symbol, fetched=now, quote=None, stories=None)
@@ -161,6 +164,22 @@ async def market(symbol: str = Query(pattern=r"^[A-Z][A-Z0-9.-]{0,11}$")):
                 result[key], result["inference"] = await asyncio.to_thread(enrich, raw, symbol)
         except (ValueError, TypeError, IndexError, KeyError, ET.ParseError, AttributeError):
             continue
+    if len(responses) > 2:
+        result["archive"] = None
+        if isinstance(responses[2], bytes):
+            try:
+                archive = headlines(responses[2], symbol, {}, limit=100)
+                existing = {s["title"].casefold() for s in result["stories"] or []}
+                result["archive"] = []
+                for story in archive:
+                    headline = story["title"].rsplit(" - ", 1)[0]
+                    if headline.casefold() not in existing:
+                        existing.add(headline.casefold())
+                        story["headline"] = headline
+                        result["archive"].append(story)
+            except (ValueError, TypeError, OverflowError, ET.ParseError):
+                pass
+    await asyncio.to_thread(analyze, result)
     if result["quote"] and result["stories"] is not None:
         if len(CACHE) >= 128:
             CACHE.pop(next(iter(CACHE)))

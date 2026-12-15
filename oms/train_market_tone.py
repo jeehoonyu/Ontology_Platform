@@ -47,6 +47,15 @@ def main():
                   majority_accuracy=float((held.label == frame.iloc[train].label.mode()[0]).mean()),
                   confusion=confusion_matrix(held.label, pred).tolist(),
                   scores=classification_report(held.label, pred, target_names=["negative","neutral","positive"], output_dict=True))
+    if os.getenv("FINBERT_DIR"):
+        from app.finbert import classify
+        other = np.argmax(classify(held.headline.tolist()), axis=1) - 1
+        report["finbert"] = dict(
+            revision="Xenova/finbert@8f269abebfdd9009d7d9b5e96af7e5c6bfe50b20",
+            warning="Possible PhraseBank training overlap for FinBERT. Descriptive comparison only.",
+            agreement=float((other == pred).mean()),
+            confusion=confusion_matrix(held.label, other).tolist(),
+            scores=classification_report(held.label, other, target_names=["negative", "neutral", "positive"], output_dict=True))
     print(json.dumps(report, indent=2))
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(data)

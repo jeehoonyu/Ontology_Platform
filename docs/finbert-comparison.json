@@ -1,0 +1,112 @@
+{
+  "source": "https://huggingface.co/datasets/takala/financial_phrasebank/resolve/8d3fe0c36d5feec6b3cc5e455b0fcb4820fb9964/data/FinancialPhraseBank-v1.0.zip",
+  "digest": "0e1a06c4900fdae46091d031068601e3773ba067c7cecb5b0da1dcba5ce989a6",
+  "train": 3877,
+  "test": 969,
+  "majority_accuracy": 0.5944272445820433,
+  "confusion": [
+    [
+      85,
+      28,
+      8
+    ],
+    [
+      24,
+      479,
+      73
+    ],
+    [
+      14,
+      80,
+      178
+    ]
+  ],
+  "scores": {
+    "negative": {
+      "precision": 0.6910569105691057,
+      "recall": 0.7024793388429752,
+      "f1-score": 0.6967213114754098,
+      "support": 121.0
+    },
+    "neutral": {
+      "precision": 0.8160136286201022,
+      "recall": 0.8315972222222222,
+      "f1-score": 0.823731728288908,
+      "support": 576.0
+    },
+    "positive": {
+      "precision": 0.6872586872586872,
+      "recall": 0.6544117647058824,
+      "f1-score": 0.6704331450094162,
+      "support": 272.0
+    },
+    "accuracy": 0.7657378740970072,
+    "macro avg": {
+      "precision": 0.7314430754826317,
+      "recall": 0.72949610859036,
+      "f1-score": 0.730295394924578,
+      "support": 969.0
+    },
+    "weighted avg": {
+      "precision": 0.7642684202253908,
+      "recall": 0.7657378740970072,
+      "f1-score": 0.7648406291284797,
+      "support": 969.0
+    }
+  },
+  "finbert": {
+    "revision": "Xenova/finbert@8f269abebfdd9009d7d9b5e96af7e5c6bfe50b20",
+    "warning": "Possible PhraseBank training overlap for FinBERT. Descriptive comparison only.",
+    "agreement": 0.7956656346749226,
+    "confusion": [
+      [
+        108,
+        11,
+        2
+      ],
+      [
+        11,
+        523,
+        42
+      ],
+      [
+        4,
+        49,
+        219
+      ]
+    ],
+    "scores": {
+      "negative": {
+        "precision": 0.8780487804878049,
+        "recall": 0.8925619834710744,
+        "f1-score": 0.8852459016393442,
+        "support": 121.0
+      },
+      "neutral": {
+        "precision": 0.8970840480274442,
+        "recall": 0.9079861111111112,
+        "f1-score": 0.902502157031924,
+        "support": 576.0
+      },
+      "positive": {
+        "precision": 0.8326996197718631,
+        "recall": 0.8051470588235294,
+        "f1-score": 0.8186915887850468,
+        "support": 272.0
+      },
+      "accuracy": 0.8771929824561403,
+      "macro avg": {
+        "precision": 0.8692774827623707,
+        "recall": 0.8685650511352384,
+        "f1-score": 0.8688132158187717,
+        "support": 969.0
+      },
+      "weighted avg": {
+        "precision": 0.8766342731483788,
+        "recall": 0.8771929824561403,
+        "f1-score": 0.8768215776040058,
+        "support": 969.0
+      }
+    }
+  }
+}

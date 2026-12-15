@@ -5,7 +5,11 @@ import { api } from "../api";
 type Snapshot = {
   symbol: string; fetched: number; inference?: string;
   quote: null | {name:string; currency:string; price:number; asof:number; points:[number,number][]};
-  stories: null | {tone?:string; probabilities?:number[]; item_id:string; title:string; url:string; published:number; score:number|null; method:string; modeled:boolean}[];
+  archive?: null | {item_id:string; title:string; url:string; published:number; company_score?:number; company_method?:string}[];
+  history?: {evidence?:string[]; time:number; count:number; score:number; move:number|null}[];
+  relationships?: {kind:string; source:string; target:string}[];
+  finbert_unavailable?:boolean;
+  stories: null | {clause?:string; company_score?:number; company_method?:string; company_label?:string; tone?:string; probabilities?:number[]; item_id:string; title:string; url:string; published:number; score:number|null; method:string; modeled:boolean}[];
 };
 const date = (seconds:number) => new Date(seconds*1000).toLocaleString();
 const signed = (n:number) => (n > 0 ? "+" : "") + n.toFixed(2);
@@ -27,6 +31,11 @@ export function Markets() {
   const values = points.map(p => p[1]);
   const low = Math.min(...values), high = Math.max(...values);
   const stories = data?.stories ?? [];
+  const evidence = [...stories,...(data?.archive ?? [])];
+  const history = (data?.history ?? []).filter(row=>row.time >= points[0]?.[0]);
+  const completed = history.filter(row=>row.move != null && row.move !== 0 && row.score !== 0);
+  const hits = completed.filter(row=>row.score * row.move! > 0).length;
+  const x = (t:number) => 5+490*points.findIndex(p=>p[0]===t)/(points.length-1);
   const scores = stories.flatMap(s => s.score === null ? [] : [s.score]);
   const sentiment = (s:number|null) => s === null ? "Unscored" : s > 0 ? "Positive" : s < 0 ? "Negative" : "Neutral";
   const visible = stories.filter(s => tone === "All" || (s.tone ?? sentiment(s.score)) === tone);
@@ -63,6 +72,28 @@ export function Markets() {
                   (5+490*i/(points.length-1))+","+(high===low ? 100 : 180-160*(v-low)/(high-low))).join(" ")} />
               </svg>
               <p>Low {low.toFixed(2)} · High {high.toFixed(2)} · Change {signed(values.at(-1)!-values[0])} {quote.currency}</p>
+              <h3>{symbol} company sentiment</h3>
+              <small>Prior news by session · −1 to +1 · Blank sessions have no matching scores.</small>
+              {data.archive !== undefined && <p>{data.archive ? "Includes Google News search · "+data.archive.length+" additional results" : "Google News history unavailable"}</p>}
+              {history.length ? <>
+                <svg viewBox="0 0 500 110" role="img" aria-label={symbol+" company sentiment trend"}>
+                  <path d="M0 55 H500" stroke="var(--border-subtle-cool)" />
+                  {history.map(row=><g key={row.time} stroke="var(--palette-blue-2)">
+                    <title>{date(row.time)} · {signed(row.score)} · {row.count} stories</title>
+                    <path d={"M"+x(row.time)+" 55 v"+(-50*row.score)} strokeWidth="4"/>
+                    <circle cx={x(row.time)} cy={55-50*row.score} r="3" fill="var(--palette-blue-2)"/>
+                  </g>)}
+                </svg>
+                <small>{date(points[0][0])} — {date(points.at(-1)![0])}</small>
+                <details><summary>Historical validation · {completed.length ? hits+" of "+completed.length+" directions matched" : "No directional outcomes"}</summary>
+                  <p>Recent feed only. News since the previous session date and before 00:00 UTC on the selected session is compared with the following close-to-close return. Flat and pending outcomes are excluded. Retrospective only.</p>
+                  {history.map(row=><div key={row.time}><p>{date(row.time)} · {row.count} stories · {signed(row.score)} → {row.move == null ? "Pending" : signed(row.move)+"%"}</p>
+                    {evidence.filter(s=>row.evidence?.includes(s.item_id)).map(s=><p key={s.item_id}>
+                      <a href={s.url} target="_blank" rel="noopener noreferrer">{s.title}</a> · {date(s.published)} · {s.company_method} {s.company_score != null && signed(s.company_score)}
+                    </p>)}
+                  </div>)}
+                </details>
+              </> : <p>No prior company scores in this window.</p>}
               <details><summary>Daily prices ({points.length} of {quote.points.length})</summary>
                 {points.map(([t,v]) => <p key={t}>{date(t)} · {v.toFixed(3)}</p>)}
               </details>
@@ -71,6 +102,7 @@ export function Markets() {
         </section>
         <section>
           <h2>News sentiment</h2>
+          {data.finbert_unavailable && <p role="alert">FinBERT unavailable. Showing available fallback scores.</p>}
           <strong className="market-price">{scores.length ? signed(scores.reduce((a,b)=>a+b,0)/scores.length) : "No scores"}</strong>
           <p>{scores.length} of {stories.length} headlines scored · {stories.filter(s=>s.modeled).length} model scores</p>
           {data.inference && <p>Automatic scoring · {data.inference}</p>}
@@ -82,6 +114,12 @@ export function Markets() {
           {visible.map(s => <article key={s.item_id}>
             <a href={s.url} target="_blank" rel="noopener noreferrer">{s.title}</a>
             <p>{s.tone ?? sentiment(s.score)} {s.score !== null && signed(s.score)} · {s.method} · {date(s.published)}</p>
+            {s.company_score != null && <p><strong>{symbol} · {s.company_label ?? sentiment(s.company_score)} {signed(s.company_score)}</strong> · {s.company_method} · “{s.clause}”</p>}
+            {s.clause && data.relationships?.some(edge=>edge.source===s.item_id) && <details>
+              <summary>Proposed ontology links</summary>
+              {data.relationships.filter(edge=>edge.kind!=="story_issuer" || edge.source===s.item_id).map(edge=>
+                <p key={edge.kind}>{edge.source===s.item_id ? "Story" : edge.source} → {edge.target}</p>)}
+            </details>}
             {s.probabilities && <small>{["Negative", "Neutral", "Positive"].map((label,i) =>
               label+" "+(100*s.probabilities![i]).toFixed(1)+"%").join(" · ")}</small>}
           </article>)}
