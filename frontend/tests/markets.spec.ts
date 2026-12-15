@@ -92,3 +92,28 @@ test("Saved history remains accessible when live quotes fail", async ({page})=>{
   await panel.getByLabel("News timing").selectOption("seen");
   await expect(panel.getByText(/Forecast up/)).toHaveCount(0);
 });
+
+test("Coverage separates observed outcomes from backfill and navigates rivals", async ({page})=>{
+  const totals={forecasts:2,covered:1,finbert:1,price:0,combined:2,majority:1};
+  await page.route("**/financial/coverage",route=>route.fulfill({json:{
+    universe:{NVDA:{issuer:"Nvidia"},AMD:{issuer:"AMD"},AAPL:{issuer:"Apple"}},
+    summary:{companies:{NVDA:{}},updated:1700000000,backfill:totals,observed:{forecasts:0,covered:0}}
+  }}));
+  await page.route("**/financial/market?*", route=>route.fulfill({json:{quote:null,stories:[],fetched:1700000000}}));
+  await page.route("**/financial/archive?*",route=>route.fulfill({json:{archive:{
+    listing:{issuer:"Nvidia",cik:"1045810"},count:1,closes:2,recent:[],
+    relationships:{sector:"Technology",industry:"Chips",competitors:{AMD:"https://www.sec.gov/"},peers:[]},
+    observed:{samples:0,folds:[]},backfill:{samples:0,folds:[],comparison:{hits:totals,folds:[]}}
+  }}}));
+  await page.goto("/workspace/decision");
+  await page.getByText("Markets",{exact:true}).click();
+  const panel=page.locator(".markets");
+  await panel.getByText("Company coverage and model comparison").click();
+  await expect(panel.getByText("No matched forecasts yet.")).toBeVisible();
+  await panel.getByLabel("Benchmark timing").selectOption("backfill");
+  await expect(panel.getByText("100.0%")).toBeVisible();
+  await panel.getByLabel("Tracked company").selectOption("NVDA");
+  await expect(panel.getByText("Saved history · NVDA")).toBeVisible();
+  await panel.getByRole("button",{name:"AMD",exact:true}).click();
+  await expect(panel.getByLabel("Symbol")).toHaveValue("AMD");
+});

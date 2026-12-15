@@ -14,17 +14,35 @@ type Snapshot = {
 const date = (seconds:number) => new Date(seconds*1000).toLocaleString();
 const signed = (n:number) => (n > 0 ? "+" : "") + n.toFixed(2);
 
+type Hits = {finbert:number; price:number; combined:number; majority:number};
+type Total = Hits & {forecasts:number; covered:number};
+type Coverage = {
+  universe:Record<string,{issuer:string; sector:string}>;
+  summary:null|{updated:number; companies:Record<string,{news:number; prices:number}>; observed:Total; backfill:Total};
+};
+
+function Comparison({hits,n}:{hits:Hits; n:number}) {
+  if (!n) return <p>No matched forecasts yet.</p>;
+  return <div>
+    {([["FinBERT",hits.finbert],["Price only",hits.price],["Combined",hits.combined],["Majority",hits.majority]] as const)
+      .map(([label,value])=><p key={label}>{label} · <strong>{(100*value/n).toFixed(1)}%</strong> ({value}/{n})</p>)}
+    <small>Same forecast dates. Price uses lagged momentum. Combined weights both signals by past performance.</small>
+  </div>;
+}
+
 type Trial = {
+  comparison?:{hits:Hits; folds:{time:number; finbert:boolean; price:boolean; combined:boolean; actual:boolean}[]};
   samples:number; hits:number; majority:number;
   folds:{time:number; train:number; predicted:boolean; actual:boolean; baseline:boolean}[];
 };
 type Archive = {
-  listing:{issuer:string; cik:string; security:string; exchange:string; filing:string; verified:number};
+  relationships?:{sector:string; industry:string; competitors:Record<string,string>; peers:string[]};
+  listing:{issuer:string; cik:string; security:string|null; exchange:string|null; filing:string|null; verified:number|null};
   closes:number; count:number; observed:Trial; backfill:Trial;
   recent:{digest:string; title:string; url:string; published:number; seen:number; clause?:string}[];
 };
 
-function ArchivePanel({symbol}:{symbol:string}) {
+function ArchivePanel({symbol,choose}:{symbol:string; choose:(s:string)=>void}) {
   const [observed,setObserved] = useState(true);
   const query = useQuery({
     queryKey:["financial-archive",symbol],
@@ -34,20 +52,37 @@ function ArchivePanel({symbol}:{symbol:string}) {
   const data = query.data?.archive;
   if (query.isError) return <p>Archive unavailable.</p>;
   if (!data) return query.isLoading ? null : <p>No saved history for {symbol}.</p>;
-  const {listing,recent} = data;
+  const {listing,recent,relationships} = data;
   const trial = observed ? data.observed : data.backfill;
   const n = trial.folds.length;
   return <section aria-label="Saved financial history">
     <h3>Saved history · {symbol}</h3>
     <p>{data.count} news records · {data.closes} daily closes</p>
+    {listing.filing && listing.verified ? <>
     <p>{listing.issuer} (CIK {listing.cik}) → {listing.security} → {listing.exchange} · {symbol}</p>
     <a href={listing.filing} target="_blank" rel="noopener noreferrer">Verified in SEC filing</a>
     <p><small>Verified {date(listing.verified)}. Story mentions remain unverified.</small></p>
+    </> : <p>{listing.issuer} · CIK {listing.cik} · Listing unverified</p>}
+    {relationships && <>
+      <p>{relationships.sector} → {relationships.industry}</p>
+      {Object.entries(relationships.competitors).map(([ticker,url])=><p key={ticker}>
+        Competitor <button type="button" onClick={()=>choose(ticker)}>{ticker}</button> · <a href={url} target="_blank" rel="noopener noreferrer">Filing evidence</a>
+      </p>)}
+      {!!relationships.peers.length && <details><summary>Industry peers ({relationships.peers.length})</summary>
+        {relationships.peers.map(s=><button key={s} type="button" onClick={()=>choose(s)}>{s}</button>)}
+      </details>}
+    </>}
     <h3>Walk-forward validation</h3>
     <label>News timing <select value={observed?"seen":"published"} onChange={e=>setObserved(e.target.value==="seen")}>
       <option value="seen">First observed</option><option value="published">Publication time (backfill)</option>
     </select></label>
     {!observed && <p>Retrospective search. Historical availability is unknown.</p>}
+    {trial.comparison && <details><summary>Compare models for {symbol}</summary>
+      <Comparison hits={trial.comparison.hits} n={trial.comparison.folds.length}/>
+      {trial.comparison.folds.map(f=><p key={f.time}>
+        {new Date(f.time*1000).toLocaleDateString("en-CA",{timeZone:"UTC"})} · FinBERT {f.finbert?"↑":"↓"} · Price {f.price?"↑":"↓"} · Combined {f.combined?"↑":"↓"} · Actual {f.actual?"↑":"↓"}
+      </p>)}
+    </details>}
     <p>{trial.samples} completed signals · {n} predictions</p>
     {n ? <>
       <strong>Direction matched {trial.hits}/{n} · Majority baseline {trial.majority}/{n}</strong>
@@ -66,6 +101,10 @@ function ArchivePanel({symbol}:{symbol:string}) {
 }
 
 export function Markets() {
+  const [mode,setMode] = useState<"observed"|"backfill">("observed");
+  const coverage = useQuery({queryKey:["market-coverage"], queryFn:()=>api<Coverage>("/financial/coverage"), retry:false, refetchInterval:60000});
+  const summary = coverage.data?.summary;
+  const total = summary?.[mode];
   const [ticker, setTicker] = useState("AAPL");
   const [symbol, setSymbol] = useState(ticker);
   const [days, setDays] = useState(22);
@@ -90,12 +129,15 @@ export function Markets() {
   const scores = stories.flatMap(s => s.score === null ? [] : [s.score]);
   const sentiment = (s:number|null) => s === null ? "Unscored" : s > 0 ? "Positive" : s < 0 ? "Negative" : "Neutral";
   const visible = stories.filter(s => tone === "All" || (s.tone ?? sentiment(s.score)) === tone);
+  function choose(next:string) {
+    setSymbol(next); setTicker(next); setTone("All");
+  }
   return <section className="markets" aria-label="Financial dashboard">
     <form onSubmit={e => {
       e.preventDefault();
       const next = ticker.toUpperCase();
       if (next === symbol) void query.refetch();
-      setSymbol(next); setTicker(next); setTone("All");
+      choose(next);
     }}>
       <label>Symbol <input required pattern="[a-zA-Z][a-zA-Z0-9.\-]{0,11}" maxLength={12}
         value={ticker} onChange={e => setTicker(e.target.value)} /></label>
@@ -103,9 +145,23 @@ export function Markets() {
       <button type="button" disabled={query.isFetching} onClick={() => void query.refetch()}>Refresh</button>
       <label><input type="checkbox" checked={auto} onChange={e => setAuto(e.target.checked)} /> Refresh every minute</label>
     </form>
+    {coverage.data && <details><summary>Company coverage and model comparison</summary>
+      <label>Tracked company <select value={symbol} onChange={e=>choose(e.target.value)}>
+        {!coverage.data.universe[symbol] && <option value={symbol}>{symbol}</option>}
+        {Object.entries(coverage.data.universe).map(([s,row])=><option key={s} value={s}>{s} · {row.issuer}</option>)}
+      </select></label>
+      {summary && total ? <>
+        <p>{Object.keys(summary.companies).length} archived · Last run {date(summary.updated)}</p>
+        <label>Benchmark timing <select value={mode} onChange={e=>setMode(e.target.value==="observed"?"observed":"backfill")}>
+          <option value="observed">First observed</option><option value="backfill">Publication time (retrospective)</option>
+        </select></label>
+        <p>{total.forecasts} forecasts across {total.covered} companies</p>
+        <Comparison hits={total} n={total.forecasts}/>
+      </> : <p>Waiting for collection summary.</p>}
+    </details>}
     {query.isFetching && <p role="status">Updating {symbol}…</p>}
     {query.isError && <p role="alert">Update failed. {data && "Showing the previous snapshot."} Try Refresh.</p>}
-    {!data && <ArchivePanel key={symbol} symbol={symbol} />}
+    {!data && <ArchivePanel choose={choose} key={symbol} symbol={symbol} />}
     {data && <>
       <p>Yahoo Finance · May be delayed · Checked {date(data.fetched)} · Cached for up to one minute</p>
       <div className="market-grid">
@@ -151,7 +207,7 @@ export function Markets() {
               </details>
             </> : <p>Insufficient price history.</p>}
           </> : <p>Check the ticker or retry when the feed is available.</p>}
-          <ArchivePanel key={symbol} symbol={symbol} />
+          <ArchivePanel choose={choose} key={symbol} symbol={symbol} />
         </section>
         <section>
           <h2>News sentiment</h2>

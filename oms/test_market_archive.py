@@ -37,3 +37,30 @@ class ArchiveTest(unittest.TestCase):
         self.assertEqual(len(walk(prices,news,True)["folds"]),len(folds))
         prices[2] = (2, 102, 20*DAY)
         self.assertEqual(walk(prices,news,True)["folds"][0]["time"],9*DAY)
+
+    def test_universe_and_relationships(self):
+        from app.market_archive import COMPANIES, relations
+        self.assertEqual(len(COMPANIES), 100)
+        self.assertEqual(len({c["cik"] for c in COMPANIES.values()}), 100)
+        for ticker in COMPANIES:
+            links = relations(ticker)
+            self.assertTrue(links["sector"])
+            self.assertNotIn(ticker, links["peers"])
+            for rival, url in links["competitors"].items():
+                self.assertEqual(relations(rival)["competitors"][ticker], url)
+                self.assertNotIn(rival, links["peers"])
+
+    def test_same_dates_and_no_future_prices(self):
+        prices = [(i, 100+i, (i+1)*DAY) for i in range(17)]
+        news = [dict(published=i*DAY, seen=i*DAY+1, model="FinBERT", score=.5) for i in range(16)]
+        result = walk(prices, news, True)["comparison"]
+        first = result["folds"][0]
+        self.assertEqual(first["time"], 9*DAY)
+        self.assertTrue(all(count == len(result["folds"]) for count in result["hits"].values()))
+        prices[10] = (10, 90, 11*DAY)
+        changed = walk(prices, news, True)["comparison"]["folds"][0]
+        self.assertNotEqual(changed["actual"], first["actual"])
+        for model in result["hits"]:
+            self.assertEqual(first[model], changed[model])
+        prices[7] = (7, 107, 18*DAY)
+        self.assertNotIn(first["time"], [f["time"] for f in walk(prices, news, True)["comparison"]["folds"]])

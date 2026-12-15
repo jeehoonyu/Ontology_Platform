@@ -1,0 +1,1821 @@
+{
+  "updated": 1797378664,
+  "companies": {
+    "AAPL": {
+      "news": 111,
+      "prices": 63,
+      "observed": {
+        "forecasts": 0,
+        "finbert": 0,
+        "price": 0,
+        "combined": 0,
+        "majority": 0
+      },
+      "backfill": {
+        "forecasts": 21,
+        "finbert": 12,
+        "price": 10,
+        "combined": 11,
+        "majority": 12
+      }
+    },
+    "MSFT": {
+      "news": 127,
+      "prices": 63,
+      "observed": {
+        "forecasts": 0,
+        "finbert": 0,
+        "price": 0,
+        "combined": 0,
+        "majority": 0
+      },
+      "backfill": {
+        "forecasts": 35,
+        "finbert": 19,
+        "price": 18,
+        "combined": 20,
+        "majority": 20
+      }
+    },
+    "NVDA": {
+      "news": 105,
+      "prices": 63,
+      "observed": {
+        "forecasts": 0,
+        "finbert": 0,
+        "price": 0,
+        "combined": 0,
+        "majority": 0
+      },
+      "backfill": {
+        "forecasts": 7,
+        "finbert": 3,
+        "price": 2,
+        "combined": 3,
+        "majority": 3
+      }
+    },
+    "AMZN": {
+      "news": 111,
+      "prices": 63,
+      "observed": {
+        "forecasts": 0,
+        "finbert": 0,
+        "price": 0,
+        "combined": 0,
+        "majority": 0
+      },
+      "backfill": {
+        "forecasts": 10,
+        "finbert": 5,
+        "price": 5,
+        "combined": 5,
+        "majority": 2
+      }
+    },
+    "AMD": {
+      "news": 112,
+      "prices": 63,
+      "observed": {
+        "forecasts": 0,
+        "finbert": 0,
+        "price": 0,
+        "combined": 0,
+        "majority": 0
+      },
+      "backfill": {
+        "forecasts": 26,
+        "finbert": 11,
+        "price": 11,
+        "combined": 10,
+        "majority": 11
+      }
+    },
+    "INTC": {
+      "news": 111,
+      "prices": 63,
+      "observed": {
+        "forecasts": 0,
+        "finbert": 0,
+        "price": 0,
+        "combined": 0,
+        "majority": 0
+      },
+      "backfill": {
+        "forecasts": 20,
+        "finbert": 11,
+        "price": 9,
+        "combined": 11,
+        "majority": 12
+      }
+    },
+    "AVGO": {
+      "news": 110,
+      "prices": 63,
+      "observed": {
+        "forecasts": 0,
+        "finbert": 0,
+        "price": 0,
+        "combined": 0,
+        "majority": 0
+      },
+      "backfill": {
+        "forecasts": 24,
+        "finbert": 11,
+        "price": 11,
+        "combined": 9,
+        "majority": 11
+      }
+    },
+    "QCOM": {
+      "news": 116,
+      "prices": 63,
+      "observed": {
+        "forecasts": 0,
+        "finbert": 0,
+        "price": 0,
+        "combined": 0,
+        "majority": 0
+      },
+      "backfill": {
+        "forecasts": 19,
+        "finbert": 9,
+        "price": 6,
+        "combined": 7,
+        "majority": 8
+      }
+    },
+    "TXN": {
+      "news": 116,
+      "prices": 63,
+      "observed": {
+        "forecasts": 0,
+        "finbert": 0,
+        "price": 0,
+        "combined": 0,
+        "majority": 0
+      },
+      "backfill": {
+        "forecasts": 19,
+        "finbert": 11,
+        "price": 6,
+        "combined": 11,
+        "majority": 11
+      }
+    },
+    "MU": {
+      "news": 121,
+      "prices": 63,
+      "observed": {
+        "forecasts": 0,
+        "finbert": 0,
+        "price": 0,
+        "combined": 0,
+        "majority": 0
+      },
+      "backfill": {
+        "forecasts": 0,
+        "finbert": 0,
+        "price": 0,
+        "combined": 0,
+        "majority": 0
+      }
+    },
+    "ADI": {
+      "news": 111,
+      "prices": 63,
+      "observed": {
+        "forecasts": 0,
+        "finbert": 0,
+        "price": 0,
+        "combined": 0,
+        "majority": 0
+      },
+      "backfill": {
+        "forecasts": 25,
+        "finbert": 14,
+        "price": 15,
+        "combined": 14,
+        "majority": 14
+      }
+    },
+    "AMAT": {
+      "news": 112,
+      "prices": 63,
+      "observed": {
+        "forecasts": 0,
+        "finbert": 0,
+        "price": 0,
+        "combined": 0,
+        "majority": 0
+      },
+      "backfill": {
+        "forecasts": 18,
+        "finbert": 10,
+        "price": 9,
+        "combined": 9,
+        "majority": 10
+      }
+    },
+    "LRCX": {
+      "news": 114,
+      "prices": 63,
+      "observed": {
+        "forecasts": 0,
+        "finbert": 0,
+        "price": 0,
+        "combined": 0,
+        "majority": 0
+      },
+      "backfill": {
+        "forecasts": 21,
+        "finbert": 11,
+        "price": 7,
+        "combined": 6,
+        "majority": 11
+      }
+    },
+    "KLAC": {
+      "news": 116,
+      "prices": 63,
+      "observed": {
+        "forecasts": 0,
+        "finbert": 0,
+        "price": 0,
+        "combined": 0,
+        "majority": 0
+      },
+      "backfill": {
+        "forecasts": 26,
+        "finbert": 14,
+        "price": 15,
+        "combined": 14,
+        "majority": 12
+      }
+    },
+    "CRM": {
+      "news": 115,
+      "prices": 63,
+      "observed": {
+        "forecasts": 0,
+        "finbert": 0,
+        "price": 0,
+        "combined": 0,
+        "majority": 0
+      },
+      "backfill": {
+        "forecasts": 20,
+        "finbert": 12,
+        "price": 10,
+        "combined": 12,
+        "majority": 13
+      }
+    },
+    "ORCL": {
+      "news": 103,
+      "prices": 63,
+      "observed": {
+        "forecasts": 0,
+        "finbert": 0,
+        "price": 0,
+        "combined": 0,
+        "majority": 0
+      },
+      "backfill": {
+        "forecasts": 6,
+        "finbert": 2,
+        "price": 3,
+        "combined": 2,
+        "majority": 3
+      }
+    },
+    "ADBE": {
+      "news": 114,
+      "prices": 63,
+      "observed": {
+        "forecasts": 0,
+        "finbert": 0,
+        "price": 0,
+        "combined": 0,
+        "majority": 0
+      },
+      "backfill": {
+        "forecasts": 13,
+        "finbert": 6,
+        "price": 7,
+        "combined": 5,
+        "majority": 8
+      }
+    },
+    "NOW": {
+      "news": 118,
+      "prices": 63,
+      "observed": {
+        "forecasts": 0,
+        "finbert": 0,
+        "price": 0,
+        "combined": 0,
+        "majority": 0
+      },
+      "backfill": {
+        "forecasts": 19,
+        "finbert": 10,
+        "price": 9,
+        "combined": 7,
+        "majority": 11
+      }
+    },
+    "IBM": {
+      "news": 107,
+      "prices": 63,
+      "observed": {
+        "forecasts": 0,
+        "finbert": 0,
+        "price": 0,
+        "combined": 0,
+        "majority": 0
+      },
+      "backfill": {
+        "forecasts": 14,
+        "finbert": 7,
+        "price": 4,
+        "combined": 4,
+        "majority": 5
+      }
+    },
+    "CSCO": {
+      "news": 115,
+      "prices": 63,
+      "observed": {
+        "forecasts": 0,
+        "finbert": 0,
+        "price": 0,
+        "combined": 0,
+        "majority": 0
+      },
+      "backfill": {
+        "forecasts": 16,
+        "finbert": 7,
+        "price": 5,
+        "combined": 7,
+        "majority": 12
+      }
+    },
+    "ANET": {
+      "news": 114,
+      "prices": 63,
+      "observed": {
+        "forecasts": 0,
+        "finbert": 0,
+        "price": 0,
+        "combined": 0,
+        "majority": 0
+      },
+      "backfill": {
+        "forecasts": 32,
+        "finbert": 21,
+        "price": 19,
+        "combined": 19,
+        "majority": 15
+      }
+    },
+    "PANW": {
+      "news": 116,
+      "prices": 63,
+      "observed": {
+        "forecasts": 0,
+        "finbert": 0,
+        "price": 0,
+        "combined": 0,
+        "majority": 0
+      },
+      "backfill": {
+        "forecasts": 15,
+        "finbert": 5,
+        "price": 4,
+        "combined": 6,
+        "majority": 6
+      }
+    },
+    "CRWD": {
+      "news": 117,
+      "prices": 63,
+      "observed": {
+        "forecasts": 0,
+        "finbert": 0,
+        "price": 0,
+        "combined": 0,
+        "majority": 0
+      },
+      "backfill": {
+        "forecasts": 9,
+        "finbert": 4,
+        "price": 7,
+        "combined": 5,
+        "majority": 3
+      }
+    },
+    "GOOGL": {
+      "news": 116,
+      "prices": 63,
+      "observed": {
+        "forecasts": 0,
+        "finbert": 0,
+        "price": 0,
+        "combined": 0,
+        "majority": 0
+      },
+      "backfill": {
+        "forecasts": 21,
+        "finbert": 16,
+        "price": 5,
+        "combined": 12,
+        "majority": 9
+      }
+    },
+    "META": {
+      "news": 112,
+      "prices": 63,
+      "observed": {
+        "forecasts": 0,
+        "finbert": 0,
+        "price": 0,
+        "combined": 0,
+        "majority": 0
+      },
+      "backfill": {
+        "forecasts": 12,
+        "finbert": 6,
+        "price": 7,
+        "combined": 5,
+        "majority": 5
+      }
+    },
+    "NFLX": {
+      "news": 114,
+      "prices": 63,
+      "observed": {
+        "forecasts": 0,
+        "finbert": 0,
+        "price": 0,
+        "combined": 0,
+        "majority": 0
+      },
+      "backfill": {
+        "forecasts": 27,
+        "finbert": 11,
+        "price": 11,
+        "combined": 10,
+        "majority": 11
+      }
+    },
+    "DIS": {
+      "news": 110,
+      "prices": 63,
+      "observed": {
+        "forecasts": 0,
+        "finbert": 0,
+        "price": 0,
+        "combined": 0,
+        "majority": 0
+      },
+      "backfill": {
+        "forecasts": 32,
+        "finbert": 13,
+        "price": 19,
+        "combined": 18,
+        "majority": 20
+      }
+    },
+    "CMCSA": {
+      "news": 117,
+      "prices": 63,
+      "observed": {
+        "forecasts": 0,
+        "finbert": 0,
+        "price": 0,
+        "combined": 0,
+        "majority": 0
+      },
+      "backfill": {
+        "forecasts": 35,
+        "finbert": 18,
+        "price": 18,
+        "combined": 17,
+        "majority": 19
+      }
+    },
+    "T": {
+      "news": 114,
+      "prices": 63,
+      "observed": {
+        "forecasts": 0,
+        "finbert": 0,
+        "price": 0,
+        "combined": 0,
+        "majority": 0
+      },
+      "backfill": {
+        "forecasts": 17,
+        "finbert": 9,
+        "price": 10,
+        "combined": 9,
+        "majority": 9
+      }
+    },
+    "VZ": {
+      "news": 117,
+      "prices": 63,
+      "observed": {
+        "forecasts": 0,
+        "finbert": 0,
+        "price": 0,
+        "combined": 0,
+        "majority": 0
+      },
+      "backfill": {
+        "forecasts": 7,
+        "finbert": 3,
+        "price": 4,
+        "combined": 3,
+        "majority": 3
+      }
+    },
+    "TMUS": {
+      "news": 115,
+      "prices": 63,
+      "observed": {
+        "forecasts": 0,
+        "finbert": 0,
+        "price": 0,
+        "combined": 0,
+        "majority": 0
+      },
+      "backfill": {
+        "forecasts": 19,
+        "finbert": 13,
+        "price": 9,
+        "combined": 12,
+        "majority": 11
+      }
+    },
+    "WMT": {
+      "news": 116,
+      "prices": 63,
+      "observed": {
+        "forecasts": 0,
+        "finbert": 0,
+        "price": 0,
+        "combined": 0,
+        "majority": 0
+      },
+      "backfill": {
+        "forecasts": 14,
+        "finbert": 8,
+        "price": 8,
+        "combined": 8,
+        "majority": 7
+      }
+    },
+    "COST": {
+      "news": 115,
+      "prices": 63,
+      "observed": {
+        "forecasts": 0,
+        "finbert": 0,
+        "price": 0,
+        "combined": 0,
+        "majority": 0
+      },
+      "backfill": {
+        "forecasts": 14,
+        "finbert": 6,
+        "price": 7,
+        "combined": 6,
+        "majority": 8
+      }
+    },
+    "TGT": {
+      "news": 115,
+      "prices": 63,
+      "observed": {
+        "forecasts": 0,
+        "finbert": 0,
+        "price": 0,
+        "combined": 0,
+        "majority": 0
+      },
+      "backfill": {
+        "forecasts": 23,
+        "finbert": 13,
+        "price": 6,
+        "combined": 12,
+        "majority": 9
+      }
+    },
+    "HD": {
+      "news": 110,
+      "prices": 63,
+      "observed": {
+        "forecasts": 0,
+        "finbert": 0,
+        "price": 0,
+        "combined": 0,
+        "majority": 0
+      },
+      "backfill": {
+        "forecasts": 18,
+        "finbert": 9,
+        "price": 10,
+        "combined": 8,
+        "majority": 10
+      }
+    },
+    "LOW": {
+      "news": 114,
+      "prices": 63,
+      "observed": {
+        "forecasts": 0,
+        "finbert": 0,
+        "price": 0,
+        "combined": 0,
+        "majority": 0
+      },
+      "backfill": {
+        "forecasts": 0,
+        "finbert": 0,
+        "price": 0,
+        "combined": 0,
+        "majority": 0
+      }
+    },
+    "MCD": {
+      "news": 114,
+      "prices": 63,
+      "observed": {
+        "forecasts": 0,
+        "finbert": 0,
+        "price": 0,
+        "combined": 0,
+        "majority": 0
+      },
+      "backfill": {
+        "forecasts": 37,
+        "finbert": 20,
+        "price": 19,
+        "combined": 18,
+        "majority": 17
+      }
+    },
+    "SBUX": {
+      "news": 109,
+      "prices": 63,
+      "observed": {
+        "forecasts": 0,
+        "finbert": 0,
+        "price": 0,
+        "combined": 0,
+        "majority": 0
+      },
+      "backfill": {
+        "forecasts": 30,
+        "finbert": 15,
+        "price": 17,
+        "combined": 16,
+        "majority": 17
+      }
+    },
+    "YUM": {
+      "news": 109,
+      "prices": 63,
+      "observed": {
+        "forecasts": 0,
+        "finbert": 0,
+        "price": 0,
+        "combined": 0,
+        "majority": 0
+      },
+      "backfill": {
+        "forecasts": 23,
+        "finbert": 16,
+        "price": 10,
+        "combined": 15,
+        "majority": 12
+      }
+    },
+    "CMG": {
+      "news": 113,
+      "prices": 63,
+      "observed": {
+        "forecasts": 0,
+        "finbert": 0,
+        "price": 0,
+        "combined": 0,
+        "majority": 0
+      },
+      "backfill": {
+        "forecasts": 20,
+        "finbert": 9,
+        "price": 11,
+        "combined": 10,
+        "majority": 9
+      }
+    },
+    "NKE": {
+      "news": 104,
+      "prices": 63,
+      "observed": {
+        "forecasts": 0,
+        "finbert": 0,
+        "price": 0,
+        "combined": 0,
+        "majority": 0
+      },
+      "backfill": {
+        "forecasts": 30,
+        "finbert": 13,
+        "price": 10,
+        "combined": 15,
+        "majority": 15
+      }
+    },
+    "TJX": {
+      "news": 98,
+      "prices": 63,
+      "observed": {
+        "forecasts": 0,
+        "finbert": 0,
+        "price": 0,
+        "combined": 0,
+        "majority": 0
+      },
+      "backfill": {
+        "forecasts": 12,
+        "finbert": 5,
+        "price": 5,
+        "combined": 5,
+        "majority": 4
+      }
+    },
+    "BKNG": {
+      "news": 116,
+      "prices": 63,
+      "observed": {
+        "forecasts": 0,
+        "finbert": 0,
+        "price": 0,
+        "combined": 0,
+        "majority": 0
+      },
+      "backfill": {
+        "forecasts": 31,
+        "finbert": 13,
+        "price": 17,
+        "combined": 13,
+        "majority": 18
+      }
+    },
+    "MAR": {
+      "news": 93,
+      "prices": 63,
+      "observed": {
+        "forecasts": 0,
+        "finbert": 0,
+        "price": 0,
+        "combined": 0,
+        "majority": 0
+      },
+      "backfill": {
+        "forecasts": 18,
+        "finbert": 9,
+        "price": 7,
+        "combined": 9,
+        "majority": 9
+      }
+    },
+    "HLT": {
+      "news": 106,
+      "prices": 63,
+      "observed": {
+        "forecasts": 0,
+        "finbert": 0,
+        "price": 0,
+        "combined": 0,
+        "majority": 0
+      },
+      "backfill": {
+        "forecasts": 16,
+        "finbert": 12,
+        "price": 10,
+        "combined": 9,
+        "majority": 9
+      }
+    },
+    "F": {
+      "news": 117,
+      "prices": 63,
+      "observed": {
+        "forecasts": 0,
+        "finbert": 0,
+        "price": 0,
+        "combined": 0,
+        "majority": 0
+      },
+      "backfill": {
+        "forecasts": 5,
+        "finbert": 2,
+        "price": 4,
+        "combined": 4,
+        "majority": 4
+      }
+    },
+    "GM": {
+      "news": 112,
+      "prices": 63,
+      "observed": {
+        "forecasts": 0,
+        "finbert": 0,
+        "price": 0,
+        "combined": 0,
+        "majority": 0
+      },
+      "backfill": {
+        "forecasts": 26,
+        "finbert": 7,
+        "price": 14,
+        "combined": 10,
+        "majority": 9
+      }
+    },
+    "TSLA": {
+      "news": 115,
+      "prices": 63,
+      "observed": {
+        "forecasts": 0,
+        "finbert": 0,
+        "price": 0,
+        "combined": 0,
+        "majority": 0
+      },
+      "backfill": {
+        "forecasts": 26,
+        "finbert": 11,
+        "price": 15,
+        "combined": 15,
+        "majority": 13
+      }
+    },
+    "KO": {
+      "news": 116,
+      "prices": 63,
+      "observed": {
+        "forecasts": 0,
+        "finbert": 0,
+        "price": 0,
+        "combined": 0,
+        "majority": 0
+      },
+      "backfill": {
+        "forecasts": 37,
+        "finbert": 15,
+        "price": 18,
+        "combined": 16,
+        "majority": 16
+      }
+    },
+    "PEP": {
+      "news": 112,
+      "prices": 63,
+      "observed": {
+        "forecasts": 0,
+        "finbert": 0,
+        "price": 0,
+        "combined": 0,
+        "majority": 0
+      },
+      "backfill": {
+        "forecasts": 33,
+        "finbert": 12,
+        "price": 17,
+        "combined": 16,
+        "majority": 12
+      }
+    },
+    "PG": {
+      "news": 114,
+      "prices": 63,
+      "observed": {
+        "forecasts": 0,
+        "finbert": 0,
+        "price": 0,
+        "combined": 0,
+        "majority": 0
+      },
+      "backfill": {
+        "forecasts": 20,
+        "finbert": 9,
+        "price": 14,
+        "combined": 12,
+        "majority": 8
+      }
+    },
+    "CL": {
+      "news": 115,
+      "prices": 63,
+      "observed": {
+        "forecasts": 0,
+        "finbert": 0,
+        "price": 0,
+        "combined": 0,
+        "majority": 0
+      },
+      "backfill": {
+        "forecasts": 9,
+        "finbert": 7,
+        "price": 4,
+        "combined": 7,
+        "majority": 6
+      }
+    },
+    "KMB": {
+      "news": 105,
+      "prices": 63,
+      "observed": {
+        "forecasts": 0,
+        "finbert": 0,
+        "price": 0,
+        "combined": 0,
+        "majority": 0
+      },
+      "backfill": {
+        "forecasts": 30,
+        "finbert": 12,
+        "price": 24,
+        "combined": 24,
+        "majority": 14
+      }
+    },
+    "MDLZ": {
+      "news": 110,
+      "prices": 63,
+      "observed": {
+        "forecasts": 0,
+        "finbert": 0,
+        "price": 0,
+        "combined": 0,
+        "majority": 0
+      },
+      "backfill": {
+        "forecasts": 13,
+        "finbert": 5,
+        "price": 8,
+        "combined": 7,
+        "majority": 5
+      }
+    },
+    "GIS": {
+      "news": 105,
+      "prices": 63,
+      "observed": {
+        "forecasts": 0,
+        "finbert": 0,
+        "price": 0,
+        "combined": 0,
+        "majority": 0
+      },
+      "backfill": {
+        "forecasts": 28,
+        "finbert": 15,
+        "price": 15,
+        "combined": 13,
+        "majority": 16
+      }
+    },
+    "HSY": {
+      "news": 110,
+      "prices": 63,
+      "observed": {
+        "forecasts": 0,
+        "finbert": 0,
+        "price": 0,
+        "combined": 0,
+        "majority": 0
+      },
+      "backfill": {
+        "forecasts": 24,
+        "finbert": 11,
+        "price": 13,
+        "combined": 12,
+        "majority": 14
+      }
+    },
+    "JPM": {
+      "news": 119,
+      "prices": 63,
+      "observed": {
+        "forecasts": 0,
+        "finbert": 0,
+        "price": 0,
+        "combined": 0,
+        "majority": 0
+      },
+      "backfill": {
+        "forecasts": 27,
+        "finbert": 14,
+        "price": 12,
+        "combined": 13,
+        "majority": 11
+      }
+    },
+    "BAC": {
+      "news": 128,
+      "prices": 63,
+      "observed": {
+        "forecasts": 0,
+        "finbert": 0,
+        "price": 0,
+        "combined": 0,
+        "majority": 0
+      },
+      "backfill": {
+        "forecasts": 29,
+        "finbert": 14,
+        "price": 12,
+        "combined": 11,
+        "majority": 12
+      }
+    },
+    "C": {
+      "news": 96,
+      "prices": 63,
+      "observed": {
+        "forecasts": 0,
+        "finbert": 0,
+        "price": 0,
+        "combined": 0,
+        "majority": 0
+      },
+      "backfill": {
+        "forecasts": 15,
+        "finbert": 6,
+        "price": 7,
+        "combined": 6,
+        "majority": 8
+      }
+    },
+    "WFC": {
+      "news": 113,
+      "prices": 63,
+      "observed": {
+        "forecasts": 0,
+        "finbert": 0,
+        "price": 0,
+        "combined": 0,
+        "majority": 0
+      },
+      "backfill": {
+        "forecasts": 10,
+        "finbert": 2,
+        "price": 5,
+        "combined": 4,
+        "majority": 3
+      }
+    },
+    "GS": {
+      "news": 115,
+      "prices": 63,
+      "observed": {
+        "forecasts": 0,
+        "finbert": 0,
+        "price": 0,
+        "combined": 0,
+        "majority": 0
+      },
+      "backfill": {
+        "forecasts": 1,
+        "finbert": 0,
+        "price": 1,
+        "combined": 0,
+        "majority": 1
+      }
+    },
+    "MS": {
+      "news": 114,
+      "prices": 63,
+      "observed": {
+        "forecasts": 0,
+        "finbert": 0,
+        "price": 0,
+        "combined": 0,
+        "majority": 0
+      },
+      "backfill": {
+        "forecasts": 1,
+        "finbert": 0,
+        "price": 1,
+        "combined": 1,
+        "majority": 0
+      }
+    },
+    "BLK": {
+      "news": 116,
+      "prices": 63,
+      "observed": {
+        "forecasts": 0,
+        "finbert": 0,
+        "price": 0,
+        "combined": 0,
+        "majority": 0
+      },
+      "backfill": {
+        "forecasts": 5,
+        "finbert": 1,
+        "price": 4,
+        "combined": 3,
+        "majority": 2
+      }
+    },
+    "SCHW": {
+      "news": 126,
+      "prices": 63,
+      "observed": {
+        "forecasts": 0,
+        "finbert": 0,
+        "price": 0,
+        "combined": 0,
+        "majority": 0
+      },
+      "backfill": {
+        "forecasts": 26,
+        "finbert": 13,
+        "price": 13,
+        "combined": 12,
+        "majority": 12
+      }
+    },
+    "V": {
+      "news": 118,
+      "prices": 63,
+      "observed": {
+        "forecasts": 0,
+        "finbert": 0,
+        "price": 0,
+        "combined": 0,
+        "majority": 0
+      },
+      "backfill": {
+        "forecasts": 12,
+        "finbert": 3,
+        "price": 5,
+        "combined": 5,
+        "majority": 1
+      }
+    },
+    "MA": {
+      "news": 115,
+      "prices": 63,
+      "observed": {
+        "forecasts": 0,
+        "finbert": 0,
+        "price": 0,
+        "combined": 0,
+        "majority": 0
+      },
+      "backfill": {
+        "forecasts": 27,
+        "finbert": 15,
+        "price": 18,
+        "combined": 17,
+        "majority": 8
+      }
+    },
+    "AXP": {
+      "news": 103,
+      "prices": 63,
+      "observed": {
+        "forecasts": 0,
+        "finbert": 0,
+        "price": 0,
+        "combined": 0,
+        "majority": 0
+      },
+      "backfill": {
+        "forecasts": 28,
+        "finbert": 15,
+        "price": 8,
+        "combined": 13,
+        "majority": 19
+      }
+    },
+    "PYPL": {
+      "news": 115,
+      "prices": 63,
+      "observed": {
+        "forecasts": 0,
+        "finbert": 0,
+        "price": 0,
+        "combined": 0,
+        "majority": 0
+      },
+      "backfill": {
+        "forecasts": 19,
+        "finbert": 8,
+        "price": 7,
+        "combined": 8,
+        "majority": 11
+      }
+    },
+    "CB": {
+      "news": 86,
+      "prices": 63,
+      "observed": {
+        "forecasts": 0,
+        "finbert": 0,
+        "price": 0,
+        "combined": 0,
+        "majority": 0
+      },
+      "backfill": {
+        "forecasts": 21,
+        "finbert": 11,
+        "price": 8,
+        "combined": 11,
+        "majority": 12
+      }
+    },
+    "PGR": {
+      "news": 108,
+      "prices": 63,
+      "observed": {
+        "forecasts": 0,
+        "finbert": 0,
+        "price": 0,
+        "combined": 0,
+        "majority": 0
+      },
+      "backfill": {
+        "forecasts": 34,
+        "finbert": 15,
+        "price": 17,
+        "combined": 15,
+        "majority": 14
+      }
+    },
+    "UNH": {
+      "news": 117,
+      "prices": 63,
+      "observed": {
+        "forecasts": 0,
+        "finbert": 0,
+        "price": 0,
+        "combined": 0,
+        "majority": 0
+      },
+      "backfill": {
+        "forecasts": 22,
+        "finbert": 13,
+        "price": 11,
+        "combined": 13,
+        "majority": 9
+      }
+    },
+    "ELV": {
+      "news": 99,
+      "prices": 63,
+      "observed": {
+        "forecasts": 0,
+        "finbert": 0,
+        "price": 0,
+        "combined": 0,
+        "majority": 0
+      },
+      "backfill": {
+        "forecasts": 23,
+        "finbert": 8,
+        "price": 16,
+        "combined": 15,
+        "majority": 10
+      }
+    },
+    "CVS": {
+      "news": 111,
+      "prices": 63,
+      "observed": {
+        "forecasts": 0,
+        "finbert": 0,
+        "price": 0,
+        "combined": 0,
+        "majority": 0
+      },
+      "backfill": {
+        "forecasts": 26,
+        "finbert": 13,
+        "price": 13,
+        "combined": 8,
+        "majority": 10
+      }
+    },
+    "JNJ": {
+      "news": 119,
+      "prices": 63,
+      "observed": {
+        "forecasts": 0,
+        "finbert": 0,
+        "price": 0,
+        "combined": 0,
+        "majority": 0
+      },
+      "backfill": {
+        "forecasts": 25,
+        "finbert": 11,
+        "price": 14,
+        "combined": 14,
+        "majority": 10
+      }
+    },
+    "MRK": {
+      "news": 118,
+      "prices": 63,
+      "observed": {
+        "forecasts": 0,
+        "finbert": 0,
+        "price": 0,
+        "combined": 0,
+        "majority": 0
+      },
+      "backfill": {
+        "forecasts": 12,
+        "finbert": 7,
+        "price": 9,
+        "combined": 6,
+        "majority": 4
+      }
+    },
+    "PFE": {
+      "news": 109,
+      "prices": 63,
+      "observed": {
+        "forecasts": 0,
+        "finbert": 0,
+        "price": 0,
+        "combined": 0,
+        "majority": 0
+      },
+      "backfill": {
+        "forecasts": 31,
+        "finbert": 9,
+        "price": 11,
+        "combined": 6,
+        "majority": 11
+      }
+    },
+    "LLY": {
+      "news": 125,
+      "prices": 63,
+      "observed": {
+        "forecasts": 0,
+        "finbert": 0,
+        "price": 0,
+        "combined": 0,
+        "majority": 0
+      },
+      "backfill": {
+        "forecasts": 18,
+        "finbert": 8,
+        "price": 6,
+        "combined": 5,
+        "majority": 8
+      }
+    },
+    "ABBV": {
+      "news": 114,
+      "prices": 63,
+      "observed": {
+        "forecasts": 0,
+        "finbert": 0,
+        "price": 0,
+        "combined": 0,
+        "majority": 0
+      },
+      "backfill": {
+        "forecasts": 34,
+        "finbert": 23,
+        "price": 20,
+        "combined": 20,
+        "majority": 17
+      }
+    },
+    "AMGN": {
+      "news": 111,
+      "prices": 63,
+      "observed": {
+        "forecasts": 0,
+        "finbert": 0,
+        "price": 0,
+        "combined": 0,
+        "majority": 0
+      },
+      "backfill": {
+        "forecasts": 27,
+        "finbert": 14,
+        "price": 14,
+        "combined": 11,
+        "majority": 10
+      }
+    },
+    "GILD": {
+      "news": 117,
+      "prices": 63,
+      "observed": {
+        "forecasts": 0,
+        "finbert": 0,
+        "price": 0,
+        "combined": 0,
+        "majority": 0
+      },
+      "backfill": {
+        "forecasts": 16,
+        "finbert": 10,
+        "price": 10,
+        "combined": 10,
+        "majority": 11
+      }
+    },
+    "TMO": {
+      "news": 97,
+      "prices": 63,
+      "observed": {
+        "forecasts": 0,
+        "finbert": 0,
+        "price": 0,
+        "combined": 0,
+        "majority": 0
+      },
+      "backfill": {
+        "forecasts": 26,
+        "finbert": 11,
+        "price": 9,
+        "combined": 11,
+        "majority": 14
+      }
+    },
+    "DHR": {
+      "news": 98,
+      "prices": 63,
+      "observed": {
+        "forecasts": 0,
+        "finbert": 0,
+        "price": 0,
+        "combined": 0,
+        "majority": 0
+      },
+      "backfill": {
+        "forecasts": 27,
+        "finbert": 12,
+        "price": 15,
+        "combined": 13,
+        "majority": 16
+      }
+    },
+    "XOM": {
+      "news": 107,
+      "prices": 63,
+      "observed": {
+        "forecasts": 0,
+        "finbert": 0,
+        "price": 0,
+        "combined": 0,
+        "majority": 0
+      },
+      "backfill": {
+        "forecasts": 16,
+        "finbert": 7,
+        "price": 7,
+        "combined": 8,
+        "majority": 6
+      }
+    },
+    "CVX": {
+      "news": 107,
+      "prices": 63,
+      "observed": {
+        "forecasts": 0,
+        "finbert": 0,
+        "price": 0,
+        "combined": 0,
+        "majority": 0
+      },
+      "backfill": {
+        "forecasts": 25,
+        "finbert": 12,
+        "price": 10,
+        "combined": 9,
+        "majority": 11
+      }
+    },
+    "COP": {
+      "news": 111,
+      "prices": 63,
+      "observed": {
+        "forecasts": 0,
+        "finbert": 0,
+        "price": 0,
+        "combined": 0,
+        "majority": 0
+      },
+      "backfill": {
+        "forecasts": 29,
+        "finbert": 15,
+        "price": 17,
+        "combined": 14,
+        "majority": 16
+      }
+    },
+    "EOG": {
+      "news": 102,
+      "prices": 63,
+      "observed": {
+        "forecasts": 0,
+        "finbert": 0,
+        "price": 0,
+        "combined": 0,
+        "majority": 0
+      },
+      "backfill": {
+        "forecasts": 27,
+        "finbert": 16,
+        "price": 17,
+        "combined": 13,
+        "majority": 9
+      }
+    },
+    "SLB": {
+      "news": 108,
+      "prices": 63,
+      "observed": {
+        "forecasts": 0,
+        "finbert": 0,
+        "price": 0,
+        "combined": 0,
+        "majority": 0
+      },
+      "backfill": {
+        "forecasts": 26,
+        "finbert": 13,
+        "price": 10,
+        "combined": 13,
+        "majority": 16
+      }
+    },
+    "CAT": {
+      "news": 114,
+      "prices": 63,
+      "observed": {
+        "forecasts": 0,
+        "finbert": 0,
+        "price": 0,
+        "combined": 0,
+        "majority": 0
+      },
+      "backfill": {
+        "forecasts": 18,
+        "finbert": 9,
+        "price": 11,
+        "combined": 9,
+        "majority": 6
+      }
+    },
+    "DE": {
+      "news": 115,
+      "prices": 63,
+      "observed": {
+        "forecasts": 0,
+        "finbert": 0,
+        "price": 0,
+        "combined": 0,
+        "majority": 0
+      },
+      "backfill": {
+        "forecasts": 0,
+        "finbert": 0,
+        "price": 0,
+        "combined": 0,
+        "majority": 0
+      }
+    },
+    "BA": {
+      "news": 111,
+      "prices": 63,
+      "observed": {
+        "forecasts": 0,
+        "finbert": 0,
+        "price": 0,
+        "combined": 0,
+        "majority": 0
+      },
+      "backfill": {
+        "forecasts": 36,
+        "finbert": 18,
+        "price": 18,
+        "combined": 19,
+        "majority": 22
+      }
+    },
+    "LMT": {
+      "news": 114,
+      "prices": 63,
+      "observed": {
+        "forecasts": 0,
+        "finbert": 0,
+        "price": 0,
+        "combined": 0,
+        "majority": 0
+      },
+      "backfill": {
+        "forecasts": 30,
+        "finbert": 17,
+        "price": 9,
+        "combined": 15,
+        "majority": 12
+      }
+    },
+    "RTX": {
+      "news": 115,
+      "prices": 63,
+      "observed": {
+        "forecasts": 0,
+        "finbert": 0,
+        "price": 0,
+        "combined": 0,
+        "majority": 0
+      },
+      "backfill": {
+        "forecasts": 35,
+        "finbert": 21,
+        "price": 20,
+        "combined": 20,
+        "majority": 15
+      }
+    },
+    "UPS": {
+      "news": 113,
+      "prices": 63,
+      "observed": {
+        "forecasts": 0,
+        "finbert": 0,
+        "price": 0,
+        "combined": 0,
+        "majority": 0
+      },
+      "backfill": {
+        "forecasts": 33,
+        "finbert": 17,
+        "price": 13,
+        "combined": 17,
+        "majority": 18
+      }
+    },
+    "FDX": {
+      "news": 116,
+      "prices": 63,
+      "observed": {
+        "forecasts": 0,
+        "finbert": 0,
+        "price": 0,
+        "combined": 0,
+        "majority": 0
+      },
+      "backfill": {
+        "forecasts": 34,
+        "finbert": 10,
+        "price": 18,
+        "combined": 16,
+        "majority": 15
+      }
+    },
+    "UNP": {
+      "news": 107,
+      "prices": 63,
+      "observed": {
+        "forecasts": 0,
+        "finbert": 0,
+        "price": 0,
+        "combined": 0,
+        "majority": 0
+      },
+      "backfill": {
+        "forecasts": 34,
+        "finbert": 17,
+        "price": 14,
+        "combined": 16,
+        "majority": 19
+      }
+    },
+    "CSX": {
+      "news": 104,
+      "prices": 63,
+      "observed": {
+        "forecasts": 0,
+        "finbert": 0,
+        "price": 0,
+        "combined": 0,
+        "majority": 0
+      },
+      "backfill": {
+        "forecasts": 31,
+        "finbert": 15,
+        "price": 17,
+        "combined": 14,
+        "majority": 17
+      }
+    },
+    "NEE": {
+      "news": 113,
+      "prices": 63,
+      "observed": {
+        "forecasts": 0,
+        "finbert": 0,
+        "price": 0,
+        "combined": 0,
+        "majority": 0
+      },
+      "backfill": {
+        "forecasts": 7,
+        "finbert": 4,
+        "price": 1,
+        "combined": 3,
+        "majority": 5
+      }
+    },
+    "DUK": {
+      "news": 103,
+      "prices": 63,
+      "observed": {
+        "forecasts": 0,
+        "finbert": 0,
+        "price": 0,
+        "combined": 0,
+        "majority": 0
+      },
+      "backfill": {
+        "forecasts": 26,
+        "finbert": 11,
+        "price": 10,
+        "combined": 11,
+        "majority": 12
+      }
+    },
+    "SO": {
+      "news": 117,
+      "prices": 63,
+      "observed": {
+        "forecasts": 0,
+        "finbert": 0,
+        "price": 0,
+        "combined": 0,
+        "majority": 0
+      },
+      "backfill": {
+        "forecasts": 2,
+        "finbert": 2,
+        "price": 1,
+        "combined": 2,
+        "majority": 2
+      }
+    },
+    "PLD": {
+      "news": 85,
+      "prices": 63,
+      "observed": {
+        "forecasts": 0,
+        "finbert": 0,
+        "price": 0,
+        "combined": 0,
+        "majority": 0
+      },
+      "backfill": {
+        "forecasts": 17,
+        "finbert": 5,
+        "price": 9,
+        "combined": 6,
+        "majority": 5
+      }
+    }
+  },
+  "observed": {
+    "finbert": 0,
+    "price": 0,
+    "combined": 0,
+    "majority": 0,
+    "forecasts": 0,
+    "covered": 0
+  },
+  "backfill": {
+    "finbert": 1023,
+    "price": 1026,
+    "combined": 1019,
+    "majority": 1011,
+    "forecasts": 2090,
+    "covered": 97
+  }
+}

@@ -190,3 +190,14 @@ async def market(symbol: str = Query(pattern=r"^[A-Z][A-Z0-9.-]{0,11}$")):
 async def archive(symbol: str = Query(pattern=r"^[A-Z][A-Z0-9.-]{0,11}$")):
     from .market_archive import report
     return {"archive": await asyncio.to_thread(report, symbol)}
+
+@router.get("/financial/coverage")
+def coverage():
+    from .market_archive import COMPANIES
+    path = os.getenv("MARKET_DB")
+    summary = None
+    if path:
+        file = Path(path).with_suffix(".summary.json")
+        if file.is_file():
+            summary = json.loads(file.read_text())
+    return dict(universe=COMPANIES, summary=summary)

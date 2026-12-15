@@ -1,0 +1,101 @@
+symbol,issuer,sector,industry,cik
+AAPL,Apple Inc.,Information Technology,"Technology Hardware, Storage & Peripherals",320193
+MSFT,Microsoft,Information Technology,Systems Software,789019
+NVDA,Nvidia,Information Technology,Semiconductors,1045810
+AMZN,Amazon,Consumer Discretionary,Broadline Retail,1018724
+AMD,Advanced Micro Devices,Information Technology,Semiconductors,2488
+INTC,Intel,Information Technology,Semiconductors,50863
+AVGO,Broadcom,Information Technology,Semiconductors,1730168
+QCOM,Qualcomm,Information Technology,Semiconductors,804328
+TXN,Texas Instruments,Information Technology,Semiconductors,97476
+MU,Micron Technology,Information Technology,Semiconductors,723125
+ADI,Analog Devices,Information Technology,Semiconductors,6281
+AMAT,Applied Materials,Information Technology,Semiconductor Materials & Equipment,6951
+LRCX,Lam Research,Information Technology,Semiconductor Materials & Equipment,707549
+KLAC,KLA Corporation,Information Technology,Semiconductor Materials & Equipment,319201
+CRM,Salesforce,Information Technology,Application Software,1108524
+ORCL,Oracle Corporation,Information Technology,Application Software,1341439
+ADBE,Adobe Inc.,Information Technology,Application Software,796343
+NOW,ServiceNow,Information Technology,Systems Software,1373715
+IBM,IBM,Information Technology,IT Consulting & Other Services,51143
+CSCO,Cisco,Information Technology,Communications Equipment,858877
+ANET,Arista Networks,Information Technology,Communications Equipment,1596532
+PANW,Palo Alto Networks,Information Technology,Systems Software,1327567
+CRWD,CrowdStrike,Information Technology,Systems Software,1535527
+GOOGL,Alphabet Inc. (Class A),Communication Services,Interactive Media & Services,1652044
+META,Meta Platforms,Communication Services,Interactive Media & Services,1326801
+NFLX,Netflix,Communication Services,Movies & Entertainment,1065280
+DIS,Walt Disney Company (The),Communication Services,Movies & Entertainment,1744489
+CMCSA,Comcast,Communication Services,Cable & Satellite,1166691
+T,AT&T,Communication Services,Integrated Telecommunication Services,732717
+VZ,Verizon,Communication Services,Integrated Telecommunication Services,732712
+TMUS,T-Mobile US,Communication Services,Wireless Telecommunication Services,1283699
+WMT,Walmart,Consumer Staples,Consumer Staples Merchandise Retail,104169
+COST,Costco,Consumer Staples,Consumer Staples Merchandise Retail,909832
+TGT,Target Corporation,Consumer Staples,Consumer Staples Merchandise Retail,27419
+HD,Home Depot (The),Consumer Discretionary,Home Improvement Retail,354950
+LOW,Lowe's,Consumer Discretionary,Home Improvement Retail,60667
+MCD,McDonald's,Consumer Discretionary,Restaurants,63908
+SBUX,Starbucks,Consumer Discretionary,Restaurants,829224
+YUM,Yum! Brands,Consumer Discretionary,Restaurants,1041061
+CMG,Chipotle Mexican Grill,Consumer Discretionary,Restaurants,1058090
+NKE,"Nike, Inc.",Consumer Discretionary,"Apparel, Accessories & Luxury Goods",320187
+TJX,TJX Companies,Consumer Discretionary,Apparel Retail,109198
+BKNG,Booking Holdings,Consumer Discretionary,"Hotels, Resorts & Cruise Lines",1075531
+MAR,Marriott International,Consumer Discretionary,"Hotels, Resorts & Cruise Lines",1048286
+HLT,Hilton Worldwide,Consumer Discretionary,"Hotels, Resorts & Cruise Lines",1585689
+F,Ford Motor Company,Consumer Discretionary,Automobile Manufacturers,37996
+GM,General Motors,Consumer Discretionary,Automobile Manufacturers,1467858
+TSLA,"Tesla, Inc.",Consumer Discretionary,Automobile Manufacturers,1318605
+KO,Coca-Cola Company (The),Consumer Staples,Soft Drinks & Non-alcoholic Beverages,21344
+PEP,PepsiCo,Consumer Staples,Soft Drinks & Non-alcoholic Beverages,77476
+PG,Procter & Gamble,Consumer Staples,Personal Care Products,80424
+CL,Colgate-Palmolive,Consumer Staples,Household Products,21665
+KMB,Kimberly-Clark,Consumer Staples,Household Products,55785
+MDLZ,Mondelez International,Consumer Staples,Packaged Foods & Meats,1103982
+GIS,General Mills,Consumer Staples,Packaged Foods & Meats,40704
+HSY,Hershey Company (The),Consumer Staples,Packaged Foods & Meats,47111
+JPM,JPMorgan Chase,Financials,Diversified Banks,19617
+BAC,Bank of America,Financials,Diversified Banks,70858
+C,Citigroup,Financials,Diversified Banks,831001
+WFC,Wells Fargo,Financials,Diversified Banks,72971
+GS,Goldman Sachs,Financials,Investment Banking & Brokerage,886982
+MS,Morgan Stanley,Financials,Investment Banking & Brokerage,895421
+BLK,BlackRock,Financials,Asset Management & Custody Banks,2012383
+SCHW,Charles Schwab Corporation,Financials,Investment Banking & Brokerage,316709
+V,Visa Inc.,Financials,Transaction & Payment Processing Services,1403161
+MA,Mastercard,Financials,Transaction & Payment Processing Services,1141391
+AXP,American Express,Financials,Consumer Finance,4962
+PYPL,PayPal,Financials,Transaction & Payment Processing Services,1633917
+CB,Chubb Limited,Financials,Property & Casualty Insurance,896159
+PGR,Progressive Corporation,Financials,Property & Casualty Insurance,80661
+UNH,UnitedHealth Group,Health Care,Managed Health Care,731766
+ELV,Elevance Health,Health Care,Managed Health Care,1156039
+CVS,CVS Health,Health Care,Health Care Services,64803
+JNJ,Johnson & Johnson,Health Care,Pharmaceuticals,200406
+MRK,Merck & Co.,Health Care,Pharmaceuticals,310158
+PFE,Pfizer,Health Care,Pharmaceuticals,78003
+LLY,Lilly (Eli),Health Care,Pharmaceuticals,59478
+ABBV,AbbVie,Health Care,Biotechnology,1551152
+AMGN,Amgen,Health Care,Biotechnology,318154
+GILD,Gilead Sciences,Health Care,Biotechnology,882095
+TMO,Thermo Fisher Scientific,Health Care,Life Sciences Tools & Services,97745
+DHR,Danaher Corporation,Health Care,Life Sciences Tools & Services,313616
+XOM,ExxonMobil,Energy,Integrated Oil & Gas,2115436
+CVX,Chevron Corporation,Energy,Integrated Oil & Gas,93410
+COP,ConocoPhillips,Energy,Oil & Gas Exploration & Production,1163165
+EOG,EOG Resources,Energy,Oil & Gas Exploration & Production,821189
+SLB,Schlumberger,Energy,Oil & Gas Equipment & Services,87347
+CAT,Caterpillar Inc.,Industrials,Construction Machinery & Heavy Transportation Equipment,18230
+DE,Deere & Company,Industrials,Agricultural & Farm Machinery,315189
+BA,Boeing,Industrials,Aerospace & Defense,12927
+LMT,Lockheed Martin,Industrials,Aerospace & Defense,936468
+RTX,RTX Corporation,Industrials,Aerospace & Defense,101829
+UPS,United Parcel Service,Industrials,Air Freight & Logistics,1090727
+FDX,FedEx,Industrials,Air Freight & Logistics,1048911
+UNP,Union Pacific Corporation,Industrials,Rail Transportation,100885
+CSX,CSX Corporation,Industrials,Rail Transportation,277948
+NEE,NextEra Energy,Utilities,Multi-Utilities,753308
+DUK,Duke Energy,Utilities,Electric Utilities,1326160
+SO,Southern Company,Utilities,Electric Utilities,92122
+PLD,Prologis,Real Estate,Industrial REITs,1045609
