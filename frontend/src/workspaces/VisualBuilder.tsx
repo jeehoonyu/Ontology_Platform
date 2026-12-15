@@ -41,6 +41,7 @@ import { DndContext, closestCenter, useDraggable, useDroppable, type DragEndEven
 import { SortableContext, arrayMove, verticalListSortingStrategy, useSortable } from "@dnd-kit/sortable";
 import { DragHandle, dropPointOf, slotAwareCollision, sortableStyle, useWorkspaceSensors } from "../components/dnd/DragKit";
 import { PaneHost, usePaneLayout } from "../components/layout/Pane";
+import { Dialog } from "../components/layout/Dialog";
 import type { PaneSpec } from "../lib/paneLayout";
 import {
   acquireArtifactLease,
@@ -65,6 +66,7 @@ import {
   type ArtifactPreview,
   type ArtifactState,
   type ArtifactType,
+  type ArtifactVersion,
   type PlatformArtifact
 } from "../api/artifactApi";
 import { EmptyState, ErrorBanner, LoadingState, StatusBadge, UnknownResource } from "../components/data/DataDisplay";
@@ -256,6 +258,11 @@ function ArtifactEditor({ artifactType, title, subtitle }: VisualBuilderProps) {
   const [studio, setStudio] = useState(false);
   const [arranging, setArranging] = useState(false);
   const [publishing, setPublishing] = useState(false);
+  // Restoring a version replaces the draft on one click. The chosen version waits
+  // here until the confirmation dialog names both revisions.
+  const [pendingRestore, setPendingRestore] = useState<ArtifactVersion | null>(null);
+  const [restoring, setRestoring] = useState(false);
+  const [restoreError, setRestoreError] = useState("");
   const [live, setLive] = useState<PlatformArtifact | null>(null);
   const [ghost, setGhost] = useState<{ x: number; y: number; zoom: number; label: string } | null>(null);
   const [snap, setSnap] = useState(true);
@@ -513,7 +520,11 @@ function ArtifactEditor({ artifactType, title, subtitle }: VisualBuilderProps) {
     },
     onSuccess: (result) => {
       setPreview(result);
-      setMessage(`${workshop ? "Graph validation" : "Preview"} completed in ${result.metrics.duration_ms} ms`);
+      // The endpoint returns a structural response without executing nodes. Say
+      // that for Workshop; the real Preview above renders the page with data.
+      setMessage(workshop
+        ? `Structure check completed in ${result.metrics.duration_ms} ms. Nothing ran.`
+        : `Preview completed in ${result.metrics.duration_ms} ms`);
     },
     onError: (error) => setMessage(error instanceof Error ? error.message : String(error))
   });
@@ -915,6 +926,51 @@ function ArtifactEditor({ artifactType, title, subtitle }: VisualBuilderProps) {
         </div>
       </header>
       {message ? <div className="operation-message" role="status">{message}<button aria-label="Dismiss message" onClick={() => setMessage("")}>×</button></div> : null}
+      {pendingRestore ? (
+        <Dialog
+          className="restore-confirm"
+          label={`Restore revision ${pendingRestore.revision}?`}
+          onClose={() => { if (!restoring) { setPendingRestore(null); setRestoreError(""); } }}
+        >
+          <header className="restore-confirm-header">
+            <StatusBadge value="RESTORE" intent="warning" />
+            <h2>Restore revision {pendingRestore.revision}?</h2>
+          </header>
+          <p>
+            The draft currently holds revision {artifact.current_revision}. Restoring replaces it with
+            the state saved in revision {pendingRestore.revision}
+            {pendingRestore.message ? ` (“${pendingRestore.message}”)` : ""}. The current revision stays in history.
+          </p>
+          {restoreError ? <p className="inline-form-error" role="alert">{restoreError}</p> : null}
+          <div className="button-row">
+            <button type="button" onClick={() => { setPendingRestore(null); setRestoreError(""); }} disabled={restoring}>Cancel</button>
+            <button
+              type="button"
+              className="primary"
+              disabled={restoring}
+              onClick={async () => {
+                setRestoring(true);
+                setRestoreError("");
+                try {
+                  const restored = await restoreArtifactVersion(artifact.id, pendingRestore.revision);
+                  queryClient.setQueryData<PlatformArtifact[]>(["artifacts", artifactType], (items = []) => items.map((item) => item.id === restored.id ? restored : item));
+                  await queryClient.invalidateQueries({ queryKey: ["artifact-versions", artifact.id] });
+                  setMessage(`Restored revision ${pendingRestore.revision}.`);
+                  setPendingRestore(null);
+                } catch (error) {
+                  // The dialog stays open with the reason; the draft and the version
+                  // list are unchanged until the server confirms.
+                  setRestoreError(error instanceof Error ? error.message : String(error));
+                } finally {
+                  setRestoring(false);
+                }
+              }}
+            >
+              {restoring ? "Restoring..." : `Restore revision ${pendingRestore.revision}`}
+            </button>
+          </div>
+        </Dialog>
+      ) : null}
       {collaborationConflict ? (
         <div className="collaboration-conflict" role="alert">
           <div><strong>Shared edit needs review</strong><span>{collaborationConflict}</span></div>
@@ -1005,11 +1061,26 @@ function ArtifactEditor({ artifactType, title, subtitle }: VisualBuilderProps) {
                   <div className="preview-metrics">
                     <span><strong>{preview.metrics.node_count}</strong> nodes</span>
                     <span><strong>{preview.metrics.edge_count}</strong> edges</span>
-                    <span><strong>{preview.metrics.duration_ms} ms</strong> duration</span>
-                    <StatusBadge value={preview.status} intent={intentOf(JOB_STATUS, preview.status)} />
+                    {workshop ? (
+                      <>
+                        <span><strong>{preview.warnings.length}</strong> warnings</span>
+                        <StatusBadge value={preview.warnings.length ? "REVIEW" : "STRUCTURE_OK"} intent={preview.warnings.length ? "warning" : "neutral"} />
+                      </>
+                    ) : (
+                      <>
+                        <span><strong>{preview.metrics.duration_ms} ms</strong> duration</span>
+                        <StatusBadge value={preview.status} intent={intentOf(JOB_STATUS, preview.status)} />
+                      </>
+                    )}
                   </div>
-                  {preview.metrics.node_count > preview.sample_output.length && <small>Showing {preview.sample_output.length} of {preview.metrics.node_count} nodes</small>}
-                  <div className="preview-row-list">{preview.sample_output.map((row) => <span key={row.node_id}><strong>{row.label}</strong><small>{row.node_type}</small><StatusBadge value={row.status} intent={intentOf(NODE_STATUS, row.status)} /></span>)}</div>
+                  {workshop ? (
+                    <p className="table-truncated" role="note">
+                      Structure check only: this validates the saved graph and its declarations. Nothing ran.
+                      Use Preview above to render the page with data.
+                    </p>
+                  ) : null}
+                  {preview.metrics.node_count > preview.sample_output.length && <small>Showing {preview.sample_output.length} of {preview.metrics.node_count} {workshop ? "declared" : ""} nodes</small>}
+                  <div className="preview-row-list">{preview.sample_output.map((row) => <span key={row.node_id}><strong>{row.label}</strong><small>{row.node_type}</small><StatusBadge value={workshop ? "NOT_EXECUTED" : row.status} intent={workshop ? "neutral" : intentOf(NODE_STATUS, row.status)} /></span>)}</div>
                 </>
               ) : (
                 <p>Select {workshop ? "Validate graph" : "Preview"} to check the saved revision.</p>
@@ -1053,11 +1124,7 @@ function ArtifactEditor({ artifactType, title, subtitle }: VisualBuilderProps) {
             {(versions.data || []).map((version) => (
               <div key={version.revision} className="version-row">
                 <span><strong>Revision {version.revision}</strong><small>{version.message || "Saved revision"}</small></span>
-                {version.published ? <Check size={15} /> : <button title={`Restore revision ${version.revision}`} onClick={async () => {
-                  const restored = await restoreArtifactVersion(artifact.id, version.revision);
-                  queryClient.setQueryData<PlatformArtifact[]>(["artifacts", artifactType], (items = []) => items.map((item) => item.id === restored.id ? restored : item));
-                  await queryClient.invalidateQueries({ queryKey: ["artifact-versions", artifact.id] });
-                }}>Restore</button>}
+                {version.published ? <Check size={15} /> : <button title={`Restore revision ${version.revision}`} onClick={() => { setPendingRestore(version); setRestoreError(""); }}>Restore</button>}
               </div>
             ))}
           </details>

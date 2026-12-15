@@ -17,6 +17,7 @@ import {
 } from "../api/ontologyLifecycleApi";
 import { EmptyState, Panel, StatusBadge } from "../components/data/DataDisplay";
 import { APPROVAL, CHECK_RESULT, COMPATIBILITY, intentOf } from "../components/data/intents";
+import { Dialog } from "../components/layout/Dialog";
 
 const PROPERTY_TYPES = ["string", "integer", "double", "boolean", "date", "timestamp", "json", "array", "geometry"];
 
@@ -36,6 +37,10 @@ export function OntologyReleasePanel({ objectTypeId, projectId = "default", onBa
   const [busy, setBusy] = useState(false);
   const [contractHealth, setContractHealth] = useState<OntologyContractHealth | null>(null);
   const [breakingAcknowledged, setBreakingAcknowledged] = useState(false);
+  // Restore writes production immediately. One click used to do it; now the named
+  // revision is held here until the confirmation dialog is accepted.
+  const [pendingRestore, setPendingRestore] = useState<OntologyRevisionSummary | null>(null);
+  const [restoreError, setRestoreError] = useState("");
 
   const refresh = useCallback(async () => {
     setLoading(true);
@@ -204,14 +209,59 @@ export function OntologyReleasePanel({ objectTypeId, projectId = "default", onBa
               <StatusBadge value={revision.status} intent={intentOf(APPROVAL, revision.status)} />
               <span role="cell">{revision.validation.status || "NOT_VALIDATED"}</span>
               <span role="cell">{new Date(revision.created_at * 1000).toLocaleString()}</span>
-              <button disabled={busy || !["PUBLISHED", "SUPERSEDED"].includes(revision.status) || production?.current_revision_id === revision.id} onClick={async () => {
-                const result = await run(() => rollbackOntologyEnvironment(projectId, revision.id), `Production restored from revision ${revision.revision}. Downstream compatibility has been refreshed.`);
-                if (result) setBaseRevisionId(result.revision.id);
-              }}>Restore</button>
+              <button disabled={busy || !["PUBLISHED", "SUPERSEDED"].includes(revision.status) || production?.current_revision_id === revision.id} onClick={() => { setPendingRestore(revision); setRestoreError(""); }}>Restore</button>
             </div>
           ))}
         </div>
       </Panel>
+
+      {pendingRestore ? (
+        <Dialog
+          className="restore-confirm"
+          label={`Restore production from revision ${pendingRestore.revision}?`}
+          onClose={() => { if (!busy) { setPendingRestore(null); setRestoreError(""); } }}
+        >
+          <header className="restore-confirm-header">
+            <StatusBadge value="RESTORE" intent="warning" />
+            <h2>Restore production from revision {pendingRestore.revision}?</h2>
+          </header>
+          <p>
+            Production currently serves revision {revisions.find((item) => item.id === production?.current_revision_id)?.revision ?? "none"}.
+            Restoring revision {pendingRestore.revision} replaces that revision and refreshes downstream compatibility.
+            This is an immediate production write.
+          </p>
+          {restoreError ? <p className="inline-form-error" role="alert">{restoreError}</p> : null}
+          <div className="button-row">
+            <button type="button" onClick={() => { setPendingRestore(null); setRestoreError(""); }} disabled={busy}>Cancel</button>
+            <button
+              type="button"
+              className="primary"
+              disabled={busy}
+              onClick={async () => {
+                const revision = pendingRestore;
+                setBusy(true);
+                setRestoreError("");
+                setMessage("");
+                try {
+                  const result = await rollbackOntologyEnvironment(projectId, revision.id);
+                  setBaseRevisionId(result.revision.id);
+                  setMessage(`Production restored from revision ${revision.revision}. Downstream compatibility has been refreshed.`);
+                  await refresh();
+                  setPendingRestore(null);
+                } catch (error) {
+                  // Nothing closes and nothing claims a restore: production still
+                  // serves the revision named above until this succeeds.
+                  setRestoreError(error instanceof Error ? error.message : "Production was not restored.");
+                } finally {
+                  setBusy(false);
+                }
+              }}
+            >
+              {busy ? "Restoring..." : `Restore revision ${pendingRestore.revision}`}
+            </button>
+          </div>
+        </Dialog>
+      ) : null}
     </section>
   );
 }

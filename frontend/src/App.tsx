@@ -61,6 +61,7 @@ import type {
   ImportsUiState,
   IndustrialWorkflowState,
   JsonObject,
+  JsonValue,
   PlatformJob,
   ProjectReadiness,
   TableRow,
@@ -204,7 +205,23 @@ interface ImportJob extends TableRow {
   status?: string;
   target_dataset_id?: string;
   validation?: JsonObject;
+  /** `_job_dict` returns validation errors here; `validation.errors` is a legacy shape. */
+  validation_errors?: JsonValue[];
   transformed_records?: TableRow[];
+  /** The server's inferred schema, including `transform_summary` after transforms. */
+  schema?: JsonObject;
+}
+
+/**
+ * `POST /imports/jobs/{id}/generate-ontology-draft` returns the promoted job, the
+ * dataset it wrote, and the generator draft. The whole response used to be typed and
+ * stored as an ImportJob, which lost the job id and hid the draft.
+ */
+interface GeneratedDraftResult extends TableRow {
+  status?: string;
+  job?: ImportJob;
+  dataset?: TableRow;
+  draft?: TableRow;
 }
 
 interface ImportJobsResponse {
@@ -839,6 +856,8 @@ const LIVE_PREVIEW_LIMIT = 25;
 function DataOnboarding() {
   const [csvContent, setCsvContent] = useState("asset_id,name,status,criticality,vibration_mm_s,temperature_f,longitude,latitude\nasset_react_1,React Pump,degraded,HIGH,0.42,194,-122.4012,37.7924\nasset_react_1,React Pump,degraded,HIGH,0.42,194,-122.4012,37.7924\n");
   const [job, setJob] = useState<ImportJob | null>(null);
+  const [generatedDraft, setGeneratedDraft] = useState<GeneratedDraftResult | null>(null);
+  const [importError, setImportError] = useState<string | null>(null);
   const [suggestions, setSuggestions] = useState<TableRow[]>([]);
   const [sourcePreview, setSourcePreview] = useState<TableRow[]>([]);
   const [activeSource, setActiveSource] = useState<ConnectionSource | null>(null);
@@ -876,12 +895,22 @@ function DataOnboarding() {
   const connectorCatalog = useAsyncState(getConnectorAdapters, [refreshKey]);
 
   async function createCsvJob() {
-    setJob(await postJson<ImportJob>("/imports/csv", {
-      filename: "react-assets.csv",
-      display_name: "React Asset Import",
-      target_dataset_id: "react_asset_import_dataset",
-      content: csvContent
-    }));
+    setImportError(null);
+    try {
+      const created = await postJson<ImportJob>("/imports/csv", {
+        filename: "react-assets.csv",
+        display_name: "React Asset Import",
+        target_dataset_id: "react_asset_import_dataset",
+        content: csvContent
+      });
+      setJob(created);
+      // A draft belongs to the job it was generated from. A new job starts with no
+      // generated draft, so an old draft's ids cannot be read as this job's.
+      setGeneratedDraft(null);
+      setSuggestions([]);
+    } catch (error) {
+      setImportError(error instanceof Error ? error.message : "The import job could not be created.");
+    }
     setRefreshKey((key) => key + 1);
   }
 
@@ -906,17 +935,39 @@ function DataOnboarding() {
       ]
     });
     if (transformed.job) setJob(transformed.job);
+    // Transforms change the records a draft would be generated from, so a draft
+    // generated before them is no longer this job's current draft.
+    setGeneratedDraft(null);
     setRefreshKey((key) => key + 1);
   }
 
   async function generateDraft() {
     const jobId = job?.id;
     if (!jobId) return;
-    setJob(await postJson<ImportJob>(`/imports/jobs/${encodeURIComponent(jobId)}/generate-ontology-draft`, {
-      actor: "react",
-      object_type_id: "react_asset",
-      display_name: "React Asset"
-    }));
+    setImportError(null);
+    try {
+      const result = await postJson<GeneratedDraftResult>(`/imports/jobs/${encodeURIComponent(jobId)}/generate-ontology-draft`, {
+        actor: "react",
+        object_type_id: "react_asset",
+        display_name: "React Asset"
+      });
+      setGeneratedDraft(result);
+      // The job is promoted by this call; keep its returned state rather than the
+      // response itself, which is a draft result, not an ImportJob.
+      if (result.job) setJob(result.job);
+    } catch (error) {
+      // A failed response does not prove the server rolled back: the request can
+      // fail after the commit. Re-read the job so its promotion state is the
+      // server's, and point at Drafts because a draft may exist unacknowledged.
+      let reconciled = " The job below could not be re-read; the previous state is shown.";
+      try {
+        setJob(await api<ImportJob>(`/imports/jobs/${encodeURIComponent(jobId)}`));
+        reconciled = " The job below was re-read from the server.";
+      } catch {
+        // The previous job stays visible with the failure that follows.
+      }
+      setImportError(`Draft generation did not complete.${reconciled} Check Ontology Manager's Drafts panel for a draft that may have been created before retrying. ${error instanceof Error ? error.message : String(error)}`);
+    }
     setRefreshKey((key) => key + 1);
   }
 
@@ -1010,7 +1061,7 @@ function DataOnboarding() {
 
   return (
     <Page title="Data Onboarding" subtitle="Upload, map, transform, connect, and replay data before promotion.">
-      <ErrorBanner message={importsUi.error || connectorCatalog.error || connectorError || undefined} />
+      <ErrorBanner message={importsUi.error || connectorCatalog.error || connectorError || importError || undefined} />
       {(importsUi.loading || jobs.loading) && <LoadingState label="Loading import endpoints..." />}
       <WarningList warnings={importsUi.value?.warnings} />
       <div className="workspace-summary-row">
@@ -1030,6 +1081,9 @@ function DataOnboarding() {
             <button onClick={generateDraft} disabled={!job?.id}>Generate Ontology Draft</button>
           </div>
           <ImportJobSummary job={job} />
+          {generatedDraft ? (
+            <GeneratedDraftSummary result={generatedDraft} onReview={() => navigateHref("/workspace/ontology")} />
+          ) : null}
         </Panel>
         <Panel title="Mapping Suggestions">
           <DataTable rows={suggestions} empty="Create an import job, then request mapping suggestions." />
@@ -1150,15 +1204,57 @@ function ValidationWorkspace() {
 
 function ImportJobSummary({ job }: { job: ImportJob | null }) {
   if (!job) return <EmptyState inline>Create an import job to review schema, transform data, and generate ontology.</EmptyState>;
+  const schema = job.schema || {};
+  const summary: JsonObject = schema.transform_summary && typeof schema.transform_summary === "object" && !Array.isArray(schema.transform_summary)
+    ? schema.transform_summary as JsonObject
+    : {};
+  const count = (value: unknown) => typeof value === "number" ? value : "Not transformed";
+  // The job route returns `validation_errors`, a list of objects or strings. The
+  // table read `validation.errors`, which the route never sends, so real errors
+  // were shown as "No validation errors."
+  const errorRows = Array.isArray(job.validation_errors)
+    ? job.validation_errors.map((item) => item !== null && typeof item === "object" && !Array.isArray(item)
+        ? item as TableRow
+        : { error: String(item) })
+    : asRows(job.validation?.errors);
   return (
     <div className="summary-list">
       <KeyValueGrid data={{
         id: job.id,
         status: job.status,
         target_dataset_id: job.target_dataset_id,
-        transformed_rows: job.transformed_records?.length ?? 0
+        rows_in: count(summary.input_records),
+        rows_out: count(summary.output_records),
+        duplicates_removed: count(summary.duplicates_removed),
+        transform_warnings: count(summary.warnings)
       }} />
-      <DataTable rows={asRows(job.validation?.errors)} empty="No validation errors." />
+      <DataTable rows={errorRows} empty="No validation errors." />
+    </div>
+  );
+}
+
+/**
+ * What a generated draft is, and what it is not. The ids are kept apart so the job
+ * can still be acted on and the draft can be found and reviewed.
+ */
+function GeneratedDraftSummary({ result, onReview }: { result: GeneratedDraftResult; onReview: () => void }) {
+  const draftId = asString(result.draft?.id);
+  const objectTypeId = asString(result.draft?.object_type_id);
+  const datasetId = asString(result.dataset?.id);
+  return (
+    <div className="summary-list generated-draft">
+      <KeyValueGrid data={{
+        status: result.status,
+        job_id: asString(result.job?.id) || "not returned",
+        dataset_id: datasetId || "not returned",
+        draft_id: draftId || "not returned",
+        object_type_id: objectTypeId || "not returned"
+      }} />
+      <p role="note">
+        Draft <code>{draftId || "(no id)"}</code> is saved but not applied. Generating it did not create
+        object type <code>{objectTypeId || "(no type)"}</code>; only Apply draft in Ontology Manager writes.
+      </p>
+      <button type="button" onClick={onReview}>Review draft in Ontology Manager</button>
     </div>
   );
 }

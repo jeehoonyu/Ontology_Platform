@@ -51,6 +51,7 @@ import type {
   PipelineOntologyContract,
   PipelineOntologyContractState,
   PipelineOutputsState,
+  PipelineEdge,
   PipelineExecutionPlan,
   PipelineExecutionStrategy,
   PipelineUiState,
@@ -355,6 +356,48 @@ export function PipelineBuilder() {
     setRefreshKey((key) => key + 1);
   }
 
+  /**
+   * Inserts into the connection whose "+" was clicked. The old control called
+   * `insertAfter` with no edge identity, so with C selected a "+" on A→B inserted
+   * after C. The four commands are one batch: add the node, remove only A→B, and
+   * reconnect A→new→B. A rejected batch leaves the graph unchanged.
+   */
+  async function insertIntoEdge(edge: PipelineEdge, nodeType = quickAddType) {
+    if (!selectedGraphId || !canvas) return;
+    const source = canvas.nodes.find((node) => node.id === edge.source);
+    const target = canvas.nodes.find((node) => node.id === edge.target);
+    if (!source || !target) {
+      setActionStatus(`Could not insert into ${edge.source} -> ${edge.target}: a node on that edge is not visible.`);
+      return;
+    }
+    const position = {
+      x: Math.round((source.position.x + target.position.x) / 2),
+      y: Math.round((source.position.y + target.position.y) / 2)
+    };
+    setActionStatus(`Inserting ${nodeType} into ${edge.source} -> ${edge.target}...`);
+    try {
+      const result = await applyPipelineCommands(selectedGraphId, [
+        { op: "add_node", ref: "inserted", node_type: nodeType, position },
+        { op: "delete_edge", source: edge.source, target: edge.target },
+        { op: "add_edge", source: edge.source, target: "inserted" },
+        { op: "add_edge", source: "inserted", target: edge.target }
+      ]);
+      setCanvas(result);
+      const insertedId = result.created.inserted || "";
+      setSelectedNodeId(insertedId);
+      if (insertedId) {
+        setMoves((current) => [...current, {
+          kind: "insert", graphId: selectedGraphId, label: `${edge.source} -> ${edge.target}`,
+          source: edge.source, target: edge.target, nodeId: insertedId
+        }]);
+      }
+      setActionStatus(`Inserted ${nodeType} into ${edge.source} -> ${edge.target}. One Undo takes it back.`);
+    } catch (error) {
+      setActionStatus(`Could not insert into ${edge.source} -> ${edge.target}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    setRefreshKey((key) => key + 1);
+  }
+
   async function addNodeAtDrop(position: { x: number; y: number }, nodeType: string) {
     if (!selectedGraphId) return;
     setActionStatus(`Adding ${nodeType} at ${Math.round(position.x)}, ${Math.round(position.y)}...`);
@@ -622,6 +665,26 @@ export function PipelineBuilder() {
     setMoves((current) => current.slice(0, -1));
     // A node deleted since has no position to restore and nothing to remove.
     const present = new Set(canvas.nodes.map((node) => node.id));
+    if (last.kind === "insert") {
+      if (!present.has(last.nodeId)) {
+        setActionStatus(`The node inserted into ${last.label} was deleted separately, so there is nothing to take back.`);
+        return;
+      }
+      setActionStatus(`Taking back the insertion into ${last.label}...`);
+      try {
+        // The batch's delete_node removes the incident edges; add the edge the
+        // insertion replaced back in the same request, so one Undo restores A→B.
+        setCanvas(await applyPipelineCommands(last.graphId, [
+          { op: "delete_node", node_id: last.nodeId },
+          { op: "add_edge", source: last.source, target: last.target }
+        ]));
+        setSelectedNodeId(last.source);
+        setActionStatus(`Took back the insertion into ${last.label}.`);
+      } catch (error) {
+        setActionStatus(`Could not take back the insertion: ${error instanceof Error ? error.message : String(error)}`);
+      }
+      return;
+    }
     if (last.kind === "connect") {
       setActionStatus(`Taking back the edge ${last.label}...`);
       try {
@@ -866,7 +929,9 @@ export function PipelineBuilder() {
                 Undo {moves[moves.length - 1]?.kind ?? "move"}
               </button>
               <button onClick={() => removeNode()} disabled={!nodeOnCanvas}>Delete node</button>
-              <button onClick={() => run("validate")} disabled={!selectedGraphId || graphMissing || Boolean(busyAction)}>Propose</button>
+              {/* It validates; it proposes nothing. The old label promised a write that
+                  has no endpoint. Keep the handler and name it for what it does. */}
+              <button onClick={() => run("validate")} disabled={!selectedGraphId || graphMissing || Boolean(busyAction)}>Validate</button>
               <button onClick={() => run("preview")} disabled={!selectedGraphId || graphMissing || Boolean(busyAction)}>Preview</button>
               <button onClick={() => run("deliver")} disabled={!selectedGraphId || graphMissing || Boolean(busyAction)}>{busyAction === "deliver" ? "Queueing..." : "Deploy"}</button>
             </>}
@@ -1005,7 +1070,7 @@ export function PipelineBuilder() {
               details={details}
               onSelect={selectNode}
               containerRef={canvasRef}
-              onInsertEdge={() => insertAfter(quickAddType)}
+              onInsertEdge={(edge) => void insertIntoEdge(edge, quickAddType)}
               onAddFirst={() => addFirstNode(quickAddType)}
               quickAddType={quickAddType}
               onContextInsert={(nodeType) => insertAfter(nodeType)}
@@ -1296,7 +1361,8 @@ function writeHidden(graphId: string, ids: string[]) {
 type HistoryEntry =
   | { kind: "move"; graphId: string; label: string; positions: Record<string, { x: number; y: number }> }
   | { kind: "paste"; graphId: string; label: string; nodeIds: string[] }
-  | { kind: "connect"; graphId: string; label: string; source: string; target: string };
+  | { kind: "connect"; graphId: string; label: string; source: string; target: string }
+  | { kind: "insert"; graphId: string; label: string; source: string; target: string; nodeId: string };
 
 function PipelineNodeConfig({ details, draft, onDraft, onSave }: {
   details: PipelineNodeDetails;

@@ -797,15 +797,30 @@ test.describe("a port drag connects two nodes", () => {
     expect(await storedEdges(page, id)).toEqual(["a->c", "b->c", "b->d"]);
   });
 
-  test("the insert control on an edge still inserts a node after the selected one", async ({ page }) => {
-    // The control beside the drag stays, and does what it always did: a new node.
-    await openFixture(page);
-    // d, not a: a selected node's click menu opens to its right, tall, and sits over the
-    // edge controls of a left column -- an overlap older than this goal.
+  test("the insert control on an edge inserts into that edge, not after the selected node", async ({ page }) => {
+    // Selecting d and clicking "+" on a→c used to insert after d. The control now
+    // names the connection it sits on and rewires only that edge.
+    const { id } = await openFixture(page);
     await node(page, "d").click();
     await expect(page.locator(".pipeline-canvas .pipeline-node")).toHaveCount(4);
+    await expect(page.locator(".edge-insert").first(), "the edge control does not name its connection")
+      .toHaveAccessibleName("Insert selected node type into a to c");
     await page.locator(".edge-insert").first().click();
     await expect(page.locator(".pipeline-canvas .pipeline-node"), "the edge control inserted nothing").toHaveCount(5);
+
+    const graph = await (await page.request.get(`/pipeline-builder/graphs/${id}`)).json() as {
+      nodes: Array<{ id: string }>;
+      edges: Array<{ source: string; target: string }>;
+    };
+    const inserted = graph.nodes.find((item) => !["a", "b", "c", "d"].includes(item.id));
+    expect(inserted, "the inserted node has no id").toBeTruthy();
+    expect(graph.edges.map((edge) => `${edge.source}->${edge.target}`).sort(), "the insert did not replace only a→c")
+      .toEqual([`a->${inserted!.id}`, `b->d`, `${inserted!.id}->c`].sort());
+
+    await expect(page.getByRole("button", { name: "Undo insert" })).toBeEnabled();
+    await page.getByRole("button", { name: "Undo insert" }).click();
+    expect(await storedEdges(page, id), "one Undo did not restore a→c").toEqual(["a->c", "b->d"]);
+    await expect(page.locator(".pipeline-canvas .pipeline-node")).toHaveCount(4);
   });
 });
 
