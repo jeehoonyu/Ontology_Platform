@@ -40,4 +40,7 @@ test("Workshop previews the saved dataset and filters all widgets together", asy
   await preview.click();
   await expect(dialog.getByRole("alert")).toContainText("Unable to read dataset");
   await expect(dialog.locator("output")).toHaveCount(0);
+  await page.unroute("**/workshop-data/query");
+  await dialog.getByRole("button", {name: "Retry Metric"}).click();
+  await expect(dialog.locator("output")).toHaveText("3");
 });

@@ -7,7 +7,7 @@ function axisLabel(label: string) {
   return label.length > 20 ? <><title>{label}</title>{label.substring(0, 19)}…</> : label;
 }
 
-export function WorkshopChart({ result, data }: { result: ChartResult; data: ArtifactNodeData }) {
+export function WorkshopChart({ result, data, select }: { select: (token: string) => void; result: ChartResult; data: ArtifactNodeData }) {
   const { points, column, size } = result;
   const type = data.chartType || "bar";
   const series = type === "line" || type === "area";
@@ -36,7 +36,7 @@ export function WorkshopChart({ result, data }: { result: ChartResult; data: Art
       {type === "area" && <polygon points={x(0)+","+y(0)+" "+path+" "+x(points.length-1)+","+y(0)} fill="#c2e7e8" />}
       <line x1="14" x2="486" y1={y(0)} y2={y(0)} stroke="#8199a8" />
       <polyline points={path} fill="none" stroke="#037889" strokeWidth="3" />
-      {points.map(([label, v],i) => <circle key={label} cx={x(i)} cy={y(v)} r="4" fill="#006579"><title>{label} · {format.format(v)}</title></circle>)}
+      {points.map(([label, v],i) => <circle key={result.tokens[i]} onClick={() => select(result.tokens[i])} cx={x(i)} cy={y(v)} r="4" fill="#006579"><title>{label} · {format.format(v)}</title></circle>)}
       <text x="14" y="184">{axisLabel(points[0][0])}</text>
       {points.length > 1 && <text x="486" y="184" textAnchor="end">{axisLabel(points[points.length-1][0])}</text>}
     </svg>}
@@ -45,8 +45,9 @@ export function WorkshopChart({ result, data }: { result: ChartResult; data: Art
         <span>{op === "average" ? "Avg" : format.format(total)}</span>
       </aside>)}
     <section className="ws-values">
-      {points.map(([name, count], i) => <div key={name}>
-        <span title={name}>{name || "(empty)"}</span>
+      {points.map(([name, count], i) => <div key={result.tokens[i]}>
+        <button title={name} aria-label={"Filter " + column + " by " + (name || "(empty)")}
+          onClick={() => select(result.tokens[i])}>{name || "(empty)"}</button>
         <div>{type === "bar" && <i style={{ marginLeft: (count < 0 ? zero + 100*count/range : zero) + "%", width: Math.abs(count)/range*100+"%", background: count < 0 ? "#af5438" : undefined }} />}
           {type === "donut" && <i style={{ width: 12, height: 12, background: colors[i%colors.length] }} />}</div>
         <b>{format.format(count)}</b>

@@ -31,6 +31,7 @@ class Widget(BaseModel):
     series: bool = False
     lat: str = ""
     lng: str = ""
+    filter_dashboard: bool = False
     bounds: tuple[float, float, float, float] | None = None
 
 
@@ -102,6 +103,14 @@ class MapPoints:
         self.points = []
         self.grid = {}
 
+    def contains(self, row):
+        spec = self.spec
+        y, x = number(row.get(spec.lat)), number(row.get(spec.lng))
+        if y is None or x is None or abs(y) > 90 or abs(x) > 180:
+            return False
+        south, west, north, east = spec.bounds
+        return south <= y <= north and west <= x <= east
+
     def add(self, row, index):
         spec = self.spec
         y, x = number(row.get(spec.lat)), number(row.get(spec.lng))
@@ -150,6 +159,14 @@ def query(body: DashboardQuery, db: Session = Depends(get_db), principal: Princi
                 options[token(row.get(key))] = None
         if any(token(row.get(f.column)) != f.value for f in active):
             continue
+        for layer in maps.values():
+            if not layer.spec.lat:
+                layer.spec.lat = next((k for k in row if k.lower() in {"lat", "latitude"}), "")
+            if not layer.spec.lng:
+                layer.spec.lng = next((k for k in row if k.lower() in {"lon", "lng", "longitude"}), "")
+        if any(layer.spec.filter_dashboard and layer.spec.bounds and not layer.contains(row)
+               for layer in maps.values()):
+            continue
         if body.table and body.page * 100 <= matched < (body.page + 1) * 100:
             rows.append(row)
         matched += 1
@@ -160,25 +177,24 @@ def query(body: DashboardQuery, db: Session = Depends(get_db), principal: Princi
             if value is None:
                 continue
             key = row.get(w.group)
-            acc = groups[w.id]["(missing)" if key is None else str(key)]
+            acc = groups[w.id][token(key)]
             acc[0] += 1
             acc[1] += value
         for layer in maps.values():
-            if not layer.spec.lat:
-                layer.spec.lat = next((k for k in row if k.lower() in {"lat", "latitude"}), "")
-            if not layer.spec.lng:
-                layer.spec.lng = next((k for k in row if k.lower() in {"lon", "lng", "longitude"}), "")
             layer.add(row, total)
     results = {}
     for w in charts:
-        points = [(k, s / n if w.operation == "average" else s) for k, (n, s) in groups[w.id].items()]
+        points = [(json.loads(k), s / n if w.operation == "average" else s) for k, (n, s) in groups[w.id].items()]
         if w.series:
-            points.sort(key=lambda p: (0, float(p[0])) if number(p[0]) is not None else (1, p[0]))
+            points.sort(key=lambda p: (0, float(p[0])) if number(p[0]) is not None else (1, str(p[0])))
         else:
             points.sort(key=lambda p: -p[1])
         if any(not math.isfinite(value) for _, value in points):
             raise HTTPException(422, "Chart values exceed the supported numeric range")
-        results[w.id] = dict(column=w.group, size=len(points), points=points[:100 if w.series else 20])
+        visible = points[:100 if w.series else 20]
+        results[w.id] = dict(column=w.group, size=len(points),
+                             tokens=[token(key) for key, _ in visible],
+                             points=[("(missing)" if key is None else str(key), value) for key, value in visible])
     return dict(display_name=asset.display_name, total=total, matched=matched, columns=list(columns),
                 rows=rows, choices={k: list(v) for k, v in choices.items()}, charts=results,
                 maps={key: m.result() for key, m in maps.items()})

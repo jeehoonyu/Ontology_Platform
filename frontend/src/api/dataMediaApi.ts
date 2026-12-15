@@ -51,7 +51,7 @@ export interface MapResult {
   inside: number;
   points: { lat: number; lng: number; count: number; label: string }[];
 }
-export interface ChartResult { column: string; size: number; points: [string, number][] }
+export interface ChartResult { tokens: string[]; column: string; size: number; points: [string, number][] }
 export interface DashboardResult {
   display_name: string;
   columns: string[];
