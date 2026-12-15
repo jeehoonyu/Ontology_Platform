@@ -5,7 +5,7 @@ import { api } from "../api";
 type Snapshot = {
   symbol: string; fetched: number; inference?: string;
   quote: null | {name:string; currency:string; price:number; asof:number; points:[number,number][]};
-  stories: null | {item_id:string; title:string; url:string; published:number; score:number|null; method:string; modeled:boolean}[];
+  stories: null | {tone?:string; probabilities?:number[]; item_id:string; title:string; url:string; published:number; score:number|null; method:string; modeled:boolean}[];
 };
 const date = (seconds:number) => new Date(seconds*1000).toLocaleString();
 const signed = (n:number) => (n > 0 ? "+" : "") + n.toFixed(2);
@@ -29,7 +29,7 @@ export function Markets() {
   const stories = data?.stories ?? [];
   const scores = stories.flatMap(s => s.score === null ? [] : [s.score]);
   const sentiment = (s:number|null) => s === null ? "Unscored" : s > 0 ? "Positive" : s < 0 ? "Negative" : "Neutral";
-  const visible = stories.filter(s => tone === "All" || sentiment(s.score) === tone);
+  const visible = stories.filter(s => tone === "All" || (s.tone ?? sentiment(s.score)) === tone);
   return <section className="markets" aria-label="Financial dashboard">
     <form onSubmit={e => {
       e.preventDefault();
@@ -74,14 +74,16 @@ export function Markets() {
           <strong className="market-price">{scores.length ? signed(scores.reduce((a,b)=>a+b,0)/scores.length) : "No scores"}</strong>
           <p>{scores.length} of {stories.length} headlines scored · {stories.filter(s=>s.modeled).length} model scores</p>
           {data.inference && <p>Automatic scoring · {data.inference}</p>}
-          <small>Mean score from −1 to +1. Headline words measure tone only. Stories may mention multiple companies.</small>
+          <small>Mean score from −1 to +1. PhraseBank labels use the largest class probability. Sentence tone may differ from ticker impact. Stories may mention multiple companies.</small>
           <p><label>Sentiment <select value={tone} onChange={e => setTone(e.target.value)}>
             {["All","Positive","Neutral","Negative","Unscored"].map(t => <option key={t}>{t}</option>)}
           </select></label></p>
           {!data.stories ? <p role="alert">News unavailable. Try Refresh.</p> : !visible.length && <p>No matching headlines.</p>}
           {visible.map(s => <article key={s.item_id}>
             <a href={s.url} target="_blank" rel="noopener noreferrer">{s.title}</a>
-            <p>{sentiment(s.score)} {s.score !== null && signed(s.score)} · {s.method} · {date(s.published)}</p>
+            <p>{s.tone ?? sentiment(s.score)} {s.score !== null && signed(s.score)} · {s.method} · {date(s.published)}</p>
+            {s.probabilities && <small>{["Negative", "Neutral", "Positive"].map((label,i) =>
+              label+" "+(100*s.probabilities![i]).toFixed(1)+"%").join(" · ")}</small>}
           </article>)}
         </section>
       </div>

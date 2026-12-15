@@ -32,7 +32,7 @@ def trained(path, modified):
     return TargetSentimentModel().fit(frame), frame.published_at.max().timestamp(), set(frame.target)
 
 
-def enrich(raw, symbol):
+def target_scores(raw, symbol):
     items = headlines(raw, symbol, scores(symbol))
     path = os.getenv("NEWSENT_TRAINING_CSV")
     pending = [item for item in items if not item["modeled"]]
@@ -55,6 +55,26 @@ def enrich(raw, symbol):
         return items, "unavailable"
 POS = set("beat beats growth gains gain surges surge rises rise upgrade upgrades strong record rally profits jumps".split())
 NEG = set("miss misses falls fall drops drop losses loss weak cuts downgrade downgrades lawsuit plunges slump declines".split())
+
+
+def enrich(raw, symbol):
+    items, status = target_scores(raw, symbol)
+    path = os.getenv("NEWSENT_TONE_MODEL")
+    pending = [item for item in items if not item["modeled"]]
+    if not path or not pending:
+        return items, status
+    from .market_tone import load, predict
+    try:
+        file = Path(path)
+        model = load(file, file.stat().st_mtime_ns)
+        predictions = [predict(model, item["title"]) for item in pending]
+        for item, probs in zip(pending, predictions):
+            label = ("Negative", "Neutral", "Positive")[probs.index(max(probs))]
+            item.update(score=probs[2]-probs[0], method="PhraseBank · sentence tone",
+                        modeled=True, tone=label, probabilities=probs)
+        return items, "sentence tone active"
+    except (OSError, ValueError, TypeError, KeyError, IndexError, ArithmeticError):
+        return items, "sentence model unavailable"
 
 
 def scores(symbol):

@@ -27,3 +27,20 @@ test("Markets filters sentiment and recovers from unavailable feeds", async ({pa
   await expect(panel.getByRole("link")).toHaveCount(2);
   expect(await panel.evaluate(el=>el.scrollWidth-el.clientWidth)).toBeLessThanOrEqual(2);
 });
+test("Markets uses the most probable class even when the signed score is positive", async ({page}) => {
+  await page.route("**/financial/market?*", route => route.fulfill({json:{
+    symbol:"AAPL", fetched:1700000000, quote:null, inference:"sentence tone active",
+    stories:[{item_id:"sample", title:"Annual meeting", url:"https://example.org/",
+      published:1700000000, score:0.1, method:"PhraseBank · sentence tone", modeled:true,
+      probabilities:[0.1,0.7,0.2], tone:"Neutral"}]
+  }}));
+  await page.goto("/workspace/decision");
+  await page.getByText("Markets",{exact:true}).click();
+  const panel = page.getByRole("region",{name:"Financial dashboard"});
+  await expect(panel.getByText(/Neutral 70.0%/)).toBeVisible();
+  const filter = panel.getByRole("combobox",{name:"Sentiment"});
+  await filter.selectOption("Positive");
+  await expect(panel.getByText("No matching headlines.")).toBeVisible();
+  await filter.selectOption("Neutral");
+  await expect(panel.getByText("Annual meeting")).toBeVisible();
+});

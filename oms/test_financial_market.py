@@ -33,6 +33,7 @@ class MarketTest(unittest.TestCase):
         self.assertIsNone(headlines(RSS.replace(b"Profit rises", b"Annual meeting"), "AAPL", {})[0]["score"])
         self.assertFalse(headlines(RSS.replace(b"https:", b"javascript:"), "AAPL", {}))
 
+    @patch.dict(os.environ, {"NEWSENT_TONE_MODEL": ""})
     def test_inference_guards(self):
         with (tempfile.NamedTemporaryFile() as csv, patch.dict(os.environ, {"NEWSENT_TRAINING_CSV": csv.name}),
             patch("app.financial_market.trained") as train,
