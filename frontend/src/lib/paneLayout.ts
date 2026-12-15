@@ -149,7 +149,7 @@ export function reconcile(stored: Partial<PaneLayout> | null, panes: PaneSpec[])
   for (const slot of SLOTS) {
     const value = stored.sizes?.[slot];
     if (typeof value !== "number" || !Number.isFinite(value)) continue;
-    if (clampSize(value) === declaredWidth(panes, slot)) continue;
+    if (slot !== "bottom" && clampSize(value) === declaredWidth(panes, slot)) continue;
     sizes[slot] = clampSize(value);
   }
 

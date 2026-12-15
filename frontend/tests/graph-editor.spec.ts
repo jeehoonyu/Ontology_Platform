@@ -894,3 +894,27 @@ test("Pan moves the viewport and Fit frames a wide graph", async ({ page }, info
     expect(card.y + card.height).toBeLessThanOrEqual(view.y + view.height);
   }
 });
+
+test("Pipeline fits distant nodes and remembers the bottom pane height", async ({ page }, info) => {
+  test.skip(info.project.name !== "desktop-1280");
+  const { canvas } = await openFixture(page, [{id:"a", x:80, y:60}, {id:"b", x:2100, y:850}], [["a","b"]]);
+  const button = (name: string) => page.getByRole("button", {name, exact:true});
+  await expect(page.locator(".edge-layer")).toHaveAttribute("viewBox", "0 0 2336 972");
+  await button("Fit to view").click();
+  await node(page, "b").click();
+  await button("Fit selection").click();
+  const view = (await canvas.boundingBox())!;
+  const card = (await node(page, "b").boundingBox())!;
+  expect(card.x).toBeGreaterThanOrEqual(view.x);
+  expect(card.x + card.width).toBeLessThanOrEqual(view.x + view.width);
+  await page.getByLabel("Bottom pane height").selectOption("320");
+  const separator = page.getByRole("separator", { name: "Resize bottom pane" });
+  await separator.press("ArrowUp");
+  await expect(separator).toHaveAttribute("aria-valuenow", "336");
+  await button("Focus canvas").click();
+  await expect(separator).toBeHidden();
+  await button("Restore layout").click();
+  await page.reload();
+  await expect(separator).toHaveAttribute("aria-valuenow", "336");
+  await expect(page.locator(".pane-slot-bottom")).toHaveCSS("height", "336px");
+});

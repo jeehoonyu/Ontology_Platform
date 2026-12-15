@@ -534,11 +534,13 @@ export function PipelineBuilder() {
   // renders it, so the reference cannot disagree with the wiring, and every row names the
   // button that does the same thing. Each row is joined to its handler here, and a row with
   // no handler does not compile. X4 of GOAL_GRAPH_2026-09-23.
-  function fitCanvas() {
+  function fitCanvas(selectedOnly = false) {
     const view = canvasRef.current;
     if (!view) return;
     view.scrollTo(0, 0);
-    const cards = Array.from(view.querySelectorAll<HTMLElement>(".pipeline-node"));
+    const cards = Array.from(view.querySelectorAll<HTMLElement>(".pipeline-node"))
+      .filter(card => !selectedOnly || targets.includes(card.dataset.nodeId || ""));
+    if (selectedOnly && !cards.length) return;
     if (!cards.length) {
       setZoom(0.86);
       setOffset({ x: 0, y: 0 });
@@ -991,6 +993,7 @@ export function PipelineBuilder() {
               <span className="canvas-selection-count">
                 {targets.length} of {canvas?.nodes.length ?? 0} selected
               </span>
+              <div role="group" aria-label="Selection">
               <button type="button" onClick={selectAll} disabled={!canvas?.nodes.length}>Select all</button>
               <button type="button" onClick={() => selectAlongEdges("parents")} disabled={!targets.length}>
                 Select parents
@@ -998,6 +1001,9 @@ export function PipelineBuilder() {
               <button type="button" onClick={() => selectAlongEdges("children")} disabled={!targets.length}>
                 Select children
               </button>
+              <button type="button" onClick={() => fitCanvas(true)} disabled={!targets.length}>Fit selection</button>
+              </div>
+              <div role="group" aria-label="Edit nodes">
               <button type="button" onClick={() => void copySelection()} disabled={!targets.length}>Copy</button>
               <button type="button" onClick={() => void pasteNodes()} disabled={!canvas}>Paste</button>
               <button type="button" onClick={() => void deleteSelected()} disabled={!targets.length}>Delete selected</button>
@@ -1005,9 +1011,12 @@ export function PipelineBuilder() {
               <button type="button" onClick={() => void connectNodes(selection[0], selection[1])}
                       disabled={selection.length !== 2 || targets.length !== 2}>Connect</button>
               <button type="button" onClick={hideSelection} disabled={!targets.length}>Hide selected</button>
+              </div>
+              <div role="group" aria-label="Layout and navigation">
               <button type="button" onClick={autoLayout} disabled={!canvas?.nodes.length}>Auto layout</button>
               <button type="button" onClick={openSearch} disabled={!canvas?.nodes.length}>Search pipeline</button>
               <button type="button" ref={hotkeysButton} onClick={showHotkeys}>View hotkeys</button>
+              </div>
             </div>
             {searchOpen ? (
               <div className="canvas-search">
@@ -1063,7 +1072,7 @@ export function PipelineBuilder() {
             {graphMissing ? <UnknownResource noun="pipeline" id={route.graph} /> : <PipelineCanvas
               canvas={canvas}
               zoom={zoom}
-              offset={offset} onOffset={setOffset} onFit={fitCanvas}
+              offset={offset} onOffset={setOffset} onFit={() => fitCanvas()}
               onZoom={(next) => setZoom(Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, next)))}
               selectedNodeId={selectedNodeId}
               selection={selection}
