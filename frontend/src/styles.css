@@ -8969,3 +8969,14 @@ pre {
 
 .ws-values button { text-align: left; overflow-wrap: anywhere; min-width: 0; }
 .ws-chart circle { cursor: pointer; }
+.markets { min-width: 0; padding: 16px; overflow-wrap: anywhere; }
+.markets form { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
+.markets input:not([type=checkbox]) { width: 110px; }
+.market-grid { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,350px),1fr)); gap: 16px; align-items: start; }
+.market-grid > section { background: var(--surface-card); padding: 18px; border: 1px solid var(--border-subtle-cool); min-width: 0; }
+.market-grid h2 { margin: 0 0 12px; font-size: 17px; }
+.market-price { font-size: 28px; font-variant-numeric: tabular-nums; }
+.market-grid svg { width: 100%; margin-top: 16px; }
+.market-grid article { border-top: 1px solid var(--border-subtle-cool); padding-top: 12px; }
+.market-grid article p { font-size: 12px; }
+.market-grid a { color: var(--palette-blue-1); font-weight: 600; }

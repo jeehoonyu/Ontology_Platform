@@ -1,3 +1,4 @@
+import { Markets } from "./Markets";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Activity, Check, GitCompareArrows, Play, RefreshCw, Search, ShieldAlert, Sparkles, X } from "lucide-react";
 import { DataTable, EmptyState, ErrorBanner, KeyValueGrid, LoadingState, Metric, Panel, StatusBadge } from "../components/data/DataDisplay";
@@ -15,11 +16,11 @@ import {
 import type { JsonValue, TableRow } from "../types";
 import { propertySpecs, type PropertySpec } from "../utils/semanticRender";
 
-type Tab = "risk" | "explain" | "timeline" | "entity" | "scenario" | "agent";
+type Tab = "risk" | "explain" | "timeline" | "entity" | "scenario" | "agent" | "markets";
 const TABS: Array<{ id: Tab; label: string }> = [
   { id: "risk", label: "Risk Board" }, { id: "explain", label: "Explain Object" },
   { id: "timeline", label: "Timeline" }, { id: "entity", label: "Entity Resolution" },
-  { id: "scenario", label: "Scenario Simulator" }, { id: "agent", label: "Agent Plan" }
+  { id: "scenario", label: "Scenario Simulator" }, { id: "agent", label: "Agent Plan" }, { id: "markets", label: "Markets" }
 ];
 const splitFields = (value: string) => value.split(",").map((item) => item.trim()).filter(Boolean);
 function parsedValue(value: string): JsonValue {
@@ -115,6 +116,7 @@ export function DecisionWorkspace() {
     {evaluation && evaluation.object_count < evaluation.objects_in_scope ? <p className="table-truncated" role="note">Scored the first {evaluation.object_count.toLocaleString()} of {evaluation.objects_in_scope.toLocaleString()} active objects, by id. Every figure and the board below cover only those {evaluation.object_count.toLocaleString()}.</p> : null}
     <div className="decision-metrics"><Metric label="Objects evaluated" value={evaluation?.object_count || 0} /><Metric label="High-risk findings" value={highCount} /><Metric label="Average risk" value={averageRisk} /><Metric label="Active rules" value={rules.length} /><Metric label="Scorecards" value={scorecards.length} /></div>
     <Tabs className="decision-tabs" label="Decision intelligence views" items={TABS} value={tab} onChange={setTab} />
+    {tab === "markets" && <Markets />}
     {tab === "risk" ? <RiskBoard evaluation={evaluation} rules={rules} scorecards={scorecards} onSelect={(id) => { setObjectId(id); setTab("explain"); }} /> : null}
     {tab === "explain" ? <ExplainPanel objectId={objectId} explanation={explanation} busy={busy} onExplain={() => void act("Explanation loaded", async () => setExplanation(await explainDecisionObject(objectTypeId, objectId)))} /> : null}
     {tab === "timeline" ? <TimelinePanel objectId={objectId} timeline={timeline} busy={busy} specs={specs} onLoad={() => void act("Timeline loaded", async () => setTimeline((await getObjectTimeline(objectTypeId, objectId)).timeline))} /> : null}
