@@ -8966,3 +8966,6 @@ pre {
 .canvas-focused .pane-slot:not(.pane-slot-center),
 .canvas-focused .pane-splitter, .canvas-focused .bottom-size,
 .canvas-focused .pane-width { display: none; }
+
+.ws-values button { text-align: left; overflow-wrap: anywhere; min-width: 0; }
+.ws-chart circle { cursor: pointer; }

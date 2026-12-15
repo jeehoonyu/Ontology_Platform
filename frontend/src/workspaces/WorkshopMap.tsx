@@ -22,8 +22,8 @@ function Frame({ points }: { points: MapResult["points"] }) {
   return null;
 }
 
-export default function WorkshopMap({ result, matched, limited, search }: {
-  result: MapResult; matched: number; limited: boolean; search: (area?: number[]) => void;
+export default function WorkshopMap({ result, matched, limited, search, filter }: {
+  result: MapResult; matched: number; limited: boolean; filter: (area: number[]) => void; search: (area?: number[]) => void;
 }) {
   const map = useRef<LeafletMap>(null);
   const [street, setStreet] = useState(false);
@@ -31,15 +31,16 @@ export default function WorkshopMap({ result, matched, limited, search }: {
   const [term, setTerm] = useState("");
   const { points, mapped, inside } = result;
   const visible = points.filter(p => p.label.toLowerCase().includes(term.toLowerCase()));
-  function area() {
+  function area(apply: (area: number[]) => void) {
     const box = map.current?.getBounds();
-    if (box) search([box.getSouth(),box.getWest(),box.getNorth(),box.getEast()]);
+    if (box) apply([box.getSouth(),box.getWest(),box.getNorth(),box.getEast()]);
   }
   return <>
     <small>{mapped} mapped · {matched - mapped} skipped{limited && " · " + inside + " in area"}</small>
     {!mapped ? <p>No valid coordinates. Check latitude and longitude fields.</p> : <>
       <div className="ws-row ws-map-tools">
-        <button onClick={area}>Search this area</button>
+        <button onClick={() => area(search)}>Search this area</button>
+        <button onClick={() => area(filter)}>Filter dashboard to map</button>
         <button onClick={() => limited ? search() : map.current?.fitBounds(points.map(p => [p.lat,p.lng] as Point), { padding: [22,22], maxZoom: 9 })}>Fit all</button>
         <button aria-pressed={street} onClick={() => { setUnavailable(false); setStreet(!street); }}>Street layer</button>
       </div>

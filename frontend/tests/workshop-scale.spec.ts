@@ -36,6 +36,10 @@ test("large dashboard uses bounded server results, numeric charts and map drill-
   const dialog = page.getByRole("dialog");
   await expect(dialog.locator("output")).toHaveText("50000");
   await expect(dialog.locator(".ws-chart circle")).toHaveCount(5);
+  await click("Filter month by 2");
+  await expect(dialog.locator("output")).toHaveText("10000");
+  await dialog.getByRole("button", {name: /Clear Chart/}).click();
+  await expect(dialog.locator("output")).toHaveText("50000");
   await expect(dialog.locator(".ws-chart b")).toHaveText(["10,000","20,000","30,000","40,000","50,000"]);
   await expect(dialog.getByText(/geographic cells/)).toBeVisible();
   await expect(dialog.locator(".ws-map .leaflet-interactive").first()).toBeVisible();
@@ -56,6 +60,13 @@ test("large dashboard uses bounded server results, numeric charts and map drill-
   await expect(dialog.getByText(/in area/)).toBeVisible();
   await expect.poll(() => Object.values<any>(payloads.at(-1).maps)[0].inside).toBeLessThan(25000);
   await click("Fit all");
+  await expect(dialog.getByText(/in area/)).toHaveCount(0);
+  await dialog.locator(".leaflet-control-zoom-in").click();
+  await page.waitForTimeout(350);
+  await click("Filter dashboard to map");
+  await expect(dialog.locator("output")).not.toHaveText("25000");
+  await click("Clear Map area");
+  await expect(dialog.locator("output")).toHaveText("25000");
   await expect(dialog.getByText(/in area/)).toHaveCount(0);
   await page.route("https://tile.openstreetmap.org/**", route => route.abort());
   await click("Street layer");

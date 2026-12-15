@@ -38,6 +38,16 @@ export function DashboardView({ artifact, close, editing }: { artifact: Dashboar
   const [filters, setFilters] = useState<Record<string, Filter>>({});
   const [pages, setPages] = useState<Record<string, number>>({});
   const [bounds, setBounds] = useState<Record<string, number[] | undefined>>({});
+  const [areas, setAreas] = useState<Record<string, boolean>>({});
+  function mapArea(id: string, source: string, area?: number[], linked = false) {
+    setBounds(old => ({ ...old, [id]: area }));
+    setAreas(old => ({ ...old, [id]: linked }));
+    if (linked || areas[id]) setPages(old => ({ ...old, [source]: 0 }));
+  }
+  function chartFilter(id: string, source: string, column: string, value: string) {
+    setPages(old => ({ ...old, [source]: 0 }));
+    setFilters(old => ({ ...old, [id]: {source, column, value} }));
+  }
   const requests = sources.map(source => {
     const widgets = nodes.filter(n => sourceOf(n.data) === source);
     return {
@@ -47,7 +57,7 @@ export function DashboardView({ artifact, close, editing }: { artifact: Dashboar
       widgets: widgets.filter(n => ["map","chart"].includes(n.data.nodeType)).map(({ id, data }) => ({
         id, kind: data.nodeType, group: data.groupColumn, measure: data.measureColumn, operation: data.operation,
         series: data.chartType === "line" || data.chartType === "area",
-        lat: data.latitudeColumn, lng: data.longitudeColumn, bounds: bounds[id]
+        lat: data.latitudeColumn, lng: data.longitudeColumn, bounds: bounds[id], filter_dashboard: !!areas[id]
       }))
     };
   });
@@ -63,7 +73,11 @@ export function DashboardView({ artifact, close, editing }: { artifact: Dashboar
     const dataset = datasets.find(d => d.source === source);
     if (!dataset) return <p>Bind data in the editor to preview this widget.</p>;
     const { query } = dataset;
-    if (query.isError || !query.data) return null;
+    if (query.isError) return <div>
+      {/^(401|403) /.test(query.error.message) ? "Access denied." : "Could not load " + data.label + "."}
+      <button disabled={query.isFetching} onClick={() => void query.refetch()}>Retry {data.label}</button>
+    </div>;
+    if (!query.data) return <p role="status">Loading {data.label}…</p>;
     const { columns, rows, matched, choices, charts, maps } = query.data;
     const page = pages[source] || 0;
     if (data.nodeType === "metric") return <><small>Record count</small><output>{matched}</output></>;
@@ -95,10 +109,11 @@ export function DashboardView({ artifact, close, editing }: { artifact: Dashboar
     }
     if (!matched) return <p>No matching records.</p>;
     if (data.nodeType === "chart" && data.groupColumn && !columns.includes(data.groupColumn)) return <p>Choose a valid grouping field in Dashboard.</p>;
-    if (data.nodeType === "chart") return <WorkshopChart result={charts[id]} data={data} />;
+    if (data.nodeType === "chart") return <WorkshopChart result={charts[id]} data={data}
+      select={value => chartFilter(id, source, charts[id].column, value)} />;
     if (data.nodeType === "map") return <Suspense fallback={<p>Loading map…</p>}>
       <WorkshopMap result={maps[id]} matched={matched} limited={!!bounds[id]}
-        search={area => setBounds(old => ({ ...old, [id]: area }))} />
+        search={area => mapArea(id, source, area)} filter={area => mapArea(id, source, area, true)} />
     </Suspense>;
     return <p>Live preview is unavailable for this widget.</p>;
   }
@@ -107,6 +122,15 @@ export function DashboardView({ artifact, close, editing }: { artifact: Dashboar
     {!editing && <header><div><span className="eyebrow">{close ? "Workshop" : "Published"} / Revision {artifact.current_revision}</span>
       <h2>{artifact.display_name}</h2></div>{close && <button onClick={close}>Back to editor</button>}</header>}
     {!nodes.length && <p>Add a widget to start.</p>}
+    {nodes.map(({ id, data }) => {
+      const source = sourceOf(data);
+      if (data.nodeType === "map" && areas[id]) return <button key={id} onClick={() => mapArea(id, source)}>
+        Clear {data.label} area</button>;
+      const filter = filters[id];
+      if (data.nodeType !== "chart" || !filter?.value) return null;
+      return <button key={id} onClick={() => chartFilter(id, source, filter.column, "")}>
+        Clear {data.label} · {filter.column} = {filter.value}</button>;
+    })}
     {datasets.map(({ source, query }) => query.isError ?
       <p key={source} role="alert">Unable to read dataset. {query.error.message}</p> :
       !query.data || query.isFetching ? <p key={source} role="status">Loading records…</p> :

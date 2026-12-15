@@ -90,6 +90,16 @@ test("live studio separates personal panes from published widget positions", asy
   await click("Publish");
   await expect(page.getByRole("link", {name:"Open published"})).toBeVisible();
   const href = await page.getByRole("link",{name:"Open published"}).getAttribute("href");
+  if (info.project.name === "desktop-1280") {
+    await open();
+    await field("Widget section").selectOption("a");
+    await click("Apply changes");
+    await click("Save");
+    await expect(page.locator(".operation-message")).toContainText("Saved revision");
+    await open();
+    await expect(field("Widget section")).toHaveValue("a");
+    await click("Cancel");
+  }
   await page.goto(href!);
   const published = page.locator(".ws-published");
   await expect(published.locator(".ws-section").last().locator("output")).toHaveText("2");
