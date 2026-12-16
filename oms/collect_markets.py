@@ -8,7 +8,7 @@ from pathlib import Path
 
 from app.financial_market import fetch_market as market
 from app.market_archive import COMPANIES, collect, summarize
-from app import market_ops as ops
+from app import market_ops as ops, market_graph
 from app.market_backup import backup, digest
 
 
@@ -30,6 +30,7 @@ async def main(symbols, kind="manual", delay=15):
             for symbol in symbols:
                 if symbol not in failed:
                     ops.freeze(db, symbol, identity)
+            market_graph.sync(db, symbols)
             await asyncio.to_thread(summarize)
             state = "partial" if failed else "complete"
             logging.info("Finished %d symbols. Incomplete: %s", len(symbols), failed)

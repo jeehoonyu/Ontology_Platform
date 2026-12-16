@@ -1,3 +1,4 @@
+import { FinancialGraph } from "./FinancialGraph";
 import { CollectionHealth } from "./CollectionHealth";
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
@@ -147,6 +148,7 @@ export function Markets() {
       <label><input type="checkbox" checked={auto} onChange={e => setAuto(e.target.checked)} /> Refresh every minute</label>
     </form>
     <CollectionHealth />
+    <FinancialGraph symbol={symbol}/>
     {coverage.data && <details><summary>Company coverage and model comparison</summary>
       <label>Tracked company <select value={symbol} onChange={e=>choose(e.target.value)}>
         {!coverage.data.universe[symbol] && <option value={symbol}>{symbol}</option>}

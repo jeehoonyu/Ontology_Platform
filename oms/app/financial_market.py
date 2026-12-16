@@ -17,9 +17,11 @@ import httpx
 from fastapi import APIRouter, Depends, Query
 
 from .company_sentiment import analyze
+from .market_graph import router as graph_router
 from .production_auth import require_permission
 
 router = APIRouter(dependencies=[Depends(require_permission("view"))])
+router.include_router(graph_router)
 CACHE = {}
 TRAIN_LOCK = Lock()
 

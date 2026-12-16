@@ -1,0 +1,162 @@
+import { useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { Background, Controls, Position, ReactFlow, type Node, type Edge } from "@xyflow/react";
+import "@xyflow/react/dist/style.css";
+import { api } from "../api";
+
+type Revision = {revision:number; status:string; changed:number; reviewer:string; url:string};
+type Fact = Revision & {
+  id:string; kind:string; source:string; target:string; label:string; seen:number; effective:number;
+  history?:Revision[];
+  details:{observed?:number; score?:number; method?:string; published?:string; accepted?:string; sales?:number; document?:string};
+};
+type Graph = {
+  root:string; edges:Fact[]; names:Record<string,{name:string;symbol:string}>;
+  verified:number; conflicts:number; pending:number; canReview:boolean;
+};
+const stamp=(n:number)=>new Date(n*1000).toISOString();
+const kinds:Record<string,string>={mentions:"News",peer:"Industry peer",competitor:"Competitor",filing:"SEC filing",earnings:"Earnings",sector:"Sector",security:"Security",listing:"Listing"};
+
+function Explorer({symbol}:{symbol:string}) {
+  const [trail,setTrail]=useState([symbol]);
+  const focus=trail.at(-1)!;
+  const [day,setDay]=useState("");
+  const [selected,setSelected]=useState("");
+  const [filter,setFilter]=useState("Evidence");
+  const [source,setSource]=useState("");
+  const [message,setMessage]=useState("");
+  const [limit,setLimit]=useState(2);
+  const [busy,setBusy]=useState(false);
+  const query=useQuery({queryKey:["financial-graph",focus,day],retry:false,
+    queryFn:()=>api<Graph>("/financial/graph?symbol="+encodeURIComponent(focus)+(day?"&at="+Date.parse(day+"Z")/1000:""))});
+  const data=query.data;
+  const edges=data?.edges ?? [];
+  const approved=(f:Fact)=>["verified","classified","approved"].includes(f.status);
+  const list=edges.filter(f=>filter==="Evidence"?approved(f):filter==="Review queue"?f.status==="pending":
+    filter==="News"?f.kind==="mentions":filter==="Companies"?["peer","competitor"].includes(f.kind):true);
+  const fact=list.find(f=>f.id===selected) ?? list[0];
+  const other=(f:Fact)=>f.source===data?.root?f.target:f.source;
+  const related=(f:Fact)=>data?.names[other(f)];
+  const title=(f:Fact)=>kinds[f.kind]+" · "+(related(f)?.symbol ?? f.label);
+  function reset(){setSelected("");setSource("");setMessage("");}
+  async function decide(f:Fact,status:string){
+    setBusy(true);
+    try {
+      const saved=await api<Fact>("/financial/graph/review",{method:"POST",body:JSON.stringify({
+        id:f.id,revision:f.revision,status,evidence:f.kind==="peer"?source:null
+      })});
+      await query.refetch();
+      setFilter("All links");setSelected(saved.id);setSource("");
+      setMessage("Saved revision "+saved.revision+" · "+saved.status);
+    } catch(error){
+      setMessage(String(error).includes("409")?"Revision changed. Reload evidence before reviewing.":"Unable to save. Check permission and filing URL.");
+    } finally {setBusy(false);}
+  }
+  const nodes:Node[]=[];
+  const links:Edge[]=[];
+  if(data){
+    nodes.push({sourcePosition:Position.Right,targetPosition:Position.Left,id:data.root,position:{x:0,y:175},data:{label:focus+" · "+data.names[data.root].name},
+      style:{border:"2px solid var(--palette-blue-2)"}});
+    const visible=edges.filter(f=>approved(f)&&!["mentions","peer","competitor"].includes(f.kind));
+    for(const kind of ["competitor","peer","mentions"]){
+      const category=edges.filter(f=>f.kind===kind && approved(f));
+      for(const [index,edge] of category.entries()){
+        if(index>=limit) break;
+        visible.push(edge);
+      }
+    }
+    if(fact&&!visible.includes(fact)) visible.push(fact);
+    if(fact?.kind==="competitor"){
+      const duplicate=visible.findIndex(f=>f.kind==="peer" && other(f)===other(fact));
+      if(duplicate>=0) visible.splice(duplicate,1);
+    }
+    let left=0,right=0;
+    for(const f of visible){
+      const incoming=["peer","competitor","mentions"].includes(f.kind);
+      const node=incoming?other(f):f.target;
+      const parent=incoming?data.root:f.source;
+      if(!nodes.some(n=>n.id===node)){
+        const position=incoming?{x:-235,y:left++*90}:parent===data.root?{x:235,y:right++*130}:
+          {x:465,y:nodes.find(n=>n.id===parent)?.position.y ?? 0};
+        nodes.push({sourcePosition:Position.Right,targetPosition:Position.Left,id:node,position,data:{label:f.kind==="mentions"?"News · "+f.status:title(f)},ariaLabel:title(f),className:"market-node",
+          style:{border:f.id===fact?.id?"2px solid var(--palette-blue-2)":undefined}});
+      }
+      links.push({id:f.id,source:incoming?node:parent,target:incoming?parent:node,
+        style:{strokeDasharray:approved(f)?undefined:"5 4"},selected:f.id===fact?.id});
+    }
+  }
+  return <section className="financial-explorer" aria-label="Financial ontology">
+    <div className="financial-tools">
+      {trail.length>1 && <button type="button" onClick={()=>{const previous=[...trail];previous.pop();setTrail(previous);reset();}}>Back to {trail.at(-2)}</button>}
+      <strong>{focus}</strong>
+      <label>As of (UTC) <input type="datetime-local" step="1" value={day} onChange={e=>{setDay(e.target.value);reset();}}/></label>
+      {day && <button type="button" onClick={()=>{setDay("");reset();}}>Return to current</button>}
+      <label>Show links <select value={filter} onChange={e=>{setFilter(e.target.value);reset();}}>
+        {["Evidence","Companies","News","Review queue","All links"].map(t=><option key={t}>{t}</option>)}
+      </select></label>
+      <label>Preview per category <select value={limit} onChange={e=>setLimit(Number(e.target.value))}>
+        <option value={2}>2</option><option value={5}>5</option><option value={Infinity}>All</option>
+      </select></label>
+      <button type="button" onClick={()=>void query.refetch()}>Reload evidence</button>
+    </div>
+    {query.isError && <p role="alert">Evidence unavailable. Check the tracked symbol and archive import.</p>}
+    {query.isFetching && <p>Loading evidence…</p>}
+    {data && <>
+      <p>Listings · {data.verified} verified · {data.pending} pending · {data.conflicts} conflicting. {edges.filter(f=>f.status==="pending").length} links awaiting review for {focus}.</p>
+      {!edges.length ? <p>No evidence recorded by this date.</p> : <div className="financial-split">
+        <div className="financial-canvas">
+          <ReactFlow key={focus+day+filter+limit+fact?.id} defaultNodes={nodes} defaultEdges={links} fitView
+            nodesConnectable={false} deleteKeyCode={null} minZoom={0.15}
+            onNodeClick={(_,node)=>{
+              if(node.id===data.root)return;
+              const link=links.find(l=>l.source===data.root?l.target===node.id:l.target===data.root?l.source===node.id:l.target===node.id);
+              if(link){reset();setFilter("All links");setSelected(link.id);}
+            }} onEdgeClick={(_,edge)=>{reset();setFilter("All links");setSelected(edge.id);}}>
+            <Background/><Controls showInteractive={false}/>
+          </ReactFlow>
+        </div>
+        <div className="financial-inspector">
+          <label>Relationship ({list.length})
+            <select disabled={!list.length} value={fact?.id??""} onChange={e=>{reset();setSelected(e.target.value);}}>
+              {list.map(f=><option key={f.id} value={f.id}>{title(f)} · {f.status}</option>)}
+            </select>
+          </label>
+          {!fact ? <p>No matching relationships.</p> : <>
+            <h3>{title(fact)}</h3>
+            <p>{fact.status} · Revision {fact.revision} · {fact.reviewer}</p>
+            <small>{fact.source} → {fact.target}</small>
+            {related(fact) && <p><button type="button" onClick={()=>{setTrail([...trail,related(fact)!.symbol]);setFilter("Evidence");reset();}}>Explore {related(fact)!.symbol}</button></p>}
+            {fact.details.sales && <p>Reported quarterly revenue or sales in USD billions</p>}
+            {fact.details.accepted && <p>SEC accepted {fact.details.accepted} ET</p>}
+            {fact.details.published && <p>Publication date {fact.details.published}</p>}
+            {fact.details.observed && <p>News first seen {stamp(fact.details.observed)}</p>}
+            {fact.details.score!=null && <p>{fact.details.method} · {fact.details.score.toFixed(3)}</p>}
+            <p><a href={fact.url} target="_blank" rel="noopener noreferrer">Open source evidence</a></p>
+            {fact.details.document && <a href={fact.details.document} target="_blank" rel="noopener noreferrer">Read Form 8-K</a>}
+            <p>Effective {stamp(fact.effective)}<br/>Imported {stamp(fact.seen)}<br/>Revised {stamp(fact.changed)}</p>
+            {fact.history?.map(h=><p key={h.revision}>v{h.revision} · {h.status} · {h.reviewer} · {stamp(h.changed)}</p>)}
+            {!day && data.canReview && fact.kind==="peer" && <>
+              <label>Competition evidence <input type="url" placeholder="SEC filing URL" value={source} onChange={e=>setSource(e.target.value)}/></label>
+              <button type="button" disabled={busy||!source} onClick={()=>void decide(fact,"propose")}>Propose competitor</button>
+            </>}
+            {!day && data.canReview && ["mentions","competitor"].includes(fact.kind) && fact.status!=="verified" &&
+              <div className="financial-tools">
+                <button type="button" disabled={busy||fact.status==="approved"} onClick={()=>void decide(fact,"approved")}>Approve link</button>
+                <button type="button" disabled={busy||fact.status==="rejected"} onClick={()=>void decide(fact,"rejected")}>Reject link</button>
+              </div>}
+          </>}
+          {message && <p role="status">{message}</p>}
+        </div>
+      </div>}
+      <small>Drag to arrange. Dashed links are unverified. The preview limit applies to peers, competitors and reviewed news. Use the relationship list to inspect more.</small>
+    </>}
+  </section>;
+}
+
+export function FinancialGraph({symbol}:{symbol:string}){
+  const [open,setOpen]=useState(false);
+  return <details onToggle={e=>setOpen(e.currentTarget.open)}>
+    <summary>Financial ontology · Companies, news and earnings</summary>
+    {open && <Explorer key={symbol} symbol={symbol}/>}
+  </details>;
+}

@@ -8980,3 +8980,13 @@ pre {
 .market-grid article { border-top: 1px solid var(--border-subtle-cool); padding-top: 12px; }
 .market-grid article p { font-size: 12px; }
 .market-grid a { color: var(--palette-blue-1); font-weight: 600; }
+.financial-explorer { padding: 12px 0; }
+.financial-tools { display:flex; align-items:center; flex-wrap:wrap; gap:10px; }
+.financial-tools label, .financial-inspector label { min-width:0; max-width:100%; }
+.markets .financial-explorer input:not([type=checkbox]) { width: auto; max-width:100%; }
+.financial-split { display:grid; grid-template-columns:minmax(0, 1fr) minmax(260px,32%); border:1px solid var(--border-subtle-cool); }
+.financial-canvas { min-width:0; height:440px; }
+.financial-inspector { min-width:0; max-height:440px; overflow:auto; padding:14px; background:var(--surface-card); }
+.financial-inspector select { width:100%; min-width:0; }
+.react-flow__node.market-node { font-size:15px; max-height:82px; overflow:auto; }
+@media(max-width:900px){.financial-split {grid-template-columns:minmax(0,1fr);} .financial-canvas{height:310px;} }

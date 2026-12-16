@@ -67,7 +67,7 @@ jobs:
             echo "::group::${test_file}"
             python "${test_file}" 2>&1 | tee -a backend-tests.log | tee /tmp/ontology-test-output
             case "$test_file" in
-              oms/test_market_archive.py|oms/test_company_sentiment.py|oms/test_market_ops.py)
+              oms/test_market_archive.py|oms/test_company_sentiment.py|oms/test_market_ops.py|oms/test_market_graph.py)
                 grep -Eq '^Ran [1-9][0-9]* tests? in ' /tmp/ontology-test-output || exit 1 ;;
             esac
             echo "::endgroup::"

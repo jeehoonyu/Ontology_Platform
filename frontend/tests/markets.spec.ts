@@ -148,3 +148,43 @@ test("Collection health keeps saved history available during recovery", async ({
   await expect(retry).toHaveCount(0);
   expect(await panel.evaluate(el=>el.scrollWidth-el.clientWidth)).toBeLessThanOrEqual(2);
 });
+
+test("Financial graph preserves chart context and separates candidates from evidence",async ({page})=>{
+  const root="cik:1";
+  const common={revision:1,reviewer:"catalog",seen:1700000000,effective:1699900000,changed:1700000000,
+    url:"https://www.sec.gov/",details:{},source:root,status:"verified"};
+  const edges=[
+    {...common,id:"a",target:"cik:2",kind:"competitor",label:"Competition"},
+    {...common,id:"b",target:"edgar:3",kind:"filing",label:"Form 8-K"},
+    {...common,id:"c",source:"edgar:3",target:"earnings:4",kind:"earnings",label:"Q1 · $5B",details:{sales:5}},
+    {...common,id:"d",source:"news:5",target:root,kind:"mentions",label:"Unverified story",status:"pending"}
+  ];
+  await page.route("**/financial/market?*",route=>route.fulfill({json:{symbol:"AAPL",fetched:1700000000,
+    quote:{name:"Apple",currency:"USD",price:101,asof:1700000000,points:[[1699900000,99],[1700000000,101]]},stories:[]}}));
+  await page.route("**/financial/graph?*",route=>{
+    const params=new URL(route.request().url()).searchParams;
+    return route.fulfill({json:{root:params.get("symbol")==="AMD"?"cik:2":root,
+      names:{[root]:{name:"Apple",symbol:"AAPL"},"cik:2":{name:"AMD",symbol:"AMD"}},
+      canReview:false,verified:10,pending:90,conflicts:0,edges:params.has("at")?[]:edges}});
+  });
+  await page.goto("/workspace/decision");
+  await page.getByText("Markets",{exact:true}).click();
+  const m=page.locator(".markets");
+  await m.getByLabel("Price history").selectOption("5");
+  await m.getByText(/Financial ontology ·/).click();
+  const g=m.getByRole("region",{name:"Financial ontology"});
+  await g.getByText("Explore AMD").click();
+  await g.getByText("Back to AAPL").click();
+  await expect(m.getByLabel("Price history")).toHaveValue("5");
+  await g.getByLabel(/Relationship \(/).selectOption("c");
+  await expect(g.getByRole("heading",{name:/Earnings/})).toBeVisible();
+  await expect(g.locator(".react-flow__node")).toHaveCount(4);
+  await g.getByLabel("Show links").selectOption("Review queue");
+  await expect(g.getByRole("heading",{name:/Unverified story/})).toBeVisible();
+  await expect(g.getByText("Approve link")).toHaveCount(0);
+  await g.getByLabel("As of (UTC)").fill("2025-01-01T00:00");
+  await expect(g.getByText("No evidence recorded by this date.")).toBeVisible();
+  await g.getByText("Return to current").click();
+  await expect(g.getByRole("heading",{name:/Unverified story/})).toBeVisible();
+  expect(await m.evaluate(el=>el.scrollWidth-el.clientWidth)).toBeLessThanOrEqual(2);
+});
