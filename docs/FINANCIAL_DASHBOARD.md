@@ -72,3 +72,24 @@ The fixed [company list](../oms/app/companies.csv) uses the [S&P 500 constituent
 Open Company coverage and model comparison for aggregate results or Saved history for individual folds. The [December 15 comparison](market-comparison.json) counts matched issuer-session predictions. Each expanding window uses at least five settled outcomes for the same issuer. The price signal is the direction between sessions t−3 and t−2 (flat counts as nonpositive). FinBERT uses the sign of summed company scores. Each signal is inverted if past accuracy is below half. The combined classifier adds signed votes weighted by past correct minus incorrect counts before inversion. Ties use the training majority. The comparison uses only dates with usable sentiment and price history, so it does not measure all-day price-only performance. The earlier single-signal report has a broader date set.
 
 Publication-time backfill produced 2,090 predictions across 97 issuers. MU, LOW and DE lacked enough eligible data. First-observed evaluation requires future collections. Backfilled forecasts share overlapping dates and news and do not establish a predictive advantage.
+
+## Phase 1 operations
+
+Open Markets → Collection health. GET /financial/health is viewer-readable. POST /financial/retry?symbol=NVDA requires execute permission, accepts only an outstanding symbol and uses the same nonblocking SQLite lock as the scheduled worker. Retries bypass the live dashboard cache. Each scheduled symbol has a pending row before network access. Every attempt records missing sources, latest returned session, new counts and duplicates. A failed attempt gets one automatic retry. A new writer marks abandoned runs interrupted. The next scheduled pass rechecks all symbols. A successful partial retry does not rewrite the last full run.
+
+The panel polls every 30 seconds and flags a missing slot after 15 minutes. The fixed UTC slots are 23:30 and 00:15. Align them with the Windows triggers if changing host timezone. The [NYSE calendar](https://www.nyse.com/markets/hours-calendars) covers 2026–2028. Early closes count as sessions. Extend the calendar before expiry. The expected session advances after UTC midnight. When the provider returns old bars but the expected close is already stored, the panel shows a lagging feed separately. A missing price response still counts as a failure. Alerts are in-app only. A signed-in Windows session is still required.
+
+Successful symbol refreshes append prospective raw FinBERT and lagged momentum directions for the next session when eligible, with a timestamp, input identifiers, scores, prices and ONNX checksum. Subsequent runs append settled directions. This pilot ledger is separate from the recomputed walk-forward benchmark. The latest forecast is never substituted for an earlier one.
+
+### Backup and recovery
+
+Scheduled and manual CLI runs make an online SQLite snapshot beside MARKET_DB under history.sqlite.backups, with integrity check, table counts and SHA-256 manifest. Keep the latest 30 snapshots. A browser retry is included in the next backup. Local backups share disk failure risk. Copy verified pairs to approved independent storage for disaster recovery. Keep raw headlines, user data, model files and backups out of Git.
+
+From oms, with a new destination file, run:
+
+    python app/market_backup.py <archive.sqlite>
+    python app/market_backup.py <snapshot.sqlite> --restore-to <new.sqlite>
+
+The second command checks the manifest and integrity before copying and reconciles row counts after restoration. It refuses an existing destination. Pause the scheduled task and collector before switching databases. Keep the original file. Point the API and worker at the same restored database, regenerate the summary with a collection and verify counts and first-seen timestamps before resuming. Windows daily_markets.py uses the fixed local history.sqlite path. Restore to a staging file first and preserve the original under a separate name during cutover.
+
+Use these feeds and the locally supplied models for internal research. Yahoo provides news and quotes, Google News provides search results, and FinBERT and the optional PhraseBank artifact have separate terms. Redistribution and commercial rights have not been established. Require review before external sharing. The API uses the existing shared market archive. Do not place private tenant datasets in it.

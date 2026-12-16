@@ -1,3 +1,4 @@
+import { CollectionHealth } from "./CollectionHealth";
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "../api";
@@ -145,6 +146,7 @@ export function Markets() {
       <button type="button" disabled={query.isFetching} onClick={() => void query.refetch()}>Refresh</button>
       <label><input type="checkbox" checked={auto} onChange={e => setAuto(e.target.checked)} /> Refresh every minute</label>
     </form>
+    <CollectionHealth />
     {coverage.data && <details><summary>Company coverage and model comparison</summary>
       <label>Tracked company <select value={symbol} onChange={e=>choose(e.target.value)}>
         {!coverage.data.universe[symbol] && <option value={symbol}>{symbol}</option>}

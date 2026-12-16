@@ -143,13 +143,17 @@ async def fetch(client, url):
 
 @router.get("/financial/market")
 async def market(symbol: str = Query(pattern=r"^[A-Z][A-Z0-9.-]{0,11}$")):
+    return await fetch_market(symbol)
+
+
+async def fetch_market(symbol, collecting=False):
     now = time.time()
-    cached = CACHE.get(symbol)
+    cached = None if collecting else CACHE.get(symbol)
     if cached and now - cached["fetched"] < 60:
         return cached
     urls = [f"https://query1.finance.yahoo.com/v8/finance/chart/{symbol}?range=3mo&interval=1d",
             f"https://feeds.finance.yahoo.com/rss/2.0/headline?s={symbol}&region=US&lang=en-US"]
-    if os.getenv("MARKET_NEWS_HISTORY") == "1":
+    if collecting or os.getenv("MARKET_NEWS_HISTORY") == "1":
         urls.append(f"https://news.google.com/rss/search?q={symbol}+stock+when:90d&hl=en-US&gl=US&ceid=US:en")
     async with httpx.AsyncClient(timeout=8, headers={"User-Agent": "OntologyPlatform/1.0 (market research)"}) as client:
         responses = await asyncio.gather(*(fetch(client, url) for url in urls), return_exceptions=True)
@@ -180,7 +184,7 @@ async def market(symbol: str = Query(pattern=r"^[A-Z][A-Z0-9.-]{0,11}$")):
             except (ValueError, TypeError, OverflowError, ET.ParseError):
                 pass
     await asyncio.to_thread(analyze, result)
-    if result["quote"] and result["stories"] is not None:
+    if not collecting and result["quote"] and result["stories"] is not None:
         if len(CACHE) >= 128:
             CACHE.pop(next(iter(CACHE)))
         CACHE[symbol] = result
@@ -201,3 +205,23 @@ def coverage():
         if file.is_file():
             summary = json.loads(file.read_text())
     return dict(universe=COMPANIES, summary=summary)
+
+
+@router.get("/financial/health")
+def collection_health():
+    from .market_ops import health
+    return {"health": health()}
+
+
+@router.post("/financial/retry", dependencies=[Depends(require_permission("execute"))])
+async def retry_collection(symbol: str):
+    from fastapi import HTTPException
+    from .market_archive import COMPANIES
+    from .market_ops import Busy
+    from collect_markets import main
+    if symbol not in COMPANIES or not os.getenv("MARKET_DB"):
+        raise HTTPException(400, "Unknown or unconfigured symbol")
+    try:
+        return {"complete": not await main([symbol], "retry", delay=1)}
+    except (Busy, ValueError) as exc:
+        raise HTTPException(409, "Run active or symbol already recovered") from exc

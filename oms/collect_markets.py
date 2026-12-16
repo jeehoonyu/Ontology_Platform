@@ -3,41 +3,76 @@ import asyncio
 import logging
 import os
 import sys
+import time
 from pathlib import Path
 
-from app.financial_market import market
+from app.financial_market import fetch_market as market
 from app.market_archive import COMPANIES, collect, summarize
+from app import market_ops as ops
+from app.market_backup import backup, digest
 
 
-async def main(symbols):
-    os.environ["MARKET_NEWS_HISTORY"] = "1"
+async def main(symbols, kind="manual", delay=15):
+    symbols = list(dict.fromkeys(symbols))
+    with ops.exclusive() as db:
+        if kind == "retry":
+            eligible = {row["symbol"] for row in ops.current(db) if row["issues"]
+                        or (db.execute("SELECT max(day) FROM closes WHERE symbol=?", (row["symbol"],)).fetchone()[0] or 0)
+                        < ops.session(int(time.time())//ops.DAY-1)}
+            if not set(symbols) <= eligible:
+                raise ValueError("Already recovered")
+        run = ops.start(db, symbols, kind)
+        state, error, saved = "failed", None, None
+        try:
+            failed = await refresh_all(db, run, symbols, delay)
+            model = Path(os.getenv("FINBERT_DIR", "")) / "model_quantized.onnx"
+            identity = digest(model) if model.is_file() else None
+            for symbol in symbols:
+                if symbol not in failed:
+                    ops.freeze(db, symbol, identity)
+            await asyncio.to_thread(summarize)
+            state = "partial" if failed else "complete"
+            logging.info("Finished %d symbols. Incomplete: %s", len(symbols), failed)
+        except Exception as exc:
+            error = type(exc).__name__
+            logging.exception("Run failed")
+        finally:
+            with db:
+                db.execute("UPDATE runs SET state=?,finished=?,error=? WHERE id=?",
+                           (state, int(time.time()), error, run))
+        if kind != "retry":
+            try:
+                saved = backup(ops.path()).name
+            except Exception:
+                logging.exception("Backup failed")
+                state, error = "failed", "Backup failed"
+            with db:
+                db.execute("UPDATE runs SET state=?,backup=?,error=? WHERE id=?", (state, saved, error, run))
+        return int(state != "complete")
+
+
+async def refresh_all(db, run, symbols, delay):
     limit = asyncio.Semaphore(3)
 
-    async def refresh(symbol):
+    async def refresh(symbol, attempt):
         async with limit:
             try:
-                from app.financial_market import CACHE
-                CACHE.pop(symbol, None)
-                snapshot = await market(symbol)
-                collect(snapshot)
-                prices = len((snapshot["quote"] or {}).get("points", []))
-                news = len(snapshot["stories"] or []) + len(snapshot.get("archive") or [])
-                logging.info("%s prices=%d news=%d", symbol, prices, news)
-                return bool(prices and news and not snapshot.get("finbert_unavailable"))
+                snapshot = await market(symbol, collecting=True)
+                inserted = collect(snapshot)
             except Exception:
                 logging.exception("%s collection failed", symbol)
-                return False
+                snapshot, inserted = {}, (0, 0)
+            return ops.record(db, run, symbol, attempt, snapshot, inserted)
 
-    failed = list(symbols)
-    for delay in (0, 15):
+    failed = symbols
+    for attempt in (1, 2):
         if not failed:
             break
-        await asyncio.sleep(delay)
-        results = await asyncio.gather(*(refresh(s) for s in failed))
+        if attempt > 1:
+            await asyncio.sleep(delay)
+        results = await asyncio.gather(*(refresh(s, attempt) for s in failed))
         failed = [s for s, ok in zip(failed, results) if not ok]
-    summarize()
-    logging.info("Finished %d symbols. Incomplete: %s", len(symbols), failed)
-    return int(bool(failed))
+    return failed
 
 
 if __name__ == "__main__":
@@ -49,4 +84,4 @@ if __name__ == "__main__":
     logging.basicConfig(filename=path.with_suffix(".log"), level=logging.INFO,
                         format="%(asctime)s %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)
-    sys.exit(asyncio.run(main(selected)))
+    sys.exit(asyncio.run(main(selected, "scheduled" if os.getenv("MARKET_SCHEDULED") else "manual")))

@@ -64,3 +64,7 @@ class ArchiveTest(unittest.TestCase):
             self.assertEqual(first[model], changed[model])
         prices[7] = (7, 107, 18*DAY)
         self.assertNotIn(first["time"], [f["time"] for f in walk(prices, news, True)["comparison"]["folds"]])
+
+
+if __name__ == "__main__":
+    unittest.main()

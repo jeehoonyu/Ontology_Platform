@@ -38,3 +38,7 @@ class CompanyTest(unittest.TestCase):
         self.assertIsNone(rows[0]["move"])
         self.assertAlmostEqual(history(points, stories, 6*day)[0]["move"], 10)
         self.assertIsNone(rows[-1]["move"])
+
+
+if __name__ == "__main__":
+    unittest.main()

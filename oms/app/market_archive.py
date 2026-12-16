@@ -41,10 +41,13 @@ def collect(snapshot):
         db.execute("INSERT OR IGNORE INTO listings VALUES (?,?,?,?,?,?,?)",
                    (symbol, issuer, company["cik"], "Common stock" if filing else None, "Nasdaq" if filing else None,
                     "https://www.sec.gov/Archives/edgar/data/" + filing if filing else None, now if filing else None))
+        before = db.total_changes
         for stamp, price in (snapshot.get("quote") or {}).get("points", []):
             if stamp // DAY < now // DAY and price > 0:
                 db.execute("INSERT OR IGNORE INTO closes VALUES (?,?,?,?)",
                            (symbol, int(stamp // DAY), price, now))
+        prices = db.total_changes - before
+        before = db.total_changes
         for story in (snapshot["stories"] or []) + (snapshot.get("archive") or []):
             if not 0 < story["published"] <= now:
                 continue
@@ -53,6 +56,8 @@ def collect(snapshot):
             db.execute("INSERT OR IGNORE INTO news VALUES (?,?,?,?,?,?,?,?,?)",
                        (symbol, key, int(story["published"]), now, title, story["url"],
                         story.get("clause"), story.get("company_score"), story.get("company_method")))
+
+        return prices, db.total_changes - before
 
 
 RIVALS = [
