@@ -224,3 +224,29 @@ test("financial graph handles Escape, undo and keyboard movement", async ({page}
   await undo.click();
   await expect.poll(position,{timeout:2000}).toBe(start);
 });
+
+test("Forecast validation separates live outcomes and recalculates costs",async({page})=>{
+  const metrics={accuracy:.55,balanced:.52,up:.6,down:.44,trades:4,opportunities:8,gross:.02,turnover:1,brier:.24};
+  const horizons=Object.fromEntries([1,5,20].map(h=>[h,{training:55,recorded:8,observed:{n:0},all_prices:{n:0},
+    backfill:{n:h*10,issuers:5,dates:3,models:{LightGBM:metrics,"Logistic regression":metrics},month:{},sector:{}}}]));
+  await page.route("**/financial/forecasts",route=>route.fulfill({json:{report:{generated:1700000000,sessions:60,missing:0,horizons}}}));
+  await page.route("**/financial/market?*",route=>route.fulfill({json:{fetched:1700000000,quote:null,stories:[]}}));
+  await page.goto("/workspace/decision");
+  await page.getByText("Markets",{exact:true}).click();
+  await page.getByText(/Forecast validation ·/).click();
+  const panel=page.getByRole("region",{name:"Forecast validation",exact:true});
+  const model=panel.getByRole("region",{name:"LightGBM results"});
+  await expect(model.getByText("Net 1.90%")).toBeVisible();
+  await panel.getByLabel("Cost per side (bps)").fill("25");
+  await expect(model.getByText("Net 1.75%")).toBeVisible();
+  for(const days of [1,5,20]){
+    await panel.getByLabel("Forecast horizon").selectOption(String(days));
+    await expect(panel.getByText(new RegExp("^"+days*10+" matched forecasts"))).toBeVisible();
+  }
+  await model.getByText("Model diagnostics").click();
+  await expect(model.getByText(/Too few date blocks/)).toBeVisible();
+  await panel.getByLabel("Evaluation sample").selectOption("observed");
+  await expect(panel.getByText("No settled forecasts in this sample.")).toBeVisible();
+  await expect(model).toHaveCount(0);
+  expect(await panel.evaluate(el=>el.scrollWidth-el.clientWidth)).toBeLessThanOrEqual(2);
+});

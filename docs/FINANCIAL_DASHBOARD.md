@@ -117,3 +117,7 @@ Preview saves the draft. Publish makes the saved revision available via Open pub
 GET /financial/workshop reads the saved archive without contacting quote or RSS providers. Configure MARKET_DB and run the Phase 2 graph import first. The endpoint limits history to 365 calendar days and returns ten headlines per page. First observed mode filters closes by availability and news by observation time. Publication mode is retrospective. Earlier observed coverage may be sparse. Blank windows are expected when the archive has no observations.
 
 Local benchmark on a synthetic year of 365 price and news rows, median of ten FastAPI TestClient requests per endpoint. The existing archive report took 61.2 ms and returned 66,230 bytes. The bounded Workshop query took 34.4 ms and returned 45,881 bytes. The endpoints return different fields. This measures local server processing and serialization, excluding browser rendering and network latency.
+
+## Multi-horizon validation
+
+Open Markets → Forecast validation for the separate Phase 4 benchmark. See [training, settlement and cost assumptions](FORECAST_PROTOCOL.md). Earlier Workshop and Markets comparisons retain their original single-session methodology.

@@ -1,3 +1,4 @@
+import { ForecastLab } from "./ForecastLab";
 import { FinancialGraph } from "./FinancialGraph";
 import { CollectionHealth } from "./CollectionHealth";
 import { useState } from "react";
@@ -148,6 +149,7 @@ export function Markets() {
       <label><input type="checkbox" checked={auto} onChange={e => setAuto(e.target.checked)} /> Refresh every minute</label>
     </form>
     <CollectionHealth />
+    <ForecastLab />
     <FinancialGraph symbol={symbol}/>
     {coverage.data && <details><summary>Company coverage and model comparison</summary>
       <label>Tracked company <select value={symbol} onChange={e=>choose(e.target.value)}>

@@ -1,5 +1,6 @@
 """Daily collection. Run without arguments for the complete universe."""
 import asyncio
+import json
 import logging
 import os
 import sys
@@ -32,6 +33,10 @@ async def main(symbols, kind="manual", delay=15):
                     ops.freeze(db, symbol, identity)
             market_graph.sync(db, symbols)
             await asyncio.to_thread(summarize)
+            if kind == "scheduled" and os.getenv("MARKET_TRAIN") == "1":
+                sys.path.append(str(ops.path().parent/"forecast-libs"))
+                from train_forecasts import run
+                run(db)
             state = "partial" if failed else "complete"
             logging.info("Finished %d symbols. Incomplete: %s", len(symbols), failed)
         except Exception as exc:
@@ -54,12 +59,19 @@ async def main(symbols, kind="manual", delay=15):
 
 async def refresh_all(db, run, symbols, delay):
     limit = asyncio.Semaphore(3)
+    file = ops.path().with_suffix(".actions.json")
+    actions = json.loads(file.read_text()) if file.exists() else {}
 
     async def refresh(symbol, attempt):
         async with limit:
             try:
                 snapshot = await market(symbol, collecting=True)
                 inserted = collect(snapshot)
+                if snapshot.get("quote") and snapshot.get("splits"):
+                    bars, events = actions.get(symbol) or [{},{}]
+                    bars.update({str(int(t//ops.DAY)):v for t,v in snapshot["quote"]["points"]})
+                    events.update(snapshot["splits"])
+                    actions[symbol] = [bars, events]
             except Exception:
                 logging.exception("%s collection failed", symbol)
                 snapshot, inserted = {}, (0, 0)
@@ -73,6 +85,10 @@ async def refresh_all(db, run, symbols, delay):
             await asyncio.sleep(delay)
         results = await asyncio.gather(*(refresh(s, attempt) for s in failed))
         failed = [s for s, ok in zip(failed, results) if not ok]
+    if actions:
+        temp = file.with_suffix(".tmp")
+        temp.write_text(json.dumps(actions))
+        temp.replace(file)
     return failed
 
 

@@ -1,0 +1,28 @@
+# Phase 4 evaluation protocol v1
+
+Frozen before fitting on the December 2026 archive. Use the fixed 100-company sample. No historical membership file is available. Retrospective publication dates are subject to search and selection bias. The deployment ledger is separate and only includes scores actually observed in time.
+
+- Pool issuers by date. At each session t predict whether close(t+h) exceeds close(t) for h in 1, 5, 20 exchange sessions. Flat is non-up. Require uninterrupted sessions. Features are 1- and 5-session momentum, trailing five-return volatility through t-2, prior-session news mean and log count. Require FinBERT news since the preceding session date and before UTC midnight. Compare price momentum separately across all eligible dates.
+- Use expanding training windows ending strictly before t. Require five distinct training dates, 50 examples and both classes. Fit a standard scaler and L2 logistic regression (C=1) and CPU LightGBM (40 trees, seven leaves, learning rate 0.05, minimum 20 rows per leaf, seed 42). No tuning. Compare to training majority, positive momentum, positive sentiment and a two-vote combination with majority breaking ties. Threshold 0.5.
+- Report direction metrics for every matched forecast. For simulated trades, start at the first eligible date per issuer and skip overlapping entries. Up buys one unit of notional at the entry close and exits at the horizon close. Otherwise hold cash. Charge 10 basis points per side on traded notional, including the exit at its changed value. Show average per eligible nonoverlapping opportunity including cash, with no compounding, leverage, dividends or interest.
+- Compare paired accuracy against the most accurate of the four baselines on the same rows. Resample contiguous date blocks of at least five sessions or the horizon, 1000 times, seed 42. With fewer than two complete blocks withhold intervals. Descriptive only. No promotion until an untouched prospective evaluation reaches 1000 observations and 60 dates per horizon and passes the plan's stability checks.
+
+## Running and interpreting the pilot
+
+Install oms/requirements-forecast.txt with Python 3.12. From oms run python train_forecasts.py with MARKET_DB pointing to the populated archive. The Windows scheduled collector enables fitting when %LOCALAPPDATA%/OntologyPlatform/forecast-libs exists. Install the optional packages there with pip --target. For other hosts set MARKET_TRAIN=1 and MARKET_SCHEDULED=1 on the full collector. The API only reads the resulting aggregate report and requires view permission. Open Markets → Forecast validation. Cost changes recompute net returns from gross return and two-sided turnover, without retraining.
+
+The local archive stores immutable phase4_signals and phase4_results separately from earlier directional signals. Each forecast captures training dates, feature vector, model hash and cutoff. The latest eligible model is trained on historical publication-time examples available at fitting. Live inputs use the previous session's publication window with observations available by the run cutoff. Only runs before 13:00 UTC on the target exchange date can insert predictions. A subsequent run settles them after the full horizon closes. The report does not count historical publication-time search as forward observations.
+
+Keep forecast-models and the .actions.json sidecar with the archive when moving hosts. The existing SQLite backup covers the prediction ledger. It does not copy model files, reports or split data. Each model JSON contains scaler parameters, coefficients, tree definitions and majority vote. The collector requests split events alongside chart prices. Forecasting reconciles historical closes when the new series confirms the split ratio. Missing event coverage and multiple sequential splits beyond the chart lookback need independent review.
+
+## Initial results
+
+The [aggregate report](forecast-validation.json) covers 66 sessions from September 15 through December 16, 2026. No missing issuer-session closes were found. The separate one-year Yahoo chart check returned six split events, all before this window. The 20-session evaluation has just 14 distinct entry dates. Sector and month figures are descriptive and share common market shocks.
+
+| Sessions | Matched forecasts | Nonoverlapping opportunities | Logistic accuracy | Logistic net | LightGBM accuracy | LightGBM net |
+|---|---:|---:|---:|---:|---:|---:|
+| 1 | 2,924 | 2,924 | 48.26% | −0.26% | 49.86% | −0.21% |
+| 5 | 2,480 | 711 | 50.73% | −0.56% | 50.89% | −0.55% |
+| 20 | 825 | 97 | 43.64% | −1.28% | 38.06% | −1.22% |
+
+Net figures use 10 basis points per side. The intervals at one and five sessions include zero. The 20-session interval is withheld. The first batch recorded 88 issuer forecasts per horizon, with no outcomes settled. No model meets the promotion criteria.

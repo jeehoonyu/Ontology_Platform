@@ -153,7 +153,8 @@ async def fetch_market(symbol, collecting=False):
     cached = None if collecting else CACHE.get(symbol)
     if cached and now - cached["fetched"] < 60:
         return cached
-    urls = [f"https://query1.finance.yahoo.com/v8/finance/chart/{symbol}?range=3mo&interval=1d",
+    events = "&events=splits" if collecting else ""
+    urls = [f"https://query1.finance.yahoo.com/v8/finance/chart/{symbol}?range=3mo&interval=1d{events}",
             f"https://feeds.finance.yahoo.com/rss/2.0/headline?s={symbol}&region=US&lang=en-US"]
     if collecting or os.getenv("MARKET_NEWS_HISTORY") == "1":
         urls.append(f"https://news.google.com/rss/search?q={symbol}+stock+when:90d&hl=en-US&gl=US&ceid=US:en")
@@ -166,6 +167,8 @@ async def fetch_market(symbol, collecting=False):
         try:
             if key == "quote":
                 result[key] = prices(raw, symbol)
+                if collecting:
+                    result["splits"] = json.loads(raw)["chart"]["result"][0].get("events", {}).get("splits", {})
             else:
                 result[key], result["inference"] = await asyncio.to_thread(enrich, raw, symbol)
         except (ValueError, TypeError, IndexError, KeyError, ET.ParseError, AttributeError):
@@ -264,3 +267,12 @@ def workshop_data(symbol: str, days: int = Query(90, ge=1, le=365),
                     prices=[[r["day"],r["price"]] for r in prices],
                     sentiment=[[d,sum(values)/len(values)] for d,values in daily.items()],
                     comparison=walk(prices, rows, observed)["comparison"])
+
+
+@router.get("/financial/forecasts")
+def forecasts():
+    archive = os.getenv("MARKET_DB")
+    report = Path(archive).with_suffix(".forecast.json") if archive else None
+    if not report or not report.is_file():
+        return {"report": None}
+    return {"report": json.loads(report.read_text())}
