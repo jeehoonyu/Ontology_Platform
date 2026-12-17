@@ -218,7 +218,8 @@ test("financial graph handles Escape, undo and keyboard movement", async ({page}
   await undo.click();
   await expect.poll(position,{timeout:2000}).toBe(start);
   await node.focus();
-  await page.keyboard.press("ArrowRight");
+  await expect(node).toBeFocused();
+  await node.press("ArrowRight");
   await expect.poll(position,{timeout:2000}).not.toBe(start);
   await undo.click();
   await expect.poll(position,{timeout:2000}).toBe(start);
