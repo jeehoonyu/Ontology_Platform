@@ -17,7 +17,7 @@ type Graph = {
 const stamp=(n:number)=>new Date(n*1000).toISOString();
 const kinds:Record<string,string>={mentions:"News",peer:"Industry peer",competitor:"Competitor",filing:"SEC filing",earnings:"Earnings",sector:"Sector",security:"Security",listing:"Listing"};
 
-function Explorer({symbol}:{symbol:string}) {
+function Explorer({symbol,readOnly,through}:{symbol:string;readOnly?:boolean;through?:string}) {
   type Layout = Record<string,{x:number;y:number}>;
   const [layout,setLayout]=useState<Layout>({});
   const [undo,setUndo]=useState<Layout[]>([]);
@@ -34,7 +34,7 @@ function Explorer({symbol}:{symbol:string}) {
   },[]);
   const [trail,setTrail]=useState([symbol]);
   const focus=trail.at(-1)!;
-  const [day,setDay]=useState("");
+  const [day,setDay]=useState(through?through+"T23:59:59":"");
   const [selected,setSelected]=useState("");
   const [filter,setFilter]=useState("Evidence");
   const [source,setSource]=useState("");
@@ -118,8 +118,8 @@ function Explorer({symbol}:{symbol:string}) {
     <div className="financial-tools">
       {trail.length>1 && <button type="button" onClick={()=>{const previous=[...trail];previous.pop();setTrail(previous);reset();}}>Back to {trail.at(-2)}</button>}
       <strong>{focus}</strong>
-      <label>As of (UTC) <input type="datetime-local" step="1" value={day} onChange={e=>{setDay(e.target.value);reset();}}/></label>
-      {day && <button type="button" onClick={()=>{setDay("");reset();}}>Return to current</button>}
+      {!readOnly && <label>As of (UTC) <input type="datetime-local" step="1" value={day} onChange={e=>{setDay(e.target.value);reset();}}/></label>}
+      {!readOnly && day && <button type="button" onClick={()=>{setDay("");reset();}}>Return to current</button>}
       <label>Show links <select value={filter} onChange={e=>{setFilter(e.target.value);reset();}}>
         {["Evidence","Companies","News","Review queue","All links"].map(t=><option key={t}>{t}</option>)}
       </select></label>
@@ -184,11 +184,11 @@ function Explorer({symbol}:{symbol:string}) {
             {fact.details.document && <a href={fact.details.document} target="_blank" rel="noopener noreferrer">Read Form 8-K</a>}
             <p>Effective {stamp(fact.effective)}<br/>Imported {stamp(fact.seen)}<br/>Revised {stamp(fact.changed)}</p>
             {fact.history?.map(h=><p key={h.revision}>v{h.revision} · {h.status} · {h.reviewer} · {stamp(h.changed)}</p>)}
-            {!day && data.canReview && fact.kind==="peer" && <>
+            {!readOnly && !day && data.canReview && fact.kind==="peer" && <>
               <label>Competition evidence <input type="url" placeholder="SEC filing URL" value={source} onChange={e=>setSource(e.target.value)}/></label>
               <button type="button" disabled={busy||!source} onClick={()=>void decide(fact,"propose")}>Propose competitor</button>
             </>}
-            {!day && data.canReview && ["mentions","competitor"].includes(fact.kind) && fact.status!=="verified" &&
+            {!readOnly && !day && data.canReview && ["mentions","competitor"].includes(fact.kind) && fact.status!=="verified" &&
               <div className="financial-tools">
                 <button type="button" disabled={busy||fact.status==="approved"} onClick={()=>void decide(fact,"approved")}>Approve link</button>
                 <button type="button" disabled={busy||fact.status==="rejected"} onClick={()=>void decide(fact,"rejected")}>Reject link</button>
@@ -202,10 +202,10 @@ function Explorer({symbol}:{symbol:string}) {
   </section>;
 }
 
-export function FinancialGraph({symbol}:{symbol:string}){
+export function FinancialGraph({symbol,readOnly,through}:{symbol:string;readOnly?:boolean;through?:string}){
   const [open,setOpen]=useState(false);
   return <details onToggle={e=>setOpen(e.currentTarget.open)}>
     <summary>Financial ontology · Companies, news and earnings</summary>
-    {open && <Explorer key={symbol} symbol={symbol}/>}
+    {open && <Explorer key={symbol+through} symbol={symbol} through={through} readOnly={readOnly}/>}
   </details>;
 }

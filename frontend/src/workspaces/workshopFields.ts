@@ -1,7 +1,7 @@
 import type { ArtifactNodeData, ArtifactState } from "../api/artifactApi";
 import type { DatasetInfo } from "../api/dataMediaApi";
 
-export const widgetSource = (data: ArtifactNodeData) => String(data.datasetOverride || data.workshopDataset || "");
+export const widgetSource = (data: ArtifactNodeData) => data.marketKind ? "" : String(data.datasetOverride || data.workshopDataset || "");
 
 export function mapFields(data: ArtifactNodeData, columns: string[]) {
   const lat = data.latitudeColumn || columns.find(c => /^(lat|latitude)$/i.test(c));
@@ -12,6 +12,11 @@ export function mapFields(data: ArtifactNodeData, columns: string[]) {
 export function checkDashboard(state: ArtifactState, assets: DatasetInfo[]) {
   if (!state.nodes?.length) throw new Error("Add widgets before publishing.");
   for (const { data } of state.nodes) {
+    if(data.marketKind){
+      if(!["price","sentiment","coverage","forecast","graph","news"].includes(String(data.marketKind)))
+        throw new Error("Unknown market widget");
+      continue;
+    }
     if (!["filter", "metric", "object_table", "map", "chart"].includes(data.nodeType))
       throw new Error(data.label + " is unavailable in the published dashboard.");
     const asset = assets.find(a => a.id === widgetSource(data));

@@ -8990,3 +8990,9 @@ pre {
 .financial-inspector select { width:100%; min-width:0; }
 .react-flow__node.market-node { font-size:15px; max-height:82px; overflow:auto; }
 @media(max-width:900px){.financial-split {grid-template-columns:minmax(0,1fr);} .financial-canvas{height:310px;} }
+.market-bar { margin: 10px 0; display:flex; flex-wrap:wrap; gap:10px; }
+.market-bar label,.market-widget { min-width:0; max-width:100%; overflow-wrap:anywhere; }
+.market-bar select,.market-widget select,.market-widget input { max-width:100%; }
+.market-widget svg circle { cursor:pointer; }
+.market-widget .financial-split { grid-template-columns:minmax(0,1fr); }
+.market-widget .financial-canvas {height:300px;}

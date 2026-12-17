@@ -145,11 +145,11 @@ A view that leaves out what someone hid, read by the name of the set it drops. I
 | `workspaces/PipelineBuilder.tsx` | 848 | `PipelineBuilder` | `id` | prefix dropped |
 | `workspaces/PipelineBuilder.tsx` | 967 | `PipelineBuilder` | `id` | prefix dropped |
 | `workspaces/VisualBuilder.tsx` | 185 | `collaborationClientId` | `Math.random().toString(36)` | text |
-| `workspaces/VisualBuilder.tsx` | 624 | `ArtifactEditor` | `crypto.randomUUID()` | text |
-| `workspaces/VisualBuilder.tsx` | 729 | `ArtifactEditor` | `crypto.randomUUID()` | text |
-| `workspaces/VisualBuilder.tsx` | 734 | `ArtifactEditor` | `crypto.randomUUID()` | text |
-| `workspaces/VisualBuilder.tsx` | 867 | `ArtifactEditor` | `participant.display_name` | text |
-| `workspaces/VisualBuilder.tsx` | 996 | `ArtifactEditor` | `String(event.active.id)` | text |
+| `workspaces/VisualBuilder.tsx` | 643 | `ArtifactEditor` | `crypto.randomUUID()` | text |
+| `workspaces/VisualBuilder.tsx` | 748 | `ArtifactEditor` | `crypto.randomUUID()` | text |
+| `workspaces/VisualBuilder.tsx` | 753 | `ArtifactEditor` | `crypto.randomUUID()` | text |
+| `workspaces/VisualBuilder.tsx` | 887 | `ArtifactEditor` | `participant.display_name` | text |
+| `workspaces/VisualBuilder.tsx` | 1017 | `ArtifactEditor` | `String(event.active.id)` | text |
 
 ## What this does not see
 

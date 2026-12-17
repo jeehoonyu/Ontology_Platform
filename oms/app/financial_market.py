@@ -227,3 +227,40 @@ async def retry_collection(symbol: str):
         return {"complete": not await main([symbol], "retry", delay=1)}
     except (Busy, ValueError) as exc:
         raise HTTPException(409, "Run active or symbol already recovered") from exc
+
+
+@router.get("/financial/workshop")
+def workshop_data(symbol: str, days: int = Query(90, ge=1, le=365),
+                  timing: str = Query("seen", pattern="^(seen|published)$"),
+                  page: int = Query(0, ge=0, le=100000), end: int | None = Query(None, ge=0, le=4102444799)):
+    """Bounded, read-only market data shared by the Studio and published dashboards."""
+    from .market_graph import connect
+    from .market_archive import COMPANIES, DAY, walk
+    from contextlib import closing
+    from fastapi import HTTPException
+    if symbol not in COMPANIES:
+        raise HTTPException(404, "Unknown company")
+    cutoff = min(int(time.time()), end) if end is not None else int(time.time())
+    start = cutoff // DAY - days + 1
+    observed = timing == "seen"
+    field = "seen" if observed else "published"
+    with closing(connect()) as db:
+        db.execute("BEGIN")
+        prices = db.execute("""SELECT day,price,seen FROM closes WHERE symbol=? AND day>=?
+            AND day<? AND (?=0 OR seen<=?) ORDER BY day""",
+            (symbol,start,min(int(time.time())//DAY,cutoff//DAY+1),observed,cutoff)).fetchall()
+        args = (symbol, start*DAY, cutoff)
+        where = f"symbol=? AND {field} BETWEEN ? AND ?"
+        rows = db.execute(f"""SELECT published,seen,score,model FROM news WHERE {where}
+            ORDER BY {field}""", args).fetchall()
+        stories = db.execute(f"""SELECT title,url,published,seen,score,model FROM news WHERE {where}
+            ORDER BY {field} DESC,digest LIMIT 10 OFFSET ?""", (*args,page*10)).fetchall()
+        daily = {}
+        for row in rows:
+            if row["score"] is not None:
+                daily.setdefault(row[field]//DAY, []).append(row["score"])
+        return dict(symbol=symbol, issuer=COMPANIES[symbol]["issuer"], cutoff=cutoff,
+                    news=len(rows), stories=[dict(s) for s in stories],
+                    prices=[[r["day"],r["price"]] for r in prices],
+                    sentiment=[[d,sum(values)/len(values)] for d,values in daily.items()],
+                    comparison=walk(prices, rows, observed)["comparison"])
