@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Background, Controls, Position, ReactFlow, type Node, type Edge } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
@@ -18,6 +18,20 @@ const stamp=(n:number)=>new Date(n*1000).toISOString();
 const kinds:Record<string,string>={mentions:"News",peer:"Industry peer",competitor:"Competitor",filing:"SEC filing",earnings:"Earnings",sector:"Sector",security:"Security",listing:"Listing"};
 
 function Explorer({symbol}:{symbol:string}) {
+  type Layout = Record<string,{x:number;y:number}>;
+  const [layout,setLayout]=useState<Layout>({});
+  const [undo,setUndo]=useState<Layout[]>([]);
+  const drag=useRef<{before:Layout; cancelled:boolean}|null>(null);
+  useEffect(()=>{
+    function cancel(event:KeyboardEvent){
+      if(event.key==="Escape" && drag.current){
+        drag.current.cancelled=true;
+        setLayout(drag.current.before);
+      }
+    }
+    window.addEventListener("keydown",cancel);
+    return ()=>window.removeEventListener("keydown",cancel);
+  },[]);
   const [trail,setTrail]=useState([symbol]);
   const focus=trail.at(-1)!;
   const [day,setDay]=useState("");
@@ -85,6 +99,21 @@ function Explorer({symbol}:{symbol:string}) {
         style:{strokeDasharray:approved(f)?undefined:"5 4"},selected:f.id===fact?.id});
     }
   }
+  const placed=nodes.map(n=>({...n,position:layout[n.id]??n.position}));
+  function keyboardMove(event:React.KeyboardEvent){
+      const target=event.target;
+      if(!(target instanceof HTMLElement)||!target.classList.contains("react-flow__node"))return;
+      const n=placed.find(item=>item.id===target.dataset.id);
+      if(!n)return;
+      const delta:Record<string,number[]>={ArrowLeft:[-16,0],ArrowRight:[16,0],ArrowUp:[0,-16],ArrowDown:[0,16]};
+      const step=delta[event.key];
+      if(!step||drag.current)return;
+      event.preventDefault();
+      event.stopPropagation();
+      const {x,y}=layout[n.id]??n.position;
+      setUndo(history=>[...history,layout]);
+      setLayout({...layout,[n.id]:{x:x+step[0],y:y+step[1]}});
+  }
   return <section className="financial-explorer" aria-label="Financial ontology">
     <div className="financial-tools">
       {trail.length>1 && <button type="button" onClick={()=>{const previous=[...trail];previous.pop();setTrail(previous);reset();}}>Back to {trail.at(-2)}</button>}
@@ -97,6 +126,11 @@ function Explorer({symbol}:{symbol:string}) {
       <label>Preview per category <select value={limit} onChange={e=>setLimit(Number(e.target.value))}>
         <option value={2}>2</option><option value={5}>5</option><option value={Infinity}>All</option>
       </select></label>
+      <button type="button" disabled={!undo.length} onClick={()=>{
+        const history=[...undo];
+        setLayout(history.pop()??{});
+        setUndo(history);
+      }}>Undo move</button>
       <button type="button" onClick={()=>void query.refetch()}>Reload evidence</button>
     </div>
     {query.isError && <p role="alert">Evidence unavailable. Check the tracked symbol and archive import.</p>}
@@ -104,8 +138,23 @@ function Explorer({symbol}:{symbol:string}) {
     {data && <>
       <p>Listings · {data.verified} verified · {data.pending} pending · {data.conflicts} conflicting. {edges.filter(f=>f.status==="pending").length} links awaiting review for {focus}.</p>
       {!edges.length ? <p>No evidence recorded by this date.</p> : <div className="financial-split">
-        <div className="financial-canvas">
-          <ReactFlow key={focus+day+filter+limit+fact?.id} defaultNodes={nodes} defaultEdges={links} fitView
+        <div className="financial-canvas" onKeyDownCapture={keyboardMove}>
+          <ReactFlow key={focus+day+filter+limit+fact?.id} nodes={placed} edges={links} fitView autoPanOnNodeDrag={false}
+            onNodeDragStart={()=>{drag.current={before:layout,cancelled:false};}}
+            onNodeDragStop={()=>{
+              const move=drag.current;
+              if(move&&!move.cancelled)setUndo(history=>[...history,move.before]);
+              drag.current=null;
+            }}
+            onNodesChange={changes=>{
+              if(drag.current?.cancelled)return;
+              const next={...layout};
+              for(const c of changes)if(c.type==="position"&&c.position)next[c.id]=c.position;
+              if(changes.some(c=>c.type==="position"&&c.position)){
+                if(!drag.current)setUndo(history=>[...history,layout]);
+                setLayout(next);
+              }
+            }}
             nodesConnectable={false} deleteKeyCode={null} minZoom={0.15}
             onNodeClick={(_,node)=>{
               if(node.id===data.root)return;
@@ -148,7 +197,7 @@ function Explorer({symbol}:{symbol:string}) {
           {message && <p role="status">{message}</p>}
         </div>
       </div>}
-      <small>Drag to arrange. Dashed links are unverified. The preview limit applies to peers, competitors and reviewed news. Use the relationship list to inspect more.</small>
+      <small>Drag to arrange or focus a node and use arrow keys. Escape cancels a drag. Dashed links are unverified. The preview limit applies to peers, competitors and reviewed news. Use the relationship list to inspect more.</small>
     </>}
   </section>;
 }

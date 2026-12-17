@@ -214,6 +214,13 @@ SURFACES: Dict[str, Dict[str, Any]] = {
                            "discarded on reload"},
         "alternative": {"gap": "no control places a node without dragging it"},
     },
+    "financial-graph-node": {
+        "file": "workspaces/FinancialGraph.tsx", "mechanism": "xyflow",
+        "moves": "a node in the financial evidence graph",
+        "cancel": {"test": "markets.spec.ts::financial graph handles Escape, undo and keyboard movement"},
+        "recover": {"test": "markets.spec.ts::financial graph handles Escape, undo and keyboard movement"},
+        "alternative": {"test": "markets.spec.ts::financial graph handles Escape, undo and keyboard movement"},
+    },
     "platform-graph-node": {
         "file": "workspaces/PlatformGraph.tsx", "mechanism": "xyflow",
         "moves": "a resource around the platform graph",

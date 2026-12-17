@@ -149,7 +149,7 @@ test("Collection health keeps saved history available during recovery", async ({
   expect(await panel.evaluate(el=>el.scrollWidth-el.clientWidth)).toBeLessThanOrEqual(2);
 });
 
-test("Financial graph preserves chart context and separates candidates from evidence",async ({page})=>{
+async function openGraph(page:import("@playwright/test").Page){
   const root="cik:1";
   const common={revision:1,reviewer:"catalog",seen:1700000000,effective:1699900000,changed:1700000000,
     url:"https://www.sec.gov/",details:{},source:root,status:"verified"};
@@ -173,6 +173,11 @@ test("Financial graph preserves chart context and separates candidates from evid
   await m.getByLabel("Price history").selectOption("5");
   await m.getByText(/Financial ontology ·/).click();
   const g=m.getByRole("region",{name:"Financial ontology"});
+  return {m,g};
+}
+
+test("Financial graph preserves chart context and separates candidates from evidence",async ({page})=>{
+  const {m,g}=await openGraph(page);
   await g.getByText("Explore AMD").click();
   await g.getByText("Back to AAPL").click();
   await expect(m.getByLabel("Price history")).toHaveValue("5");
@@ -187,4 +192,34 @@ test("Financial graph preserves chart context and separates candidates from evid
   await g.getByText("Return to current").click();
   await expect(g.getByRole("heading",{name:/Unverified story/})).toBeVisible();
   expect(await m.evaluate(el=>el.scrollWidth-el.clientWidth)).toBeLessThanOrEqual(2);
+});
+
+test("financial graph handles Escape, undo and keyboard movement", async ({page})=>{
+  const {g}=await openGraph(page);
+  const node=g.locator(".react-flow__node").first();
+  await expect(node).toBeVisible();
+  await node.scrollIntoViewIfNeeded();
+  const position=()=>node.evaluate(el=>el.style.transform);
+  const start=await position();
+  async function drag(){
+    const box=(await node.boundingBox())!;
+    await page.mouse.move(box.x+box.width/2,box.y+box.height/2);
+    await page.mouse.down();
+    await page.mouse.move(box.x+box.width/2+42,box.y+box.height/2+22,{steps:8});
+    await expect.poll(position,{timeout:2000}).not.toBe(start);
+  }
+  await drag();
+  await page.keyboard.press("Escape");
+  await page.mouse.up();
+  await expect.poll(position,{timeout:2000}).toBe(start);
+  await drag();
+  await page.mouse.up();
+  const undo=g.getByText("Undo move");
+  await undo.click();
+  await expect.poll(position,{timeout:2000}).toBe(start);
+  await node.focus();
+  await page.keyboard.press("ArrowRight");
+  await expect.poll(position,{timeout:2000}).not.toBe(start);
+  await undo.click();
+  await expect.poll(position,{timeout:2000}).toBe(start);
 });
