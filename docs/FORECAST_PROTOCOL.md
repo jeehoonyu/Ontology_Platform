@@ -26,3 +26,17 @@ The [aggregate report](forecast-validation.json) covers 66 sessions from Septemb
 | 20 | 825 | 97 | 43.64% | −1.28% | 38.06% | −1.22% |
 
 Net figures use 10 basis points per side. The intervals at one and five sessions include zero. The 20-session interval is withheld. The first batch recorded 88 issuer forecasts per horizon, with no outcomes settled. No model meets the promotion criteria.
+
+## Longer price-only robustness check
+
+Run python validate_prices.py from oms with the forecast dependencies installed. The script downloads rolling one-year Yahoo Finance daily closes, starting no earlier than January 2026, and excludes the current UTC date. Repeating it later will change the sample. It writes only the [aggregate comparison](price-validation.json). The live ledger and original experiment remain separate.
+
+The December 17 run covered 241 sessions from January 2 to December 16 for the same 100 current constituents with no missing closes. Both models use only the three price features with news inputs fixed at zero. Fit at first eligibility and refit monthly using only outcomes ending strictly before prediction. Apply the same cost and overlap rules as above. The intervals measure paired accuracy differences against momentum. Different windows and refitting schedules preclude inferring the value of news by comparing these two experiments.
+
+| Horizon | Entry dates | Momentum net | Logistic net | LightGBM net |
+|---|---:|---:|---:|---:|
+| 1 | 227 | -0.077% | -0.160% | -0.142% |
+| 5 | 219 | +0.077% | -0.123% | -0.189% |
+| 20 | 189 | +0.745% | -0.258% | -0.222% |
+
+Both models trailed momentum on accuracy and simulated net return at every horizon. Only the 20-session accuracy differences had block intervals wholly below zero. These are retrospective results subject to constituent selection bias and shared market exposure.
