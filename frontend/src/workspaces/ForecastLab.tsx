@@ -1,3 +1,4 @@
+import study from "./factor-validation.json";
 import {useState} from "react";
 import {useQuery} from "@tanstack/react-query";
 import {api} from "../api";
@@ -11,6 +12,38 @@ type Summary={n:number;issuers:number;dates:number;first:string;last:string;base
 type Report={generated:number;sessions:number;missing:number;first:string;last:string;
   horizons:Record<string,{training:number;recorded:number;backfill:Summary;observed:Summary;all_prices:Metrics}>};
 const pct=(v?:number|null)=>v==null?"—":(v*100).toFixed(2)+"%";
+
+function FactorStudy(){
+  const [h,setH]=useState<keyof typeof study.horizons>("5");
+  const [cost,setCost]=useState(10);
+  const sample=study.horizons[h];
+  return <details>
+    <summary>Factor comparison · Sector momentum, earnings and macro</summary>
+    <section aria-label="Factor comparison">
+      <p>Retrospective · {study.first} to {study.last} · {study.issuers} companies · {study.sessions} sessions</p>
+      <p>Monthly fits use sector-relative momentum, EPS surprises, the 10-year Treasury yield and VIX.
+        EPS available for {pct(study.epsCoverage)} of feature rows across {study.epsIssuers} companies.
+        Missing estimates are flagged. Historical estimates may have been revised.</p>
+      <div className="ws-row market-bar">
+        <label>Factor horizon<select value={h} onChange={e=>setH(e.target.value as keyof typeof study.horizons)}>
+          {Object.keys(study.horizons).map(k=><option key={k} value={k}>{k} trading {k==="1"?"session":"sessions"}</option>)}
+        </select></label>
+        <label>Factor cost per side (bps)<input type="number" min="0" max="500" value={cost}
+          onChange={e=>setCost(Math.min(500,Math.max(0,Number(e.target.value))))}/></label>
+      </div>
+      <p>{sample.models.Momentum.n} matched forecasts · {sample.dates} entry dates · {sample.first} to {sample.last}</p>
+      <div className="market-grid">
+        {Object.entries(sample.models).map(([name,m])=><section key={name} aria-label={name+" comparison"}>
+          <h3>{name}</h3>
+          <p>Accuracy {pct(m.accuracy)} · Balanced {pct(m.balanced)}</p>
+          <p>Gross {pct(m.gross)} · <strong>Net {pct(m.gross-cost*m.turnover/10000)}</strong></p>
+          <small>{m.trades} trades / {m.opportunities} opportunities</small>
+        </section>)}
+      </div>
+      <p>Average per nonoverlapping opportunity including cash. Entry and exit costs apply. No compounding or dividends. Research snapshot only.</p>
+    </section>
+  </details>;
+}
 
 function Results(){
   const [h,setH]=useState("5");
@@ -72,6 +105,6 @@ export function ForecastLab(){
   const [open,setOpen]=useState(false);
   return <details onToggle={e=>setOpen(e.currentTarget.open)}>
     <summary>Forecast validation · LightGBM and logistic regression</summary>
-    {open&&<Results/>}
+    {open&&<><FactorStudy/><Results/></>}
   </details>;
 }

@@ -29,7 +29,7 @@ def download(symbol):
             time.sleep(2 ** attempt)
 
 
-def walk(prices, days, horizon):
+def walk(prices, days, horizon, extra=None):
     rows, tests = [], []
     fitted_month = None
     for i in range(7, len(days) - horizon):
@@ -46,6 +46,8 @@ def walk(prices, days, horizon):
             if x is None or any(d not in bars for d in days[i:i+horizon+1]):
                 continue
             end = days[i+horizon]
+            if extra is not None:
+                x.extend(extra[day, symbol])
             batch.append(dict(s=symbol, day=day, exit=end, x=x, r=bars[end]/bars[day]-1))
         if batch and fitted_month == month:
             predict(models, batch)

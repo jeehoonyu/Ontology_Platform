@@ -40,3 +40,25 @@ The December 17 run covered 241 sessions from January 2 to December 16 for the s
 | 20 | 189 | +0.745% | -0.258% | -0.222% |
 
 Both models trailed momentum on accuracy and simulated net return at every horizon. Only the 20-session accuracy differences had block intervals wholly below zero. These are retrospective results subject to constituent selection bias and shared market exposure.
+
+## Sector, EPS and macro comparison
+
+Run python validate_factors.py in oms with MARKET_DB and the forecast dependencies configured. The script caches inputs in a local .inputs.json sidecar and regenerates the [browser snapshot](../frontend/src/workspaces/factor-validation.json). Rebuild the frontend to refresh Markets > Forecast validation > Factor comparison. This experiment leaves the scheduled news model and prospective ledger unchanged.
+
+The expanded and price-only models share the same rows, monthly refit dates, parameters, purged outcomes and transaction cost rules described above. Both exclude news. As of session t-2 the expanded models add
+
+- Five-session momentum minus the equal-weight mean of the other tracked companies in the same sector. A separate flag indicates peer availability.
+- Latest reported EPS minus consensus divided by absolute consensus with a $0.10 denominator floor, clipped to [-1,1]. Use the report date, expire after 90 calendar days and flag missing observations separately.
+- Level and five-session change of the 10-year Treasury yield and VIX from Yahoo Finance daily chart closes (^TNX and ^VIX).
+
+StatMuse Money earnings histories (for example https://www.statmuse.com/money/ask/aapl-earnings-history) provided multi-quarter tables for 12 companies and dated single reports for 80. Eight had no usable report. Only 22.78% of candidate feature rows had a current surprise. These are retrospective estimates without vintage verification. Coverage can itself encode selection effects. The comparison measures the combined changes and does not isolate earnings impact.
+
+January 2 through December 16, 2026 covered 241 sessions and 100 companies with no missing equity closes. Average simulated net per nonoverlapping opportunity including cash at 10 bps per side follows.
+
+| Sessions | Forecasts | Logistic accuracy | Logistic net | LightGBM accuracy | LightGBM net | Momentum net |
+|---|---:|---:|---:|---:|---:|---:|
+| 1 | 22,700 | 50.93% | -0.097% | 47.59% | -0.130% | -0.077% |
+| 5 | 21,900 | 50.47% | +0.068% | 49.21% | -0.074% | +0.077% |
+| 20 | 18,900 | 49.78% | +0.187% | 45.66% | +0.333% | +0.745% |
+
+Both expanded models improved net returns over the price-only fits at all horizons. Momentum still led both. Reusing the earlier evaluation window makes these exploratory results. No model was promoted.

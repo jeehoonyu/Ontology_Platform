@@ -1,3 +1,7 @@
+import {readFileSync} from "node:fs";
+const study:typeof import("../src/workspaces/factor-validation.json")=JSON.parse(
+  readFileSync(new URL("../src/workspaces/factor-validation.json",import.meta.url),"utf8")
+);
 import { expect, test } from "@playwright/test";
 
 test("Markets filters sentiment and recovers from unavailable feeds", async ({page}) => {
@@ -248,5 +252,28 @@ test("Forecast validation separates live outcomes and recalculates costs",async(
   await panel.getByLabel("Evaluation sample").selectOption("observed");
   await expect(panel.getByText("No settled forecasts in this sample.")).toBeVisible();
   await expect(model).toHaveCount(0);
+  expect(await panel.evaluate(el=>el.scrollWidth-el.clientWidth)).toBeLessThanOrEqual(2);
+});
+
+test("Factor comparison uses matched horizons and two-sided costs", async ({page})=>{
+
+  await page.goto("/workspace/decision");
+  await page.getByText("Markets",{exact:true}).click();
+  await page.getByText(/Forecast validation ·/).click();
+  await page.getByText(/Factor comparison ·/).click();
+  const panel=page.getByRole("region",{name:"Factor comparison",exact:true});
+  await expect(panel.getByText(/EPS available/)).toBeVisible();
+  for(const h of ["1","5","20"] as const){
+    await panel.getByLabel("Factor horizon").selectOption(h);
+    const sample=study.horizons[h];
+    await expect(panel.getByText(new RegExp("^"+sample.models.Momentum.n+" matched"))).toBeVisible();
+    for(const cost of [10,0,25]){
+      await panel.getByLabel(/Factor cost/).fill(String(cost));
+      for(const [name,m] of Object.entries(sample.models)){
+        const card=panel.getByRole("region",{name:name+" comparison",exact:true});
+        await expect(card.getByText("Net "+((m.gross-cost*m.turnover/10000)*100).toFixed(2)+"%")).toBeVisible();
+      }
+    }
+  }
   expect(await panel.evaluate(el=>el.scrollWidth-el.clientWidth)).toBeLessThanOrEqual(2);
 });
