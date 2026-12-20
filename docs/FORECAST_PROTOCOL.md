@@ -62,3 +62,21 @@ January 2 through December 16, 2026 covered 241 sessions and 100 companies with 
 | 20 | 18,900 | 49.78% | +0.187% | 45.66% | +0.333% | +0.745% |
 
 Both expanded models improved net returns over the price-only fits at all horizons. Momentum still led both. Reusing the earlier evaluation window makes these exploratory results. No model was promoted.
+
+## Five-year portfolio experiment
+
+Run python portfolio_study.py from oms with the forecast dependencies and MARKET_DB configured. The local .five.json cache stores Yahoo Finance five-year daily closes. The .eps.json cache merges dated StatMuse observations with previous local history. Quarterly lookups extend the multi-report cohort into 2022 and 2023. Source availability varies across runs. Rebuild the frontend to publish the aggregate snapshot in Markets > Forecast validation > Portfolio backtest.
+
+The frozen sample covers 1,255 SPY sessions from December 20, 2021 to December 18, 2026. The same 100 current companies are used throughout, creating survivorship bias. EPS feature coverage was 11.46% in 2022, 12.85% in 2023, 12.80% in 2024, 12.84% in 2025 and 23.85% in 2026. Only 13 companies had extended quarterly histories. Missing observations have an explicit flag. Revised estimates and uneven coverage limit inference.
+
+Trading begins February 1, 2023 after 280 warm-up sessions. At the first rebalance of each quarter, refit the expanded factor models on the most recent 252 entry dates whose labels ended strictly before that rebalance. Use only complete holding periods. Rank scores at or above 0.5, breaking ties alphabetically. Momentum ranks nonnegative one-session returns through t-2. Allocate 5% each to up to 20 names with at most four per sector at rebalance. Weights drift between rebalances. Hold residual cash at zero interest. Charge 0, 10 or 25 basis points on absolute traded value, including initial purchases and final liquidation. SPY buys once and sells at the same horizon-specific endpoint. All results exclude dividends, taxes, interest and market impact.
+
+Daily marked equity determines peak-to-trough drawdown and annualized sample volatility (square root of 252). Charts show month-end wealth and final liquidation. Cumulative returns at 10 bps per side follow.
+
+| Sessions | Final close | Logistic | LightGBM | Momentum | SPY |
+|---|---|---:|---:|---:|---:|
+| 1 | Dec 18, 2026 | -41.19% | -3.82% | -65.57% | 76.71% |
+| 5 | Dec 14, 2026 | -0.54% | 5.67% | 23.31% | 69.43% |
+| 20 | Nov 30, 2026 | 26.36% | 7.77% | 35.24% | 78.06% |
+
+This is exploratory research. The live ledger and scheduled model remain unchanged.

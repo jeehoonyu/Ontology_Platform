@@ -11,8 +11,8 @@ from train_forecasts import (COMPANIES, DAY, HORIZONS, NAMES, calendar, eligible
                              features, fit, interval, iso, metrics, predict)
 
 
-def download(symbol):
-    url = f"https://query1.finance.yahoo.com/v8/finance/chart/{symbol}?range=1y&interval=1d"
+def download(symbol, period="1y"):
+    url = f"https://query1.finance.yahoo.com/v8/finance/chart/{symbol}?range={period}&interval=1d"
     for attempt in range(3):
         try:
             with urlopen(Request(url, headers={"User-Agent": "OntologyPlatform/1.0 (market research)"}),

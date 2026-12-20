@@ -277,3 +277,26 @@ test("Factor comparison uses matched horizons and two-sided costs", async ({page
   }
   expect(await panel.evaluate(el=>el.scrollWidth-el.clientWidth)).toBeLessThanOrEqual(2);
 });
+
+test("Portfolio comparison updates costs, horizons and earnings coverage",async({page})=>{
+  await page.goto("/workspace/decision");
+  await page.getByText("Markets",{exact:true}).click();
+  await page.getByText(/Forecast validation ·/).click();
+  await page.getByText(/Portfolio backtest ·/).click();
+  const panel=page.getByRole("region",{name:"Portfolio backtest"});
+  await expect(panel.getByRole("img")).toHaveCount(4);
+  for(const h of ["1","5","20"]){
+    await panel.getByLabel("Rebalance interval").selectOption(h);
+    const value=panel.getByRole("group",{name:"SPY portfolio"}).locator("strong");
+    let previous=Infinity;
+    for(const cost of ["0","10","25"]){
+      await panel.getByLabel("Trading cost per side").selectOption(cost);
+      const current=parseFloat((await value.innerText()).replace("Net return ",""));
+      expect(current).toBeLessThan(previous);
+      previous=current;
+    }
+  }
+  await panel.getByText("Historical earnings coverage").click();
+  await expect(panel.getByText(/^2023 ·/)).toBeVisible();
+  expect(await panel.evaluate(el=>el.scrollWidth-el.clientWidth)).toBeLessThanOrEqual(2);
+});

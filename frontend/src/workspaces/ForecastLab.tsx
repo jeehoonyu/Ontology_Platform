@@ -1,3 +1,4 @@
+import {PortfolioStudy} from "./PortfolioStudy";
 import study from "./factor-validation.json";
 import {useState} from "react";
 import {useQuery} from "@tanstack/react-query";
@@ -105,6 +106,6 @@ export function ForecastLab(){
   const [open,setOpen]=useState(false);
   return <details onToggle={e=>setOpen(e.currentTarget.open)}>
     <summary>Forecast validation · LightGBM and logistic regression</summary>
-    {open&&<><FactorStudy/><Results/></>}
+    {open&&<><PortfolioStudy/><FactorStudy/><Results/></>}
   </details>;
 }

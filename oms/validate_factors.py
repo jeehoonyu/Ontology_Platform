@@ -38,8 +38,8 @@ def parse(symbol, html):
     return events
 
 
-def earnings(symbol):
-    url = f"https://www.statmuse.com/money/ask/{symbol.lower()}-earnings-history"
+def earnings(symbol, period="history"):
+    url = f"https://www.statmuse.com/money/ask/{symbol.lower()}-earnings-{period}"
     try:
         with urlopen(Request(url, headers={"User-Agent":"Mozilla/5.0"}), timeout=12) as response:
             return parse(symbol, response.read().decode())
