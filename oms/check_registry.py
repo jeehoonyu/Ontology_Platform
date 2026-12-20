@@ -38,6 +38,8 @@ CHECK_PREFIXES = ("audit_", "validate_", "verify_", "rehearse_", "benchmark_")
 # What each check defends, and how often it should run. Requirements are not
 # listed: they are read out of the script itself by `requirements_of`.
 DECLARATIONS: Dict[str, Dict[str, str]] = {
+    "validate_prices": {"gates": "purged price-only walk-forward validation", "cadence": "every suite run"},
+    "validate_factors": {"gates": "as-of sector and earnings factor checks", "cadence": "every suite run"},
     # --- static analysis over the tree: nothing to provision -----------------
     "audit_enforcement": {"gates": "every declared check still runs", "cadence": "every push"},
     "audit_evidence_corpus": {"gates": "evidence carries a migration head", "cadence": "every push"},

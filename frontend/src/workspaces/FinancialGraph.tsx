@@ -4,18 +4,18 @@ import { Background, Controls, Position, ReactFlow, type Node, type Edge } from 
 import "@xyflow/react/dist/style.css";
 import { api } from "../api";
 
-type Revision = {revision:number; status:string; changed:number; reviewer:string; url:string};
+type Revision = {revision:number; status:string; changed:number; reviewer:string; reason?:string; url:string};
 type Fact = Revision & {
   id:string; kind:string; source:string; target:string; label:string; seen:number; effective:number;
-  history?:Revision[];
-  details:{observed?:number; score?:number; method?:string; published?:string; accepted?:string; sales?:number; document?:string};
+  history?:Revision[]; check?:string; stale?:boolean;
+  details:{suggestion?:string;excerpt?:string;reason?:string;model?:string;cutoff?:number;inputs?:number[];predictions?:number[];observed?:number; score?:number; method?:string; published?:string; accepted?:string; sales?:number; document?:string};
 };
 type Graph = {
   root:string; edges:Fact[]; names:Record<string,{name:string;symbol:string}>;
   verified:number; conflicts:number; pending:number; canReview:boolean;
 };
 const stamp=(n:number)=>new Date(n*1000).toISOString();
-const kinds:Record<string,string>={mentions:"News",peer:"Industry peer",competitor:"Competitor",filing:"SEC filing",earnings:"Earnings",sector:"Sector",security:"Security",listing:"Listing"};
+const kinds:Record<string,string>={forecast:"Forecast run",disclosure:"Earnings disclosure",mentions:"News",peer:"Industry peer",competitor:"Competitor",filing:"SEC filing",earnings:"Earnings",sector:"Sector",security:"Security",listing:"Listing"};
 
 function Explorer({symbol,readOnly,through}:{symbol:string;readOnly?:boolean;through?:string}) {
   type Layout = Record<string,{x:number;y:number}>;
@@ -35,6 +35,8 @@ function Explorer({symbol,readOnly,through}:{symbol:string;readOnly?:boolean;thr
   const [trail,setTrail]=useState([symbol]);
   const focus=trail.at(-1)!;
   const [day,setDay]=useState(through?through+"T23:59:59":"");
+  const [reason,setReason]=useState("");
+  const [checked,setChecked]=useState(false);
   const [selected,setSelected]=useState("");
   const [filter,setFilter]=useState("Evidence");
   const [source,setSource]=useState("");
@@ -43,23 +45,31 @@ function Explorer({symbol,readOnly,through}:{symbol:string;readOnly?:boolean;thr
   const [busy,setBusy]=useState(false);
   const query=useQuery({queryKey:["financial-graph",focus,day],retry:false,
     queryFn:()=>api<Graph>("/financial/graph?symbol="+encodeURIComponent(focus)+(day?"&at="+Date.parse(day+"Z")/1000:""))});
+  const positionKey="financial-layout-v1/"+focus+"/"+day;
+  useEffect(()=>{
+    try{setLayout(JSON.parse(localStorage.getItem(positionKey)??"{}"))}catch{setLayout({})}
+    setUndo([]);
+  },[positionKey]);
   const data=query.data;
   const edges=data?.edges ?? [];
   const approved=(f:Fact)=>["verified","classified","approved"].includes(f.status);
   const list=edges.filter(f=>filter==="Evidence"?approved(f):filter==="Review queue"?f.status==="pending":
-    filter==="News"?f.kind==="mentions":filter==="Companies"?["peer","competitor"].includes(f.kind):true);
-  const fact=list.find(f=>f.id===selected) ?? list[0];
+    filter==="Suggestions"?!!f.details.suggestion&&f.status==="pending":
+    filter==="Exceptions"?f.stale||f.status==="conflict"||["blocked","mismatch","unconfirmed"].includes(f.check??""):
+    filter==="Forecasts"?f.kind==="forecast":filter==="News"?f.kind==="mentions":filter==="Companies"?["peer","competitor"].includes(f.kind):true);
+  const fact=selected?list.find(f=>f.id===selected):list[0];
+  useEffect(()=>{setReason("");setChecked(false)},[fact?.id,fact?.revision]);
   const other=(f:Fact)=>f.source===data?.root?f.target:f.source;
   const related=(f:Fact)=>data?.names[other(f)];
   const title=(f:Fact)=>kinds[f.kind]+" · "+(related(f)?.symbol ?? f.label);
-  function reset(){setSelected("");setSource("");setMessage("");}
+  function reset(){setReason("");setChecked(false);setSelected("");setSource("");setMessage("");}
   async function decide(f:Fact,status:string){
     setBusy(true);
     try {
       const saved=await api<Fact>("/financial/graph/review",{method:"POST",body:JSON.stringify({
-        id:f.id,revision:f.revision,status,evidence:f.kind==="peer"?source:null
+        id:f.id,revision:f.revision,status,checked,reason,evidence:f.kind==="peer"?source:null
       })});
-      await query.refetch();
+      await query.refetch();setReason("");setChecked(false);
       setFilter("All links");setSelected(saved.id);setSource("");
       setMessage("Saved revision "+saved.revision+" · "+saved.status);
     } catch(error){
@@ -118,14 +128,15 @@ function Explorer({symbol,readOnly,through}:{symbol:string;readOnly?:boolean;thr
     <div className="financial-tools">
       {trail.length>1 && <button type="button" onClick={()=>{const previous=[...trail];previous.pop();setTrail(previous);reset();}}>Back to {trail.at(-2)}</button>}
       <strong>{focus}</strong>
-      {!readOnly && <label>As of (UTC) <input type="datetime-local" step="1" value={day} onChange={e=>{setDay(e.target.value);reset();}}/></label>}
-      {!readOnly && day && <button type="button" onClick={()=>{setDay("");reset();}}>Return to current</button>}
+      {!readOnly && <label>As of (UTC) <input type="datetime-local" step="0.001" value={day} onChange={e=>{setDay(e.target.value);reset();}}/></label>}
+      {!readOnly && day && <button type="button" onClick={()=>{setDay("");setMessage("");setChecked(false);setReason("");}}>Return to current</button>}
       <label>Show links <select value={filter} onChange={e=>{setFilter(e.target.value);reset();}}>
-        {["Evidence","Companies","News","Review queue","All links"].map(t=><option key={t}>{t}</option>)}
+        {["Evidence","Companies","News","Forecasts","Suggestions","Exceptions","Review queue","All links"].map(t=><option key={t}>{t}</option>)}
       </select></label>
       <label>Preview per category <select value={limit} onChange={e=>setLimit(Number(e.target.value))}>
         <option value={2}>2</option><option value={5}>5</option><option value={Infinity}>All</option>
       </select></label>
+      <button type="button" onClick={()=>{try{localStorage.setItem(positionKey,JSON.stringify(layout));setMessage("Layout saved in this browser.")}catch{setMessage("Browser storage unavailable.")}}}>Save layout</button>
       <button type="button" disabled={!undo.length} onClick={event=>{
         const history=[...undo];
         const move=history.pop();
@@ -197,18 +208,30 @@ function Explorer({symbol,readOnly,through}:{symbol:string;readOnly?:boolean;thr
             {fact.details.published && <p>Publication date {fact.details.published}</p>}
             {fact.details.observed && <p>News first seen {stamp(fact.details.observed)}</p>}
             {fact.details.score!=null && <p>{fact.details.method} · {fact.details.score.toFixed(3)}</p>}
-            <p><a href={fact.url} target="_blank" rel="noopener noreferrer">Open source evidence</a></p>
+            {fact.details.suggestion&&<p>Suggested by {fact.details.suggestion}</p>}
+            {fact.details.excerpt&&<blockquote>{fact.details.excerpt}</blockquote>}
+            {fact.check&&<p>Source check · {fact.check}</p>}
+            {fact.stale&&<p>Evidence over 90 days old. Recheck before approval.</p>}
+            {fact.details.reason&&<p>Decision · {fact.details.reason}</p>}
+            {fact.details.model&&<><p>Model {fact.details.model.slice(0,12)} · Cutoff {stamp(fact.details.cutoff!)}</p>
+              <p>Inputs · {fact.details.inputs?.map(v=>v.toFixed(4)).join(", ")}</p>
+              <p>Forecasts · {fact.details.predictions?.map((v,i)=>["Majority","Momentum","FinBERT","Combined","Logistic","LightGBM"][i]+" "+v.toFixed(3)).join(", ")}</p>
+              <small>This model used momentum, volatility and news. No EPS or filing input.</small></>}
+            {fact.url.startsWith("https://")&&<p><a href={fact.url} target="_blank" rel="noopener noreferrer">Open source evidence</a></p>}
             {fact.details.document && <a href={fact.details.document} target="_blank" rel="noopener noreferrer">Read Form 8-K</a>}
             <p>Effective {stamp(fact.effective)}<br/>Imported {stamp(fact.seen)}<br/>Revised {stamp(fact.changed)}</p>
-            {fact.history?.map(h=><p key={h.revision}>v{h.revision} · {h.status} · {h.reviewer} · {stamp(h.changed)}</p>)}
+            {fact.history?.map(h=><p key={h.revision}>v{h.revision} · {h.status} · {h.reviewer} · {stamp(h.changed)} {h.reason}
+              {!readOnly&&<button type="button" onClick={()=>{setSelected(fact.id);setDay(new Date(Math.ceil(h.changed*1000)).toISOString().slice(0,-1));setReason("");setChecked(false)}}>Replay v{h.revision}</button>}</p>)}
             {!readOnly && !day && data.canReview && fact.kind==="peer" && <>
               <label>Competition evidence <input type="url" placeholder="SEC filing URL" value={source} onChange={e=>setSource(e.target.value)}/></label>
               <button type="button" disabled={busy||!source} onClick={()=>void decide(fact,"propose")}>Propose competitor</button>
             </>}
-            {!readOnly && !day && data.canReview && ["mentions","competitor"].includes(fact.kind) && fact.status!=="verified" &&
+            {!readOnly && !day && data.canReview && ["mentions","competitor","disclosure"].includes(fact.kind) && fact.status!=="verified" &&
               <div className="financial-tools">
-                <button type="button" disabled={busy||fact.status==="approved"} onClick={()=>void decide(fact,"approved")}>Approve link</button>
-                <button type="button" disabled={busy||fact.status==="rejected"} onClick={()=>void decide(fact,"rejected")}>Reject link</button>
+                <label>Decision reason <input value={reason} maxLength={500} onChange={e=>setReason(e.target.value)}/></label>
+                <label><input type="checkbox" checked={checked} onChange={e=>setChecked(e.target.checked)}/> I checked the source and relationship</label>
+                <button type="button" disabled={busy||!reason.trim()||!checked||["blocked","mismatch","unconfirmed"].includes(fact.check??"")||fact.status==="approved"} onClick={()=>void decide(fact,"approved")}>Approve link</button>
+                <button type="button" disabled={busy||!reason.trim()||fact.status==="rejected"} onClick={()=>void decide(fact,"rejected")}>Reject link</button>
               </div>}
           </>}
           {message && <p role="status">{message}</p>}

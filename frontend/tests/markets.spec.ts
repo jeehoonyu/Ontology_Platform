@@ -333,3 +333,44 @@ test("Historical quality separates verified coverage from exploratory EPS",async
   }
   expect(await panel.evaluate(el=>el.scrollWidth-el.clientWidth)).toBeLessThanOrEqual(2);
 });
+
+test("Review a suggestion, replay and reverse it",async({page})=>{
+  if(!process.env.REAL_REVIEW){
+    let status="pending",revision=1;
+    await page.route("**/financial/graph?*",route=>{
+      const past=route.request().url().includes("at=");
+      return route.fulfill({json:{root:"a",names:{a:{symbol:"AAPL",name:"Apple"},b:{symbol:"META",name:"Meta"}},
+        edges:[{id:"s",source:"a",target:"b",kind:"competitor",status:past?"pending":status,revision:past?1:revision,
+          label:"Possible competition",seen:1,changed:2,effective:1,url:"https://example.org",check:"archive match",
+          details:{suggestion:"Headline comparison",excerpt:"Apple to rival Meta"},
+          history:revision>1&&!past?[{revision:1,changed:1,status:"pending"}]:[]}],canReview:!past,verified:0,pending:1,conflicts:0}});
+    });
+    await page.route("**/financial/graph/review",route=>{
+      status=route.request().postDataJSON().status;
+      return route.fulfill({json:{id:"s",status,revision:++revision}});
+    });
+  }
+  await page.goto("/workspace/decision");
+  await page.getByText("Markets",{exact:true}).click();
+  await page.getByText(/Financial ontology ·/).click();
+  const g=page.getByRole("region",{name:"Financial ontology"});
+  await g.getByLabel("Show links").selectOption("Suggestions");
+  await expect(g.getByText(/Source check/)).toBeVisible();
+  const relationship=g.getByLabel(/Relationship \(/);
+  const id=await relationship.inputValue();
+  await g.getByText("Save layout").click();
+  await expect(g.getByText(/Layout saved/)).toBeVisible();
+  await expect(g.getByText("Approve link")).toBeDisabled();
+  await g.getByLabel("Decision reason").fill("Isolated test of source confirmation");
+  await g.getByLabel(/I checked the source/).check();
+  await g.getByText("Approve link").click();
+  await expect(g.getByText(/Saved revision/)).toBeVisible();
+  await g.getByText("Replay v1",{exact:true}).click();
+  await expect(g.getByText("Approve link")).toHaveCount(0);
+  await g.getByText("Return to current").click();
+  await expect(relationship).toHaveValue(id);
+  await g.getByLabel("Decision reason").fill("Reversed in isolated test");
+  await g.getByText("Reject link").click();
+  await expect(g.getByText(/Saved revision 3 .*rejected/)).toBeVisible();
+  await expect(relationship).toHaveValue(id);
+});
