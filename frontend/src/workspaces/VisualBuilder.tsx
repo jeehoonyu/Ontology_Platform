@@ -1,3 +1,4 @@
+import {api as researchApi} from "../api";
 import { checkDashboard } from "./workshopFields";
 import { DashboardEditor, sectionsFor } from "./DashboardEditor";
 import { PublishedWorkshop, WorkshopPreview } from "./WorkshopPreview";
@@ -535,14 +536,21 @@ function ArtifactEditor({ artifactType, title, subtitle }: VisualBuilderProps) {
     return () => window.clearTimeout(timer);
   }, [dirty, nodes, edges, artifact?.id, artifact?.lock_version, collaboration?.participant_token, lease?.token, collaborationConflict, saveMutation.isPending]);
 
-  function addMarketTemplate(){
+  async function addResearch(){
+    try{
+      const {version}=await researchApi<{version:string}>("/financial/research");
+      addMarketTemplate(version);
+    }catch{setMessage("Publish a research snapshot before adding these widgets.")}
+  }
+
+  function addMarketTemplate(researchVersion?:string){
     const prefix=crypto.randomUUID();
-    const kinds=["price","sentiment","coverage","forecast","news","graph"];
-    const titles=["Closing prices","Company sentiment","Archive coverage","Forecast comparison","Financial news","Company graph and earnings"];
+    const kinds=researchVersion?["risk","position"]:["price","sentiment","coverage","forecast","news","graph"];
+    const titles=researchVersion?["Portfolio risk","Position evidence"]:["Closing prices","Company sentiment","Archive coverage","Forecast comparison","Financial news","Company graph and earnings"];
     const top=Math.max(0,...nodes.map(n=>n.position.y+200));
     const added=kinds.map((kind,i)=>({id:prefix+"-"+kind,position:{x:80+300*(i%2),y:top+190*Math.floor(i/2)},
-      data:{nodeType:"metric",marketKind:kind,label:titles[i]}}));
-    const groups=["Market signals","Evidence"].map((name,index)=>{
+      data:{nodeType:"metric",marketKind:kind,researchVersion,label:titles[i]}}));
+    const groups=(researchVersion?["Research"]:["Market signals","Evidence"]).map((name,index)=>{
       const items=added.filter((_,i)=>index===0?i<4:i>=4).map(n=>n.id);
       return {id:prefix+index,name,width:12,height:180,items,
         boxes:items.map((i,j)=>({i,x:index?0:6*(j%2),y:index?j*9:Math.floor(j/2)*9,w:index?12:6,h:index&&j?15:9}))};
@@ -896,7 +904,8 @@ function ArtifactEditor({ artifactType, title, subtitle }: VisualBuilderProps) {
           {workshop && <>
             <button onClick={() => setArranging(true)}>Dashboard</button>
             <button onClick={() => setStudio(true)}>Live Studio</button>
-            <button onClick={addMarketTemplate}>Add financial template</button>
+            <button onClick={()=>addMarketTemplate()}>Add financial template</button>
+            <button onClick={()=>void addResearch()}>Add research widgets</button>
             {artifact.published_revision && <a className="ws-open" href={hrefFor(view, { published: artifact.id })} target="_blank" rel="noreferrer">Open published</a>}
             <select aria-label="Bind data" value={binding} disabled={!nodes.some(n=>!n.data.marketKind) || datasets.isError}
               onChange={event => {

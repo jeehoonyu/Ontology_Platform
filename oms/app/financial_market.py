@@ -294,3 +294,55 @@ def history_quality():
         return {"report": report}
     except (KeyError, ValueError, TypeError, OSError) as exc:
         raise HTTPException(503, "Historical report failed verification") from exc
+
+
+def research_snapshot(version=None):
+    from fastapi import HTTPException
+    archive = os.getenv("MARKET_DB")
+    if not archive:
+        raise HTTPException(404,"No research snapshot")
+    base = Path(archive)
+    try:
+        if version is None:
+            version = json.loads(base.with_suffix(".relative.json").read_bytes())["reportHash"]
+        if not re.fullmatch("[0-9a-f]{64}",version):
+            raise ValueError
+        folder = base.parent/"research-v1"/"objects"
+        raw = (folder/version).read_bytes()
+        report = json.loads(raw)
+        if (hashlib.sha256(raw).hexdigest()!=version or not isinstance(report,dict)
+                or not {"results","vectors","code","source","first","last"} <= report.keys()):
+            raise ValueError
+        return folder,dict(report,version=version)
+    except FileNotFoundError as exc:
+        raise HTTPException(404,"No research snapshot") from exc
+    except (ValueError,TypeError,KeyError,OSError) as exc:
+        raise HTTPException(503,"Invalid research snapshot") from exc
+
+
+@router.get("/financial/research")
+def research(version: str | None = None):
+    return research_snapshot(version)[1]
+
+
+@router.get("/financial/research/position")
+def position(symbol: str, version: str, target: str, horizon: int, index: int = -1):
+    from fastapi import HTTPException
+    folder,report = research_snapshot(version)
+    try:
+        digest = report["results"][str(horizon)][target]["ledger"]
+        raw = (folder/digest).read_bytes()
+        if hashlib.sha256(raw).hexdigest()!=digest:
+            raise HTTPException(503,"Invalid research ledger")
+        records = json.loads(raw)
+        if index < -1:
+            raise IndexError
+        record = records[index]
+        return dict(day=record["day"],cutoff=record["cutoff"],trainEnd=record["trainEnd"],
+                    model=record["model"],state=record["state"],score=record["scores"][symbol],
+                    weights={k:w.get(symbol,0) for k,w in record["weights"].items() if k!="SPY"},
+                    count=len(records),symbol=symbol)
+    except (IndexError,KeyError) as exc:
+        raise HTTPException(404,"No matching holding period or issuer") from exc
+    except (ValueError,OSError) as exc:
+        raise HTTPException(503,"Research ledger unavailable") from exc

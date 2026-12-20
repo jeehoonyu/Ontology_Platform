@@ -13,7 +13,9 @@ export function checkDashboard(state: ArtifactState, assets: DatasetInfo[]) {
   if (!state.nodes?.length) throw new Error("Add widgets before publishing.");
   for (const { data } of state.nodes) {
     if(data.marketKind){
-      if(!["price","sentiment","coverage","forecast","graph","news"].includes(String(data.marketKind)))
+      if(["risk","position"].includes(String(data.marketKind))&&!/^[a-f0-9]{64}$/.test(String(data.researchVersion)))
+        throw new Error("Pin a valid research revision before publishing.");
+      if(!["price","sentiment","coverage","forecast","graph","news","risk","position"].includes(String(data.marketKind)))
         throw new Error("Unknown market widget");
       continue;
     }

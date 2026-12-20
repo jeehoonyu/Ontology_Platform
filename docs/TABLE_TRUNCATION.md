@@ -117,7 +117,7 @@ A view that leaves out what someone hid, read by the name of the set it drops. I
 
 ## Read as text, a prefix, a last item or a request payload
 
-45 `.slice(` calls found: 12 placed as collection cuts, 21 text, 8 a prefix dropped, 2 a last item dropped, 1 a request payload, and 1 not placed.
+47 `.slice(` calls found: 12 placed as collection cuts, 23 text, 8 a prefix dropped, 2 a last item dropped, 1 a request payload, and 1 not placed.
 
 | File | Line | In | Slice of | Read as |
 | --- | --- | --- | --- | --- |
@@ -147,12 +147,14 @@ A view that leaves out what someone hid, read by the name of the set it drops. I
 | `workspaces/PipelineBuilder.tsx` | 843 | `PipelineBuilder` | `over` | prefix dropped |
 | `workspaces/PipelineBuilder.tsx` | 848 | `PipelineBuilder` | `id` | prefix dropped |
 | `workspaces/PipelineBuilder.tsx` | 967 | `PipelineBuilder` | `id` | prefix dropped |
-| `workspaces/VisualBuilder.tsx` | 185 | `collaborationClientId` | `Math.random().toString(36)` | text |
-| `workspaces/VisualBuilder.tsx` | 643 | `ArtifactEditor` | `crypto.randomUUID()` | text |
-| `workspaces/VisualBuilder.tsx` | 748 | `ArtifactEditor` | `crypto.randomUUID()` | text |
-| `workspaces/VisualBuilder.tsx` | 753 | `ArtifactEditor` | `crypto.randomUUID()` | text |
-| `workspaces/VisualBuilder.tsx` | 887 | `ArtifactEditor` | `participant.display_name` | text |
-| `workspaces/VisualBuilder.tsx` | 1017 | `ArtifactEditor` | `String(event.active.id)` | text |
+| `workspaces/Research.tsx` | 33 | `Research` | `data.version` | text |
+| `workspaces/Research.tsx` | 61 | `Research` | `row.model` | text |
+| `workspaces/VisualBuilder.tsx` | 186 | `collaborationClientId` | `Math.random().toString(36)` | text |
+| `workspaces/VisualBuilder.tsx` | 651 | `ArtifactEditor` | `crypto.randomUUID()` | text |
+| `workspaces/VisualBuilder.tsx` | 756 | `ArtifactEditor` | `crypto.randomUUID()` | text |
+| `workspaces/VisualBuilder.tsx` | 761 | `ArtifactEditor` | `crypto.randomUUID()` | text |
+| `workspaces/VisualBuilder.tsx` | 895 | `ArtifactEditor` | `participant.display_name` | text |
+| `workspaces/VisualBuilder.tsx` | 1026 | `ArtifactEditor` | `String(event.active.id)` | text |
 
 ## What this does not see
 

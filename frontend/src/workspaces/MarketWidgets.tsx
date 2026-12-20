@@ -1,3 +1,4 @@
+import {Research} from "./Research";
 import { lazy, Suspense, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "../api";
@@ -87,7 +88,8 @@ export function MarketCard({data,filters:f,update}:{data:ArtifactNodeData}&Retur
   const end=f.end?Date.parse(f.end+"T23:59:59Z")/1000:undefined;
   const query=useQuery({queryKey:["workshop-market",symbol,f.days,f.timing,end,page],
     queryFn:()=>api<Market>("/financial/workshop?"+new URLSearchParams({symbol,days:String(f.days),timing:f.timing,page:String(page),...(end?{end:String(end)}:{})})),
-    enabled:kind!=="graph",retry:false,staleTime:30000});
+    enabled:kind!=="graph"&&kind!=="position"&&kind!=="risk",retry:false,staleTime:30000});
+  if(kind==="position"||kind==="risk")return <div className="market-widget"><Research mode={kind} symbol={symbol} version={String(data.researchVersion)}/></div>;
   const r=query.data;
   const total=r?.comparison.folds.length??0;
   return <div className="market-widget">
