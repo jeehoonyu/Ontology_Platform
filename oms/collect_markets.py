@@ -22,39 +22,62 @@ async def main(symbols, kind="manual", delay=15):
                         < ops.session(int(time.time())//ops.DAY-1)}
             if not set(symbols) <= eligible:
                 raise ValueError("Already recovered")
-        run = ops.start(db, symbols, kind)
+        run_id = ops.start(db, symbols, kind)
         state, error, saved = "failed", None, None
+        started = time.monotonic()
+        stage = "start"
+
+        def checkpoint(name):
+            nonlocal stage
+            stage = name
+            with db:
+                db.execute("INSERT OR REPLACE INTO run_progress VALUES (?,?,?)",
+                           (run_id, stage, int(time.time())))
+            logging.info("run=%d db=%s stage=%s elapsed=%.2fs", run_id, ops.path().resolve(),
+                         stage, time.monotonic()-started)
+
         try:
-            failed = await refresh_all(db, run, symbols, delay)
+            checkpoint("collection")
+            failed = await refresh_all(db, run_id, symbols, delay)
+            checkpoint("freeze")
             model = Path(os.getenv("FINBERT_DIR", "")) / "model_quantized.onnx"
             identity = digest(model) if model.is_file() else None
             for symbol in symbols:
                 if symbol not in failed:
                     ops.freeze(db, symbol, identity)
+            checkpoint("graph")
             market_graph.sync(db, symbols)
+            checkpoint("summary")
             await asyncio.to_thread(summarize)
             if kind == "scheduled" and os.getenv("MARKET_TRAIN") == "1":
+                checkpoint("training")
                 sys.path.append(str(ops.path().parent/"forecast-libs"))
-                from train_forecasts import run
-                run(db)
+                from train_forecasts import run as train
+                train(db)
+            checkpoint("commit")
+            logging.info("run=%d processed=%d incomplete=%s", run_id, len(symbols), failed)
             state = "partial" if failed else "complete"
-            logging.info("Finished %d symbols. Incomplete: %s", len(symbols), failed)
         except Exception as exc:
-            error = type(exc).__name__
-            logging.exception("Run failed")
-        finally:
-            with db:
-                db.execute("UPDATE runs SET state=?,finished=?,error=? WHERE id=?",
-                           (state, int(time.time()), error, run))
+            db.rollback()
+            error = f"{stage}: {type(exc).__name__}"
+            logging.exception("run=%d failed at %s", run_id, stage)
         if kind != "retry":
             try:
+                checkpoint("backup")
                 saved = backup(ops.path()).name
-            except Exception:
-                logging.exception("Backup failed")
-                state, error = "failed", "Backup failed"
-            with db:
-                db.execute("UPDATE runs SET state=?,backup=?,error=? WHERE id=?", (state, saved, error, run))
-        return int(state != "complete")
+            except Exception as exc:
+                logging.exception("run=%d backup failed", run_id)
+                state = "failed"
+                error = (error + ", " if error else "") + f"backup: {type(exc).__name__}"
+        with db:
+            db.execute("UPDATE runs SET state=?,finished=?,backup=?,error=? WHERE id=?",
+                       (state, int(time.time()), saved, error, run_id))
+            db.execute("UPDATE run_progress SET stage=?,heartbeat=? WHERE run=?",
+                       ("finished" if not error else "failed", int(time.time()), run_id))
+        code = int(state != "complete")
+        logging.info("run=%d state=%s backup=%s elapsed=%.2fs exit=%d", run_id, state,
+                     saved, time.monotonic()-started, code)
+        return code
 
 
 async def refresh_all(db, run, symbols, delay):

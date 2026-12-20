@@ -20,8 +20,8 @@ const kinds:Record<string,string>={mentions:"News",peer:"Industry peer",competit
 function Explorer({symbol,readOnly,through}:{symbol:string;readOnly?:boolean;through?:string}) {
   type Layout = Record<string,{x:number;y:number}>;
   const [layout,setLayout]=useState<Layout>({});
-  const [undo,setUndo]=useState<Layout[]>([]);
-  const drag=useRef<{before:Layout; cancelled:boolean}|null>(null);
+  const [undo,setUndo]=useState<{before:Layout;id:string}[]>([]);
+  const drag=useRef<{before:Layout; id:string; cancelled:boolean}|null>(null);
   useEffect(()=>{
     function cancel(event:KeyboardEvent){
       if(event.key==="Escape" && drag.current){
@@ -111,7 +111,7 @@ function Explorer({symbol,readOnly,through}:{symbol:string;readOnly?:boolean;thr
       event.preventDefault();
       event.stopPropagation();
       const {x,y}=layout[n.id]??n.position;
-      setUndo(history=>[...history,layout]);
+      setUndo(history=>[...history,{before:layout,id:n.id}]);
       setLayout({...layout,[n.id]:{x:x+step[0],y:y+step[1]}});
   }
   return <section className="financial-explorer" aria-label="Financial ontology">
@@ -126,9 +126,25 @@ function Explorer({symbol,readOnly,through}:{symbol:string;readOnly?:boolean;thr
       <label>Preview per category <select value={limit} onChange={e=>setLimit(Number(e.target.value))}>
         <option value={2}>2</option><option value={5}>5</option><option value={Infinity}>All</option>
       </select></label>
-      <button type="button" disabled={!undo.length} onClick={()=>{
+      <button type="button" disabled={!undo.length} onClick={event=>{
         const history=[...undo];
-        setLayout(history.pop()??{});
+        const move=history.pop();
+        if(!move)return;
+        const root=event.currentTarget.closest(".financial-explorer");
+        setLayout(move.before);
+        // React Flow may hide or replace the node while measuring its new position.
+        const button=event.currentTarget;
+        function restoreFocus(remaining:number){
+          if(!root?.isConnected)return;
+          const node=root.querySelector<HTMLElement>('.react-flow__node[data-id="'+CSS.escape(move!.id)+'"]');
+          const active=document.activeElement;
+          if(active!==document.body&&active!==button&&active!==node)return;
+          if(node&&node!==active&&getComputedStyle(node).visibility==="visible"){
+            node.focus({preventScroll:true});
+          }
+          if(remaining>0&&(!node||active!==node))requestAnimationFrame(()=>restoreFocus(remaining-1));
+        }
+        requestAnimationFrame(()=>restoreFocus(12));
         setUndo(history);
       }}>Undo move</button>
       <button type="button" onClick={()=>void query.refetch()}>Reload evidence</button>
@@ -140,10 +156,10 @@ function Explorer({symbol,readOnly,through}:{symbol:string;readOnly?:boolean;thr
       {!edges.length ? <p>No evidence recorded by this date.</p> : <div className="financial-split">
         <div className="financial-canvas" onKeyDownCapture={keyboardMove}>
           <ReactFlow key={focus+day+filter+limit+fact?.id} nodes={placed} edges={links} fitView autoPanOnNodeDrag={false}
-            onNodeDragStart={()=>{drag.current={before:layout,cancelled:false};}}
+            onNodeDragStart={(_,node)=>{drag.current={before:layout,id:node.id,cancelled:false};}}
             onNodeDragStop={()=>{
               const move=drag.current;
-              if(move&&!move.cancelled)setUndo(history=>[...history,move.before]);
+              if(move&&!move.cancelled)setUndo(history=>[...history,{before:move.before,id:move.id}]);
               drag.current=null;
             }}
             onNodesChange={changes=>{
@@ -151,7 +167,8 @@ function Explorer({symbol,readOnly,through}:{symbol:string;readOnly?:boolean;thr
               const next={...layout};
               for(const c of changes)if(c.type==="position"&&c.position)next[c.id]=c.position;
               if(changes.some(c=>c.type==="position"&&c.position)){
-                if(!drag.current)setUndo(history=>[...history,layout]);
+                const change=changes.find(c=>c.type==="position"&&c.position);
+                if(!drag.current&&change?.type==="position")setUndo(history=>[...history,{before:layout,id:change.id}]);
                 setLayout(next);
               }
             }}

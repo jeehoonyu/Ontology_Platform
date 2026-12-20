@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../api";
 
 type Run = {
+  stage?:string; heartbeat?:number; stalled?:boolean;
   id:number; kind:string; state:string; started:number; finished:number|null; symbols:number;
   news:number; prices:number; duplicates:number; retries:number; backup:string|null; error:string|null;
 };
@@ -41,6 +42,7 @@ export function CollectionHealth() {
   }
   return <section aria-label="Collection monitoring">
     {data.missed && <p role="alert">Scheduled collection overdue. Check the collector on the scheduled host.</p>}
+    {latest?.stalled && <p role="alert">No collection progress for 15 minutes. Check the scheduled worker before retrying.</p>}
     {latest?.error && <p role="alert">{latest.error}</p>}
     <details>
       <summary>Collection health · {latest?.state ?? "No runs"} · {data.failures.length} pending or failed</summary>
@@ -62,6 +64,7 @@ export function CollectionHealth() {
       <h3>Recent runs</h3>
       {data.runs.map(run=><p key={run.id}>
         #{run.id} · {run.kind} · {run.state} · {timestamp(run.started)} {run.finished && "→ "+timestamp(run.finished)}
+        {run.stage && <> · {run.stage} {run.heartbeat && <>· Last progress {timestamp(run.heartbeat)}</>}</>}
         <br/>{run.symbols} symbols · {run.prices} new closes · {run.news} new stories · {run.duplicates} duplicates · {run.retries} retries
         <br/>{run.backup?"Backup verified":run.error ?? (run.kind==="retry"?"Covered by next scheduled backup":"No backup recorded")}
       </p>)}

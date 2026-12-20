@@ -65,11 +65,7 @@ jobs:
           count=0
           for test_file in $(find oms -maxdepth 1 -name 'test_*.py' -print | sort); do
             echo "::group::${test_file}"
-            python "${test_file}" 2>&1 | tee -a backend-tests.log | tee /tmp/ontology-test-output
-            case "$test_file" in
-              oms/test_market_archive.py|oms/test_company_sentiment.py|oms/test_market_ops.py|oms/test_market_graph.py|oms/test_forecasts.py)
-                grep -Eq '^Ran [1-9][0-9]* tests? in ' /tmp/ontology-test-output || exit 1 ;;
-            esac
+            python oms/ci_backend.py "${test_file}" 2>&1 | tee -a backend-tests.log
             echo "::endgroup::"
             count=$((count + 1))
           done

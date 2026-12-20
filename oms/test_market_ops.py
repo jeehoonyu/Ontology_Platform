@@ -33,6 +33,45 @@ class Operations(unittest.TestCase):
         with patch.object(collect_markets, "market", AsyncMock(side_effect=feeds)):
             return asyncio.run(collect_markets.main(["NVDA"], kind, delay=0))
 
+    def test_scheduled_training_and_backup(self):
+        with patch.dict(os.environ, MARKET_TRAIN="1"), patch("train_forecasts.run") as train:
+            for _ in range(2):
+                self.assertEqual(self.run_feeds([GOOD]), 0)
+            self.assertEqual(train.call_count, 2)
+        runs = ops.health()["runs"]
+        self.assertEqual([r["id"] for r in runs], [2, 1])
+        for row in runs:
+            self.assertEqual((row["state"], row["stage"]), ("complete", "finished"))
+            snapshot = self.root/"archive.db.backups"/row["backup"]
+            self.assertEqual(restore(snapshot,self.root/row["backup"])["closes"], 4)
+
+    def test_training_and_disk_failure(self):
+        with self.assertLogs(level="ERROR"), patch.dict(os.environ, MARKET_TRAIN="1"), \
+                patch("train_forecasts.run", side_effect=ValueError):
+            self.assertEqual(self.run_feeds([GOOD]), 1)
+        run = ops.health()["runs"][0]
+        self.assertEqual(run["error"], "training: ValueError")
+        self.assertTrue(run["backup"])
+        with self.assertLogs(level="ERROR"), patch.object(collect_markets,"backup",side_effect=OSError):
+            self.assertEqual(self.run_feeds([GOOD]), 1)
+        run = ops.health()["runs"][0]
+        self.assertEqual((run["state"],run["error"],run["backup"]),("failed","backup: OSError",None))
+        self.assertIsNone(ops.health()["last"])
+
+    def test_abandoned_stages(self):
+        for target in ("collection","freeze","graph","summary","training","backup"):
+            with ops.exclusive() as db:
+                run = ops.start(db,["NVDA"],"scheduled")
+                with db:
+                    db.execute("INSERT INTO run_progress VALUES (?,?,?)",(run,target,NOW-901))
+                self.assertTrue(ops.health()["runs"][0]["stalled"])
+            self.assertEqual(self.run_feeds([GOOD]),0)
+            rows = ops.health()["runs"]
+            self.assertEqual((rows[1]["state"],rows[1]["stage"]),("interrupted",target))
+        with ops.exclusive() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM closes").fetchone()[0],4)
+            self.assertEqual(db.execute("SELECT count(*) FROM news").fetchone()[0],1)
+
     def test_retry_and_restore(self):
         self.assertEqual(self.run_feeds([dict(GOOD, archive=None), GOOD]), 0)
         status = ops.health()

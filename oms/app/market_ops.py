@@ -20,6 +20,8 @@ TABLES = """
 CREATE TABLE IF NOT EXISTS runs(
  id INTEGER PRIMARY KEY, started INTEGER, scheduled INTEGER, finished INTEGER,
  kind TEXT, state TEXT, backup TEXT, error TEXT);
+CREATE TABLE IF NOT EXISTS run_progress(
+ run INTEGER PRIMARY KEY, stage TEXT NOT NULL, heartbeat INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS attempts(
  run INTEGER, symbol TEXT, attempt INTEGER, checked INTEGER, issues TEXT,
  latest INTEGER, prices INTEGER, news INTEGER, duplicates INTEGER,
@@ -106,6 +108,7 @@ def record(db, run, symbol, attempt, snap, inserted):
         issues.append("FinBERT")
     duplicates = len(valid)+sum(0 < s["published"] <= now for s in items)-prices-news
     with db:
+        db.execute("UPDATE run_progress SET heartbeat=? WHERE run=?", (now, run))
         db.execute("INSERT INTO attempts VALUES (?,?,?,?,?,?,?,?,?)",
                    (run, symbol, attempt, now, ", ".join(issues), latest, prices, news, duplicates))
     return not issues
@@ -129,6 +132,12 @@ def health():
           sum(prices) AS prices,sum(news) AS news,sum(duplicates) AS duplicates,
           sum(attempt>1) AS retries FROM runs r JOIN attempts a ON a.run=r.id
           GROUP BY r.id ORDER BY r.id DESC LIMIT 10""")]
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name='run_progress'").fetchone():
+            for run in runs:
+                progress = db.execute("SELECT stage,heartbeat FROM run_progress WHERE run=?", (run["id"],)).fetchone()
+                if progress:
+                    run.update(dict(progress))
+                    run["stalled"] = run["state"] == "running" and now-progress["heartbeat"] > 900
         due = slot(now-900)
         scheduled = db.execute("SELECT max(scheduled) FROM runs").fetchone()[0]
         last = db.execute("SELECT max(finished) FROM runs WHERE state='complete' AND kind='scheduled'").fetchone()[0]

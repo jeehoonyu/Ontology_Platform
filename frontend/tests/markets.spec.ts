@@ -128,7 +128,7 @@ test("Collection health keeps saved history available during recovery", async ({
   await page.route("**/financial/market?*",route=>route.fulfill({json:{quote:null,stories:[],fetched:1700000000}}));
   await page.route("**/financial/health",route=>route.fulfill({json:{health:{
     last:1700000000, missed:true, expected:20802, forecasts:3, settled:1,
-    runs:[{id:1,kind:"scheduled",state:"partial",symbols:100,started:1700000000,finished:1700000060,
+    runs:[{id:1,kind:"scheduled",stage:"finished",heartbeat:1700000060,state:"partial",symbols:100,started:1700000000,finished:1700000060,
       prices:1,news:12,duplicates:20,retries:1,backup:"backup.sqlite"}],
     failures:failed?[{symbol:"NVDA",issues:"Google news",latest:20802,checked:1700000060}]:[]
   }}}));
@@ -143,6 +143,7 @@ test("Collection health keeps saved history available during recovery", async ({
   const panel=page.getByRole("region",{name:"Collection monitoring"});
   await expect(panel.getByText(/Scheduled collection overdue/)).toBeVisible();
   await panel.locator("summary").click();
+  await expect(panel.getByText(/Last progress/)).toBeVisible();
   await expect(panel.getByText(/Backup verified/)).toBeVisible();
   const retry=panel.getByRole("button",{name:"Retry NVDA"});
   await retry.click();
@@ -202,6 +203,7 @@ test("financial graph handles Escape, undo and keyboard movement", async ({page}
   const {g}=await openGraph(page);
   const node=g.locator(".react-flow__node").first();
   await expect(node).toBeVisible();
+  await expect(node).toHaveAttribute("tabindex","0");
   await node.scrollIntoViewIfNeeded();
   const position=()=>node.evaluate(el=>el.style.transform);
   const start=await position();
@@ -221,7 +223,6 @@ test("financial graph handles Escape, undo and keyboard movement", async ({page}
   const undo=g.getByText("Undo move");
   await undo.click();
   await expect.poll(position,{timeout:2000}).toBe(start);
-  await node.focus();
   await expect(node).toBeFocused();
   await node.press("ArrowRight");
   await expect.poll(position,{timeout:2000}).not.toBe(start);
