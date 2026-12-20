@@ -117,7 +117,7 @@ A view that leaves out what someone hid, read by the name of the set it drops. I
 
 ## Read as text, a prefix, a last item or a request payload
 
-42 `.slice(` calls found: 12 placed as collection cuts, 19 text, 8 a prefix dropped, 1 a last item dropped, 1 a request payload, and 1 not placed.
+43 `.slice(` calls found: 12 placed as collection cuts, 20 text, 8 a prefix dropped, 1 a last item dropped, 1 a request payload, and 1 not placed.
 
 | File | Line | In | Slice of | Read as |
 | --- | --- | --- | --- | --- |
@@ -133,6 +133,7 @@ A view that leaves out what someone hid, read by the name of the set it drops. I
 | `lib/builderKernel.ts` | 22 | `duplicateSelection` | `crypto.randomUUID()` | text |
 | `workspaces/Analytics.tsx` | 62 | `truncate` | `text` | text |
 | `workspaces/Automate.tsx` | 316 | `Automate` | `run.id` | text |
+| `workspaces/HistoryQuality.tsx` | 26 | `Report` | `data.version` | text |
 | `workspaces/OntologyManager.tsx` | 659 | `ActionTypeEditor` | ``${objectTypeId}_${displayName}`.toLowerCase().replace(/[^a-z0-9_]+/g, "_").replace(/^_+|_+$/g, "")` | text |
 | `workspaces/OntologyManager.tsx` | 907 | `OntologyRelationshipDesigner` | ``${connection.source}_${connection.target}_link`.replace(/[^a-zA-Z0-9_]/g, "_")` | text |
 | `workspaces/OntologyPackagePanel.tsx` | 156 | `PackageVersionRow` | `version.checksum` | text |

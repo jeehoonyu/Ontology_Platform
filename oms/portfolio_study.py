@@ -97,7 +97,7 @@ def simulate(targets, bars, days, bps):
                 volatility=statistics.stdev(daily)*252**.5, curve=curve)
 
 
-def study(bars, days, vectors, h):
+def study(bars, days, vectors, h, universe=COMPANIES):
     books = {name:{} for name in ("Logistic regression","LightGBM","Momentum","SPY")}
     last = None
     for i in range(280,len(days)-h,h):
@@ -105,14 +105,14 @@ def study(bars, days, vectors, h):
         quarter = (iso(d)[:4], (int(iso(d)[5:7])-1)//3)
         if quarter != last:
             train = [dict(x=vectors[t,s],r=bars[s][days[t+h]]/bars[s][days[t]]-1)
-                     for t in range(i-h-252,i-h) for s in COMPANIES]
+                     for t in range(i-h-252,i-h) for s in universe]
             models = fit(train)
             last = quarter
-        batch = [dict(x=vectors[i,s]) for s in COMPANIES]
+        batch = [dict(x=vectors[i,s]) for s in universe]
         predict(models,batch)
         for name,j in [("Logistic regression",4),("LightGBM",5),("Momentum",1)]:
             scores = {s: row["p"][j] if j!=1 else .5+row["x"][0]
-                      for s,row in zip(COMPANIES,batch)}
+                      for s,row in zip(universe,batch)}
             books[name][d] = allocate(scores)
     books["SPY"][days[280]] = {"SPY":1}
     period = days[280:i+h+1]

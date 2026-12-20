@@ -301,3 +301,35 @@ test("Portfolio comparison updates costs, horizons and earnings coverage",async(
   await expect(panel.getByText(/^2023 ·/)).toBeVisible();
   expect(await panel.evaluate(el=>el.scrollWidth-el.clientWidth)).toBeLessThanOrEqual(2);
 });
+
+test("Historical quality separates verified coverage from exploratory EPS",async({page})=>{
+  if(!process.env.REAL_HISTORY_QUALITY){
+    const year={NVDA:{eligible:4,verified:0,fresh:20,days:100,sector:"Information Technology"}};
+    const result={"1":{LightGBM:.1},"5":{LightGBM:.2},"20":{LightGBM:.3}};
+    await page.route("**/financial/history-quality",route=>route.fulfill({json:{report:{
+      first:"2021-12-20",last:"2026-12-18",sessions:1255,version:"fixture",cohort:["NVDA"],
+      discrepancies:{FDX:1},years:{"2023":year},pilot:{NVDA:{rows:1,reason:"No consensus timestamp"}},
+      quarantined:0,studies:{full:result,restricted:result,control:result}
+    }}}));
+  }
+  await page.goto("/workspace/decision");
+  await page.getByText("Markets",{exact:true}).click();
+  await page.getByText(/Forecast validation ·/).click();
+  await page.getByText("Historical data quality and matched studies").click();
+  const panel=page.getByRole("region",{name:"Historical data quality"});
+  await expect(panel.getByText(/1255 exchange sessions/)).toBeVisible();
+  await panel.getByLabel("Coverage year").selectOption("2023");
+  await panel.getByLabel("Coverage sector").selectOption("Information Technology");
+  await panel.getByLabel("Coverage company").selectOption("NVDA");
+  await expect(panel.getByText(/0 of 4 completed/)).toBeVisible();
+  await panel.getByText(/Consensus pilot/).click();
+  await expect(panel.getByText(/No consensus timestamp/).first()).toBeVisible();
+  for(const sample of ["full","restricted","control"]){
+    await panel.getByLabel("Research universe").selectOption(sample);
+    for(const h of ["1","5","20"]){
+      await panel.getByLabel("Research horizon").selectOption(h);
+      await expect(panel.getByText(/^LightGBM/)).toContainText("%");
+    }
+  }
+  expect(await panel.evaluate(el=>el.scrollWidth-el.clientWidth)).toBeLessThanOrEqual(2);
+});

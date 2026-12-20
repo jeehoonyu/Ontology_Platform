@@ -276,3 +276,21 @@ def forecasts():
     if not report or not report.is_file():
         return {"report": None}
     return {"report": json.loads(report.read_text())}
+
+
+@router.get("/financial/history-quality")
+def history_quality():
+    from fastapi import HTTPException
+    archive = os.getenv("MARKET_DB")
+    file = Path(archive).with_suffix(".quality.json") if archive else None
+    if not file or not file.is_file():
+        return {"report": None}
+    try:
+        report = json.loads(file.read_bytes())
+        digest = report.pop("reportHash")
+        raw = json.dumps(report, sort_keys=True, allow_nan=False, separators=(",", ":")).encode()
+        if hashlib.sha256(raw).hexdigest() != digest:
+            raise ValueError("Invalid report")
+        return {"report": report}
+    except (KeyError, ValueError, TypeError, OSError) as exc:
+        raise HTTPException(503, "Historical report failed verification") from exc

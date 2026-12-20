@@ -1,3 +1,4 @@
+import {HistoryQuality} from "./HistoryQuality";
 import {PortfolioStudy} from "./PortfolioStudy";
 import study from "./factor-validation.json";
 import {useState} from "react";
@@ -106,6 +107,6 @@ export function ForecastLab(){
   const [open,setOpen]=useState(false);
   return <details onToggle={e=>setOpen(e.currentTarget.open)}>
     <summary>Forecast validation · LightGBM and logistic regression</summary>
-    {open&&<><PortfolioStudy/><FactorStudy/><Results/></>}
+    {open&&<><HistoryQuality/><PortfolioStudy/><FactorStudy/><Results/></>}
   </details>;
 }
