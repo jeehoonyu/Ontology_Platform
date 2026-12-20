@@ -31,7 +31,7 @@ Cumulative net returns in percent after 10 bps per side. See [portfolio rules](F
 | 13 with retrospective EPS | 20 | 6.02 | 10.89 | 32.16 | 86.68 |
 | 13 without EPS | 20 | 15.20 | 8.67 | 32.16 | 86.68 |
 
-The cohort selects issuers with at least 20 cached dated observations and no reconciliation flags. This uses hindsight. Twelve are technology stocks and one is JPM. The 20% sector and 5% issuer caps leave at least 75% cash. Compare the two restricted variants only with each other. The results do not establish an EPS advantage.
+The cohort selects issuers with at least 20 cached dated observations and no reconciliation flags. This uses hindsight. Eleven are technology stocks, plus AMZN and JPM. The 20% sector and 5% issuer caps leave at least 70% cash. Compare the two restricted variants only with each other. The results do not establish an EPS advantage.
 
 ## Operations
 
