@@ -1,0 +1,23 @@
+# Document AI in Ontology Manager
+
+Open /workspace/ontology and select Document AI. Choose Use example, paste text, or select a file. Extraction uses a local Ollama installation on the backend host. The default model is gemma3:4b. Set DOCUMENT_AI_MODEL to an installed local tag before starting the backend to change it. No API keys or inference URL are accepted from the browser. Run a local-only Ollama service with cloud access disabled for sensitive deployments. The service must be reachable on the backend loopback interface at port 11434. No model weights are committed.
+
+Text, Markdown and CSV use UTF-8. For PDF and DOCX install the optional dependencies with python -m pip install -r oms/requirements-documents.txt. Limit uploads to 4 MB, 30 PDF pages and 16,000 extracted characters. RapidOCR runs locally on PNG, JPEG and WebP images up to 16 megapixels and on up to eight PDF pages without selectable text. Review flagged pages and correct the editable text. Mixed pages with selectable text skip OCR. Only use trusted documents. Confirm extraction quality before saving. Documents are submitted to the application server and text is passed to its local model. Consider server temporary files and model logging when choosing a deployment.
+
+## Workflow
+
+1. Extract named entities and directed links. The application checks name presence, endpoint order and verbatim excerpts after whitespace normalization. It drops duplicates and unsupported candidates. This lexical check cannot establish that a claim is true or that the model interpreted negation correctly.
+2. Edit names and types, remove incorrect entries or add missing relationships. Use left-to-right predicate wording as it appears in the excerpt. Removing an entity removes incident links.
+3. Ask questions about the current edited records. Try "Who supplies Meridian?", "Count entities by type" and "List relationships". Known questions resolve directly. Other questions use a constrained local model query plan. The server filters and counts records without executing generated code or SQL. Inspect the displayed plan and matching rows. No global search, forecasting or cross-document reasoning is implied.
+4. Confirm review to create project datasets and generator drafts. The UI uses the default project. Only reviewed fields, supporting excerpts, document name, text fingerprint and reviewer identity are saved. The text fingerprint refers to the edited text. Excerpts may contain sensitive information.
+5. Use Apply reviewed graph in the same dialog for connected records. This requires edit and deploy permissions. It creates an entity object type, an evidence record type when links exist, object instances, predicate-specific link types and directed links with evidence. Individual draft review is available separately. Applying an individual draft first disables combined application for that batch. Reimports are independent batches. Names are deduplicated within an extraction only.
+
+## Ask across documents and projects
+
+Apply each reviewed graph separately. Expand Ask across documents and projects in Document AI. Try “How is Northstar connected to Harbor Labs?” or “path from A to B”. Search finds one shortest path of up to four links, in either direction. Arrows preserve the stored direction. Exact names and kinds after whitespace and case normalization can bridge separate records within one project. A possible match requires independent verification. No records are merged. Inspect each available excerpt and edited-text fingerprint. Inactive objects and types with masked fields are excluded from paths.
+
+Try “List pipelines”, “Count datasets by project”, “Count links by type” or “How many object types are there?”. The read-only POST /ontology-generator/platform-query accepts question and optional project ID in project. It requires view and execute access. Common patterns run directly. Other phrasing uses the local model to select a constrained operation. Check the displayed interpretation. Lists show up to 100 entries. Select a smaller project if paths exceed 10,000 objects or links or grouping exceeds 10,000 groups.
+
+## Verification
+
+Run python oms/ci_backend.py oms/test_document_ai.py. Browser tests use extraction and OCR fixtures by default. Set OCR_FIXTURE_DIR to a directory containing ocr-check.png and a scanned ocr-check.pdf with the word Northstar to exercise real readers. Set REAL_DOCUMENT_AI=1 for a real model run with the default local model. Manual verification used an isolated SQLite database and browser widths 375, 768, 1024, 1280, 1366 and 1600. This sample is a workflow test, not an accuracy benchmark.

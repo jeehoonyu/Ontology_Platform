@@ -16,11 +16,13 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import JSON, Integer, String
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
-from . import models, models_action, ontology_core, ontology_profiling, ontology_versioning, pipeline_builder_ops, tenancy
+from . import document_ai, platform_questions, models, models_action, ontology_core, ontology_profiling, ontology_versioning, pipeline_builder_ops, tenancy
 from .database import Base, get_db
 from .production_auth import Principal, require_permission
 
 router = APIRouter(tags=["ontology_generator"])
+router.include_router(document_ai.router)
+router.include_router(platform_questions.router)
 
 
 class OntologyGeneratorDraft(Base):
@@ -447,7 +449,7 @@ def _upsert_action(db: Session, *, project_id: str, action_id: str, display_name
     return action_id
 
 
-def _apply_draft(db: Session, row: OntologyGeneratorDraft, body: ApplyRequest) -> Dict[str, Any]:
+def _apply_draft(db: Session, row: OntologyGeneratorDraft, body: ApplyRequest, *, commit: bool = True) -> Dict[str, Any]:
     draft = dict(row.draft or {})
     project_id = str(draft.get("__project_id") or "default")
     validation = _validate_draft(db, draft)
@@ -455,7 +457,8 @@ def _apply_draft(db: Session, row: OntologyGeneratorDraft, body: ApplyRequest) -
     row.updated_at = _now()
     if validation["errors"]:
         row.status = "INVALID"
-        db.commit()
+        if commit:
+            db.commit()
         raise HTTPException(status_code=422, detail=validation)
 
     now = _now()
@@ -647,7 +650,8 @@ def _apply_draft(db: Session, row: OntologyGeneratorDraft, body: ApplyRequest) -
     row.status = "APPLIED"
     row.validation = validation
     row.updated_at = now
-    db.commit()
+    if commit:
+        db.commit()
     return {
         "status": "APPLIED",
         "draft_id": row.id,
@@ -677,13 +681,15 @@ def _draft_for(db: Session, draft_id: str, principal: Principal, permission: str
     return row
 
 
-def _create_draft_record(db: Session, body: DraftCreate) -> OntologyGeneratorDraft:
+def _create_draft_record(db: Session, body: DraftCreate, *, commit: bool = True) -> OntologyGeneratorDraft:
     asset = db.get(models.DataAsset, body.asset_id)
     if not asset:
         raise HTTPException(status_code=404, detail=f"DataAsset '{body.asset_id}' not found")
     if asset.project_id != body.project_id:
         raise HTTPException(status_code=409, detail="DataAsset is owned by another project")
     draft = dict(body.draft or _generate_draft(asset, body))
+    draft.pop("document_batch",None)
+    draft.pop("record_digest",None)
     draft["__project_id"] = body.project_id
     draft["pipeline_graph"] = draft.get("pipeline_graph") or _pipeline_graph_draft(draft)
     validation = _validate_draft(db, draft)
@@ -702,8 +708,9 @@ def _create_draft_record(db: Session, body: DraftCreate) -> OntologyGeneratorDra
         updated_at=now,
     )
     db.add(row)
-    db.commit()
-    db.refresh(row)
+    if commit:
+        db.commit()
+        db.refresh(row)
     return row
 
 
@@ -772,3 +779,111 @@ def suggest_link_types(body: LinkSuggestionRequest, principal: Principal = Depen
         "min_containment": body.min_containment,
         **result,
     }
+
+
+class ReviewedDocument(document_ai.Graph):
+    project_id: str = "default"
+    confirmed: bool = False
+
+
+@router.post("/ontology-generator/documents/drafts", status_code=201)
+def document_drafts(body: ReviewedDocument, principal: Principal = Depends(require_permission("deploy")),
+                    db: Session = Depends(get_db)):
+    tenancy.assert_project_permission(db, principal, body.project_id, "deploy")
+    if not body.confirmed:
+        raise HTTPException(422,"Review the selected records before saving")
+    graph = document_ai.reviewed(body)
+    fingerprint = document_ai.hashlib.sha256(body.document.text.encode()).hexdigest()
+    batch = uuid.uuid4().hex[:12]
+    ids = {e.name:f"{batch}_{i}" for i,e in enumerate(graph.entities)}
+    common = dict(document=body.document.name,document_sha256=fingerprint,reviewer=principal.id)
+    tables = {
+        "Entities":[dict(id=ids[e.name],name=e.name,kind=e.kind,**common) for e in graph.entities],
+        "Relationships":[dict(id=f"{batch}_link_{i}",source_id=ids[e.source],target_id=ids[e.target],
+                              **e.model_dump(),**common) for i,e in enumerate(graph.links)]
+    }
+    drafts = []
+    for title,records in tables.items():
+        if not records:
+            continue
+        asset_id = "document_"+batch+"_"+title.lower()
+        asset = models.DataAsset(id=asset_id,project_id=body.project_id,
+            display_name=body.document.name+" "+title,description="Reviewed document extraction",
+            kind="dataset",asset_schema={"fields":[{"name":f,"type":"string"} for f in records[0]]},
+            records=records,created_at=_now(),updated_at=_now())
+        db.add(asset)
+        db.flush()
+        draft = _create_draft_record(db,DraftCreate(project_id=body.project_id,asset_id=asset_id,
+            object_type_id=asset_id,display_name="Document "+title+" "+batch,
+            description="Reviewed facts from "+body.document.name,create_pipeline_graph=False),commit=False)
+        if draft.validation["errors"]:
+            raise HTTPException(422,"Draft validation failed")
+        draft.draft = {**draft.draft, "document_batch": batch, "record_digest": document_ai.record_hash(records)}
+        drafts.append(dict(id=draft.id,asset=asset_id,title=title,rows=len(records)))
+    db.commit()
+    return dict(drafts=drafts,sha256=fingerprint)
+
+
+class ApplyDocument(BaseModel):
+    drafts: list[str] = Field(min_length=1,max_length=2)
+    confirmed: bool
+
+
+@router.post("/ontology-generator/documents/apply")
+def apply_document(body: ApplyDocument, principal: Principal = Depends(require_permission("deploy")),
+                   editor: Principal = Depends(require_permission("edit")), db: Session = Depends(get_db)):
+    from . import object_writes
+    if not body.confirmed:
+        raise HTTPException(422,"Confirm graph creation")
+    rows = [_draft_for(db, uid, principal, "deploy") for uid in body.drafts]
+    project = _draft_project(rows[0])
+    tenancy.assert_project_permission(db,editor,project,"edit")
+    batch = rows[0].draft.get("document_batch")
+    if not batch or not re.fullmatch("[0-9a-f]{12}",batch):
+        raise HTTPException(409,"Expected reviewed document drafts")
+    prefix = "document_"+batch+"_"
+    assets = db.query(models.DataAsset).filter(models.DataAsset.project_id == project)
+    object_types = db.query(models.ObjectType).filter(models.ObjectType.project_id == project)
+    tables = {}
+    for row, title in zip(rows,["entities","relationships"]):
+        expected = prefix+title
+        asset = assets.filter(models.DataAsset.id == expected).one_or_none()
+        if (not asset or asset.project_id!=project or row.asset_id!=expected or row.object_type_id!=expected
+                or row.draft.get("document_batch")!=batch or _draft_project(row)!=project
+                or row.status!="DRAFT" or object_types.filter(models.ObjectType.id == expected).first()
+                or document_ai.record_hash(asset.records)!=row.draft.get("record_digest")):
+            raise HTTPException(409,"Records changed or already applied. Review again.")
+        tables[title] = asset.records
+    if len(rows)==1 and assets.filter(models.DataAsset.id == prefix+"relationships").first():
+        raise HTTPException(409,"Both drafts are required")
+    now = _now()
+    for row,title in zip(rows,tables):
+        _apply_draft(db,row,ApplyRequest(actor=principal.id,create_actions=False,create_pipeline_graph=False),commit=False)
+        db.flush()
+        applied_type = object_types.filter(models.ObjectType.id == row.object_type_id).one()
+        for record in tables[title]:
+            properties = {p["api_name"]:record[p["source_field"]] for p in _included_properties(row.draft)}
+            object_writes.create_object(db,object_id=record["id"],object_type_id=row.object_type_id,
+                project_id=project,properties=properties,source_asset_id=row.asset_id,
+                lineage={"draft":row.id,"document":record["document_sha256"]},actor=principal.id,
+                event_type="ontology.object.created",source_type="document",source_id=row.id,
+                evidence={"document":record["document_sha256"]},object_type=applied_type,now=now)
+    links = tables.get("relationships",[])
+    types = {}
+    db.flush()
+    for link in links:
+        label = link["predicate"]
+        if label not in types:
+            types[label] = prefix+"relation_"+str(len(types))
+            db.add(models.LinkType(id=types[label],project_id=project,display_name=label,
+                source_object_type_id=rows[0].object_type_id,target_object_type_id=rows[0].object_type_id,
+                cardinality="MANY_TO_MANY",description="Reviewed document relationship"))
+            db.flush()
+        db.add(models.LinkInstance(id="edge_"+link["id"],project_id=project,link_type_id=types[label],
+            source_object_id=link["source_id"],target_object_id=link["target_id"],created_at=now,
+            properties={"evidence":link["evidence"],"record":link["id"],"document":link["document_sha256"]}))
+    db.add(models_action.AuditLog(id=_new_id(),actor=principal.id,event_type="ontology.document.applied",
+        subject_type="object_type",subject_id=rows[0].object_type_id,
+        payload=dict(project_id=project,drafts=body.drafts,links=len(links),types=types)))
+    db.commit()
+    return dict(entities=len(tables["entities"]),links=len(links),object_type=rows[0].object_type_id)

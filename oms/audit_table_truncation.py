@@ -1261,6 +1261,11 @@ WINDOWS: Dict[str, Dict[str, Any]] = {
         "claims": ["request:api/decisionApi.ts::createEntityJob::POST /entity-resolution/jobs::limit"],
         "screen": "workspaces/DecisionWorkspace.tsx", "note": "Pairs involving the other",
         "state": {"stated": "truncation-sites.spec.ts::the Candidate Review Queue compares the first 1,000 in full, pairs every object on an exact value, and says so"}},
+    "platform-questions": {
+        "claims": ["cap:platform_questions.bounded::.limit(10001)",
+                   "cap:platform_questions.platform_query::.limit(100)"],
+        "screen": "workspaces/PlatformQuestions.tsx", "note": "Showing the first 100.",
+        "state": {"stated": "document-ai.spec.ts::platform queries disclose list and traversal limits"}},
     "reliability-runs": {
         "claims": ["cap:reliability_ops.reliability_summary::.limit(25)"],
         "screen": "workspaces/OpsWorkspace.tsx", "note": "of {held.toLocaleString()} contract runs",

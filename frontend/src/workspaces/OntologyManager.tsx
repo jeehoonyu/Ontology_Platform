@@ -1,3 +1,4 @@
+import {DocumentStudio} from "./DocumentStudio";
 import "@xyflow/react/dist/style.css";
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import {
@@ -299,6 +300,7 @@ export function OntologyManager() {
         </div>
         <input className="compact-input" aria-label="Search object types" placeholder="Search object types..." value={resourceQuery} onChange={(event) => setResourceQuery(event.target.value)} />
         <div className="button-row">
+          <DocumentStudio open={id=>{setRefreshKey(k=>k+1);openResource("object_type",id)}} review={id=>{setReviewDraftId(id);setDraftError("");setRefreshKey(k=>k+1)}}/>
           <button onClick={markIndexed} disabled={!selectedId || typeMissing}>Index</button>
           <button onClick={() => navigate("pipeline")}>Open Pipeline</button>
         </div>
