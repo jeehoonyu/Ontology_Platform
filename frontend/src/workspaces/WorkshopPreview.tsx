@@ -1,3 +1,4 @@
+import { MarketCard, MarketBar, useMarketFilters } from "./MarketWidgets";
 import { WorkshopGrid, type Editing } from "./WorkshopGrid";
 import { widgetSource as sourceOf } from "./workshopFields";
 import { lazy, Suspense, useState } from "react";
@@ -32,6 +33,7 @@ export function WorkshopPreview({ artifact, close }: { artifact: Dashboard; clos
 
 export function DashboardView({ artifact, close, editing }: { artifact: Dashboard; close?: () => void; editing?: Editing }) {
   const { nodes = [], dashboard } = artifact.state;
+  const market=useMarketFilters();
   const sections = sectionsFor(nodes, dashboard);
   const byId = new Map(nodes.map(n => [n.id, n.data]));
   const sources = [...new Set(nodes.map(n => sourceOf(n.data)).filter(Boolean))];
@@ -69,6 +71,7 @@ export function DashboardView({ artifact, close, editing }: { artifact: Dashboar
   const datasets = sources.map((source,i) => ({ source, query: queries[i] }));
 
   function render(id: string, data: ArtifactNodeData) {
+    if(data.marketKind)return <MarketCard key={JSON.stringify([id,data.marketSymbol,market.filters])} data={data} {...market}/>;
     const source = sourceOf(data);
     const dataset = datasets.find(d => d.source === source);
     if (!dataset) return <p>Bind data in the editor to preview this widget.</p>;
@@ -121,6 +124,7 @@ export function DashboardView({ artifact, close, editing }: { artifact: Dashboar
   return <>
     {!editing && <header><div><span className="eyebrow">{close ? "Workshop" : "Published"} / Revision {artifact.current_revision}</span>
       <h2>{artifact.display_name}</h2></div>{close && <button onClick={close}>Back to editor</button>}</header>}
+    {nodes.some(n=>n.data.marketKind) && <MarketBar {...market}/>}
     {!nodes.length && <p>Add a widget to start.</p>}
     {nodes.map(({ id, data }) => {
       const source = sourceOf(data);

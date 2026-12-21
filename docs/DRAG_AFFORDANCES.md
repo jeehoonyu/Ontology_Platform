@@ -36,7 +36,7 @@ a census reported three mechanisms. Everything below runs through
 | native HTML5 | **0** | never | never |
 | hand-rolled pointer | **1** | never | yes |
 | `@dnd-kit` via `DragKit` | 6 | yes | grips only, by design |
-| `@xyflow/react` | 3 | pane only | yes |
+| `@xyflow/react` | 4 | pane only | yes |
 
 A finger on a palette or a long list is scrolling. The shared sensors take no
 touch gesture except on an explicit grip, which is 22px wide and scrolls nothing;

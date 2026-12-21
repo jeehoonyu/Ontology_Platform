@@ -1,3 +1,4 @@
+import { Ticker } from "./MarketWidgets";
 import { useRef, useState, type ReactNode } from "react";
 import { DndContext, DragOverlay, pointerWithin, useDraggable, useDroppable } from "@dnd-kit/core";
 import { useWorkspaceSensors } from "../components/dnd/DragKit";
@@ -119,10 +120,11 @@ export function DashboardEditor({ nodes, sections, assets, close, apply }: {
                 <label>Move to<select aria-label={data.label + " section"} value={s.id} onChange={e => move(id, e.target.value)}>
                   {layout.map(target => <option key={target.id} value={target.id}>{target.name}</option>)}
                 </select></label>
-                <label>Dataset<select aria-label={data.label + " dataset"} value={data.datasetOverride || ""}
+                {data.marketKind?<Ticker label={data.label+" company"} linked value={String(data.marketSymbol||"")}
+                  change={marketSymbol=>change({marketSymbol})}/>:<label>Dataset<select aria-label={data.label + " dataset"} value={data.datasetOverride || ""}
                   onChange={e => change({ datasetOverride: e.target.value, groupColumn: "", measureColumn: "", latitudeColumn: "", longitudeColumn: "" })}>
                   <option value="">Dashboard default</option>{assets.map(a => <option key={a.id} value={a.id}>{a.display_name}</option>)}
-                </select></label>
+                </select></label>}
               </div>
               <div className="ws-row">
                 {data.nodeType === "chart" && <>

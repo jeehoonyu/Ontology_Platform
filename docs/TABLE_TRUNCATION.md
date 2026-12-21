@@ -37,7 +37,7 @@ way to the rest names items nobody can reach.
 | `components/canvas/PipelineCanvas.tsx` | 586 | `MiniGraph` | `nodes` (slice) | held as shown | **no** | **no** |
 | `components/canvas/PipelineCanvas.tsx` | 595 | `MiniGraph` | `edges` (slice) | mapped | **no** | **no** |
 | `components/shell/Sidebar.tsx` | 286 | `RecentList` | `recents` (slice) | held as shownRecents, all on request | yes | yes |
-| `workspaces/DecisionWorkspace.tsx` | 129 | `RiskBoard` | `finding.risk.drivers` (slice) | mapped | **no** | **no** |
+| `workspaces/DecisionWorkspace.tsx` | 131 | `RiskBoard` | `finding.risk.drivers` (slice) | mapped | **no** | **no** |
 | `workspaces/Home.tsx` | 163 | `ProjectList` | `projects` (slice) | held as shownProjects, all on request | yes | yes |
 | `workspaces/Home.tsx` | 193 | `AppGrid` | `APPS` (slice) | held as shownApps, all on request | yes | yes |
 | `workspaces/MapWorkspace.tsx` | 239 | `MapWorkspace` | `features` (slice) | held as listedFeatures, all on request | yes | yes |
@@ -117,7 +117,7 @@ A view that leaves out what someone hid, read by the name of the set it drops. I
 
 ## Read as text, a prefix, a last item or a request payload
 
-42 `.slice(` calls found: 12 placed as collection cuts, 19 text, 8 a prefix dropped, 1 a last item dropped, 1 a request payload, and 1 not placed.
+47 `.slice(` calls found: 12 placed as collection cuts, 23 text, 8 a prefix dropped, 2 a last item dropped, 1 a request payload, and 1 not placed.
 
 | File | Line | In | Slice of | Read as |
 | --- | --- | --- | --- | --- |
@@ -133,6 +133,9 @@ A view that leaves out what someone hid, read by the name of the set it drops. I
 | `lib/builderKernel.ts` | 22 | `duplicateSelection` | `crypto.randomUUID()` | text |
 | `workspaces/Analytics.tsx` | 62 | `truncate` | `text` | text |
 | `workspaces/Automate.tsx` | 316 | `Automate` | `run.id` | text |
+| `workspaces/FinancialGraph.tsx` | 216 | `Explorer` | `fact.details.model` | text |
+| `workspaces/FinancialGraph.tsx` | 224 | `Explorer` | `Date(Math.ceil(h.changed*1000)).toISOString()` | last dropped |
+| `workspaces/HistoryQuality.tsx` | 26 | `Report` | `data.version` | text |
 | `workspaces/OntologyManager.tsx` | 659 | `ActionTypeEditor` | ``${objectTypeId}_${displayName}`.toLowerCase().replace(/[^a-z0-9_]+/g, "_").replace(/^_+|_+$/g, "")` | text |
 | `workspaces/OntologyManager.tsx` | 907 | `OntologyRelationshipDesigner` | ``${connection.source}_${connection.target}_link`.replace(/[^a-zA-Z0-9_]/g, "_")` | text |
 | `workspaces/OntologyPackagePanel.tsx` | 156 | `PackageVersionRow` | `version.checksum` | text |
@@ -144,12 +147,14 @@ A view that leaves out what someone hid, read by the name of the set it drops. I
 | `workspaces/PipelineBuilder.tsx` | 843 | `PipelineBuilder` | `over` | prefix dropped |
 | `workspaces/PipelineBuilder.tsx` | 848 | `PipelineBuilder` | `id` | prefix dropped |
 | `workspaces/PipelineBuilder.tsx` | 967 | `PipelineBuilder` | `id` | prefix dropped |
-| `workspaces/VisualBuilder.tsx` | 185 | `collaborationClientId` | `Math.random().toString(36)` | text |
-| `workspaces/VisualBuilder.tsx` | 624 | `ArtifactEditor` | `crypto.randomUUID()` | text |
-| `workspaces/VisualBuilder.tsx` | 729 | `ArtifactEditor` | `crypto.randomUUID()` | text |
-| `workspaces/VisualBuilder.tsx` | 734 | `ArtifactEditor` | `crypto.randomUUID()` | text |
-| `workspaces/VisualBuilder.tsx` | 867 | `ArtifactEditor` | `participant.display_name` | text |
-| `workspaces/VisualBuilder.tsx` | 996 | `ArtifactEditor` | `String(event.active.id)` | text |
+| `workspaces/Research.tsx` | 33 | `Research` | `data.version` | text |
+| `workspaces/Research.tsx` | 61 | `Research` | `row.model` | text |
+| `workspaces/VisualBuilder.tsx` | 186 | `collaborationClientId` | `Math.random().toString(36)` | text |
+| `workspaces/VisualBuilder.tsx` | 651 | `ArtifactEditor` | `crypto.randomUUID()` | text |
+| `workspaces/VisualBuilder.tsx` | 756 | `ArtifactEditor` | `crypto.randomUUID()` | text |
+| `workspaces/VisualBuilder.tsx` | 761 | `ArtifactEditor` | `crypto.randomUUID()` | text |
+| `workspaces/VisualBuilder.tsx` | 895 | `ArtifactEditor` | `participant.display_name` | text |
+| `workspaces/VisualBuilder.tsx` | 1026 | `ArtifactEditor` | `String(event.active.id)` | text |
 
 ## What this does not see
 

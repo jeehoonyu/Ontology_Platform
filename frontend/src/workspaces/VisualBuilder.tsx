@@ -1,5 +1,6 @@
+import {api as researchApi} from "../api";
 import { checkDashboard } from "./workshopFields";
-import { DashboardEditor } from "./DashboardEditor";
+import { DashboardEditor, sectionsFor } from "./DashboardEditor";
 import { PublishedWorkshop, WorkshopPreview } from "./WorkshopPreview";
 import { listProjectDatasets } from "../api/dataMediaApi";
 import "@xyflow/react/dist/style.css";
@@ -535,6 +536,32 @@ function ArtifactEditor({ artifactType, title, subtitle }: VisualBuilderProps) {
     return () => window.clearTimeout(timer);
   }, [dirty, nodes, edges, artifact?.id, artifact?.lock_version, collaboration?.participant_token, lease?.token, collaborationConflict, saveMutation.isPending]);
 
+  async function addResearch(){
+    try{
+      const {version}=await researchApi<{version:string}>("/financial/research");
+      addMarketTemplate(version);
+    }catch{setMessage("Publish a research snapshot before adding these widgets.")}
+  }
+
+  function addMarketTemplate(researchVersion?:string){
+    const prefix=crypto.randomUUID();
+    const kinds=researchVersion?["risk","position"]:["price","sentiment","coverage","forecast","news","graph"];
+    const titles=researchVersion?["Portfolio risk","Position evidence"]:["Closing prices","Company sentiment","Archive coverage","Forecast comparison","Financial news","Company graph and earnings"];
+    const top=Math.max(0,...nodes.map(n=>n.position.y+200));
+    const added=kinds.map((kind,i)=>({id:prefix+"-"+kind,position:{x:80+300*(i%2),y:top+190*Math.floor(i/2)},
+      data:{nodeType:"metric",marketKind:kind,researchVersion,label:titles[i]}}));
+    const groups=(researchVersion?["Research"]:["Market signals","Evidence"]).map((name,index)=>{
+      const items=added.filter((_,i)=>index===0?i<4:i>=4).map(n=>n.id);
+      return {id:prefix+index,name,width:12,height:180,items,
+        boxes:items.map((i,j)=>({i,x:index?0:6*(j%2),y:index?j*9:Math.floor(j/2)*9,w:index?12:6,h:index&&j?15:9}))};
+    });
+    snapshot();
+    setNodes([...nodes,...added]);
+    setDashboard([...(nodes.length?sectionsFor(nodes,dashboard):[]),...groups]);
+    markEdited();
+    setStudio(true);
+  }
+
   function snapshot() {
     editing.current = "";
     undoStack.current.push({ nodes: structuredClone(nodes), edges: structuredClone(edges), dashboard });
@@ -831,8 +858,9 @@ function ArtifactEditor({ artifactType, title, subtitle }: VisualBuilderProps) {
     <section className="visual-builder-shell">
       {workshop && studio && <Suspense fallback={<p>Opening studio…</p>}>
         <WorkshopStudio key={artifact.id} artifact={{ ...artifact, state: { ...artifact.state, nodes, dashboard } }}
-          assets={datasets.data || []} close={() => setStudio(false)} apply={sections => {
+          assets={datasets.data || []} close={() => setStudio(false)} apply={(sections,bindings) => {
             snapshot();
+            setNodes(old=>old.map(n=>n.id in bindings?{...n,data:{...n.data,marketSymbol:bindings[n.id]}}:n));
             setDashboard(sections);
             markEdited();
             setStudio(false);
@@ -876,12 +904,14 @@ function ArtifactEditor({ artifactType, title, subtitle }: VisualBuilderProps) {
           {workshop && <>
             <button onClick={() => setArranging(true)}>Dashboard</button>
             <button onClick={() => setStudio(true)}>Live Studio</button>
+            <button onClick={()=>addMarketTemplate()}>Add financial template</button>
+            <button onClick={()=>void addResearch()}>Add research widgets</button>
             {artifact.published_revision && <a className="ws-open" href={hrefFor(view, { published: artifact.id })} target="_blank" rel="noreferrer">Open published</a>}
-            <select aria-label="Bind data" value={binding} disabled={!nodes.length || datasets.isError}
+            <select aria-label="Bind data" value={binding} disabled={!nodes.some(n=>!n.data.marketKind) || datasets.isError}
               onChange={event => {
                 const workshopDataset = event.target.value;
                 snapshot();
-                setNodes(current => current.map(node => ({ ...node, data: { ...node.data, workshopDataset } })));
+                setNodes(current => current.map(node => node.data.marketKind?node:({ ...node, data: { ...node.data, workshopDataset } })));
                 markEdited();
               }}>
               <option value="">{datasets.isError ? "Cannot load datasets" : !nodes.length ? "Add a widget first" : "Bind data"}</option>
@@ -909,7 +939,7 @@ function ArtifactEditor({ artifactType, title, subtitle }: VisualBuilderProps) {
                 const current = dirty ? await saveMutation.mutateAsync({ reason: "Save before publish" }) : artifact;
                 if (before !== edits.current) throw new Error("Draft changed while saving. Review and publish again.");
                 if (workshop) {
-                  const assets = await listProjectDatasets(current.project_id);
+                  const assets = current.state.nodes.some(n=>!n.data.marketKind) ? await listProjectDatasets(current.project_id) : [];
                   checkDashboard(current.state, assets);
                   if (before !== edits.current) throw new Error("Draft changed during validation. Review and publish again.");
                 }

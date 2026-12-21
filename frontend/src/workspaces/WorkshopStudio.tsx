@@ -5,6 +5,7 @@ import { Dialog } from "../components/layout/Dialog";
 import type { PlatformArtifact, DashboardSection, WidgetBox } from "../api/artifactApi";
 import type { DatasetInfo } from "../api/dataMediaApi";
 import { sectionsFor } from "./DashboardEditor";
+import { Ticker } from "./MarketWidgets";
 import { DashboardView } from "./WorkshopPreview";
 import { adjustBox, layoutOf } from "./WorkshopGrid";
 import { widgetSource } from "./workshopFields";
@@ -23,9 +24,10 @@ function defaults(api: DockviewApi) {
 }
 
 export default function WorkshopStudio({ artifact, assets, close, apply }: {
-  artifact: PlatformArtifact; assets: DatasetInfo[]; close: () => void; apply: (sections: DashboardSection[]) => void;
+  artifact: PlatformArtifact; assets: DatasetInfo[]; close: () => void; apply: (sections: DashboardSection[],bindings:Record<string,string>) => void;
 }) {
-  const nodes = artifact.state.nodes;
+  const [bindings,bind]=useState<Record<string,string>>({});
+  const nodes=artifact.state.nodes.map(n=>n.id in bindings?{...n,data:{...n.data,marketSymbol:bindings[n.id]}}:n);
   const [sections, setSections] = useState(() => sectionsFor(nodes, artifact.state.dashboard)
     .map(s => ({ ...s, boxes: layoutOf(s, nodes) })));
   const [selected, select] = useState(nodes[0]?.id || "");
@@ -74,13 +76,14 @@ export default function WorkshopStudio({ artifact, assets, close, apply }: {
     return <label>{label} · {box[field]}<input aria-label={label} type="range" value={box[field]} min={min} max={max}
       onChange={e => change(section.id, adjustBox(section.boxes, selected, { [field]: +e.target.value }))} /></label>;
   }
-  const canvas = <DashboardView artifact={{ ...artifact, state: { ...artifact.state, dashboard: sections } }}
+  const canvas = <DashboardView artifact={{ ...artifact, state: { ...artifact.state, nodes, dashboard: sections } }}
     editing={{ selected, select, change }} />;
   const inspector = current && section && box ? <>
     <label>Widget<select aria-label="Selected widget" value={selected} onChange={e => select(e.target.value)}>
       {nodes.map(n => <option key={n.id} value={n.id}>{n.data.label}</option>)}
     </select></label>
-    <small>Dataset</small><strong>{assets.find(a => a.id === widgetSource(current.data))?.display_name || widgetSource(current.data) || "Unbound"}</strong>
+    {current.data.marketKind?<Ticker label="Widget company" linked value={String(current.data.marketSymbol||"")}
+      change={s=>bind({...bindings,[selected]:s})}/>:<><small>Dataset</small><strong>{assets.find(a => a.id === widgetSource(current.data))?.display_name || widgetSource(current.data) || "Unbound"}</strong></>}
     <label>Section<select aria-label="Widget section" value={section.id} onChange={e => transfer(e.target.value)}>
       {sections.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
     </select></label>
@@ -95,7 +98,7 @@ export default function WorkshopStudio({ artifact, assets, close, apply }: {
       <div className="ws-row">
         {!narrow && <button onClick={() => api.current && defaults(api.current)}>Reset studio panes</button>}
         <button onClick={close}>Cancel</button>
-        <button className="primary-action" disabled={!nodes.length} onClick={() => apply(sections)}>Apply changes</button>
+        <button className="primary-action" disabled={!nodes.length} onClick={() => apply(sections,bindings)}>Apply changes</button>
       </div></header>
     <Panels.Provider value={{ canvas, inspector }}>
       {narrow ? <div className="studio-small"><details><summary>Widget settings</summary><components.inspector /></details><components.canvas /></div> :

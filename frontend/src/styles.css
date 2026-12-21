@@ -8969,3 +8969,30 @@ pre {
 
 .ws-values button { text-align: left; overflow-wrap: anywhere; min-width: 0; }
 .ws-chart circle { cursor: pointer; }
+.markets { min-width: 0; padding: 16px; overflow-wrap: anywhere; }
+.markets form { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
+.markets input:not([type=checkbox]) { width: 110px; }
+.market-grid { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,350px),1fr)); gap: 16px; align-items: start; }
+.market-grid > section { background: var(--surface-card); padding: 18px; border: 1px solid var(--border-subtle-cool); min-width: 0; }
+.market-grid h2 { margin: 0 0 12px; font-size: 17px; }
+.market-price { font-size: 28px; font-variant-numeric: tabular-nums; }
+.market-grid svg { width: 100%; margin-top: 16px; }
+.market-grid article { border-top: 1px solid var(--border-subtle-cool); padding-top: 12px; }
+.market-grid article p { font-size: 12px; }
+.market-grid a { color: var(--palette-blue-1); font-weight: 600; }
+.financial-explorer { padding: 12px 0; }
+.financial-tools { display:flex; align-items:center; flex-wrap:wrap; gap:10px; }
+.financial-tools label, .financial-inspector label { min-width:0; max-width:100%; }
+.markets .financial-explorer input:not([type=checkbox]) { width: auto; max-width:100%; }
+.financial-split { display:grid; grid-template-columns:minmax(0, 1fr) minmax(260px,32%); border:1px solid var(--border-subtle-cool); }
+.financial-canvas { min-width:0; height:440px; }
+.financial-inspector { min-width:0; max-height:440px; overflow:auto; padding:14px; background:var(--surface-card); }
+.financial-inspector select { width:100%; min-width:0; }
+.react-flow__node.market-node { font-size:15px; max-height:82px; overflow:auto; }
+@media(max-width:900px){.financial-split {grid-template-columns:minmax(0,1fr);} .financial-canvas{height:310px;} }
+.market-bar { margin: 10px 0; display:flex; flex-wrap:wrap; gap:10px; }
+.market-bar label,.market-widget { min-width:0; max-width:100%; overflow-wrap:anywhere; }
+.market-bar select,.market-widget select,.market-widget input { max-width:100%; }
+.market-widget svg circle { cursor:pointer; }
+.market-widget .financial-split { grid-template-columns:minmax(0,1fr); }
+.market-widget .financial-canvas {height:300px;}
