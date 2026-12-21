@@ -842,29 +842,32 @@ def apply_document(body: ApplyDocument, principal: Principal = Depends(require_p
     if not batch or not re.fullmatch("[0-9a-f]{12}",batch):
         raise HTTPException(409,"Expected reviewed document drafts")
     prefix = "document_"+batch+"_"
+    assets = db.query(models.DataAsset).filter(models.DataAsset.project_id == project)
+    object_types = db.query(models.ObjectType).filter(models.ObjectType.project_id == project)
     tables = {}
     for row, title in zip(rows,["entities","relationships"]):
         expected = prefix+title
-        asset = db.get(models.DataAsset,expected)
+        asset = assets.filter(models.DataAsset.id == expected).one_or_none()
         if (not asset or asset.project_id!=project or row.asset_id!=expected or row.object_type_id!=expected
                 or row.draft.get("document_batch")!=batch or _draft_project(row)!=project
-                or row.status!="DRAFT" or db.get(models.ObjectType,expected)
+                or row.status!="DRAFT" or object_types.filter(models.ObjectType.id == expected).first()
                 or document_ai.record_hash(asset.records)!=row.draft.get("record_digest")):
             raise HTTPException(409,"Records changed or already applied. Review again.")
         tables[title] = asset.records
-    if len(rows)==1 and db.get(models.DataAsset,prefix+"relationships"):
+    if len(rows)==1 and assets.filter(models.DataAsset.id == prefix+"relationships").first():
         raise HTTPException(409,"Both drafts are required")
     now = _now()
     for row,title in zip(rows,tables):
         _apply_draft(db,row,ApplyRequest(actor=principal.id,create_actions=False,create_pipeline_graph=False),commit=False)
         db.flush()
+        applied_type = object_types.filter(models.ObjectType.id == row.object_type_id).one()
         for record in tables[title]:
             properties = {p["api_name"]:record[p["source_field"]] for p in _included_properties(row.draft)}
             object_writes.create_object(db,object_id=record["id"],object_type_id=row.object_type_id,
                 project_id=project,properties=properties,source_asset_id=row.asset_id,
                 lineage={"draft":row.id,"document":record["document_sha256"]},actor=principal.id,
                 event_type="ontology.object.created",source_type="document",source_id=row.id,
-                evidence={"document":record["document_sha256"]},object_type=db.get(models.ObjectType,row.object_type_id),now=now)
+                evidence={"document":record["document_sha256"]},object_type=applied_type,now=now)
     links = tables.get("relationships",[])
     types = {}
     db.flush()
