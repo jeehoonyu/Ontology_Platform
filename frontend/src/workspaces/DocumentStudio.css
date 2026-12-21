@@ -1,0 +1,19 @@
+.document-studio {
+  width: min(820px, 94vw);
+  max-height: 90vh;
+  padding: 18px;
+  border: 1px solid currentColor;
+  border-radius: 10px;
+  overflow-wrap: anywhere;
+}
+.document-studio::backdrop { background: color-mix(in srgb, CanvasText 48%, transparent); }
+.document-studio header { display:flex; justify-content:space-between; align-items:center; }
+.document-studio fieldset { min-width:0; border:0; padding:0; margin:0; }
+.document-studio .button-row { display:flex; flex-wrap:wrap; gap:8px; }
+.document-studio label { display:block; margin:10px 0; }
+.document-studio :is(textarea, input:not([type=checkbox]), select) { display:block; width:100%; max-width:100%; min-width:0; padding:7px; font:inherit; box-sizing:border-box; }
+.document-studio button { white-space:normal; max-width:100%; margin:3px 0; }
+.document-studio .doc-entity { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px; align-items:center; margin:6px 0; }
+.document-studio .doc-link { padding:12px; border:1px solid currentColor; margin:10px 0; border-radius:6px; }
+.document-studio :is([role=alert],[role=status]) { position:sticky; bottom:0; background:Canvas; color:CanvasText; padding:10px; }
+@media(max-width:600px){.document-studio .doc-entity { grid-template-columns:1fr; }}

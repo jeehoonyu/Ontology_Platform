@@ -42,7 +42,7 @@ way to the rest names items nobody can reach.
 | `workspaces/Home.tsx` | 193 | `AppGrid` | `APPS` (slice) | held as shownApps, all on request | yes | yes |
 | `workspaces/MapWorkspace.tsx` | 239 | `MapWorkspace` | `features` (slice) | held as listedFeatures, all on request | yes | yes |
 | `workspaces/ObjectExplorer.tsx` | 77 | `FacetCard` | `facet.buckets` (slice) | held as shown, all on request | yes | yes |
-| `workspaces/OntologyManager.tsx` | 344 | `OntologyManager` | `draftList` (slice) | mapped, all on request | yes | yes |
+| `workspaces/OntologyManager.tsx` | 346 | `OntologyManager` | `draftList` (slice) | mapped, all on request | yes | yes |
 
 ## Found and not placed
 
@@ -136,8 +136,8 @@ A view that leaves out what someone hid, read by the name of the set it drops. I
 | `workspaces/FinancialGraph.tsx` | 216 | `Explorer` | `fact.details.model` | text |
 | `workspaces/FinancialGraph.tsx` | 224 | `Explorer` | `Date(Math.ceil(h.changed*1000)).toISOString()` | last dropped |
 | `workspaces/HistoryQuality.tsx` | 26 | `Report` | `data.version` | text |
-| `workspaces/OntologyManager.tsx` | 659 | `ActionTypeEditor` | ``${objectTypeId}_${displayName}`.toLowerCase().replace(/[^a-z0-9_]+/g, "_").replace(/^_+|_+$/g, "")` | text |
-| `workspaces/OntologyManager.tsx` | 907 | `OntologyRelationshipDesigner` | ``${connection.source}_${connection.target}_link`.replace(/[^a-zA-Z0-9_]/g, "_")` | text |
+| `workspaces/OntologyManager.tsx` | 661 | `ActionTypeEditor` | ``${objectTypeId}_${displayName}`.toLowerCase().replace(/[^a-z0-9_]+/g, "_").replace(/^_+|_+$/g, "")` | text |
+| `workspaces/OntologyManager.tsx` | 909 | `OntologyRelationshipDesigner` | ``${connection.source}_${connection.target}_link`.replace(/[^a-zA-Z0-9_]/g, "_")` | text |
 | `workspaces/OntologyPackagePanel.tsx` | 156 | `PackageVersionRow` | `version.checksum` | text |
 | `workspaces/OntologyRegistryPanel.tsx` | 152 | `OntologyRegistryPanel` | `selected.checksum?` | text |
 | `workspaces/OntologyRegistryPanel.tsx` | 177 | `OntologyRegistryPanel` | `packageInfo.sha256` | text |
