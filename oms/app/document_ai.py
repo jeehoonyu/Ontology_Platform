@@ -110,19 +110,20 @@ def reviewed(body):
 
 
 @router.post("/read")
-async def read_document(file: UploadFile):
-    raw = await file.read(4_000_001)
+def read_document(file: UploadFile):
+    raw = file.file.read(4_000_001)
     if len(raw)>4_000_000:
         raise HTTPException(413,"Maximum file size is 4 MB")
     name = (file.filename or "document.txt")[:180]
     ext = name.lower().rsplit(".",1)[-1]
+    from . import document_ocr
+    scanned = []
     try:
         if ext=="pdf":
-            from pypdf import PdfReader
-            pdf = PdfReader(io.BytesIO(raw))
-            if len(pdf.pages)>30:
-                raise HTTPException(413,"Choose at most 30 pages")
-            text = "\n".join(page.extract_text() or "" for page in pdf.pages)
+            text,scanned = document_ocr.pdf_text(raw)
+        elif ext in ("png","jpg","jpeg","webp"):
+            text = document_ocr.image_text(raw)
+            scanned = [1]
         elif ext=="docx":
             import docx
             with zipfile.ZipFile(io.BytesIO(raw)) as archive:
@@ -133,16 +134,16 @@ async def read_document(file: UploadFile):
         elif ext in ("txt","md","csv"):
             text = raw.decode("utf-8-sig")
         else:
-            raise HTTPException(415,"Choose TXT, Markdown, CSV, PDF or DOCX")
-    except ImportError as exc:
-        raise HTTPException(503,"Install the optional document readers on the server") from exc
+            raise HTTPException(415,"Choose TXT, Markdown, CSV, PDF, DOCX, PNG, JPEG or WebP")
     except HTTPException:
         raise
+    except ImportError as exc:
+        raise HTTPException(503,"Install the optional document readers on the server") from exc
     except Exception as exc:
         raise HTTPException(422,"Cannot read file. Check encryption and encoding.") from exc
     if not text.strip() or len(text)>16000 or "\x00" in text:
         raise HTTPException(422,"Provide selectable text up to 16,000 characters. Paste an excerpt for longer documents.")
-    return dict(name=name,text=text)
+    return dict(name=name,text=text,ocrPages=scanned)
 
 
 @router.post("/extract")

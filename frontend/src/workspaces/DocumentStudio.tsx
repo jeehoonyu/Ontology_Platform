@@ -1,6 +1,7 @@
 import {useRef,useState} from "react";
 import {api,postJson} from "../api";
 import "./DocumentStudio.css";
+import {PlatformQuestions} from "./PlatformQuestions";
 
 type Entity={name:string;kind:string};
 type Link={source:string;target:string;predicate:string;evidence:string};
@@ -13,7 +14,7 @@ const sample="Northstar supplies Meridian. Meridian acquired Harbor Labs. Harbor
 
 export function DocumentStudio({review,open}:{review:(id:string)=>void;open:(id:string)=>void}){
   const dialog=useRef<HTMLDialogElement>(null);
-  const [doc,setDoc]=useState({name:"Pasted text",text:""});
+  const [doc,setDoc]=useState<{name:string;text:string;ocrPages?:number[]}>({name:"Pasted text",text:""});
   const [result,setResult]=useState<Result>();
   const [question,setQuestion]=useState("");
   const [answer,setAnswer]=useState<Answer>();
@@ -43,10 +44,11 @@ export function DocumentStudio({review,open}:{review:(id:string)=>void;open:(id:
     <button type="button" onClick={()=>dialog.current?.showModal()}>Document AI</button>
     <dialog ref={dialog} className="document-studio" aria-label="Document AI">
       <header><h2>Document AI</h2><button type="button" onClick={()=>dialog.current?.close()}>Close</button></header>
+      <PlatformQuestions/>
       <fieldset disabled={!!busy}>
         <p>Extract evidence with local Ollama. Review the records before saving them to the default project.</p>
         <div className="button-row">
-          <input aria-label="Choose document" type="file" accept=".txt,.md,.csv,.pdf,.docx" onChange={e=>{
+          <input aria-label="Choose document" type="file" accept=".txt,.md,.csv,.pdf,.docx,.png,.jpg,.jpeg,.webp" onChange={e=>{
             const file=e.target.files?.[0];e.target.value="";
             if(!file)return;
             const data=new FormData();data.append("file",file);
@@ -55,6 +57,7 @@ export function DocumentStudio({review,open}:{review:(id:string)=>void;open:(id:
           <button onClick={()=>replace({name:"Example.txt",text:sample})}>Use example</button>
           <button onClick={()=>replace({name:"Pasted text",text:""})}>Clear document</button>
         </div>
+        {!!doc.ocrPages?.length&&<p>OCR used on pages {doc.ocrPages.join(", ")}. Correct errors below before extracting.</p>}
         <label>Source text · {doc.name}
           <textarea rows={5} maxLength={16000} value={doc.text} placeholder="Paste a report or choose a file" onChange={e=>replace({...doc,text:e.target.value})}/>
         </label>

@@ -44,3 +44,74 @@ test("document evidence, analytics and reviewed ontology drafts",async({page})=>
   await d.getByText("Review Entities (4)").click();
   await expect(page.getByRole("group",{name:/Review draft/})).toBeVisible();
 });
+
+test("trace applied documents and query the project catalog",async({page})=>{
+  const suffix=Date.now().toString()+Math.floor(Math.random()*1000);
+  const [a,b,c]=["Aster","Beacon","Cedar"].map(name=>name+suffix);
+  for(const [source,target,name] of [[a,b,"first.txt"],[b,c,"second.txt"]]){
+    const text=source+" supplies "+target+".";
+    const draft=await page.request.post("/ontology-generator/documents/drafts",{data:{
+      confirmed:true,document:{name,text},entities:[source,target].map(name=>({name,kind:"Company"})),
+      links:[{source,target,predicate:"supplies",evidence:text}]
+    }});
+    expect(draft.ok(),await draft.text()).toBeTruthy();
+    const applied=await page.request.post("/ontology-generator/documents/apply",{data:{
+      confirmed:true,drafts:(await draft.json()).drafts.map((d:{id:string})=>d.id)
+    }});
+    expect(applied.ok(),await applied.text()).toBeTruthy();
+  }
+  await page.goto("/workspace/ontology");
+  await page.getByRole("button",{name:"Document AI",exact:true}).click();
+  await page.getByText("Ask across documents and projects").click();
+  const input=page.getByLabel("Platform question");
+  const result=page.getByRole("region",{name:"Platform answer"});
+  await input.fill("How is "+a+" connected to "+c+"?");
+  await page.getByText("Ask platform",{exact:true}).click();
+  for(const text of ["first.txt","second.txt","Possible match",a+" supplies "+b,b+" supplies "+c])
+    await expect(result).toContainText(text);
+  await page.getByText("Count objects by project",{exact:true}).click();
+  await input.press("Enter");
+  await expect(result).toContainText("default");
+  await input.fill("List datasets");
+  await input.press("Enter");
+  await expect(result.locator("li").first()).toContainText("/");
+  await input.fill("path from "+a+" to Missing"+suffix);
+  await input.press("Enter");
+  await expect(result).toContainText("No visible path");
+});
+
+test("review OCR from images and scanned PDFs",async({page})=>{
+  const fixtures=process.env.OCR_FIXTURE_DIR;
+  if(!fixtures)await page.route("**/ontology-generator/documents/read",route=>route.fulfill({
+    json:{name:"scan",text:"Northstar supplies Meridian",ocrPages:[1]}
+  }));
+  await page.goto("/workspace/ontology");
+  await page.getByRole("button",{name:"Document AI",exact:true}).click();
+  for(const ext of ["png","pdf"]){
+    await page.getByLabel("Choose document").setInputFiles(fixtures?fixtures+"/ocr-check."+ext:
+      {name:"scan."+ext,mimeType:ext==="pdf"?"application/pdf":"image/png",buffer:Buffer.from("fixture")});
+    await expect(page.getByLabel("Source text", {exact:false})).toHaveValue(/Northstar/,{timeout:30000});
+    await expect(page.getByText(/OCR used on pages 1/)).toBeVisible();
+    await page.getByLabel(/Source text/).fill("Corrected");
+    await page.getByText("Clear document").click();
+  }
+});
+
+test("platform queries disclose list and traversal limits",async({page})=>{
+  await page.goto("/workspace/ontology");
+  await page.getByRole("button",{name:"Document AI",exact:true}).click();
+  await page.getByText("Ask across documents and projects").click();
+  await page.route("**/ontology-generator/platform-query",route=>route.fulfill({json:{
+    plan:{operation:"list",resource:"datasets"},count:101,groups:[],steps:[],
+    rows:Array.from({length:100},(_,i)=>({id:String(i),project:"default",name:"Dataset "+i}))
+  }}));
+  await page.getByText("List datasets",{exact:true}).click();
+  await page.getByText("Ask platform",{exact:true}).click();
+  await expect(page.getByText(/Showing the first 100/)).toBeVisible();
+  await page.route("**/ontology-generator/platform-query",route=>route.fulfill({
+    status:422,json:{detail:"More than 10,000 records. Choose a smaller project."}
+  }));
+  await page.getByLabel("Platform question").fill("path from A to B");
+  await page.getByText("Ask platform",{exact:true}).click();
+  await expect(page.getByRole("dialog").getByText(/More than 10,000 records/)).toBeVisible();
+});

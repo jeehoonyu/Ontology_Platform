@@ -16,12 +16,13 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import JSON, Integer, String
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
-from . import document_ai, models, models_action, ontology_core, ontology_profiling, ontology_versioning, pipeline_builder_ops, tenancy
+from . import document_ai, platform_questions, models, models_action, ontology_core, ontology_profiling, ontology_versioning, pipeline_builder_ops, tenancy
 from .database import Base, get_db
 from .production_auth import Principal, require_permission
 
 router = APIRouter(tags=["ontology_generator"])
 router.include_router(document_ai.router)
+router.include_router(platform_questions.router)
 
 
 class OntologyGeneratorDraft(Base):
