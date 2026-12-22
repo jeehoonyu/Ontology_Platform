@@ -542,6 +542,28 @@ def _install_impact(db: Session, project_id: str, types: Dict[str, Any], profile
             "resources_left_in_place": left_in_place}
 
 
+def _link_impact(db: Session, project_id: str, link_rows: Dict[str, Any], old_counts: Dict[str, Dict[str, int]],
+                 old_rules: Dict[str, Optional[str]]) -> Dict[str, Any]:
+    """The links an install breaks: for each rewritten link type that holds links, how many
+    break its rules (cardinality, end types) after the install that did not before (I18)."""
+    from . import ontology_health
+
+    new_counts = ontology_health.link_rule_counts(db, project_id, list(old_counts))
+    by_link_type: Dict[str, Dict[str, Any]] = {}
+    for link_id, before in sorted(old_counts.items()):
+        after = new_counts.get(link_id, before)
+        old_violations = ontology_health.cardinality_violations(old_rules.get(link_id), before) + before["mismatched"]
+        new_violations = ontology_health.cardinality_violations(link_rows[link_id].cardinality, after) + after["mismatched"]
+        by_link_type[link_id] = {"links": before["total"], "newly_invalid": max(0, new_violations - old_violations),
+                                 "already_invalid": min(old_violations, new_violations),
+                                 "cardinality": {"before": old_rules.get(link_id), "after": link_rows[link_id].cardinality},
+                                 "wrong_end_types": after["mismatched"]}
+    return {"links_checked": sum(entry["links"] for entry in by_link_type.values()),
+            "newly_invalid_links": sum(entry["newly_invalid"] for entry in by_link_type.values()),
+            "already_invalid_links": sum(entry["already_invalid"] for entry in by_link_type.values()),
+            "by_link_type": by_link_type}
+
+
 @router.post("/ontology-packages/{package_id}/versions/{version}/install/preview")
 def preview_package_install(package_id: str, version: str, body: PackageInstallRequest, principal: Principal = Depends(require_permission("edit")), db: Session = Depends(get_db)):
     """The install, applied and rolled back: what it would write and what it would do to stored objects."""
@@ -625,6 +647,12 @@ def _install(package_id: str, version: str, body: PackageInstallRequest, princip
     old_schemas = {resource_id: ontology_runtime_v1._property_specs(db, existing_rows["object_type"][resource_id],
                                                                     profiles=existing_profiles)[0]
                    for resource_id in _populated_types(db, body.target_project_id, list(existing_rows["object_type"]))}
+    # The same for links: each rewritten link type's stored links, counted under its rules
+    # before the install (cardinality and end types), to compare with the rules after it.
+    from . import ontology_health
+
+    old_link_counts = ontology_health.link_rule_counts(db, body.target_project_id, list(existing_rows["link_type"]))
+    old_link_rules = {link_id: existing_rows["link_type"][link_id].cardinality for link_id in old_link_counts}
     object_id_map = {item["id"]: _resource_id(body.namespace, item["id"]) for item in manifest.get("object_types") or []}
     for item in object_items:
         resource_id = object_id_map[item["id"]]
@@ -736,16 +764,17 @@ def _install(package_id: str, version: str, body: PackageInstallRequest, princip
     db.flush()
     impact = _install_impact(db, body.target_project_id, existing_rows["object_type"], existing_profiles,
                              old_schemas, left_in_place)
+    impact.update(_link_impact(db, body.target_project_id, existing_rows["link_type"], old_link_counts, old_link_rules))
     if dry_run:
         db.rollback()
         return {"dry_run": True, "package_id": package_id, "version": version, "target_project_id": body.target_project_id,
                 "namespace": body.namespace, "installed_resources": installed_resources,
                 "previous_version": previous.version if previous else None, "impact": impact,
-                "would_be_refused": bool(impact["newly_invalid_objects"]) and not body.allow_invalid_objects}
-    if impact["newly_invalid_objects"] and not body.allow_invalid_objects:
+                "would_be_refused": bool(impact["newly_invalid_objects"] or impact["newly_invalid_links"]) and not body.allow_invalid_objects}
+    if (impact["newly_invalid_objects"] or impact["newly_invalid_links"]) and not body.allow_invalid_objects:
         db.rollback()
         raise HTTPException(status_code=409, detail={
-            "message": "This version would make objects already stored fail their type's rules; fix them, or "
+            "message": "This version would make objects or links already stored break its rules; fix them, or "
                        "install with allow_invalid_objects",
             "impact": impact})
     installation = OntologyPackageInstallation(id=installation_id, package_id=package_id, package_version_id=row.id, version=version, target_project_id=body.target_project_id, namespace=body.namespace, status="ACTIVE", installed_resources=installed_resources, prior_state=prior_state, previous_installation_id=previous.id if previous else None, installed_by=principal.id, installed_at=now, rolled_back_at=None)
@@ -753,7 +782,7 @@ def _install(package_id: str, version: str, body: PackageInstallRequest, princip
     if previous:
         previous.status = "SUPERSEDED"
     _audit(db, principal, "ontology.package.installed", installation.id, {"package_id": package_id, "version": version, "target_project_id": body.target_project_id, "namespace": body.namespace, "checksum": row.checksum, "resources": installed_resources,
-                                                                        "newly_invalid_objects": impact["newly_invalid_objects"]})
+                                                                        "newly_invalid_objects": impact["newly_invalid_objects"], "newly_invalid_links": impact["newly_invalid_links"]})
     db.commit()
     return {"id": installation.id, "package_id": package_id, "version": version, "target_project_id": body.target_project_id, "namespace": body.namespace, "status": installation.status, "installed_resources": installed_resources, "previous_installation_id": installation.previous_installation_id, "installed_at": now, "impact": impact}
 

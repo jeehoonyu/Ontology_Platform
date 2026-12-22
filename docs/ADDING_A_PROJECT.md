@@ -108,8 +108,9 @@ The platform's own CLI talks to a running server (`--base-url`, default
 Publish the new model as a new version and install it under the same namespace. First
 `POST /ontology-packages/{id}/versions/{v}/install/preview` with the same body: it shows which
 stored objects the new version would make invalid (a new required property, a tighter rule),
+which stored links a tighter cardinality or new end types would break,
 which values sit in properties it no longer declares, and which resources it leaves in place.
-An install that would break objects that were valid is refused until they are fixed, or until
+An install that would break objects or links that were valid is refused until they are fixed, or until
 you install with `"allow_invalid_objects": true`. `POST /ontology-package-installations/{id}/rollback`
 returns to the previous version.
 

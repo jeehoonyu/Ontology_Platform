@@ -25,6 +25,8 @@ What each condition guards:
        records and link rows, a type with no key gets a stable id per object.
   I16  An installed type's live schema is the installed version's, whether or not the
        version carries a profile, and a rollback restores the earlier one.
+  I18  An upgrade that would make stored links break a link type's new cardinality or end
+       types is refused the same way, and the preview counts them.
 
   python oms/test_second_project_end_to_end.py
 """
@@ -468,5 +470,33 @@ ok(client.post("/ontology-packages/equity/versions/3.0.0/install", json={"target
    "install it", 201)
 check(live_schema("eqb__bond") == empty_profile["object_types"][0]["properties"],
       "its profile takes the type's properties, not an empty schema", live_schema("eqb__bond"))
+
+# --- 7. An upgrade that tightens a link type over stored links (I18) ------------------------------
+
+with SessionLocal() as db:
+    # A second shipment stored at Vancouver: fine while a warehouse may hold many shipments.
+    db.add(models.LinkInstance(id="lg2__storedAt:depot2:s2:depot2:yvr", project_id="depot2", link_type_id="lg2__storedAt",
+                               source_object_id="depot2:s2", target_object_id="depot2:yvr", properties={}, created_at=1))
+    db.commit()
+ONE_SHIPMENT_PER_SITE = MODEL.replace("lg:storedAt a owl:ObjectProperty ;", "lg:storedAt a owl:ObjectProperty, owl:InverseFunctionalProperty ;")
+publish("1.2.0", ONE_SHIPMENT_PER_SITE)
+preview = ok(client.post("/ontology-packages/logistics/versions/1.2.0/install/preview",
+                         json={"target_project_id": "depot2", "namespace": "lg2"}), "preview a tighter link type")
+links_impact = preview["impact"]["by_link_type"]["lg2__storedAt"]
+check(preview["impact"]["newly_invalid_links"] == 1 and preview["would_be_refused"] is True
+      and links_impact["cardinality"] == {"before": "MANY_TO_MANY", "after": "ONE_TO_MANY"} and links_impact["links"] == 3,
+      "I18: the preview counts the link the new cardinality breaks", preview["impact"])
+check(preview["impact"]["newly_invalid_objects"] == 0, "and no object", preview["impact"])
+refused = ok(client.post("/ontology-packages/logistics/versions/1.2.0/install", json={"target_project_id": "depot2", "namespace": "lg2"}),
+             "the install is refused", 409)
+check("links" in refused["detail"]["message"] and refused["detail"]["impact"]["newly_invalid_links"] == 1, "naming links", refused["detail"])
+with SessionLocal() as db:
+    db.delete(db.get(models.LinkInstance, "lg2__storedAt:depot2:s2:depot2:yvr"))
+    db.commit()
+done = ok(client.post("/ontology-packages/logistics/versions/1.2.0/install", json={"target_project_id": "depot2", "namespace": "lg2"}),
+          "once the extra link is gone, it installs", 201)
+check(done["impact"]["links_checked"] == 2 and done["impact"]["newly_invalid_links"] == 0, "with nothing broken", done["impact"])
+health = ok(client.post("/ontology/health/run", json={"project_id": "depot2"}), "health run after the upgrade")
+check([finding["code"] for finding in health["findings"] if finding["severity"] == "ERROR"] == [], "with no error", health["findings"])
 
 print(f"second project end to end: {passed} checks passed")
