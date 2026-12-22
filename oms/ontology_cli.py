@@ -4,6 +4,8 @@ Examples:
   python oms/ontology_cli.py list --project default
   python oms/ontology_cli.py schema --entry ontology_registry_... --output ontology.schema.json
   python oms/ontology_cli.py sdk --entry ontology_registry_... --language typescript --output-dir generated
+  python oms/ontology_cli.py export-rdf --package trading --version 1.0.0 --output trading.ttl
+  python oms/ontology_cli.py import-rdf --package trading --version 1.1.0 --input model.ttl
 """
 from __future__ import annotations
 
@@ -85,7 +87,33 @@ def build_parser() -> argparse.ArgumentParser:
     sdk.add_argument("--entry", required=True)
     sdk.add_argument("--language", required=True, choices=["typescript", "python"])
     sdk.add_argument("--output-dir", required=True, type=Path)
+
+    export_rdf = commands.add_parser("export-rdf", help="Write a package version as OWL 2 + SHACL (Turtle or JSON-LD)")
+    export_rdf.add_argument("--package", required=True)
+    export_rdf.add_argument("--version", required=True)
+    export_rdf.add_argument("--format", choices=["turtle", "jsonld"])
+    export_rdf.add_argument("--output", required=True, type=Path)
+
+    import_rdf = commands.add_parser("import-rdf", help="Create a package version from an OWL/RDFS/SHACL file or a JSON Schema")
+    import_rdf.add_argument("--package", required=True)
+    import_rdf.add_argument("--version", required=True)
+    import_rdf.add_argument("--format", choices=["turtle", "jsonld", "jsonschema"])
+    import_rdf.add_argument("--input", required=True, type=Path)
+
+    rdf_records = commands.add_parser("rdf-records", help="Write the individuals in an RDF file as import-job records, one JSON file per class")
+    rdf_records.add_argument("--input", required=True, type=Path)
+    rdf_records.add_argument("--format", choices=["turtle", "jsonld"])
+    rdf_records.add_argument("--output-dir", required=True, type=Path)
     return parser
+
+
+def _rdf_format(path: Path, explicit: str | None) -> str:
+    if explicit:
+        return explicit
+    name = path.name.lower()
+    if name.endswith(".schema.json"):
+        return "jsonschema"
+    return "jsonld" if path.suffix.lower() in (".jsonld", ".json") else "turtle"
 
 
 def execute(args: argparse.Namespace) -> Dict[str, Any]:
@@ -107,6 +135,31 @@ def execute(args: argparse.Namespace) -> Dict[str, Any]:
         result = _call(args.base_url, f"/ontology/registry/{parse.quote(args.entry, safe='')}/sdk/{args.language}", args.token)
         written = _write_sdk_files(args.output_dir, result["files"])
         return {"registry_id": result["registry_id"], "checksum": result["checksum"], "language": args.language, "files": written}
+    if args.command == "export-rdf":
+        fmt = _rdf_format(args.output, args.format)
+        path = (f"/ontology-packages/{parse.quote(args.package, safe='')}/versions/{parse.quote(args.version, safe='')}"
+                f"/export/rdf?format={fmt}")
+        result = _call(args.base_url, path, args.token)
+        _atomic_write(args.output, result["content"])
+        return {"package_id": result["package_id"], "version": result["version"], "checksum": result["checksum"],
+                "format": fmt, "output": str(args.output.resolve())}
+    if args.command == "import-rdf":
+        fmt = _rdf_format(args.input, args.format)
+        content = args.input.read_text(encoding="utf-8")
+        result = _call(args.base_url, f"/ontology-packages/{parse.quote(args.package, safe='')}/versions/import-rdf",
+                       args.token, {"version": args.version, "format": fmt, "content": content})
+        return {"package_id": result["package_id"], "version": result["version"], "checksum": result["checksum"],
+                "validation": result["validation"]["status"], "import_report": result["import_report"]}
+    if args.command == "rdf-records":
+        fmt = _rdf_format(args.input, args.format)
+        result = _call(args.base_url, "/ontology-packages/rdf/records", args.token,
+                       {"format": fmt, "content": args.input.read_text(encoding="utf-8")})
+        written = []
+        for class_name, rows in sorted(result["records"].items()):
+            target = args.output_dir / _safe_file_name(f"{class_name}.json")
+            _atomic_write(target, json.dumps(rows, indent=2, sort_keys=True) + "\n")
+            written.append(str(target.resolve()))
+        return {"counts": result["counts"], "files": written, "notes": result["notes"]}
     raise RuntimeError(f"Unsupported command: {args.command}")
 
 

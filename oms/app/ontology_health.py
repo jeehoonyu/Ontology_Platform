@@ -1,6 +1,8 @@
 """Operational health, governance, and generated-view services for the ontology."""
 from __future__ import annotations
 
+import json
+import re
 import time
 import uuid
 from collections import Counter
@@ -11,7 +13,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import Integer, JSON, String, distinct, exists, func, or_
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
-from . import models, models_action, object_views_ops, ontology_core, ops_control, platform_core, tenancy, workspace_routes
+from . import models, models_action, object_views_ops, ontology_core, ontology_pitfalls, ops_control, platform_core, property_masking, runtime, tenancy, workspace_routes
 from .database import Base, get_db
 from .production_auth import Principal, require_permission
 
@@ -112,25 +114,69 @@ def _type_facts(db: Session, type_ids: List[str]) -> tuple[Dict[str, Any], set, 
     return profiles, viewed, governed
 
 
-def _matches_type(value: Any, base_type: str) -> bool:
-    if value is None:
-        return True
-    kind = base_type or "string"
-    if kind in {"string", "date", "timestamp", "attachment", "mediaReference", "timeSeries", "marking", "cipherText"}:
-        return isinstance(value, str)
-    if kind in {"byte", "short", "integer", "long"}:
-        return isinstance(value, int) and not isinstance(value, bool)
-    if kind in {"float", "double", "decimal"}:
-        return isinstance(value, (int, float)) and not isinstance(value, bool)
-    if kind == "boolean":
-        return isinstance(value, bool)
-    if kind in {"array", "vector"}:
-        return isinstance(value, list)
-    if kind in {"struct", "object", "json"}:
-        return isinstance(value, dict)
-    if kind in {"geopoint", "geoshape", "geometry", "geojson"}:
-        return isinstance(value, (dict, list, str))
-    return True
+SAMPLE_LIMIT = 20
+_RULE_NAMES = {"InConstraintComponent": "enum", "PatternConstraintComponent": "pattern",
+               "MinInclusiveConstraintComponent": "minimum", "MaxInclusiveConstraintComponent": "maximum",
+               "MinLengthConstraintComponent": "min_length", "MaxLengthConstraintComponent": "max_length"}
+
+
+def _value_rules(properties: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
+    """The six value rules a property can declare, compiled once per type.
+
+    The same rules, with the same meanings, that `runtime._constraint_errors` applies on
+    write: a pattern is searched for, bounds apply to numbers, lengths to strings and lists,
+    and an archived property is not enforced.
+    """
+    rules: Dict[str, Dict[str, Any]] = {}
+    for name, spec in properties.items():
+        if not isinstance(spec, dict) or str(spec.get("status", "active")).lower() != "active":
+            continue
+        rule: Dict[str, Any] = {}
+        if spec.get("enum"):
+            rule["enum"] = list(spec["enum"])
+        if spec.get("pattern"):
+            try:
+                rule["pattern"] = re.compile(str(spec["pattern"]))
+            except re.error:
+                pass
+        for key in ("minimum", "maximum", "min_length", "max_length"):
+            if isinstance(spec.get(key), (int, float)) and not isinstance(spec.get(key), bool):
+                rule[key] = spec[key]
+        if rule:
+            rules[name] = rule
+    return rules
+
+
+def _rule_failures(rule: Optional[Dict[str, Any]], value: Any) -> List[tuple]:
+    if not rule:
+        return []
+    failed: List[tuple] = []
+    if "enum" in rule and value not in rule["enum"]:
+        failed.append(("InConstraintComponent", "is not one of the allowed values"))
+    if "pattern" in rule and isinstance(value, str) and rule["pattern"].search(value) is None:
+        failed.append(("PatternConstraintComponent", f"does not match {rule['pattern'].pattern!r}"))
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        if "minimum" in rule and value < rule["minimum"]:
+            failed.append(("MinInclusiveConstraintComponent", f"is below {rule['minimum']}"))
+        if "maximum" in rule and value > rule["maximum"]:
+            failed.append(("MaxInclusiveConstraintComponent", f"is above {rule['maximum']}"))
+    if isinstance(value, (str, list)):
+        if "min_length" in rule and len(value) < rule["min_length"]:
+            failed.append(("MinLengthConstraintComponent", f"is shorter than {rule['min_length']}"))
+        if "max_length" in rule and len(value) > rule["max_length"]:
+            failed.append(("MaxLengthConstraintComponent", f"is longer than {rule['max_length']}"))
+    return failed
+
+
+def _sample(samples: List[Dict[str, Any]], object_id: str, path: str, value: Any, component: str, message: str) -> None:
+    if len(samples) >= 3 * SAMPLE_LIMIT:
+        return
+    kind = "rule" if component in _RULE_NAMES else component
+    if sum(1 for item in samples if ("rule" if item["component"] in _RULE_NAMES else item["component"]) == kind) < SAMPLE_LIMIT:
+        shown = value if isinstance(value, (str, int, float, bool)) or value is None else json.dumps(value, default=str)[:200]
+        if isinstance(shown, str):
+            shown = shown[:200]
+        samples.append({"focus_node": str(object_id), "path": path, "value": shown, "component": component, "message": message})
 
 
 def _finding(findings: List[Dict[str, Any]], *, code: str, severity: str, category: str,
@@ -180,7 +226,7 @@ def _evaluate_health(db: Session, body: OntologyHealthRequest) -> tuple[List[Dic
         # The columns the checks read, in batches: one pass below folds every count, so no
         # type's objects are held, and nothing is kept from one type to the next.
         objects = db.query(
-            models.ObjectInstance.properties, models.ObjectInstance.updated_at,
+            models.ObjectInstance.id, models.ObjectInstance.properties, models.ObjectInstance.updated_at,
             models.ObjectInstance.created_at, models.ObjectInstance.source_asset_id,
         ).filter(
             models.ObjectInstance.project_id == body.project_id,
@@ -219,6 +265,12 @@ def _evaluate_health(db: Session, body: OntologyHealthRequest) -> tuple[List[Dic
         required = [name for name, spec in properties.items() if isinstance(spec, dict) and spec.get("required")]
         missing_required: Counter[str] = Counter()
         invalid_types: Counter[str] = Counter()
+        rules = _value_rules(properties)
+        broken_rules: Counter[tuple] = Counter()
+        samples: List[Dict[str, Any]] = []
+        # A stored run is readable by anyone who may view the project, so an example of a
+        # sensitive property's value is kept masked whoever ran it (R16 of GOAL_REPAIR).
+        sensitive = {name for name, spec in properties.items() if property_masking._spec_flags_sensitive(spec)}
         primary_values: Counter[str] = Counter()
         stale_count = 0
         for item in objects:
@@ -234,23 +286,43 @@ def _evaluate_health(db: Session, body: OntologyHealthRequest) -> tuple[List[Dic
                 value = values.get(name)
                 if name in required and value in (None, ""):
                     missing_required[name] += 1
+                    _sample(samples, item.id, name, None, "MinCountConstraintComponent", f"'{name}' is required and has no value")
                 if value is not None:
                     checked_values += 1
                     base_type = str((spec or {}).get("base_type") or (spec or {}).get("type") or "string") if isinstance(spec, dict) else str(spec)
-                    if _matches_type(value, base_type):
+                    # The write path's own check (I8): the run used a looser copy of its own,
+                    # which flagged a list in a `json` property that every write accepts, and
+                    # passed a geohash string in a `geopoint` property that every write refuses.
+                    if runtime._matches_type(value, runtime._schema_type(spec)):
                         valid_values += 1
+                        for component, message in _rule_failures(rules.get(name), value):
+                            broken_rules[(name, component)] += 1
+                            _sample(samples, item.id, name, value if name not in sensitive else property_masking.MASK_VALUE, component,
+                                    f"'{name}' {message}")
                     else:
                         invalid_types[name] += 1
+                        _sample(samples, item.id, name, value if name not in sensitive else property_masking.MASK_VALUE, "DatatypeConstraintComponent", f"'{name}' is not a {base_type}")
         if missing_required:
             _finding(findings, code="REQUIRED_VALUE_MISSING", severity="ERROR", category="data_quality", resource_type="object_type",
                      resource_id=object_type.id, object_type_id=object_type.id, title="Required object values are missing",
                      detail=", ".join(f"{name}: {count}" for name, count in missing_required.most_common(6)),
                      recommendation="Correct source mappings or quarantine incomplete records.", count=sum(missing_required.values()))
+            findings[-1]["samples"] = [item for item in samples if item["component"] == "MinCountConstraintComponent"]
         if invalid_types:
             _finding(findings, code="RUNTIME_TYPE_MISMATCH", severity="ERROR", category="data_quality", resource_type="object_type",
                      resource_id=object_type.id, object_type_id=object_type.id, title="Runtime values violate property types",
                      detail=", ".join(f"{name}: {count}" for name, count in invalid_types.most_common(6)),
                      recommendation="Add coercion and validation transforms before ontology hydration.", count=sum(invalid_types.values()))
+            findings[-1]["samples"] = [item for item in samples if item["component"] == "DatatypeConstraintComponent"]
+        if broken_rules:
+            # I3 of GOAL_ONTOLOGY_INTERCHANGE_2026-12-22: a value rule added after the data was
+            # written is enforced on the next write only, so nothing ever looked at the objects
+            # already stored. This counts them, per property and rule.
+            _finding(findings, code="VALUE_RULE_VIOLATION", severity="ERROR", category="data_quality", resource_type="object_type",
+                     resource_id=object_type.id, object_type_id=object_type.id, title="Stored values break declared value rules",
+                     detail=", ".join(f"{name} ({_RULE_NAMES[component]}): {count}" for (name, component), count in broken_rules.most_common(10)),
+                     recommendation="Correct the objects, or relax the rule if the data is right.", count=sum(broken_rules.values()))
+            findings[-1]["samples"] = [item for item in samples if item["component"] in _RULE_NAMES]
         total_objects += object_count
         sourced_objects += type_sourced
         duplicate_count = sum(count - 1 for count in primary_values.values() if count > 1)
@@ -444,6 +516,57 @@ def get_ontology_health_run(run_id: str, principal: Principal = Depends(require_
         raise HTTPException(status_code=404, detail="Ontology health run not found")
     tenancy.assert_project_permission(db, principal, row.project_id, "view")
     return _run_dict(row)
+
+
+SH = "http://www.w3.org/ns/shacl#"
+_DATA_CODES = {"REQUIRED_VALUE_MISSING", "RUNTIME_TYPE_MISMATCH", "VALUE_RULE_VIOLATION"}
+
+
+@router.get("/ontology/health/runs/{run_id}/validation-report")
+def ontology_health_validation_report(run_id: str, principal: Principal = Depends(require_permission("view")), db: Session = Depends(get_db)):
+    """A health run's data findings as a SHACL validation report, in JSON-LD.
+
+    I3 of GOAL_ONTOLOGY_INTERCHANGE_2026-12-22. SHACL (W3C Recommendation, 2017) defines
+    the report: one `sh:ValidationReport` whose `sh:conforms` is true only when there are
+    no results, and one `sh:ValidationResult` per failure naming the focus node, the path,
+    the offending value, the constraint component and the severity. The run counts every
+    failure; it keeps up to 20 examples of each kind per object type, so `results` holds
+    those examples and `failures` the full count.
+    """
+    row = db.get(OntologyHealthRun, run_id)
+    if not row:
+        raise HTTPException(status_code=404, detail="Ontology health run not found")
+    tenancy.assert_project_permission(db, principal, row.project_id, "view")
+    data_findings = [item for item in row.findings or [] if item.get("code") in _DATA_CODES]
+    failures = sum(int(item.get("count") or 0) for item in data_findings)
+    results = []
+    for finding in data_findings:
+        for sample in finding.get("samples") or []:
+            results.append({
+                "@type": "sh:ValidationResult",
+                "sh:focusNode": {"@id": f"urn:ontology-platform:object:{sample['focus_node']}"},
+                "sh:resultPath": {"@id": f"urn:ontology-platform:property:{finding.get('object_type_id')}:{sample['path']}"},
+                **({"sh:value": sample["value"]} if sample.get("value") is not None else {}),
+                "sh:sourceConstraintComponent": {"@id": f"sh:{sample['component']}"},
+                "sh:resultSeverity": {"@id": "sh:Violation"},
+                "sh:resultMessage": sample.get("message"),
+            })
+    return {
+        "@context": {"sh": SH},
+        "@type": "sh:ValidationReport",
+        "sh:conforms": failures == 0,
+        "sh:result": results,
+        "run_id": row.id, "project_id": row.project_id, "failures": failures, "results_shown": len(results),
+    }
+
+
+@router.get("/ontology/pitfalls")
+def ontology_pitfalls_report(project_id: str = "default", principal: Principal = Depends(require_permission("view")), db: Session = Depends(get_db)):
+    """The OOPS! catalogue pitfalls in a project's ontology (I5 of GOAL_ONTOLOGY_INTERCHANGE_2026-12-22)."""
+    tenancy.assert_project_permission(db, principal, project_id, "view")
+    report = ontology_pitfalls.scan(ontology_pitfalls.project_manifest(db, project_id), package=False)
+    report["project_id"] = project_id
+    return report
 
 
 @router.get("/ui-state/ontology/health")

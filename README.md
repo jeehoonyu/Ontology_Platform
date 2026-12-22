@@ -52,6 +52,7 @@ Based on modern ontology-driven principles, this backend separates the data plan
   - `oms/app/models.py` & `models_action.py`: Database tables, runtime graph, pipelines, agents, evals, outbox, approvals, and audit abstractions.
   - `oms/app/runtime.py`: Validation, object sets, data health, pipeline execution, ontology hydration, action mutation, context packing, and eval scoring logic.
   - `oms/ontology_cli.py`: generates typed Python and npm SDK artifacts from a published ontology revision (`GET /ontology/registry/{entry_id}/sdk/{language}`).
+  - `oms/ontology_cli.py export-rdf` / `import-rdf`: moves an ontology package version out as OWL 2 + SHACL (Turtle or JSON-LD) and makes one from such a file; see [docs/ADDING_A_PROJECT.md](docs/ADDING_A_PROJECT.md).
   - `oms/test_aip_runtime.py`: End-to-end local scenario covering pipeline hydration, agent proposal, approval, action execution, idempotency, and evals.
   - `oms/test_gis_runtime.py`: Spatial scenario covering GeoJSON hydration, radius search, bbox filtering, FeatureCollection export, and geofence evaluation.
   - `oms/test_foundry_gis_features.py`: Foundry-style scenario covering MGRS, saved object sets, map layers, and object profiles.

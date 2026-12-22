@@ -1,0 +1,1545 @@
+"""Ontology packages in the W3C's own vocabularies: OWL 2 classes and properties,
+SHACL shapes, written as Turtle or JSON-LD, and read back from either.
+
+I1 and I2 of GOAL_ONTOLOGY_INTERCHANGE_2026-12-22.
+
+Why these four standards and not a format of our own
+----------------------------------------------------
+A package manifest (`ontology_packages`) is portable between projects on this
+platform and nowhere else. Another project -- one of ours that was never built here,
+or a published vocabulary -- describes its model in OWL and its data rules in SHACL,
+because those are the W3C Recommendations for exactly those two jobs:
+
+  * OWL 2 (Recommendation, second edition 11 December 2012) names classes,
+    datatype properties with a domain and an XML Schema range, and object
+    properties between classes; `owl:FunctionalProperty` and
+    `owl:InverseFunctionalProperty` carry a link's cardinality.
+  * SHACL Core (Recommendation, 20 July 2017) states what a valid instance looks
+    like: `sh:minCount` / `sh:maxCount`, `sh:datatype`, `sh:class`,
+    `sh:minInclusive` / `sh:maxInclusive`, `sh:minLength` / `sh:maxLength`,
+    `sh:pattern` and `sh:in` -- the same seven constraints a property here can
+    declare (`required`, `minimum`, `maximum`, `min_length`, `max_length`,
+    `pattern`, `enum`).
+  * Turtle (Recommendation, 25 February 2014) and JSON-LD are the two RDF
+    syntaxes people actually read and write; OWL 2 lists Turtle among its
+    syntaxes.
+
+What the mapping keeps, and how
+-------------------------------
+The standard triples are the interoperable view: a tool that has never heard of
+this platform reads the classes, properties, ranges, required-ness, value rules and
+link cardinalities from them, and an import of a file that carries nothing else
+recovers all of that (`test_ontology_interchange.py` strips everything else and
+checks). Some of what a manifest holds has no standard term -- an object type's
+icon, an action type's rules. Those travel as annotations in a vocabulary of our
+own, `op:`, each item's complete manifest entry as one `rdf:JSON` literal, so an
+export read back by this platform is byte-for-byte the manifest that was exported
+(same sha256 checksum), while every other reader ignores the annotations as RDF
+lets it.
+
+No dependency is added. The Turtle reader is a recursive-descent parser for the
+grammar's statements, prefixed names, blank-node property lists, collections and
+literals; it is bounded in input size and nesting depth because it reads files a
+caller chose.
+"""
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import dataclass
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple, Union
+
+RDF = "http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+RDFS = "http://www.w3.org/2000/01/rdf-schema#"
+OWL = "http://www.w3.org/2002/07/owl#"
+XSD = "http://www.w3.org/2001/XMLSchema#"
+SH = "http://www.w3.org/ns/shacl#"
+OP = "urn:ontology-platform:vocab:"
+
+PREFIXES: Dict[str, str] = {"rdf": RDF, "rdfs": RDFS, "owl": OWL, "xsd": XSD, "sh": SH, "op": OP}
+
+RDF_TYPE = RDF + "type"
+RDF_FIRST = RDF + "first"
+RDF_REST = RDF + "rest"
+RDF_NIL = RDF + "nil"
+RDF_JSON = RDF + "JSON"
+RDF_LANG_STRING = RDF + "langString"
+
+MAX_INPUT_BYTES = 5 * 1024 * 1024
+MAX_DEPTH = 64
+
+# ---------------------------------------------------------------------------
+# Terms
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class IRI:
+    value: str
+
+
+@dataclass(frozen=True)
+class BNode:
+    label: str
+
+
+@dataclass(frozen=True)
+class Literal:
+    lexical: str
+    datatype: str = XSD + "string"
+    language: Optional[str] = None
+
+
+Term = Union[IRI, BNode, Literal]
+Triple = Tuple[Union[IRI, BNode], IRI, Term]
+
+
+class InterchangeError(ValueError):
+    """The text is not something this reader can turn into triples."""
+
+
+# A nested description used only for writing: a node is a list of (predicate,
+# object) pairs, an object being a term, a nested node (`Node`) or a collection.
+@dataclass
+class Node:
+    pairs: List[Tuple[str, Any]]
+
+
+@dataclass
+class Collection:
+    items: List[Any]
+
+
+def _iri(value: str) -> IRI:
+    return IRI(value)
+
+
+def _lit(value: Any) -> Literal:
+    if isinstance(value, bool):
+        return Literal("true" if value else "false", XSD + "boolean")
+    if isinstance(value, int):
+        return Literal(str(value), XSD + "integer")
+    if isinstance(value, float):
+        return Literal(repr(value), XSD + "double")
+    return Literal(str(value))
+
+
+def _json_lit(value: Any) -> Literal:
+    return Literal(json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False), RDF_JSON)
+
+
+# ---------------------------------------------------------------------------
+# Base types <-> XML Schema datatypes
+# ---------------------------------------------------------------------------
+
+_BASE_TO_XSD = {
+    "string": "string", "boolean": "boolean", "byte": "byte", "short": "short",
+    "integer": "integer", "long": "long", "float": "float", "double": "double",
+    "decimal": "decimal", "number": "double", "date": "date", "timestamp": "dateTime",
+}
+_XSD_TO_BASE = {
+    "string": "string", "normalizedString": "string", "token": "string", "anyURI": "string",
+    "language": "string", "boolean": "boolean", "byte": "byte", "short": "short",
+    "int": "integer", "integer": "integer", "long": "long", "nonNegativeInteger": "integer",
+    "positiveInteger": "integer", "nonPositiveInteger": "integer", "negativeInteger": "integer",
+    "unsignedInt": "long", "unsignedShort": "integer", "unsignedByte": "short", "unsignedLong": "decimal",
+    "float": "float", "double": "double", "decimal": "decimal", "date": "date",
+    "dateTime": "timestamp", "dateTimeStamp": "timestamp",
+}
+_CARDINALITIES = {"ONE_TO_ONE", "ONE_TO_MANY", "MANY_TO_ONE", "MANY_TO_MANY"}
+
+
+def property_base_type(spec: Any) -> str:
+    """The declared base type of a manifest property, in either spelling the platform uses."""
+    if not isinstance(spec, dict):
+        return "string"
+    for key in ("base_type", "type"):
+        value = spec.get(key)
+        if isinstance(value, str) and value:
+            return value
+    return "string"
+
+
+def datatype_for(base_type: str) -> str:
+    local = _BASE_TO_XSD.get(base_type)
+    return XSD + local if local else RDF_JSON
+
+
+def base_type_for(datatype: str) -> Optional[str]:
+    if datatype.startswith(XSD):
+        return _XSD_TO_BASE.get(datatype[len(XSD):])
+    if datatype == RDF_JSON:
+        return "json"
+    if datatype in (RDF_LANG_STRING, RDFS + "Literal"):
+        return "string"
+    return None
+
+
+# ---------------------------------------------------------------------------
+# Manifest -> description
+# ---------------------------------------------------------------------------
+
+
+def package_base(package_id: str, version: str) -> str:
+    return f"urn:ontology-platform:package:{package_id}:{version}:"
+
+
+def _term(base: str, *parts: str) -> str:
+    return base + "-".join(parts)
+
+
+def manifest_to_nodes(manifest: Dict[str, Any], *, package_id: str, version: str) -> Tuple[str, Dict[str, Node]]:
+    """Describe a package manifest as OWL classes and properties plus SHACL shapes.
+
+    Returns the package's base IRI and one `Node` per subject, keyed by IRI.
+    """
+    base = package_base(package_id, version)
+    nodes: Dict[str, Node] = {}
+    object_types = [item for item in manifest.get("object_types") or [] if isinstance(item, dict)]
+    link_types = [item for item in manifest.get("link_types") or [] if isinstance(item, dict)]
+    action_types = [item for item in manifest.get("action_types") or [] if isinstance(item, dict)]
+    rest = {key: value for key, value in manifest.items() if key not in {"object_types", "link_types", "action_types"}}
+
+    ontology_pairs: List[Tuple[str, Any]] = [
+        (RDF_TYPE, IRI(OWL + "Ontology")),
+        (OWL + "versionInfo", Literal(version)),
+        (RDFS + "label", Literal(package_id)),
+        (OP + "manifest", _json_lit(rest)),
+    ]
+    for dependency in manifest.get("dependencies") or []:
+        if isinstance(dependency, dict) and dependency.get("package_id") and dependency.get("version"):
+            ontology_pairs.append((OWL + "imports", IRI(package_base(str(dependency["package_id"]), str(dependency["version"])).rstrip(":"))))
+    nodes[base.rstrip(":")] = Node(ontology_pairs)
+
+    for position, item in enumerate(object_types):
+        type_id = str(item.get("id", ""))
+        class_iri = _term(base, type_id)
+        class_pairs: List[Tuple[str, Any]] = [
+            (RDF_TYPE, IRI(OWL + "Class")),
+            (RDF_TYPE, IRI(SH + "NodeShape")),
+            (RDFS + "label", Literal(str(item.get("display_name") or type_id))),
+        ]
+        if item.get("description"):
+            class_pairs.append((RDFS + "comment", Literal(str(item["description"]))))
+        if item.get("primary_key"):
+            class_pairs.append((OP + "primaryKey", Literal(str(item["primary_key"]))))
+        properties = item.get("properties") if isinstance(item.get("properties"), dict) else {}
+        for name in sorted(properties):
+            spec = properties[name] if isinstance(properties[name], dict) else {}
+            prop_iri = _term(base, type_id, name)
+            base_type = property_base_type(spec)
+            datatype = datatype_for(base_type)
+            prop_pairs: List[Tuple[str, Any]] = [
+                (RDF_TYPE, IRI(OWL + "DatatypeProperty")),
+                (RDFS + "label", Literal(str(spec.get("display_name") or name))),
+                (RDFS + "domain", IRI(class_iri)),
+                (RDFS + "range", IRI(datatype)),
+                (OP + "baseType", Literal(base_type)),
+            ]
+            if spec.get("description"):
+                prop_pairs.append((RDFS + "comment", Literal(str(spec["description"]))))
+            nodes[prop_iri] = Node(prop_pairs)
+            shape: List[Tuple[str, Any]] = [(SH + "path", IRI(prop_iri)), (SH + "datatype", IRI(datatype))]
+            archived = str(spec.get("status", "")).lower() == "archived"
+            if spec.get("required") and not archived:
+                shape.append((SH + "minCount", _lit(1)))
+            if base_type != "array":
+                shape.append((SH + "maxCount", _lit(1)))
+            for key, predicate in (("minimum", "minInclusive"), ("maximum", "maxInclusive"),
+                                   ("min_length", "minLength"), ("max_length", "maxLength")):
+                value = spec.get(key)
+                if isinstance(value, (int, float)) and not isinstance(value, bool):
+                    shape.append((SH + predicate, _lit(value)))
+            if isinstance(spec.get("pattern"), str) and spec["pattern"]:
+                shape.append((SH + "pattern", Literal(spec["pattern"])))
+            if isinstance(spec.get("enum"), list) and spec["enum"]:
+                shape.append((SH + "in", Collection([_lit(value) if not isinstance(value, (dict, list)) else _json_lit(value) for value in spec["enum"]])))
+            if archived:
+                shape.append((SH + "deactivated", _lit(True)))
+            class_pairs.append((SH + "property", Node(shape)))
+        for link in link_types:
+            if str(link.get("source_object_type_id")) == type_id:
+                cardinality = str(link.get("cardinality") or "MANY_TO_MANY")
+                link_shape: List[Tuple[str, Any]] = [
+                    (SH + "path", IRI(_term(base, str(link.get("id", ""))))),
+                    (SH + "class", IRI(_term(base, str(link.get("target_object_type_id", ""))))),
+                ]
+                if cardinality in {"MANY_TO_ONE", "ONE_TO_ONE"}:
+                    link_shape.append((SH + "maxCount", _lit(1)))
+                class_pairs.append((SH + "property", Node(link_shape)))
+        class_pairs.append((OP + "position", _lit(position)))
+        class_pairs.append((OP + "item", _json_lit(item)))
+        nodes[class_iri] = Node(class_pairs)
+
+    for position, link in enumerate(link_types):
+        link_iri = _term(base, str(link.get("id", "")))
+        cardinality = str(link.get("cardinality") or "MANY_TO_MANY")
+        pairs: List[Tuple[str, Any]] = [
+            (RDF_TYPE, IRI(OWL + "ObjectProperty")),
+            (RDFS + "label", Literal(str(link.get("display_name") or link.get("id", "")))),
+            (RDFS + "domain", IRI(_term(base, str(link.get("source_object_type_id", ""))))),
+            (RDFS + "range", IRI(_term(base, str(link.get("target_object_type_id", ""))))),
+        ]
+        if cardinality in {"MANY_TO_ONE", "ONE_TO_ONE"}:
+            pairs.append((RDF_TYPE, IRI(OWL + "FunctionalProperty")))
+        if cardinality in {"ONE_TO_MANY", "ONE_TO_ONE"}:
+            pairs.append((RDF_TYPE, IRI(OWL + "InverseFunctionalProperty")))
+        if link.get("description"):
+            pairs.append((RDFS + "comment", Literal(str(link["description"]))))
+        pairs.append((OP + "position", _lit(position)))
+        pairs.append((OP + "item", _json_lit(link)))
+        nodes[link_iri] = Node(pairs)
+
+    for position, action in enumerate(action_types):
+        action_iri = _term(base, "action", str(action.get("id", "")))
+        pairs = [
+            (RDF_TYPE, IRI(OP + "ActionType")),
+            (RDFS + "label", Literal(str(action.get("display_name") or action.get("id", "")))),
+        ]
+        if action.get("description"):
+            pairs.append((RDFS + "comment", Literal(str(action["description"]))))
+        pairs.append((OP + "position", _lit(position)))
+        pairs.append((OP + "item", _json_lit(action)))
+        nodes[action_iri] = Node(pairs)
+    return base, nodes
+
+
+# ---------------------------------------------------------------------------
+# Writers
+# ---------------------------------------------------------------------------
+
+_PN_LOCAL = re.compile(r"^[A-Za-z_][A-Za-z0-9_\-]*$")
+
+
+def _escape(text: str) -> str:
+    out = []
+    for char in text:
+        if char == "\\":
+            out.append("\\\\")
+        elif char == '"':
+            out.append('\\"')
+        elif char == "\n":
+            out.append("\\n")
+        elif char == "\r":
+            out.append("\\r")
+        elif char == "\t":
+            out.append("\\t")
+        elif ord(char) < 0x20:
+            out.append(f"\\u{ord(char):04X}")
+        else:
+            out.append(char)
+    return "".join(out)
+
+
+class _Names:
+    def __init__(self, prefixes: Dict[str, str]):
+        self.prefixes = prefixes
+
+    def iri(self, value: str) -> str:
+        if value == RDF_TYPE:
+            return "a"
+        for prefix, namespace in self.prefixes.items():
+            if value.startswith(namespace):
+                local = value[len(namespace):]
+                if _PN_LOCAL.match(local):
+                    return f"{prefix}:{local}"
+        if any(char in value for char in '<>"{}|^`\\ '):
+            raise InterchangeError(f"IRI cannot be written: {value!r}")
+        return f"<{value}>"
+
+
+def _turtle_object(names: _Names, value: Any, indent: str) -> str:
+    if isinstance(value, IRI):
+        text = names.iri(value.value)
+        return "rdf:type" if text == "a" else text
+    if isinstance(value, Literal):
+        quoted = f'"{_escape(value.lexical)}"'
+        if value.language:
+            return f"{quoted}@{value.language}"
+        if value.datatype == XSD + "string":
+            return quoted
+        if value.datatype == XSD + "integer" and re.fullmatch(r"-?\d+", value.lexical):
+            return value.lexical
+        if value.datatype == XSD + "boolean" and value.lexical in ("true", "false"):
+            return value.lexical
+        return f"{quoted}^^{names.iri(value.datatype)}"
+    if isinstance(value, Node):
+        inner = indent + "    "
+        body = _turtle_pairs(names, value.pairs, inner)
+        return f"[\n{inner}{body}\n{indent}]"
+    if isinstance(value, Collection):
+        return "(" + " ".join(_turtle_object(names, item, indent) for item in value.items) + ")"
+    raise InterchangeError(f"Unsupported value {value!r}")
+
+
+def _turtle_pairs(names: _Names, pairs: Sequence[Tuple[str, Any]], indent: str) -> str:
+    grouped: Dict[str, List[Any]] = {}
+    order: List[str] = []
+    for predicate, value in pairs:
+        if predicate not in grouped:
+            grouped[predicate] = []
+            order.append(predicate)
+        grouped[predicate].append(value)
+    parts = []
+    for predicate in order:
+        objects = ", ".join(_turtle_object(names, value, indent) for value in grouped[predicate])
+        parts.append(f"{names.iri(predicate)} {objects}")
+    return f" ;\n{indent}".join(parts)
+
+
+def to_turtle(nodes: Dict[str, Node], prefixes: Optional[Dict[str, str]] = None, base: Optional[str] = None) -> str:
+    table = dict(PREFIXES)
+    if base:
+        table["pkg"] = base
+    table.update(prefixes or {})
+    names = _Names(table)
+    lines = [f"@prefix {prefix}: <{namespace}> ." for prefix, namespace in sorted(table.items())]
+    lines.append("")
+    for subject in sorted(nodes):
+        body = _turtle_pairs(names, nodes[subject].pairs, "    ")
+        lines.append(f"{names.iri(subject)}\n    {body} .\n")
+    return "\n".join(lines)
+
+
+def _jsonld_value(value: Any) -> Any:
+    if isinstance(value, IRI):
+        return {"@id": value.value}
+    if isinstance(value, Literal):
+        if value.language:
+            return {"@value": value.lexical, "@language": value.language}
+        if value.datatype == XSD + "string":
+            return value.lexical
+        if value.datatype == RDF_JSON:
+            return {"@value": json.loads(value.lexical), "@type": "@json"}
+        return {"@value": value.lexical, "@type": value.datatype}
+    if isinstance(value, Node):
+        return _jsonld_node(value.pairs)
+    if isinstance(value, Collection):
+        return {"@list": [_jsonld_value(item) for item in value.items]}
+    raise InterchangeError(f"Unsupported value {value!r}")
+
+
+def _jsonld_node(pairs: Sequence[Tuple[str, Any]], subject: Optional[str] = None) -> Dict[str, Any]:
+    node: Dict[str, Any] = {}
+    if subject is not None:
+        node["@id"] = subject
+    for predicate, value in pairs:
+        if predicate == RDF_TYPE and isinstance(value, IRI):
+            node.setdefault("@type", []).append(value.value)
+            continue
+        node.setdefault(predicate, []).append(_jsonld_value(value))
+    return node
+
+
+def to_jsonld(nodes: Dict[str, Node]) -> str:
+    """Expanded JSON-LD: full IRIs, no context, so any JSON-LD processor reads it as is."""
+    graph = [_jsonld_node(nodes[subject].pairs, subject) for subject in sorted(nodes)]
+    return json.dumps({"@graph": graph}, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
+
+
+def export_manifest(manifest: Dict[str, Any], *, package_id: str, version: str, fmt: str) -> str:
+    base, nodes = manifest_to_nodes(manifest, package_id=package_id, version=version)
+    if fmt == "turtle":
+        return to_turtle(nodes, base=base)
+    if fmt == "jsonld":
+        return to_jsonld(nodes)
+    raise InterchangeError("format must be 'turtle' or 'jsonld'")
+
+
+# ---------------------------------------------------------------------------
+# Turtle reader
+# ---------------------------------------------------------------------------
+
+_TOKEN = re.compile(r"""
+    (?P<ws>[ \t\r\n]+|\#[^\r\n]*)
+  | (?P<iri><[^<>"{}|^`\\\x00-\x20]*>)
+  | (?P<long>\"\"\"(?:[^"\\]|\\.|"(?!""))*\"\"\"|'''(?:[^'\\]|\\.|'(?!''))*''')
+  | (?P<string>"(?:[^"\\\r\n]|\\.)*"|'(?:[^'\\\r\n]|\\.)*')
+  | (?P<directive>@prefix\b|@base\b)
+  | (?P<lang>@[A-Za-z]+(?:-[A-Za-z0-9]+)*)
+  | (?P<dtype>\^\^)
+  | (?P<number>[+-]?(?:\d+\.\d*[eE][+-]?\d+|\.\d+[eE][+-]?\d+|\d+[eE][+-]?\d+|\d*\.\d+|\d+))
+  | (?P<bnode>_:[A-Za-z0-9_](?:[A-Za-z0-9_.\-]*[A-Za-z0-9_\-])?)
+  | (?P<pname>(?:[A-Za-z](?:[A-Za-z0-9_.\-]*[A-Za-z0-9_\-])?)?:(?:[A-Za-z0-9_:](?:[A-Za-z0-9_.:\-]*[A-Za-z0-9_:\-])?)?)
+  | (?P<keyword>@prefix|@base|PREFIX\b|BASE\b|prefix\b|base\b|true\b|false\b|a\b)
+  | (?P<punct>[\[\]\(\);,.])
+""", re.X)
+
+_ESCAPES = {"t": "\t", "b": "\b", "n": "\n", "r": "\r", "f": "\f", '"': '"', "'": "'", "\\": "\\"}
+
+
+def _unescape(text: str) -> str:
+    out = []
+    index = 0
+    while index < len(text):
+        char = text[index]
+        if char != "\\":
+            out.append(char)
+            index += 1
+            continue
+        nxt = text[index + 1:index + 2]
+        if nxt in _ESCAPES:
+            out.append(_ESCAPES[nxt])
+            index += 2
+        elif nxt == "u":
+            out.append(chr(int(text[index + 2:index + 6], 16)))
+            index += 6
+        elif nxt == "U":
+            out.append(chr(int(text[index + 2:index + 10], 16)))
+            index += 10
+        else:
+            raise InterchangeError(f"Unknown escape \\{nxt}")
+    return "".join(out)
+
+
+def _tokens(text: str) -> List[Tuple[str, str]]:
+    tokens = []
+    position = 0
+    while position < len(text):
+        match = _TOKEN.match(text, position)
+        if not match:
+            line = text.count("\n", 0, position) + 1
+            raise InterchangeError(f"Turtle syntax error on line {line}: {text[position:position + 30]!r}")
+        kind = match.lastgroup or ""
+        value = match.group(kind)
+        position = match.end()
+        if kind == "ws":
+            continue
+        if kind == "directive" or (kind == "pname" and value in ("a",)):
+            kind = "keyword"
+        tokens.append((kind, value))
+    return tokens
+
+
+class _TurtleParser:
+    def __init__(self, text: str):
+        self.tokens = _tokens(text)
+        self.index = 0
+        self.prefixes: Dict[str, str] = {}
+        self.base = ""
+        self.triples: List[Triple] = []
+        self.blank = 0
+
+    def peek(self) -> Tuple[str, str]:
+        return self.tokens[self.index] if self.index < len(self.tokens) else ("eof", "")
+
+    def take(self) -> Tuple[str, str]:
+        token = self.peek()
+        self.index += 1
+        return token
+
+    def expect(self, value: str) -> None:
+        kind, got = self.take()
+        if got != value:
+            raise InterchangeError(f"Expected {value!r}, found {got or 'end of input'!r}")
+
+    def fresh(self) -> BNode:
+        self.blank += 1
+        return BNode(f"b{self.blank}")
+
+    def parse(self) -> List[Triple]:
+        while self.peek()[0] != "eof":
+            kind, value = self.peek()
+            if kind == "keyword" and value.lower() in ("@prefix", "prefix"):
+                self.take()
+                name_kind, name = self.take()
+                if name_kind != "pname" or not name.endswith(":"):
+                    raise InterchangeError(f"Bad prefix name {name!r}")
+                iri_kind, iri = self.take()
+                if iri_kind != "iri":
+                    raise InterchangeError("A prefix needs an IRI")
+                self.prefixes[name[:-1]] = self.resolve(_unescape(iri[1:-1]))
+                if value == "@prefix":
+                    self.expect(".")
+            elif kind == "keyword" and value.lower() in ("@base", "base"):
+                self.take()
+                iri_kind, iri = self.take()
+                if iri_kind != "iri":
+                    raise InterchangeError("A base needs an IRI")
+                self.base = self.resolve(_unescape(iri[1:-1]))
+                if value == "@base":
+                    self.expect(".")
+            else:
+                self.statement()
+        return self.triples
+
+    def resolve(self, iri: str) -> str:
+        if self.base and not re.match(r"^[A-Za-z][A-Za-z0-9+.\-]*:", iri):
+            if iri.startswith("#"):
+                return self.base.split("#", 1)[0] + iri
+            return self.base.rsplit("/", 1)[0] + "/" + iri if "/" in self.base else self.base + iri
+        return iri
+
+    def statement(self) -> None:
+        kind, _ = self.peek()
+        if kind == "punct" and self.peek()[1] == "[":
+            subject = self.blank_node_property_list(0)
+            if self.peek()[1] != ".":
+                self.predicate_object_list(subject, 0)
+        else:
+            subject = self.subject()
+            self.predicate_object_list(subject, 0)
+        self.expect(".")
+
+    def subject(self) -> Union[IRI, BNode]:
+        kind, value = self.peek()
+        if kind == "punct" and value == "(":
+            node = self.collection(0)
+            if isinstance(node, Literal):
+                raise InterchangeError("A literal cannot be a subject")
+            return node  # type: ignore[return-value]
+        term = self.term()
+        if isinstance(term, Literal):
+            raise InterchangeError("A literal cannot be a subject")
+        return term
+
+    def term(self) -> Term:
+        kind, value = self.take()
+        if kind == "iri":
+            return IRI(self.resolve(_unescape(value[1:-1])))
+        if kind == "pname":
+            prefix, _, local = value.partition(":")
+            if prefix not in self.prefixes:
+                raise InterchangeError(f"Undeclared prefix {prefix!r}")
+            return IRI(self.prefixes[prefix] + re.sub(r"\\(.)", r"\1", local))
+        if kind == "bnode":
+            return BNode("u" + value[2:])
+        if kind in ("string", "long"):
+            body = value[3:-3] if kind == "long" else value[1:-1]
+            lexical = _unescape(body)
+            next_kind, next_value = self.peek()
+            if next_kind == "lang":
+                self.take()
+                return Literal(lexical, RDF_LANG_STRING, next_value[1:].lower())
+            if next_kind == "dtype":
+                self.take()
+                datatype = self.term()
+                if not isinstance(datatype, IRI):
+                    raise InterchangeError("A datatype must be an IRI")
+                return Literal(lexical, datatype.value)
+            return Literal(lexical)
+        if kind == "number":
+            if re.fullmatch(r"[+-]?\d+", value):
+                return Literal(value, XSD + "integer")
+            if "e" in value.lower():
+                return Literal(value, XSD + "double")
+            return Literal(value, XSD + "decimal")
+        if kind == "keyword" and value in ("true", "false"):
+            return Literal(value, XSD + "boolean")
+        if kind == "keyword" and value == "a":
+            return IRI(RDF_TYPE)
+        raise InterchangeError(f"Unexpected {value or 'end of input'!r}")
+
+    def predicate_object_list(self, subject: Union[IRI, BNode], depth: int) -> None:
+        while True:
+            predicate = self.term()
+            if not isinstance(predicate, IRI):
+                raise InterchangeError("A predicate must be an IRI")
+            while True:
+                obj = self.object(depth)
+                self.triples.append((subject, predicate, obj))
+                if self.peek()[1] == ",":
+                    self.take()
+                    continue
+                break
+            if self.peek()[1] != ";":
+                return
+            while self.peek()[1] == ";":
+                self.take()
+            if self.peek()[1] in (".", "]"):
+                return
+
+    def object(self, depth: int) -> Term:
+        if depth > MAX_DEPTH:
+            raise InterchangeError("Nesting is too deep")
+        value = self.peek()[1]
+        if self.peek()[0] == "punct" and value == "[":
+            return self.blank_node_property_list(depth + 1)
+        if self.peek()[0] == "punct" and value == "(":
+            return self.collection(depth + 1)
+        return self.term()
+
+    def blank_node_property_list(self, depth: int) -> BNode:
+        if depth > MAX_DEPTH:
+            raise InterchangeError("Nesting is too deep")
+        self.expect("[")
+        node = self.fresh()
+        if self.peek()[1] != "]":
+            self.predicate_object_list(node, depth)
+        self.expect("]")
+        return node
+
+    def collection(self, depth: int) -> Union[IRI, BNode]:
+        self.expect("(")
+        items: List[Term] = []
+        while self.peek()[1] != ")":
+            if self.peek()[0] == "eof":
+                raise InterchangeError("Unclosed collection")
+            items.append(self.object(depth))
+        self.take()
+        if not items:
+            return IRI(RDF_NIL)
+        head = self.fresh()
+        current = head
+        for position, item in enumerate(items):
+            self.triples.append((current, IRI(RDF_FIRST), item))
+            if position == len(items) - 1:
+                self.triples.append((current, IRI(RDF_REST), IRI(RDF_NIL)))
+            else:
+                following = self.fresh()
+                self.triples.append((current, IRI(RDF_REST), following))
+                current = following
+        return head
+
+
+def parse_turtle(text: str) -> List[Triple]:
+    if len(text.encode("utf-8")) > MAX_INPUT_BYTES:
+        raise InterchangeError("Input is larger than 5 MB")
+    return _TurtleParser(text).parse()
+
+
+# ---------------------------------------------------------------------------
+# JSON-LD reader (expanded form, plus a context of prefixes and plain terms)
+# ---------------------------------------------------------------------------
+
+
+def parse_jsonld(text: str) -> List[Triple]:
+    if len(text.encode("utf-8")) > MAX_INPUT_BYTES:
+        raise InterchangeError("Input is larger than 5 MB")
+    try:
+        document = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise InterchangeError(f"Not JSON: {exc.msg} on line {exc.lineno}") from exc
+    triples: List[Triple] = []
+    counter = [0]
+
+    def fresh() -> BNode:
+        counter[0] += 1
+        return BNode(f"j{counter[0]}")
+
+    def expand(term: str, context: Dict[str, Any]) -> str:
+        if term in context and isinstance(context[term], str):
+            return expand(context[term], {k: v for k, v in context.items() if k != term})
+        if term in context and isinstance(context[term], dict) and isinstance(context[term].get("@id"), str):
+            return expand(context[term]["@id"], {k: v for k, v in context.items() if k != term})
+        prefix, sep, local = term.partition(":")
+        if sep and not local.startswith("//") and prefix in context and isinstance(context[prefix], str):
+            return context[prefix] + local
+        if "@vocab" in context and isinstance(context["@vocab"], str) and not sep:
+            return context["@vocab"] + term
+        return term
+
+    def merged(context: Dict[str, Any], local: Any) -> Dict[str, Any]:
+        result = dict(context)
+        for item in local if isinstance(local, list) else [local]:
+            if isinstance(item, dict):
+                result.update(item)
+            elif item is not None:
+                raise InterchangeError("Remote JSON-LD contexts are not fetched; inline the context")
+        return result
+
+    def term_type(key: str, context: Dict[str, Any]) -> Optional[str]:
+        entry = context.get(key)
+        if isinstance(entry, dict) and isinstance(entry.get("@type"), str):
+            return entry["@type"]
+        return None
+
+    def value_of(item: Any, context: Dict[str, Any], key: str, depth: int) -> Optional[Term]:
+        if depth > MAX_DEPTH:
+            raise InterchangeError("Nesting is too deep")
+        declared = term_type(key, context)
+        if isinstance(item, dict):
+            if "@value" in item:
+                raw = item["@value"]
+                datatype = item.get("@type")
+                if datatype == "@json":
+                    return _json_lit(raw)
+                if "@language" in item:
+                    return Literal(str(raw), RDF_LANG_STRING, str(item["@language"]).lower())
+                if datatype:
+                    return Literal(str(raw), expand(str(datatype), context))
+                return _plain_literal(raw)
+            if "@list" in item:
+                values = [value_of(entry, context, key, depth + 1) for entry in item["@list"]]
+                values = [value for value in values if value is not None]
+                if not values:
+                    return IRI(RDF_NIL)
+                head = fresh()
+                current = head
+                for position, entry in enumerate(values):
+                    triples.append((current, IRI(RDF_FIRST), entry))
+                    if position == len(values) - 1:
+                        triples.append((current, IRI(RDF_REST), IRI(RDF_NIL)))
+                    else:
+                        following = fresh()
+                        triples.append((current, IRI(RDF_REST), following))
+                        current = following
+                return head
+            if set(item) == {"@id"}:
+                return _node_ref(str(item["@id"]), context)
+            return node(item, context, depth + 1)
+        if declared == "@id":
+            return _node_ref(str(item), context)
+        if declared == "@json":
+            return _json_lit(item)
+        if declared and declared != "@vocab":
+            return Literal(str(item), expand(declared, context))
+        return _plain_literal(item)
+
+    def _plain_literal(raw: Any) -> Literal:
+        if isinstance(raw, bool):
+            return Literal("true" if raw else "false", XSD + "boolean")
+        if isinstance(raw, int):
+            return Literal(str(raw), XSD + "integer")
+        if isinstance(raw, float):
+            return Literal(repr(raw), XSD + "double")
+        if raw is None:
+            raise InterchangeError("null values have no RDF form")
+        return Literal(str(raw))
+
+    def _node_ref(value: str, context: Dict[str, Any]) -> Union[IRI, BNode]:
+        if value.startswith("_:"):
+            return BNode("u" + value[2:])
+        return IRI(expand(value, context))
+
+    def node(item: Dict[str, Any], context: Dict[str, Any], depth: int) -> Union[IRI, BNode]:
+        if depth > MAX_DEPTH:
+            raise InterchangeError("Nesting is too deep")
+        context = merged(context, item.get("@context")) if "@context" in item else context
+        subject: Union[IRI, BNode] = _node_ref(str(item["@id"]), context) if "@id" in item else fresh()
+        for key, values in item.items():
+            if key in ("@id", "@context"):
+                continue
+            if key == "@graph":
+                for child in values if isinstance(values, list) else [values]:
+                    node(child, context, depth + 1)
+                continue
+            if key == "@type":
+                for value in values if isinstance(values, list) else [values]:
+                    triples.append((subject, IRI(RDF_TYPE), IRI(expand(str(value), context))))
+                continue
+            if key.startswith("@"):
+                continue
+            predicate = expand(key, context)
+            if predicate == "@type":
+                continue
+            for value in values if isinstance(values, list) else [values]:
+                obj = value_of(value, context, key, depth + 1)
+                if obj is not None:
+                    triples.append((subject, IRI(predicate), obj))
+        return subject
+
+    roots = document if isinstance(document, list) else [document]
+    for root in roots:
+        if not isinstance(root, dict):
+            raise InterchangeError("JSON-LD must be an object or an array of objects")
+        context = merged({}, root.get("@context")) if "@context" in root else {}
+        if "@graph" in root and set(root) <= {"@graph", "@context", "@id"}:
+            for child in root["@graph"] if isinstance(root["@graph"], list) else [root["@graph"]]:
+                node(child, context, 1)
+        else:
+            node(root, context, 1)
+    return triples
+
+
+def parse(text: str, fmt: str) -> List[Triple]:
+    if fmt == "turtle":
+        return parse_turtle(text)
+    if fmt == "jsonld":
+        return parse_jsonld(text)
+    raise InterchangeError("format must be 'turtle' or 'jsonld'")
+
+
+# ---------------------------------------------------------------------------
+# Triples -> manifest
+# ---------------------------------------------------------------------------
+
+
+class _Graph:
+    def __init__(self, triples: Iterable[Triple]):
+        self.by_subject: Dict[Any, Dict[str, List[Term]]] = {}
+        for subject, predicate, obj in triples:
+            self.by_subject.setdefault(subject, {}).setdefault(predicate.value, []).append(obj)
+
+    def values(self, subject: Any, predicate: str) -> List[Term]:
+        return self.by_subject.get(subject, {}).get(predicate, [])
+
+    def one(self, subject: Any, predicate: str) -> Optional[Term]:
+        found = self.values(subject, predicate)
+        return found[0] if found else None
+
+    def types(self, subject: Any) -> set:
+        return {value.value for value in self.values(subject, RDF_TYPE) if isinstance(value, IRI)}
+
+    def subjects_of_type(self, *type_iris: str) -> List[Any]:
+        wanted = set(type_iris)
+        return [subject for subject in self.by_subject if self.types(subject) & wanted]
+
+    def items(self, head: Term) -> List[Term]:
+        out: List[Term] = []
+        seen = set()
+        while isinstance(head, BNode) and head not in seen:
+            seen.add(head)
+            first = self.one(head, RDF_FIRST)
+            if first is not None:
+                out.append(first)
+            head = self.one(head, RDF_REST) or IRI(RDF_NIL)
+        return out
+
+
+def _text(term: Optional[Term]) -> Optional[str]:
+    return term.lexical if isinstance(term, Literal) else None
+
+
+def _label(graph: _Graph, subject: Any, predicate: str) -> Optional[str]:
+    """Prefer an English or untagged literal, as a reader of a multilingual label would."""
+    literals = [value for value in graph.values(subject, predicate) if isinstance(value, Literal)]
+    for preferred in (lambda lit: lit.language in (None, "en"), lambda lit: (lit.language or "").startswith("en"), lambda lit: True):
+        for literal in literals:
+            if preferred(literal):
+                return literal.lexical
+    return None
+
+
+def _number(term: Optional[Term]) -> Optional[Union[int, float]]:
+    if not isinstance(term, Literal):
+        return None
+    try:
+        value = float(term.lexical)
+    except ValueError:
+        return None
+    return int(value) if value.is_integer() and re.fullmatch(r"[+-]?\d+", term.lexical.strip()) else value
+
+
+def _literal_value(term: Term) -> Any:
+    if isinstance(term, Literal):
+        if term.datatype == RDF_JSON:
+            return json.loads(term.lexical)
+        if term.datatype == XSD + "boolean":
+            return term.lexical == "true"
+        if term.datatype.startswith(XSD) and _XSD_TO_BASE.get(term.datatype[len(XSD):]) in {"integer", "long", "short", "byte"}:
+            try:
+                return int(term.lexical)
+            except ValueError:
+                return term.lexical
+        if term.datatype.startswith(XSD) and _XSD_TO_BASE.get(term.datatype[len(XSD):]) in {"double", "float", "decimal"}:
+            number = _number(term)
+            return number if number is not None else term.lexical
+        return term.lexical
+    if isinstance(term, IRI):
+        return term.value
+    return None
+
+
+def local_name(iri: str) -> str:
+    for separator in ("#", "/", ":"):
+        if separator in iri:
+            tail = iri.rsplit(separator, 1)[1]
+            if tail:
+                return tail
+    return iri
+
+
+def _api_name(raw: str, taken: set, fallback: str) -> str:
+    name = re.sub(r"[^A-Za-z0-9_]", "_", raw).strip("_") or fallback
+    if not name[0].isalpha():
+        name = f"{fallback}_{name}"
+    candidate = name[:100]
+    suffix = 2
+    while candidate in taken:
+        candidate = f"{name[:96]}_{suffix}"
+        suffix += 1
+    taken.add(candidate)
+    return candidate
+
+
+@dataclass
+class ImportResult:
+    manifest: Dict[str, Any]
+    report: Dict[str, Any]
+
+
+def triples_to_manifest(triples: List[Triple], *, package_id: str) -> ImportResult:
+    """Read OWL classes and properties and SHACL shapes into a package manifest.
+
+    A file this platform exported carries each item's manifest entry as an
+    `op:item` annotation, and those are used as they are. Everything else is read
+    from the standard terms; whatever has no place in a manifest is listed in the
+    report rather than dropped silently.
+    """
+    graph = _Graph(triples)
+    notes: List[Dict[str, str]] = []
+
+    def note(code: str, subject: Any, message: str) -> None:
+        notes.append({"code": code, "subject": subject.value if isinstance(subject, IRI) else str(subject), "message": message})
+
+    manifest: Dict[str, Any] = {"schema_version": 1, "package_id": package_id, "object_types": [], "link_types": [], "action_types": [], "dependencies": []}
+
+    # -- items this platform wrote: taken whole, in their recorded order.
+    own: Dict[str, List[Tuple[int, Dict[str, Any]]]] = {"object_types": [], "link_types": [], "action_types": []}
+    own_subjects: set = set()
+    for subject, predicates in graph.by_subject.items():
+        item = predicates.get(OP + "item")
+        if not item or not isinstance(item[0], Literal) or item[0].datatype != RDF_JSON:
+            continue
+        types = graph.types(subject)
+        bucket = ("object_types" if OWL + "Class" in types else
+                  "link_types" if OWL + "ObjectProperty" in types else
+                  "action_types" if OP + "ActionType" in types else None)
+        if bucket is None:
+            continue
+        position = _number(graph.one(subject, OP + "position"))
+        own[bucket].append((int(position) if isinstance(position, (int, float)) else 1 << 30, json.loads(item[0].lexical)))
+        own_subjects.add(subject)
+    for subject in graph.subjects_of_type(OWL + "Ontology"):
+        extra = graph.one(subject, OP + "manifest")
+        if isinstance(extra, Literal) and extra.datatype == RDF_JSON:
+            stored = json.loads(extra.lexical)
+            if isinstance(stored, dict):
+                for key, value in stored.items():
+                    if key not in ("object_types", "link_types", "action_types"):
+                        manifest[key] = value
+        manifest["package_id"] = package_id
+    for bucket, entries in own.items():
+        manifest[bucket] = [entry for _, entry in sorted(entries, key=lambda pair: pair[0])]
+
+    # -- everything described only in standard terms.
+    class_iris = [subject for subject in graph.subjects_of_type(OWL + "Class", RDFS + "Class")
+                  if isinstance(subject, IRI) and subject not in own_subjects and not subject.value.startswith((OWL, RDFS, RDF, XSD, SH))]
+    for shape in graph.subjects_of_type(SH + "NodeShape"):
+        for target in graph.values(shape, SH + "targetClass"):
+            if isinstance(target, IRI) and target not in class_iris and target not in own_subjects:
+                class_iris.append(target)
+    class_iris = sorted(set(class_iris), key=lambda term: term.value)
+    taken = {str(item.get("id")) for item in manifest["object_types"]}
+    class_ids: Dict[IRI, str] = {}
+    for item in manifest["object_types"]:
+        for subject in own_subjects:
+            if isinstance(subject, IRI) and OWL + "Class" in graph.types(subject):
+                stored = graph.one(subject, OP + "item")
+                if isinstance(stored, Literal) and json.loads(stored.lexical).get("id") == item.get("id"):
+                    class_ids[subject] = str(item.get("id"))
+    new_types: Dict[IRI, Dict[str, Any]] = {}
+    for iri in class_iris:
+        type_id = _api_name(local_name(iri.value), taken, "Type")
+        class_ids[iri] = type_id
+        entry: Dict[str, Any] = {"id": type_id, "display_name": _label(graph, iri, RDFS + "label") or local_name(iri.value),
+                                 "description": _label(graph, iri, RDFS + "comment"), "properties": {}, "primary_key": None}
+        primary_key = _text(graph.one(iri, OP + "primaryKey"))
+        if primary_key:
+            entry["primary_key"] = primary_key
+        new_types[iri] = entry
+
+    def domains(prop: Any) -> List[IRI]:
+        found: List[IRI] = []
+        for domain in graph.values(prop, RDFS + "domain"):
+            if isinstance(domain, IRI):
+                found.append(domain)
+            elif isinstance(domain, BNode):
+                members = graph.one(domain, OWL + "unionOf")
+                if members is not None:
+                    found.extend(item for item in graph.items(members) if isinstance(item, IRI))
+        return found
+
+    # Datatype properties: a property whose range is a datatype, or that OWL says is one.
+    property_specs: Dict[Tuple[IRI, str], Dict[str, Any]] = {}
+    property_names: Dict[Tuple[IRI, IRI], str] = {}
+    datatype_props = [subject for subject in graph.by_subject if isinstance(subject, IRI) and subject not in own_subjects and (
+        OWL + "DatatypeProperty" in graph.types(subject)
+        or any(isinstance(rng, IRI) and base_type_for(rng.value) for rng in graph.values(subject, RDFS + "range"))
+    )]
+    for prop in sorted(datatype_props, key=lambda term: term.value):
+        targets = [domain for domain in domains(prop) if domain in new_types]
+        if not targets and domains(prop) and all(domain in own_subjects for domain in domains(prop)):
+            continue  # a property of an object type this platform wrote; its op:item carries it
+        if not targets:
+            note("NO_DOMAIN", prop, "Datatype property has no rdfs:domain among the imported classes, so no object type receives it")
+            continue
+        if len(graph.values(prop, RDFS + "domain")) > 1:
+            note("MULTIPLE_DOMAINS", prop, "OWL reads several domains as their intersection; the property was added to each class instead")
+        range_iri = next((rng.value for rng in graph.values(prop, RDFS + "range") if isinstance(rng, IRI)), XSD + "string")
+        stated = _text(graph.one(prop, OP + "baseType"))
+        base_type = stated or base_type_for(range_iri)
+        if base_type is None:
+            note("UNKNOWN_DATATYPE", prop, f"Range {range_iri} has no base type here; read as string")
+            base_type = "string"
+        for target in targets:
+            names = {name for (owner, name) in property_specs if owner == target}
+            name = _api_name(_property_local(prop.value, class_ids.get(target, "")), names, "property")
+            property_names[(target, prop)] = name
+            spec: Dict[str, Any] = {"type": _runtime_type(base_type), "base_type": base_type, "required": False}
+            label = _label(graph, prop, RDFS + "label")
+            if label and label != name:
+                spec["display_name"] = label
+            comment = _label(graph, prop, RDFS + "comment")
+            if comment:
+                spec["description"] = comment
+            property_specs[(target, name)] = spec
+
+    # Object properties become link types between two imported classes.
+    links: List[Dict[str, Any]] = []
+    link_ids = {str(item.get("id")) for item in manifest["link_types"]}
+    object_props = [subject for subject in graph.by_subject if isinstance(subject, IRI) and subject not in own_subjects and (
+        OWL + "ObjectProperty" in graph.types(subject)
+        or any(isinstance(rng, IRI) and rng in new_types for rng in graph.values(subject, RDFS + "range"))
+    ) and subject not in datatype_props]
+    inverse_seen: set = set()
+    link_by_prop: Dict[IRI, Dict[str, Any]] = {}
+    for prop in sorted(object_props, key=lambda term: term.value):
+        if prop in inverse_seen:
+            note("INVERSE_MERGED", prop, "Declared as the inverse of a link already imported; one link type covers both directions")
+            continue
+        for inverse in graph.values(prop, OWL + "inverseOf"):
+            inverse_seen.add(inverse)
+        for subject, predicates in graph.by_subject.items():
+            if prop in predicates.get(OWL + "inverseOf", []):
+                inverse_seen.add(subject)
+        sources = [domain for domain in domains(prop) if domain in new_types]
+        targets = [rng for rng in graph.values(prop, RDFS + "range") if isinstance(rng, IRI) and rng in new_types]
+        if (not sources or not targets) and any(domain in own_subjects for domain in domains(prop)):
+            continue
+        if not sources or not targets:
+            note("NO_ENDPOINTS", prop, "Object property needs an rdfs:domain and rdfs:range among the imported classes to become a link type")
+            continue
+        types = graph.types(prop)
+        functional = OWL + "FunctionalProperty" in types
+        inverse_functional = OWL + "InverseFunctionalProperty" in types
+        cardinality = ("ONE_TO_ONE" if functional and inverse_functional else "MANY_TO_ONE" if functional
+                       else "ONE_TO_MANY" if inverse_functional else "MANY_TO_MANY")
+        for source in sources:
+            for target in targets:
+                link_id = _api_name(local_name(prop.value) if len(sources) * len(targets) == 1 else f"{local_name(prop.value)}_{class_ids[source]}_{class_ids[target]}", link_ids, "link")
+                link = {"id": link_id, "display_name": _label(graph, prop, RDFS + "label") or local_name(prop.value),
+                        "description": _label(graph, prop, RDFS + "comment"),
+                        "source_object_type_id": class_ids[source], "target_object_type_id": class_ids[target],
+                        "cardinality": cardinality}
+                links.append(link)
+                link_by_prop.setdefault(prop, link)
+
+    # SHACL shapes add the value rules, and may declare properties OWL did not.
+    for shape in sorted(graph.subjects_of_type(SH + "NodeShape"), key=lambda term: str(getattr(term, "value", term))):
+        if shape in own_subjects:
+            continue
+        targets = [target for target in graph.values(shape, SH + "targetClass") if isinstance(target, IRI)]
+        if isinstance(shape, IRI) and shape in new_types:
+            targets.append(shape)
+        for target in targets:
+            if target not in new_types:
+                continue
+            for property_shape in graph.values(shape, SH + "property"):
+                _apply_property_shape(graph, target, property_shape, new_types, class_ids, property_specs,
+                                      property_names, links, link_ids, link_by_prop, note)
+
+    # Subclasses inherit their superclasses' properties (RDFS: a domain applies to every subclass).
+    parents: Dict[IRI, List[IRI]] = {iri: [parent for parent in graph.values(iri, RDFS + "subClassOf") if isinstance(parent, IRI) and parent in new_types]
+                                     for iri in new_types}
+
+    def ancestors(iri: IRI) -> List[IRI]:
+        seen: List[IRI] = []
+        stack = list(parents.get(iri, []))
+        while stack:
+            parent = stack.pop()
+            if parent == iri:
+                note("HIERARCHY_CYCLE", iri, "Class is its own ancestor through rdfs:subClassOf")
+                continue
+            if parent in seen:
+                continue
+            seen.append(parent)
+            stack.extend(parents.get(parent, []))
+        return seen
+
+    for iri, entry in new_types.items():
+        own_props = {name: spec for (owner, name), spec in property_specs.items() if owner == iri}
+        inherited: Dict[str, Any] = {}
+        for parent in ancestors(iri):
+            for (owner, name), spec in property_specs.items():
+                if owner == parent and name not in own_props and name not in inherited:
+                    inherited[name] = dict(spec)
+        entry["properties"] = {**inherited, **own_props}
+        if entry.get("primary_key") and entry["primary_key"] not in entry["properties"]:
+            note("PRIMARY_KEY_UNDECLARED", iri, "op:primaryKey names a property the class does not have; dropped")
+            entry["primary_key"] = None
+
+    manifest["object_types"].extend(new_types[iri] for iri in class_iris)
+    manifest["link_types"].extend(links)
+
+    for subject in graph.subjects_of_type(OWL + "Ontology"):
+        for imported in graph.values(subject, OWL + "imports"):
+            if isinstance(imported, IRI):
+                match = re.match(r"^urn:ontology-platform:package:([^:]+):([^:]+)$", imported.value)
+                if match:
+                    dependency = {"package_id": match.group(1), "version": match.group(2)}
+                    if dependency not in manifest["dependencies"]:
+                        manifest["dependencies"].append(dependency)
+                else:
+                    note("IMPORT_NOT_FOLLOWED", imported, "owl:imports of an ontology outside this platform is not fetched; import that file as its own package")
+
+    known = {OWL + "Class", RDFS + "Class", OWL + "DatatypeProperty", OWL + "ObjectProperty", OWL + "Ontology",
+             SH + "NodeShape", OWL + "FunctionalProperty", OWL + "InverseFunctionalProperty", RDF + "Property",
+             OP + "ActionType", OWL + "AnnotationProperty"}
+    individuals = [subject for subject in graph.by_subject if isinstance(subject, IRI) and graph.types(subject) - known]
+    if individuals:
+        notes.append({"code": "INDIVIDUALS_SKIPPED", "subject": "", "message": f"{len(individuals)} typed individual(s) are data, not schema; load them through a pipeline after installing"})
+
+    report = {
+        "triples": len(triples),
+        "object_types": len(manifest["object_types"]),
+        "link_types": len(manifest["link_types"]),
+        "action_types": len(manifest["action_types"]),
+        "properties": sum(len(item.get("properties") or {}) for item in manifest["object_types"]),
+        "from_platform_annotations": len(own_subjects),
+        "notes": notes,
+    }
+    if not manifest["dependencies"]:
+        manifest.pop("dependencies")
+        if any(key == "dependencies" for key in _stored_keys(graph)):
+            manifest["dependencies"] = []
+    return ImportResult(manifest, report)
+
+
+def _stored_keys(graph: _Graph) -> List[str]:
+    keys: List[str] = []
+    for subject in graph.subjects_of_type(OWL + "Ontology"):
+        extra = graph.one(subject, OP + "manifest")
+        if isinstance(extra, Literal) and extra.datatype == RDF_JSON:
+            stored = json.loads(extra.lexical)
+            if isinstance(stored, dict):
+                keys.extend(stored)
+    return keys
+
+
+def _property_local(iri: str, type_id: str) -> str:
+    name = local_name(iri)
+    prefix = f"{type_id}-"
+    return name[len(prefix):] if type_id and name.startswith(prefix) else name
+
+
+def _runtime_type(base_type: str) -> str:
+    if base_type in {"byte", "short", "integer", "long"}:
+        return "integer"
+    if base_type in {"float", "double", "decimal", "number"}:
+        return "number"
+    if base_type in {"boolean", "array", "json"}:
+        return base_type
+    return "string"
+
+
+def _apply_property_shape(graph: _Graph, target: IRI, property_shape: Term, new_types: Dict[IRI, Dict[str, Any]],
+                          class_ids: Dict[IRI, str], property_specs: Dict[Tuple[IRI, str], Dict[str, Any]],
+                          property_names: Dict[Tuple[IRI, IRI], str], links: List[Dict[str, Any]], link_ids: set,
+                          link_by_prop: Dict[IRI, Dict[str, Any]], note) -> None:
+    path = graph.one(property_shape, SH + "path")
+    if not isinstance(path, IRI):
+        note("COMPLEX_PATH", target, "A property shape with a non-IRI sh:path (sequence, inverse, alternative) has no manifest form")
+        return
+    if _literal_value(graph.one(property_shape, SH + "deactivated") or Literal("false", XSD + "boolean")) is True:
+        status = "archived"
+    else:
+        status = None
+    target_class = graph.one(property_shape, SH + "class")
+    max_count = _number(graph.one(property_shape, SH + "maxCount"))
+    if isinstance(target_class, IRI):
+        if target_class not in new_types:
+            note("CLASS_NOT_IMPORTED", path, f"sh:class {target_class.value} is not a class in this file")
+            return
+        existing = link_by_prop.get(path)
+        if existing is None:
+            link_id = _api_name(local_name(path.value), link_ids, "link")
+            existing = {"id": link_id, "display_name": _label(graph, path, RDFS + "label") or local_name(path.value),
+                        "description": _label(graph, path, RDFS + "comment"),
+                        "source_object_type_id": class_ids[target], "target_object_type_id": class_ids[target_class],
+                        "cardinality": "MANY_TO_ONE" if max_count == 1 else "MANY_TO_MANY"}
+            links.append(existing)
+            link_by_prop[path] = existing
+        elif max_count == 1 and existing["cardinality"] == "MANY_TO_MANY":
+            existing["cardinality"] = "MANY_TO_ONE"
+        elif max_count == 1 and existing["cardinality"] == "ONE_TO_MANY":
+            existing["cardinality"] = "ONE_TO_ONE"
+        return
+    name = property_names.get((target, path))
+    if name is None:
+        names = {owned for (owner, owned) in property_specs if owner == target}
+        name = _api_name(_property_local(path.value, class_ids.get(target, "")), names, "property")
+        property_names[(target, path)] = name
+        property_specs[(target, name)] = {"type": "string", "base_type": "string", "required": False}
+        label = _label(graph, path, RDFS + "label") or _label(graph, property_shape, SH + "name")
+        if label and label != name:
+            property_specs[(target, name)]["display_name"] = label
+    spec = property_specs[(target, name)]
+    datatype = graph.one(property_shape, SH + "datatype")
+    if isinstance(datatype, IRI):
+        stated = spec.get("base_type") if spec.get("base_type") not in (None, "string") else None
+        base_type = stated or base_type_for(datatype.value)
+        if base_type is None:
+            note("UNKNOWN_DATATYPE", path, f"sh:datatype {datatype.value} has no base type here; read as string")
+            base_type = "string"
+        spec["base_type"] = base_type
+        spec["type"] = _runtime_type(base_type)
+    many_json = max_count is None and isinstance(datatype, IRI) and datatype.value == RDF_JSON and spec.get("base_type") == "json"
+    if (max_count is not None and max_count > 1) or many_json:
+        spec["base_type"] = "array"
+        spec["type"] = "array"
+    min_count = _number(graph.one(property_shape, SH + "minCount"))
+    if isinstance(min_count, (int, float)) and min_count >= 1:
+        spec["required"] = True
+    if status:
+        spec["status"] = status
+    for predicate, key in (("minInclusive", "minimum"), ("maxInclusive", "maximum"), ("minLength", "min_length"), ("maxLength", "max_length")):
+        value = _number(graph.one(property_shape, SH + predicate))
+        if value is not None:
+            spec[key] = value
+    for predicate in ("minExclusive", "maxExclusive"):
+        if graph.one(property_shape, SH + predicate) is not None:
+            note("EXCLUSIVE_BOUND", path, f"sh:{predicate} has no exact equivalent here (bounds are inclusive); not imported")
+    pattern = _text(graph.one(property_shape, SH + "pattern"))
+    if pattern:
+        try:
+            re.compile(pattern)
+            spec["pattern"] = pattern
+        except re.error:
+            note("BAD_PATTERN", path, "sh:pattern is not a valid regular expression; not imported")
+        if graph.one(property_shape, SH + "flags") is not None:
+            note("PATTERN_FLAGS", path, "sh:flags are not carried; the pattern is matched as written")
+    members = graph.one(property_shape, SH + "in")
+    if members is not None:
+        spec["enum"] = [_literal_value(item) for item in graph.items(members)]
+    for predicate in ("node", "or", "and", "xone", "not", "qualifiedValueShape", "equals", "disjoint", "lessThan", "lessThanOrEquals", "hasValue", "languageIn", "uniqueLang", "nodeKind"):
+        if graph.one(property_shape, SH + predicate) is not None:
+            note("CONSTRAINT_NOT_CARRIED", path, f"sh:{predicate} has no manifest form; not imported")
+
+
+# ---------------------------------------------------------------------------
+# Individuals -> records (I9)
+# ---------------------------------------------------------------------------
+#
+# A file can carry data as well as a model: `pf:apple a pf:Equity ; pf:ticker "AAPL"`. The
+# schema import reports such individuals and leaves them, because data enters this platform
+# through an import job and a pipeline, where it is mapped, checked and given lineage. This
+# turns them into the records an import job takes (`POST /imports/json {"records": [...]}`),
+# one list per class, keyed the way the schema import names properties, so a record lines up
+# with the installed type's properties.
+
+SCHEMA_TYPES = {OWL + "Class", RDFS + "Class", OWL + "DatatypeProperty", OWL + "ObjectProperty", OWL + "Ontology",
+                SH + "NodeShape", SH + "PropertyShape", OWL + "FunctionalProperty", OWL + "InverseFunctionalProperty",
+                RDF + "Property", OP + "ActionType", OWL + "AnnotationProperty", OWL + "TransitiveProperty",
+                OWL + "SymmetricProperty", OWL + "NamedIndividual"}
+MAX_RECORDS = 50000
+
+
+def triples_to_records(triples: List[Triple]) -> Dict[str, Any]:
+    graph = _Graph(triples)
+    class_iris = {subject for subject in graph.subjects_of_type(OWL + "Class", RDFS + "Class") if isinstance(subject, IRI)}
+    taken: set = set()
+    class_names: Dict[str, str] = {}
+
+    def class_name(iri: str) -> str:
+        if iri not in class_names:
+            class_names[iri] = _api_name(local_name(iri), taken, "Type")
+        return class_names[iri]
+
+    for iri in sorted(class_iris, key=lambda term: term.value):
+        class_name(iri.value)
+    individuals = [subject for subject in graph.by_subject if isinstance(subject, IRI)
+                   and (graph.types(subject) - SCHEMA_TYPES) and subject not in class_iris]
+    if len(individuals) > MAX_RECORDS:
+        raise InterchangeError(f"More than {MAX_RECORDS} individuals; split the file")
+    ids = {subject: local_name(subject.value) for subject in individuals}
+    records: Dict[str, List[Dict[str, Any]]] = {}
+    untyped_values = 0
+    for subject in sorted(individuals, key=lambda term: term.value):
+        types = sorted(graph.types(subject) - SCHEMA_TYPES)
+        for type_iri in types:
+            owner = class_name(type_iri)
+            record: Dict[str, Any] = {"id": ids[subject], "_iri": subject.value}
+            for predicate, values in sorted(graph.by_subject[subject].items()):
+                if predicate == RDF_TYPE:
+                    continue
+                key = _api_name(_property_local(predicate, owner), {"id", "_iri"}, "property")
+                converted = []
+                for value in values:
+                    if isinstance(value, Literal):
+                        converted.append(_literal_value(value))
+                    elif isinstance(value, IRI):
+                        converted.append(ids.get(value, value.value))
+                    else:
+                        untyped_values += 1
+                record[key] = converted[0] if len(converted) == 1 else converted
+            records.setdefault(owner, []).append(record)
+    notes = []
+    if untyped_values:
+        notes.append({"code": "BLANK_NODE_VALUES", "subject": "", "message": f"{untyped_values} value(s) were blank nodes, which have no record form; left out"})
+    return {"records": records, "counts": {name: len(rows) for name, rows in records.items()},
+            "individuals": len(individuals), "notes": notes}
+
+
+# ---------------------------------------------------------------------------
+# JSON Schema -> manifest (I7)
+# ---------------------------------------------------------------------------
+#
+# Most Python and TypeScript projects never write OWL; they already have JSON Schema,
+# because Pydantic (`Model.model_json_schema()`), FastAPI and most API tools emit it. The
+# validation vocabulary of JSON Schema 2020-12 (draft-bhutton-json-schema-validation-00)
+# names the same value rules a property here declares -- `enum`, `const`, `minimum`,
+# `maximum`, `minLength`, `maxLength`, `pattern`, `required` -- and `format` `date` and
+# `date-time` name the two temporal base types. A definition that is an object becomes an
+# object type; a property that refers to another object definition becomes a link.
+
+_JSON_TYPES = {"string": "string", "integer": "integer", "number": "double", "boolean": "boolean",
+               "object": "json", "array": "array"}
+
+
+def _definitions(document: Dict[str, Any]) -> Dict[str, Any]:
+    found: Dict[str, Any] = {}
+    for key in ("$defs", "definitions"):
+        if isinstance(document.get(key), dict):
+            found.update(document[key])
+    return found
+
+
+def _ref_name(ref: Any) -> Optional[str]:
+    if isinstance(ref, str):
+        match = re.match(r"^#/(?:\$defs|definitions)/(.+)$", ref)
+        if match:
+            return match.group(1).replace("~1", "/").replace("~0", "~")
+    return None
+
+
+def _is_object_schema(schema: Any) -> bool:
+    return isinstance(schema, dict) and (schema.get("type") == "object" or isinstance(schema.get("properties"), dict)) \
+        and isinstance(schema.get("properties"), dict)
+
+
+def jsonschema_to_manifest(document: Dict[str, Any], *, package_id: str) -> ImportResult:
+    if not isinstance(document, dict):
+        raise InterchangeError("A JSON Schema must be a JSON object")
+    definitions = _definitions(document)
+    notes: List[Dict[str, str]] = []
+
+    def note(code: str, subject: str, message: str) -> None:
+        notes.append({"code": code, "subject": subject, "message": message})
+
+    objects: List[Tuple[str, Dict[str, Any]]] = [(name, schema) for name, schema in definitions.items() if _is_object_schema(schema)]
+    if _is_object_schema(document):
+        objects.insert(0, (str(document.get("title") or package_id), document))
+    taken: set = set()
+    type_ids: Dict[str, str] = {}
+    for name, _schema in objects:
+        type_ids[name] = _api_name(name, taken, "Type")
+
+    def resolve(schema: Any, depth: int = 0) -> Tuple[Any, bool]:
+        """Follow references to non-object definitions; unwrap a nullable anyOf/oneOf. Returns (schema, nullable)."""
+        nullable = False
+        while isinstance(schema, dict) and depth < MAX_DEPTH:
+            depth += 1
+            branches = schema.get("anyOf") or schema.get("oneOf")
+            if isinstance(branches, list):
+                real = [branch for branch in branches if not (isinstance(branch, dict) and branch.get("type") == "null")]
+                if len(real) == 1 and len(real) < len(branches):
+                    nullable = True
+                    merged = {k: v for k, v in schema.items() if k not in ("anyOf", "oneOf")}
+                    schema = {**real[0], **{k: v for k, v in merged.items() if k in ("title", "description", "default")}}
+                    continue
+                return schema, nullable
+            name = _ref_name(schema.get("$ref"))
+            if name is not None and name not in type_ids and name in definitions:
+                extra = {k: v for k, v in schema.items() if k != "$ref"}
+                schema = {**definitions[name], **extra}
+                continue
+            break
+        return schema, nullable
+
+    object_types: List[Dict[str, Any]] = []
+    link_types: List[Dict[str, Any]] = []
+    link_ids: set = set()
+    for name, schema in objects:
+        type_id = type_ids[name]
+        required = {str(item) for item in schema.get("required") or [] if isinstance(item, (str, int))}
+        properties: Dict[str, Any] = {}
+        prop_names: set = set()
+        for raw_name, raw in (schema.get("properties") or {}).items():
+            prop, nullable = resolve(raw)
+            if not isinstance(prop, dict):
+                prop = {}
+            target = _ref_name(prop.get("$ref"))
+            items = prop.get("items") if isinstance(prop.get("items"), dict) else None
+            items_target = _ref_name(items.get("$ref")) if items else None
+            if target in type_ids or (prop.get("type") == "array" and items_target in type_ids):
+                many = target not in type_ids
+                link_id = _api_name(str(raw_name), link_ids, "link")
+                link_types.append({"id": link_id, "display_name": str(prop.get("title") or raw_name),
+                                   "description": prop.get("description"), "source_object_type_id": type_id,
+                                   "target_object_type_id": type_ids[items_target if many else target],
+                                   "cardinality": "MANY_TO_MANY" if many else "MANY_TO_ONE"})
+                continue
+            if isinstance(prop.get("anyOf") or prop.get("oneOf"), list):
+                note("UNION_TYPE", f"{name}.{raw_name}", "A choice between several schemas has no single base type; read as json")
+            json_type = prop.get("type")
+            if isinstance(json_type, list):
+                kinds = [kind for kind in json_type if kind != "null"]
+                nullable = nullable or len(kinds) < len(json_type)
+                json_type = kinds[0] if len(kinds) == 1 else None
+            if json_type is None and "enum" in prop and prop["enum"]:
+                sample = prop["enum"][0]
+                json_type = "boolean" if isinstance(sample, bool) else "integer" if isinstance(sample, int) else "number" if isinstance(sample, float) else "string"
+            if json_type is None and "const" in prop:
+                json_type = "string" if isinstance(prop["const"], str) else "number"
+            base_type = _JSON_TYPES.get(str(json_type), "json")
+            if base_type == "string" and prop.get("format") == "date":
+                base_type = "date"
+            elif base_type == "string" and prop.get("format") in ("date-time", "datetime"):
+                base_type = "timestamp"
+            property_name = _api_name(str(raw_name), prop_names, "property")
+            spec: Dict[str, Any] = {"type": _runtime_type(base_type), "base_type": base_type,
+                                    "required": str(raw_name) in required and not nullable}
+            if prop.get("title") and prop["title"] != raw_name:
+                spec["display_name"] = str(prop["title"])
+            if prop.get("description"):
+                spec["description"] = str(prop["description"])
+            for source, target_key in (("minimum", "minimum"), ("maximum", "maximum"), ("minLength", "min_length"), ("maxLength", "max_length")):
+                value = prop.get(source)
+                if isinstance(value, (int, float)) and not isinstance(value, bool):
+                    spec[target_key] = value
+            if isinstance(prop.get("enum"), list) and prop["enum"]:
+                spec["enum"] = list(prop["enum"])
+            elif "const" in prop:
+                spec["enum"] = [prop["const"]]
+            if isinstance(prop.get("pattern"), str):
+                try:
+                    re.compile(prop["pattern"])
+                    spec["pattern"] = prop["pattern"]
+                except re.error:
+                    note("BAD_PATTERN", f"{name}.{raw_name}", "The pattern is not a regular expression this platform can run; not imported")
+            for keyword in ("exclusiveMinimum", "exclusiveMaximum", "multipleOf", "uniqueItems", "minItems", "maxItems"):
+                if keyword in prop:
+                    note("CONSTRAINT_NOT_CARRIED", f"{name}.{raw_name}", f"{keyword} has no manifest form; not imported")
+            if _ref_name(prop.get("$ref")) and _ref_name(prop.get("$ref")) not in definitions:
+                note("UNRESOLVED_REF", f"{name}.{raw_name}", f"{prop['$ref']} is not defined in this file; read as json")
+            properties[property_name] = spec
+        primary_key = None
+        for candidate in ("id", f"{type_id[:1].lower()}{type_id[1:]}Id", f"{type_id.lower()}_id", "key", "code", "symbol"):
+            spec = properties.get(candidate)
+            if spec and spec["base_type"] in {"string", "integer", "long"} and spec.get("required"):
+                primary_key = candidate
+                note("PRIMARY_KEY_GUESSED", f"{name}.{candidate}", "JSON Schema has no notion of a key; this required property was chosen. Change it before publishing if it is wrong")
+                break
+        object_types.append({"id": type_id, "display_name": str(schema.get("title") or name),
+                             "description": schema.get("description"), "properties": properties, "primary_key": primary_key})
+    skipped = [name for name, schema in definitions.items() if name not in type_ids]
+    if skipped:
+        note("DEFINITIONS_INLINED", ", ".join(sorted(skipped))[:200], "Definitions that are not objects (enums, scalars) were read into the properties that use them")
+    manifest = {"schema_version": 1, "package_id": package_id, "object_types": object_types, "link_types": link_types, "action_types": []}
+    report = {"object_types": len(object_types), "link_types": len(link_types), "action_types": 0,
+              "properties": sum(len(item["properties"]) for item in object_types), "from_platform_annotations": 0, "notes": notes}
+    return ImportResult(manifest, report)
+
+
+def import_text(text: str, fmt: str, *, package_id: str) -> ImportResult:
+    if fmt == "jsonschema":
+        if len(text.encode("utf-8")) > MAX_INPUT_BYTES:
+            raise InterchangeError("Input is larger than 5 MB")
+        try:
+            document = json.loads(text)
+        except json.JSONDecodeError as exc:
+            raise InterchangeError(f"Not JSON: {exc.msg} on line {exc.lineno}") from exc
+        return jsonschema_to_manifest(document, package_id=package_id)
+    return triples_to_manifest(parse(text, fmt), package_id=package_id)

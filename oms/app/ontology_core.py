@@ -529,7 +529,9 @@ def _runtime_schema_type(base_type: str) -> str:
         return "number"
     if base_type == "boolean":
         return "boolean"
-    if base_type == "array":
+    # A vector is documented above as a float array; mapped to "string", the write path
+    # refused every vector and accepted text in its place. I8 of GOAL_ONTOLOGY_INTERCHANGE.
+    if base_type in {"array", "vector"}:
         return "array"
     if base_type in {"geopoint", "geoshape", "geometry", "geojson"}:
         return "geojson"
