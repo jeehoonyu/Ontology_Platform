@@ -1,0 +1,268 @@
+"""A second project joins from a model file and its data, end to end (I10-I13).
+
+GOAL_ONTOLOGY_INTERCHANGE_2026-12-22, round 7. A model someone else wrote, in OWL 2 +
+SHACL Turtle, goes all the way to linked objects that pass the health run, in two
+projects at once:
+
+  import the model -> publish -> install under a namespace -> convert the file's
+  individuals to records and link rows -> import job -> promote to a dataset ->
+  pipeline `map_to_ontology` and `link_objects` -> objects and links -> health run
+  with no error, `/ontology/validate` with no issue.
+
+What each condition guards:
+
+  I10  A class with no declared key gets `id`, the individual's local name, as its key,
+       and the health run finds the key an install writes into `__manager`.
+  I11  References between individuals come back as link rows keyed by the installed
+       link type, inverse properties with their ends swapped, subclasses included.
+  I12  A second project loading the same individuals prefixes their ids; without the
+       prefix the run fails with an error that says what to do.
+  I13  `/ontology/validate` accepts every operation the pipeline executor runs.
+
+  python oms/test_second_project_end_to_end.py
+"""
+import os
+import sys
+import tempfile
+from pathlib import Path
+
+tmpdir = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+os.environ["DATABASE_URL"] = f"sqlite:///{os.path.join(tmpdir.name, 'second_project.db')}"
+os.environ["AUTH_MODE"] = "local"
+os.environ["APP_ENV"] = "test"
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from fastapi.testclient import TestClient  # noqa: E402
+
+from app import models, ontology_interchange as oi, production_auth, runtime, tenancy  # noqa: E402
+from app.database import SessionLocal  # noqa: E402
+from app.main import app  # noqa: E402
+
+passed = 0
+
+
+def check(condition, label, payload=None):
+    global passed
+    assert condition, f"{label}: {payload}"
+    passed += 1
+
+
+def ok(response, label, expect=200):
+    check(response.status_code == expect, label, f"{response.status_code} {response.text[:1500]}")
+    return response.json() if response.content else {}
+
+
+MODEL = r'''
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix lg: <https://example.org/logistics#> .
+
+lg:Warehouse a owl:Class ; rdfs:label "Warehouse" ; rdfs:comment "A site that stores goods" .
+lg:Shipment a owl:Class ; rdfs:label "Shipment" .
+lg:code a owl:DatatypeProperty ; rdfs:domain lg:Warehouse ; rdfs:range xsd:string .
+lg:city a owl:DatatypeProperty ; rdfs:domain lg:Warehouse ; rdfs:range xsd:string .
+lg:weightKg a owl:DatatypeProperty ; rdfs:domain lg:Shipment ; rdfs:range xsd:decimal .
+lg:shippedOn a owl:DatatypeProperty ; rdfs:domain lg:Shipment ; rdfs:range xsd:date .
+lg:storedAt a owl:ObjectProperty ; rdfs:domain lg:Shipment ; rdfs:range lg:Warehouse .
+lg:WarehouseShape a sh:NodeShape ; sh:targetClass lg:Warehouse ;
+  sh:property [ sh:path lg:code ; sh:minCount 1 ; sh:pattern "^[A-Z]{3}$" ] .
+lg:ShipmentShape a sh:NodeShape ; sh:targetClass lg:Shipment ;
+  sh:property [ sh:path lg:weightKg ; sh:minInclusive 0 ] .
+'''
+DATA = MODEL + r'''
+lg:yvr a lg:Warehouse ; lg:code "YVR" ; lg:city "Vancouver" .
+lg:icn a lg:Warehouse ; lg:code "ICN" ; lg:city "Incheon" .
+lg:s1 a lg:Shipment ; lg:weightKg 12.5 ; lg:shippedOn "2026-12-01"^^xsd:date ; lg:storedAt lg:yvr .
+lg:s2 a lg:Shipment ; lg:weightKg 3 ; lg:shippedOn "2026-12-02"^^xsd:date ; lg:storedAt lg:icn .
+'''
+
+# --- 1. The converter, without HTTP -----------------------------------------------------------
+
+model_import = oi.triples_to_manifest(oi.parse(MODEL, "turtle"), package_id="logistics")
+types = {row["id"]: row for row in model_import.manifest["object_types"]}
+check(types["Warehouse"]["primary_key"] == "id" and types["Shipment"]["primary_key"] == "id",
+      "I10: a class with no declared key gets `id` as its key", {name: row["primary_key"] for name, row in types.items()})
+check(types["Warehouse"]["properties"]["id"] == {"type": "string", "base_type": "string", "required": True},
+      "the added key is a required string", types["Warehouse"]["properties"]["id"])
+check(sum(1 for note in model_import.report["notes"] if note["code"] == "KEY_ADDED") == 2, "and the report says so", model_import.report["notes"])
+own_id = oi.triples_to_manifest(oi.parse(MODEL.replace("lg:code a owl", "lg:id a owl:DatatypeProperty ; rdfs:domain lg:Warehouse ; rdfs:range xsd:string .\nlg:code a owl"), "turtle"),
+                                package_id="logistics")
+own_types = {row["id"]: row for row in own_id.manifest["object_types"]}
+check(own_types["Warehouse"]["primary_key"] is None and any(note["code"] == "NO_PRIMARY_KEY" for note in own_id.report["notes"]),
+      "a class that already has a property `id` keeps it as it is, and the report asks for a key", own_id.report["notes"])
+
+converted = oi.triples_to_records(oi.parse(DATA, "turtle"))
+check(converted["links"] == {"storedAt": [{"source_id": "s1", "target_id": "yvr"}, {"source_id": "s2", "target_id": "icn"}]},
+      "I11: references between individuals become link rows keyed by the link type", converted["links"])
+check(converted["link_counts"] == {"storedAt": 2} and converted["notes"] == [], "counted, with nothing to report", converted)
+check(converted["records"]["Shipment"][0]["storedAt"] == "yvr", "the record keeps the reference as a value too")
+
+INVERSE = r'''
+@prefix owl: <http://www.w3.org/2002/07/owl#> . @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix ex: <https://example.org/fund#> .
+ex:Fund a owl:Class . ex:Asset a owl:Class . ex:Bond a owl:Class ; rdfs:subClassOf ex:Asset .
+ex:holds a owl:ObjectProperty ; rdfs:domain ex:Fund ; rdfs:range ex:Asset .
+ex:heldBy a owl:ObjectProperty ; owl:inverseOf ex:holds ; rdfs:domain ex:Asset ; rdfs:range ex:Fund .
+ex:f1 a ex:Fund ; ex:holds ex:a1 .
+ex:a1 a ex:Asset .
+ex:b1 a ex:Bond ; ex:heldBy ex:f1 .
+'''
+inverse = oi.triples_to_records(oi.parse(INVERSE, "turtle"))
+# The schema import makes one link type of the inverse pair, `heldBy` (Asset -> Fund); `f1 holds
+# a1` is the same fact read the other way.
+check(inverse["links"] == {"heldBy": [{"source_id": "a1", "target_id": "f1"}, {"source_id": "b1", "target_id": "f1"}]},
+      "an inverse property lands on the link type with its ends swapped, and a subclass individual takes its superclass's link",
+      inverse["links"])
+
+prefixed = oi.triples_to_records(oi.parse(DATA, "turtle"), id_prefix="depot2:")
+check([row["id"] for row in prefixed["records"]["Warehouse"]] == ["depot2:icn", "depot2:yvr"]
+      and prefixed["records"]["Shipment"][0]["storedAt"] == "depot2:yvr"
+      and prefixed["links"]["storedAt"][0] == {"source_id": "depot2:s1", "target_id": "depot2:yvr"},
+      "I12: id_prefix applies to ids, references and link rows alike", prefixed)
+check(prefixed["records"]["Warehouse"][0]["_iri"] == "https://example.org/logistics#icn", "the IRI stays as it was")
+try:
+    oi.triples_to_records(oi.parse(DATA, "turtle"), id_prefix="bad prefix/")
+    check(False, "a prefix with a space or slash is refused")
+except oi.InterchangeError:
+    check(True, "a prefix with a space or slash is refused")
+
+COLLIDE = r'''
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix a: <https://a.example/> . @prefix b: <https://b.example/> . @prefix t: <https://t.example/> .
+t:Item a owl:Class .
+a:one a t:Item . b:one a t:Item .
+'''
+collide = oi.triples_to_records(oi.parse(COLLIDE, "turtle"))
+check(sorted(row["id"] for row in collide["records"]["Item"]) == ["one", "one_2"]
+      and [note["code"] for note in collide["notes"]] == ["ID_COLLISION"],
+      "two IRIs with the same local name get distinct ids, and the report says so", collide)
+
+NO_MODEL = r'''
+@prefix ex: <https://example.org/x#> .
+ex:p1 a ex:Person ; ex:knows ex:p2 .
+ex:p2 a ex:Person .
+'''
+no_model = oi.triples_to_records(oi.parse(NO_MODEL, "turtle"))
+check(no_model["links"] == {} and [note["code"] for note in no_model["notes"]] == ["LINK_NOT_IN_MODEL"]
+      and no_model["records"]["Person"][0]["knows"] == "p2",
+      "a reference the file's model has no link type for stays a value, and the report says so", no_model)
+
+# --- 2. Over HTTP, into two projects ----------------------------------------------------------
+
+client = TestClient(app)
+ok(client.post("/tenancy/organizations", json={"id": "acme", "display_name": "Acme"}), "create organization", 201)
+for project in ("models", "depot", "depot2"):
+    ok(client.post("/tenancy/projects", json={"id": project, "organization_id": "acme", "display_name": project.title()}),
+       "create project", 201)
+with SessionLocal() as db:
+    for project in ("models", "depot", "depot2"):
+        db.add(tenancy.ProjectMembership(id=f"m_{project}", project_id=project, principal_id="dana", role="administrator",
+                                         permissions=[], created_at=1, updated_at=1))
+    db.commit()
+dana = production_auth.Principal("dana", "Dana", "dana@example.test", ["administrator"],
+                                 ["view", "edit", "execute", "publish", "deploy", "export", "restore", "administer"],
+                                 organization_id="acme", project_ids=[])
+app.dependency_overrides[production_auth.current_principal] = lambda: dana
+
+ok(client.post("/ontology-packages", json={"id": "logistics", "organization_id": "acme", "owning_project_id": "models",
+                                           "display_name": "Logistics"}), "create package", 201)
+version = ok(client.post("/ontology-packages/logistics/versions/import-rdf",
+                         json={"version": "1.0.0", "format": "turtle", "content": MODEL}), "import the model", 201)
+check(version["validation"]["status"] == "PASS", "the imported model validates", version["validation"])
+ok(client.post("/ontology-packages/logistics/versions/1.0.0/publish", json={"expected_checksum": version["checksum"]}), "publish it")
+
+
+def load(project, namespace, id_prefix):
+    """Install the model, then bring the file's data in the way any dataset comes in."""
+    ok(client.post("/ontology-packages/logistics/versions/1.0.0/install",
+                   json={"target_project_id": project, "namespace": namespace, "expected_checksum": version["checksum"]}),
+       f"install into {project}", 201)
+    rows = ok(client.post("/ontology-packages/rdf/records", json={"format": "turtle", "content": DATA, "id_prefix": id_prefix}),
+              "convert the data")
+    loads = [(f"{project}_{name}", records, {"operation": "map_to_ontology", "object_type_id": f"{namespace}__{name}",
+                                             "object_id_field": "id"})
+             for name, records in sorted(rows["records"].items())]
+    loads += [(f"{project}_{name}_links", records, {"operation": "link_objects", "link_type_id": f"{namespace}__{name}",
+                                                    "source_object_id_field": "source_id", "target_object_id_field": "target_id"})
+              for name, records in sorted(rows["links"].items())]
+    runs = {}
+    for dataset_id, records, step in loads:
+        job = ok(client.post("/imports/json", json={"project_id": project, "display_name": dataset_id, "records": records}),
+                 f"import job {dataset_id}", 201)
+        ok(client.post(f"/imports/jobs/{job['id']}/promote-to-dataset", json={"dataset_id": dataset_id}), f"promote {dataset_id}")
+        ok(client.post("/pipelines", json={"id": f"pl_{dataset_id}", "project_id": project, "display_name": dataset_id,
+                                           "input_asset_id": dataset_id, "steps": [step]}), f"pipeline {dataset_id}")
+        runs[dataset_id] = ok(client.post(f"/pipelines/pl_{dataset_id}/run"), f"run {dataset_id}")
+    return runs
+
+
+runs = load("depot", "lg", "")
+check(all(run["status"] == "SUCCESS" for run in runs.values()), "every load into the first project succeeds",
+      {name: run.get("error") for name, run in runs.items()})
+check(runs["depot_storedAt_links"]["metrics"]["materialized_links"] == 2, "and makes both links", runs["depot_storedAt_links"]["metrics"])
+with SessionLocal() as db:
+    yvr = db.get(models.ObjectInstance, "yvr")
+    check(yvr is not None and yvr.object_type_id == "lg__Warehouse" and yvr.project_id == "depot"
+          and yvr.properties["code"] == "YVR" and yvr.properties["id"] == "yvr",
+          "objects land in the installed type, with their key", yvr and yvr.properties)
+    check(yvr.source_asset_id == "depot_Warehouse", "with the dataset they came from as lineage")
+
+health = ok(client.post("/ontology/health/run", json={"project_id": "depot"}), "health run")
+errors = [(finding["code"], finding["resource_id"]) for finding in health["findings"] if finding["severity"] == "ERROR"]
+check(errors == [], "I10: the health run finds no error: the key an install wrote is found", errors)
+check(health["metrics"]["objects"] == 4 and health["metrics"]["links"] == 2 and health["metrics"]["type_conformance"] == 1.0,
+      "every value conforms", health["metrics"])
+validation = ok(client.get("/ontology/validate?project_id=depot"), "validate the project")
+check(validation["status"] == "PASS" and validation["issues"] == [], "the integrity check passes", validation["issues"])
+
+# The same individuals, unprefixed, cannot become a second project's objects: ids are global.
+ok(client.post("/ontology-packages/logistics/versions/1.0.0/install",
+               json={"target_project_id": "depot2", "namespace": "lg2", "expected_checksum": version["checksum"]}),
+   "install into a second project", 201)
+plain = ok(client.post("/ontology-packages/rdf/records", json={"format": "turtle", "content": DATA}), "convert without a prefix")
+job = ok(client.post("/imports/json", json={"project_id": "depot2", "display_name": "plain", "records": plain["records"]["Warehouse"]}),
+         "import job without a prefix", 201)
+ok(client.post(f"/imports/jobs/{job['id']}/promote-to-dataset", json={"dataset_id": "depot2_plain"}), "promote")
+ok(client.post("/pipelines", json={"id": "pl_depot2_plain", "project_id": "depot2", "display_name": "plain", "input_asset_id": "depot2_plain",
+                                   "steps": [{"operation": "map_to_ontology", "object_type_id": "lg2__Warehouse", "object_id_field": "id"}]}),
+   "pipeline without a prefix")
+clash = ok(client.post("/pipelines/pl_depot2_plain/run"), "run without a prefix")
+check(clash["status"] == "FAILED" and "belongs to another project" in clash["error"] and "id_prefix" in clash["error"],
+      "I12: fails, and the error says to prefix the ids", clash.get("error"))
+
+runs = load("depot2", "lg2", "depot2:")
+check(all(run["status"] == "SUCCESS" for run in runs.values()), "with a prefix, every load into the second project succeeds",
+      {name: run.get("error") for name, run in runs.items()})
+with SessionLocal() as db:
+    second = db.get(models.ObjectInstance, "depot2:yvr")
+    check(second is not None and second.project_id == "depot2" and second.object_type_id == "lg2__Warehouse",
+          "the second project has its own objects", second and second.project_id)
+    check(db.get(models.ObjectInstance, "yvr").project_id == "depot", "and the first project's are untouched")
+    check(db.query(models.LinkInstance).filter(models.LinkInstance.project_id == "depot2").count() == 2, "and its own links")
+health = ok(client.post("/ontology/health/run", json={"project_id": "depot2"}), "health run, second project")
+check([finding for finding in health["findings"] if finding["severity"] == "ERROR"] == [], "with no error", health["findings"])
+check(health["metrics"]["objects"] == 4, "counting only its own objects", health["metrics"])
+
+ok(client.post("/ontology-packages/rdf/records", json={"format": "turtle", "content": DATA, "id_prefix": "no spaces"}),
+   "a bad prefix is refused over HTTP", 422)
+
+# --- 3. The integrity check and the executor agree on operations (I13) -------------------------
+
+ok(client.post("/pipelines", json={"id": "pl_shape", "project_id": "depot", "display_name": "shape", "input_asset_id": "depot_Warehouse",
+                                   "steps": [{"operation": "namespace_id", "prefix": "wh"}, {"operation": "rename", "mapping": {"city": "town"}},
+                                             {"operation": "sort", "field": "code"}, {"operation": "limit", "count": 1},
+                                             {"operation": "dedupe", "keys": ["code"]}]}), "a pipeline of shaping steps")
+check(ok(client.post("/pipelines/pl_shape/run"), "it runs")["status"] == "SUCCESS", "it runs")
+validation = ok(client.get("/ontology/validate?project_id=depot"), "validate again")
+check(not [issue for issue in validation["issues"] if issue["code"] == "pipeline_unknown_operation"],
+      "I13: no step the executor runs is reported as unsupported", validation["issues"])
+check(runtime.PIPELINE_OPERATIONS >= {"join", "union", "cast", "aggregate", "group_by", "namespace_id", "rename", "sort", "limit"},
+      "the shared list holds the shaping operations")
+ok(client.post("/pipelines", json={"id": "pl_bad", "project_id": "depot", "display_name": "bad", "input_asset_id": "depot_Warehouse",
+                                   "steps": [{"operation": "teleport"}]}), "a pipeline with a step no one runs")
+validation = ok(client.get("/ontology/validate?project_id=depot"), "validate once more")
+check([issue["code"] for issue in validation["issues"]] == ["pipeline_unknown_operation"], "is still reported", validation["issues"])
+
+print(f"second project end to end: {passed} checks passed")

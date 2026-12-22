@@ -104,6 +104,7 @@ def build_parser() -> argparse.ArgumentParser:
     rdf_records.add_argument("--input", required=True, type=Path)
     rdf_records.add_argument("--format", choices=["turtle", "jsonld"])
     rdf_records.add_argument("--output-dir", required=True, type=Path)
+    rdf_records.add_argument("--id-prefix", default="", help="Prefix for every object id, e.g. the install namespace")
     return parser
 
 
@@ -153,13 +154,17 @@ def execute(args: argparse.Namespace) -> Dict[str, Any]:
     if args.command == "rdf-records":
         fmt = _rdf_format(args.input, args.format)
         result = _call(args.base_url, "/ontology-packages/rdf/records", args.token,
-                       {"format": fmt, "content": args.input.read_text(encoding="utf-8")})
+                       {"format": fmt, "content": args.input.read_text(encoding="utf-8"), "id_prefix": args.id_prefix})
         written = []
         for class_name, rows in sorted(result["records"].items()):
             target = args.output_dir / _safe_file_name(f"{class_name}.json")
             _atomic_write(target, json.dumps(rows, indent=2, sort_keys=True) + "\n")
             written.append(str(target.resolve()))
-        return {"counts": result["counts"], "files": written, "notes": result["notes"]}
+        for link_id, rows in sorted(result.get("links", {}).items()):
+            target = args.output_dir / _safe_file_name(f"{link_id}.links.json")
+            _atomic_write(target, json.dumps(rows, indent=2, sort_keys=True) + "\n")
+            written.append(str(target.resolve()))
+        return {"counts": result["counts"], "link_counts": result.get("link_counts", {}), "files": written, "notes": result["notes"]}
     raise RuntimeError(f"Unsupported command: {args.command}")
 
 

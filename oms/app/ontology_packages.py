@@ -760,6 +760,9 @@ def import_package_version_rdf(package_id: str, body: PackageRdfImport, principa
 class RdfRecordsRequest(BaseModel):
     format: Literal["turtle", "jsonld"]
     content: str = Field(min_length=1, max_length=ontology_interchange.MAX_INPUT_BYTES)
+    # Object ids are unique across the whole platform, so a second project loading the
+    # same individuals gives its records a prefix (its install namespace, say).
+    id_prefix: str = Field(default="", max_length=64)
 
 
 @router.post("/ontology-packages/rdf/records")
@@ -767,9 +770,12 @@ def rdf_records(body: RdfRecordsRequest, principal: Principal = Depends(require_
     """The individuals in an RDF file as import-job records, one list per class (I9).
 
     Reads nothing and writes nothing: the records go to `POST /imports/json` in the project
-    that installed the matching types, where a pipeline maps them with lineage.
+    that installed the matching types, where a pipeline maps them with lineage. References
+    between individuals also come back as `links`, one list of `source_id`/`target_id` rows
+    per link type of the file's model, for a pipeline's `link_objects` step.
     """
     try:
-        return ontology_interchange.triples_to_records(ontology_interchange.parse(body.content, body.format))
+        return ontology_interchange.triples_to_records(ontology_interchange.parse(body.content, body.format),
+                                                       id_prefix=body.id_prefix)
     except (ontology_interchange.InterchangeError, ValueError, RecursionError) as exc:
         raise HTTPException(status_code=422, detail={"message": "The file could not be read as " + body.format, "error": str(exc)[:500]})

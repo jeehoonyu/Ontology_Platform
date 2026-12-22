@@ -241,8 +241,12 @@ def _evaluate_health(db: Session, body: OntologyHealthRequest) -> tuple[List[Dic
             _finding(findings, code="EMPTY_SCHEMA", severity="ERROR", category="schema", resource_type="object_type",
                      resource_id=object_type.id, object_type_id=object_type.id, title="Object type has no visible properties",
                      detail="The object type cannot carry a useful operational state.", recommendation="Add a primary key and operational properties.")
-        primary_key = profile.primary_key if profile else None
-        title_key = profile.title_key if profile else None
+        # A type with no profile keeps its keys in `__manager`, as a package install and the
+        # versioning import write them; capture and the pipeline builder read the same place.
+        manager = (object_type.properties or {}).get("__manager") if isinstance(object_type.properties, dict) else None
+        manager = manager if isinstance(manager, dict) else {}
+        primary_key = (profile.primary_key if profile else None) or manager.get("primary_key")
+        title_key = (profile.title_key if profile else None) or manager.get("title_key")
         if not primary_key or primary_key not in properties:
             _finding(findings, code="MISSING_PRIMARY_KEY", severity="ERROR", category="identity", resource_type="object_type",
                      resource_id=object_type.id, object_type_id=object_type.id, title="Stable primary key is not configured",

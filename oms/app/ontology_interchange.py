@@ -1159,6 +1159,17 @@ def triples_to_manifest(triples: List[Triple], *, package_id: str) -> ImportResu
         if entry.get("primary_key") and entry["primary_key"] not in entry["properties"]:
             note("PRIMARY_KEY_UNDECLARED", iri, "op:primaryKey names a property the class does not have; dropped")
             entry["primary_key"] = None
+        if not entry.get("primary_key"):
+            # OWL names an individual by its IRI, which no property holds. The records that
+            # triples_to_records writes carry it as `id`, the IRI's local name, so a class
+            # with no declared key gets that property as its key: an installed type then
+            # has a key, and a record's `id` lands in it.
+            if "id" not in entry["properties"]:
+                entry["properties"]["id"] = {"type": "string", "base_type": "string", "required": True}
+                entry["primary_key"] = "id"
+                note("KEY_ADDED", iri, "No key was declared; added property `id` (the individual's local name) as the primary key")
+            else:
+                note("NO_PRIMARY_KEY", iri, "No key was declared and the class already has a property `id`; set a primary key after import")
 
     manifest["object_types"].extend(new_types[iri] for iri in class_iris)
     manifest["link_types"].extend(links)
@@ -1326,7 +1337,43 @@ SCHEMA_TYPES = {OWL + "Class", RDFS + "Class", OWL + "DatatypeProperty", OWL + "
 MAX_RECORDS = 50000
 
 
-def triples_to_records(triples: List[Triple]) -> Dict[str, Any]:
+ID_PREFIX_PATTERN = re.compile(r"^[A-Za-z0-9_.:-]{0,64}$")
+
+
+def _model_link_index(triples: List[Triple], graph: "_Graph") -> Dict[Tuple[str, str, str], Tuple[str, bool]]:
+    """(property IRI, source class name, target class name) -> (link type id, reversed).
+
+    Read from the model in the same file, so a link record names the link type the schema
+    import made: the inverse of an imported property maps onto that link type with its ends
+    swapped. A file with no model in it gives an empty index.
+    """
+    try:
+        manifest = triples_to_manifest(triples, package_id="records").manifest
+    except InterchangeError:
+        return {}
+    by_endpoints: Dict[Tuple[str, str], List[str]] = {}
+    for link in manifest.get("link_types", []):
+        by_endpoints.setdefault((link["source_object_type_id"], link["target_object_type_id"]), []).append(link["id"])
+    index: Dict[Tuple[str, str, str], Tuple[str, bool]] = {}
+    for (source, target), link_ids in by_endpoints.items():
+        for link_id in link_ids:
+            for subject in graph.subjects_of_type(OWL + "ObjectProperty"):
+                if not isinstance(subject, IRI):
+                    continue
+                name = local_name(subject.value)
+                if link_id == name or link_id.startswith(f"{name}_{source}_{target}"):
+                    index.setdefault((subject.value, source, target), (link_id, False))
+                    inverses = [value for value in graph.values(subject, OWL + "inverseOf") if isinstance(value, IRI)]
+                    inverses += [other for other, predicates in graph.by_subject.items()
+                                 if isinstance(other, IRI) and subject in predicates.get(OWL + "inverseOf", [])]
+                    for inverse in inverses:
+                        index.setdefault((inverse.value, target, source), (link_id, True))
+    return index
+
+
+def triples_to_records(triples: List[Triple], *, id_prefix: str = "") -> Dict[str, Any]:
+    if not ID_PREFIX_PATTERN.match(id_prefix or ""):
+        raise InterchangeError("id_prefix may hold up to 64 letters, digits, '_', '.', ':' or '-'")
     graph = _Graph(triples)
     class_iris = {subject for subject in graph.subjects_of_type(OWL + "Class", RDFS + "Class") if isinstance(subject, IRI)}
     taken: set = set()
@@ -1343,8 +1390,47 @@ def triples_to_records(triples: List[Triple]) -> Dict[str, Any]:
                    and (graph.types(subject) - SCHEMA_TYPES) and subject not in class_iris]
     if len(individuals) > MAX_RECORDS:
         raise InterchangeError(f"More than {MAX_RECORDS} individuals; split the file")
-    ids = {subject: local_name(subject.value) for subject in individuals}
+    notes = []
+    # An object id is the individual's local name, after the prefix. Two IRIs in different
+    # namespaces can share a local name; the later one is numbered rather than overwriting
+    # the first, and the report says so.
+    ids: Dict[IRI, str] = {}
+    used_ids: set = set()
+    for subject in sorted(individuals, key=lambda term: term.value):
+        base = f"{id_prefix}{local_name(subject.value)}"
+        candidate, suffix = base, 2
+        while candidate in used_ids:
+            candidate, suffix = f"{base}_{suffix}", suffix + 1
+        if candidate != base:
+            notes.append({"code": "ID_COLLISION", "subject": subject.value,
+                          "message": f"Another individual already has the id {base!r}; this one is {candidate!r}"})
+        used_ids.add(candidate)
+        ids[subject] = candidate
+    link_index = _model_link_index(triples, graph)
+
+    def with_ancestors(type_iri: str) -> List[str]:
+        # An individual typed with a subclass takes part in its superclasses' links.
+        names, seen, stack = [], set(), [type_iri]
+        while stack:
+            current = stack.pop(0)
+            if current in seen:
+                continue
+            seen.add(current)
+            names.append(class_name(current))
+            stack.extend(parent.value for parent in graph.values(IRI(current), RDFS + "subClassOf") if isinstance(parent, IRI))
+        return names
+
+    def find_link(predicate: str, source_type: str, target_type: str) -> Optional[Tuple[str, bool]]:
+        for source in with_ancestors(source_type):
+            for target in with_ancestors(target_type):
+                found = link_index.get((predicate, source, target))
+                if found is not None:
+                    return found
+        return None
     records: Dict[str, List[Dict[str, Any]]] = {}
+    links: Dict[str, List[Dict[str, Any]]] = {}
+    link_seen: set = set()
+    unmatched_links: Dict[str, int] = {}
     untyped_values = 0
     for subject in sorted(individuals, key=lambda term: term.value):
         types = sorted(graph.types(subject) - SCHEMA_TYPES)
@@ -1361,14 +1447,30 @@ def triples_to_records(triples: List[Triple]) -> Dict[str, Any]:
                         converted.append(_literal_value(value))
                     elif isinstance(value, IRI):
                         converted.append(ids.get(value, value.value))
+                        if value in ids:
+                            matches = [found for target_type in sorted(graph.types(value) - SCHEMA_TYPES)
+                                       if (found := find_link(predicate, type_iri, target_type)) is not None]
+                            if not matches:
+                                unmatched_links[predicate] = unmatched_links.get(predicate, 0) + 1
+                            for found in matches:
+                                link_id, swapped = found
+                                source_id, target_id = (ids[value], ids[subject]) if swapped else (ids[subject], ids[value])
+                                if (link_id, source_id, target_id) not in link_seen:
+                                    link_seen.add((link_id, source_id, target_id))
+                                    links.setdefault(link_id, []).append({"source_id": source_id, "target_id": target_id})
                     else:
                         untyped_values += 1
                 record[key] = converted[0] if len(converted) == 1 else converted
             records.setdefault(owner, []).append(record)
-    notes = []
     if untyped_values:
         notes.append({"code": "BLANK_NODE_VALUES", "subject": "", "message": f"{untyped_values} value(s) were blank nodes, which have no record form; left out"})
+    for predicate, count in sorted(unmatched_links.items()):
+        notes.append({"code": "LINK_NOT_IN_MODEL", "subject": predicate,
+                      "message": f"{count} reference(s) through this property match no link type in the file's model; kept as record values only"})
+    for rows in links.values():
+        rows.sort(key=lambda row: (row["source_id"], row["target_id"]))
     return {"records": records, "counts": {name: len(rows) for name, rows in records.items()},
+            "links": links, "link_counts": {name: len(rows) for name, rows in links.items()},
             "individuals": len(individuals), "notes": notes}
 
 

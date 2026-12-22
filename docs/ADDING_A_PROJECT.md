@@ -22,6 +22,10 @@ are inclusive), `sh:flags`, a sequence or inverse path, `owl:imports` of a file 
 this platform (import that file as its own package), and individuals, which are data and
 belong in a pipeline after the package is installed (step 6 below).
 
+OWL has no notion of a key: an individual is named by its IRI. A class that declares no key
+(no `op:primaryKey`) is given a required `id` property as its key, which the records in step 6
+fill with each individual's local name; the report says `KEY_ADDED`.
+
 Turtle and JSON-LD are both read. A JSON-LD file must carry its context inline; a remote
 context is never fetched.
 
@@ -65,14 +69,30 @@ The platform's own CLI talks to a running server (`--base-url`, default
    The types arrive as `pf__Equity` and so on, and the imported value rules are enforced
    on every write from then on.
 
-6. If the file also carries data (individuals such as `pf:apple a pf:Equity`), turn it into
-   import-job records: `python oms/ontology_cli.py rdf-records --input portfolio.ttl --output-dir records/`
-   writes one JSON file per class (or `POST /ontology-packages/rdf/records`). Each record is
-   keyed the way the import named the properties, with the individual's local name as `id`,
-   its IRI as `_iri`, and a reference to another individual as that individual's `id`. Send a
-   class's records to `POST /imports/json {"project_id": "...", "records": [...]}` in the
-   project that installed the types, and map the job onto the type there; the data then
-   arrives with the same checks and lineage as any other import.
+6. If the file also carries data (individuals such as `lg:yvr a lg:Warehouse`), turn it into
+   records: `python oms/ontology_cli.py rdf-records --input logistics.ttl --output-dir records/`
+   writes one JSON file per class and one `<link>.links.json` per link type (or
+   `POST /ontology-packages/rdf/records`). Each record is keyed the way the import named the
+   properties, with the individual's local name as `id`, its IRI as `_iri`, and a reference to
+   another individual as that individual's `id`. Each link row is `{"source_id", "target_id"}`.
+7. Object ids are unique across the whole platform. If another project already holds these
+   individuals, give this project's a prefix: `--id-prefix depot2:` (or `"id_prefix"`), which
+   applies to ids, references and link rows alike. Without it, the pipeline in step 9 fails
+   with "belongs to another project".
+8. For each class, then each link type, start an import job in the project that installed the
+   types and promote it to a dataset:
+   `POST /imports/json {"project_id": "depot", "records": [...]}`, then
+   `POST /imports/jobs/{job_id}/promote-to-dataset {"dataset_id": "depot_Warehouse"}`.
+9. Map each dataset onto the installed type with a pipeline, classes before links:
+   `POST /pipelines {"project_id": "depot", "input_asset_id": "depot_Warehouse", "steps": [{"operation": "map_to_ontology", "object_type_id": "lg__Warehouse", "object_id_field": "id"}]}`
+   and, for a link dataset,
+   `{"operation": "link_objects", "link_type_id": "lg__storedAt", "source_object_id_field": "source_id", "target_object_id_field": "target_id"}`.
+   Run each with `POST /pipelines/{id}/run`. The objects arrive with the same checks and
+   lineage as any other import: an imported `sh:pattern` refuses a bad value here too.
+10. Check the result: `POST /ontology/health/run {"project_id": "depot"}` and
+    `GET /ontology/validate?project_id=depot`. A class with no declared key was given `id` as
+    its key at import (step 3's report says `KEY_ADDED`), so the health run finds no error;
+    what it still warns about (no description, no title key, no object view) is yours to fill in.
 
 Going the other way, `python oms/ontology_cli.py export-rdf --package portfolio --version 0.1.0 --output portfolio.ttl`
 writes any version as OWL 2 + SHACL (`.jsonld` for JSON-LD), so another tool, or another
@@ -80,5 +100,6 @@ installation of this platform, can read it. Read back here, an export is the sam
 it was, with the same checksum: what has no standard term (an icon, an action type's rules)
 travels as an annotation in this platform's own `op:` vocabulary, which other readers ignore.
 
-`python oms/test_ontology_interchange.py` runs this whole path, steps 1 to 5, on a
-hand-written portfolio model.
+`python oms/test_ontology_interchange.py` runs steps 1 to 6 on a hand-written portfolio
+model, and `python oms/test_second_project_end_to_end.py` runs all ten, on a hand-written
+logistics model, into two projects side by side.
