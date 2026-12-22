@@ -6,6 +6,7 @@ import re
 import time
 import uuid
 from collections import Counter
+from itertools import groupby
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -218,20 +219,16 @@ def _evaluate_health(db: Session, body: OntologyHealthRequest) -> tuple[List[Dic
     now = _now()
     profiles, viewed, governed = _type_facts(db, sorted(type_ids))
 
-    for object_type in object_types:
+    type_findings: Dict[str, List[Dict[str, Any]]] = {}
+
+    def evaluate_type(object_type: models.ObjectType, objects) -> None:
+        nonlocal total_properties, typed_schemas, checked_values, valid_values, total_objects, sourced_objects
+        findings: List[Dict[str, Any]] = []
+        type_findings[object_type.id] = findings
         profile = profiles.get(object_type.id)
         properties = _schema_from(object_type, profile.properties if profile else None)
         total_properties += len(properties)
         typed_schemas += 1 if properties else 0
-        # The columns the checks read, in batches: one pass below folds every count, so no
-        # type's objects are held, and nothing is kept from one type to the next.
-        objects = db.query(
-            models.ObjectInstance.id, models.ObjectInstance.properties, models.ObjectInstance.updated_at,
-            models.ObjectInstance.created_at, models.ObjectInstance.source_asset_id,
-        ).filter(
-            models.ObjectInstance.project_id == body.project_id,
-            models.ObjectInstance.object_type_id == object_type.id,
-        ).yield_per(1000)
         object_count = 0
         type_sourced = 0
 
@@ -354,6 +351,27 @@ def _evaluate_health(db: Session, body: OntologyHealthRequest) -> tuple[List[Dic
                      resource_id=object_type.id, object_type_id=object_type.id, title="No explicit object-type policy",
                      detail="Access and action behavior currently relies on project defaults.", recommendation="Add and simulate a scoped policy before production use.")
 
+    # Every type's objects come from one streamed statement, ordered by type, so each type's
+    # rows arrive together and are folded into that type's counts before the next type's
+    # begin: nothing is kept from one type to the next, as before. Until K10 of
+    # GOAL_CONTINUOUS this was one statement per type, 1,000 for a project of 1,000 types.
+    by_id = {row.id: row for row in object_types}
+    stream = db.query(
+        models.ObjectInstance.object_type_id, models.ObjectInstance.id, models.ObjectInstance.properties,
+        models.ObjectInstance.updated_at, models.ObjectInstance.created_at, models.ObjectInstance.source_asset_id,
+    ).filter(models.ObjectInstance.project_id == body.project_id)
+    if body.object_type_id:
+        stream = stream.filter(models.ObjectInstance.object_type_id == body.object_type_id)
+    if object_types:
+        for type_id, rows in groupby(stream.order_by(models.ObjectInstance.object_type_id).yield_per(1000),
+                                     key=lambda row: row.object_type_id):
+            if type_id in by_id and type_id not in type_findings:
+                evaluate_type(by_id[type_id], rows)
+    for object_type in object_types:
+        if object_type.id not in type_findings:
+            evaluate_type(object_type, iter(()))
+        findings.extend(type_findings[object_type.id])
+
     link_types = db.query(models.LinkType).filter(models.LinkType.project_id == body.project_id).all()
     scoped_links = [link for link in link_types if not body.object_type_id or link.source_object_type_id in type_ids or link.target_object_type_id in type_ids]
     # Orphans and cardinality are counted in SQL. The run used to hold every object id
@@ -417,6 +435,10 @@ def _evaluate_health(db: Session, body: OntologyHealthRequest) -> tuple[List[Dic
         "type_conformance": round(valid_values / checked_values, 4) if checked_values else 1.0,
         "lineage_coverage": round(sourced_objects / total_objects, 4) if total_objects else 0,
     }
+    # Each type's findings were numbered within that type; number them across the run, as a
+    # single list always was, so ids are unchanged.
+    for position, finding in enumerate(findings, 1):
+        finding["id"] = f"{finding['code'].lower()}_{position}"
     return findings, metrics
 
 

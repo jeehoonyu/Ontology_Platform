@@ -3,8 +3,9 @@
 `POST /ontology/health/run` read, for every object type, its profile, whether it has an
 object view and whether an active policy names it, three queries per type and a fourth for
 the schema coverage, and it read both ends of every link type one query at a time. It now
-reads those in batches of 500 ids, so a run's statements are one per type (the type's own
-objects, streamed) and a few more. Measured as the number of statements and the high-water
+reads those in batches of 500 ids. Each type's objects were then streamed with a statement
+of their own, one per type; since K10 of GOAL_CONTINUOUS every type's objects come from one
+statement ordered by type, so a run's statement count no longer grows with the number of types. Measured as the number of statements and the high-water
 mark of the session's identity map, and checked against the findings the corpus implies.
 
 Run from the repository root:  python oms/test_ontology_health_type_bounds.py
@@ -32,7 +33,7 @@ client = TestClient(app)
 TYPES = 1_000
 LINKS = 200
 CEILING = TYPES + LINKS + 100
-STATEMENT_CEILING = TYPES + 60
+STATEMENT_CEILING = 60
 passed = 0
 
 
@@ -127,7 +128,7 @@ with IdentityMapWatch() as watch, StatementCount() as statements:
     response = client.post("/ontology/health/run", json={"project_id": "default"})
 check(response.status_code == 200, "the run answers", response.text[:300])
 check(watch.peak <= CEILING, f"the run held at most {CEILING} rows", watch.peak)
-check(statements.count <= STATEMENT_CEILING, f"at most {STATEMENT_CEILING} statements, not several per type", statements.count)
+check(statements.count <= STATEMENT_CEILING, f"at most {STATEMENT_CEILING} statements, not one per type", statements.count)
 run = response.json()
 
 

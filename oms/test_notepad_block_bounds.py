@@ -104,4 +104,39 @@ check(blocks[6]["row_count"] == 0 and blocks[6]["sample_ids"] == [], "an empty t
 check(blocks[7]["row_count"] == 0 and blocks[7]["sample_ids"] == [], "an unknown type's table is empty", blocks[7])
 check(blocks[8]["value"] == 0, "an unknown type's count is zero", blocks[8])
 
+# Counts and sample ids are read once for all blocks (K10 of GOAL_CONTINUOUS): a document of
+# 40 table and count blocks over 20 types reads them in two statements, not 60.
+from sqlalchemy import event as sa_event  # noqa: E402
+from app.database import engine  # noqa: E402
+
+with SessionLocal() as db:
+    for index in range(20):
+        db.add(models.ObjectType(id=f"gauge_{index:02d}", project_id="default", display_name=f"Gauge {index}", description="",
+                                 properties={"reading": {"type": "number"}}, created_at=0, updated_at=0))
+    db.commit()
+    db.execute(models.ObjectInstance.__table__.insert(), [
+        {"id": f"gauge_{index:02d}_{row}", "project_id": "default", "object_type_id": f"gauge_{index:02d}",
+         "properties": {"reading": row}, "lineage": {}, "created_at": 1, "updated_at": 1}
+        for index in range(20) for row in range(index + 1)])
+    db.commit()
+MANY = [block for index in range(20) for block in (
+    {"type": "object_table", "object_type_id": f"gauge_{index:02d}"},
+    {"type": "metric", "object_type_id": f"gauge_{index:02d}", "agg": "count"})]
+check(client.post("/notepad/documents", json={"id": "gauges", "title": "Gauges", "blocks": MANY}).status_code == 201,
+      "a document of many blocks is created")
+shapes = []
+listener = lambda conn, cursor, statement, *rest: shapes.append(statement)  # noqa: E731
+sa_event.listen(engine, "before_cursor_execute", listener)
+response = client.get("/notepad/documents/gauges/render")
+sa_event.remove(engine, "before_cursor_execute", listener)
+check(response.status_code == 200, "the document renders")
+many = response.json()["blocks"]
+check(all(many[2 * index]["row_count"] == index + 1 and many[2 * index + 1]["value"] == index + 1 for index in range(20)),
+      "each type is counted on its own", [block.get("row_count", block.get("value")) for block in many])
+check(all(many[2 * index]["sample_ids"] == sorted(f"gauge_{index:02d}_{row}" for row in range(index + 1))[:5] for index in range(20)),
+      "each table shows its own type's first five ids")
+from collections import Counter  # noqa: E402
+worst = Counter(shapes).most_common(1)[0][1]
+check(worst <= 2, "no statement shape runs once per block", Counter(shapes).most_common(2))
+
 print(f"Notepad block bounds verified: {passed} checks passed.")
