@@ -6,14 +6,14 @@ import json
 import re
 import time
 import uuid
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import Integer, JSON, String, UniqueConstraint, func
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
-from . import models, models_action, ontology_core, semantic_scope, tenancy
+from . import models, models_action, ontology_core, ontology_interchange, ontology_pitfalls, semantic_scope, tenancy
 from .database import Base, get_db
 from .production_auth import Principal, require_permission
 
@@ -115,6 +115,12 @@ class PackageCaptureRequest(BaseModel):
     dependencies: List[Dict[str, str]] = Field(default_factory=list)
 
 
+class PackageRdfImport(BaseModel):
+    version: str
+    format: Literal["turtle", "jsonld", "jsonschema"]
+    content: str = Field(min_length=1, max_length=ontology_interchange.MAX_INPUT_BYTES)
+
+
 class PackagePublishRequest(BaseModel):
     expected_checksum: Optional[str] = None
 
@@ -161,15 +167,56 @@ def _validate_manifest(db: Session, manifest: Dict[str, Any]) -> Dict[str, Any]:
     object_ids = [str(row.get("id", "")) for row in object_types if isinstance(row, dict)]
     if len(object_ids) != len(set(object_ids)):
         issues.append({"severity": "ERROR", "path": "object_types", "message": "Object type IDs must be unique"})
+    # I4 of GOAL_ONTOLOGY_INTERCHANGE_2026-12-22: what install and the runtime would otherwise
+    # take on trust. A base type the platform does not know validates every value as a
+    # string or not at all; a primary key on a base type that cannot be a key cannot
+    # identify an object; duplicate link or action ids install as one resource, the
+    # second silently overwriting the first.
+    allowed_types = ontology_core._allowed_property_types()
     for index, row in enumerate(object_types):
         if not isinstance(row, dict) or not API_NAME.match(str(row.get("id", ""))):
             issues.append({"severity": "ERROR", "path": f"object_types[{index}].id", "message": "A valid API name is required"})
             continue
         if not isinstance(row.get("properties", {}), dict):
             issues.append({"severity": "ERROR", "path": f"object_types[{index}].properties", "message": "Properties must be an object"})
+            continue
+        properties = row.get("properties") or {}
+        for name, spec in properties.items():
+            if str(name).startswith("__") or not isinstance(spec, dict):
+                continue
+            base_type = ontology_interchange.property_base_type(spec)
+            if base_type not in allowed_types:
+                issues.append({"severity": "ERROR", "path": f"object_types[{index}].properties.{name}",
+                               "message": f"Unknown base type '{base_type}'"})
+            pattern = spec.get("pattern")
+            if pattern:
+                try:
+                    re.compile(str(pattern))
+                except re.error:
+                    issues.append({"severity": "ERROR", "path": f"object_types[{index}].properties.{name}.pattern",
+                                   "message": "Pattern is not a valid regular expression"})
         primary_key = row.get("primary_key")
-        if primary_key and primary_key not in (row.get("properties") or {}):
+        if primary_key and primary_key not in properties:
             issues.append({"severity": "ERROR", "path": f"object_types[{index}].primary_key", "message": "Primary key must reference a declared property"})
+        elif primary_key and isinstance(properties.get(primary_key), dict):
+            key_type = ontology_interchange.property_base_type(properties[primary_key])
+            key_type = {"number": "decimal"}.get(key_type, key_type)
+            if key_type not in ontology_core.PK_ALLOWED:
+                issues.append({"severity": "ERROR", "path": f"object_types[{index}].primary_key",
+                               "message": f"A '{key_type}' property cannot be a primary key"})
+    for collection, rows in (("link_types", link_types), ("action_types", action_types)):
+        ids = [str(row.get("id", "")) for row in rows if isinstance(row, dict)]
+        if len(ids) != len(set(ids)):
+            issues.append({"severity": "ERROR", "path": collection, "message": f"{collection.replace('_', ' ').capitalize()[:-1]} IDs must be unique"})
+    for index, row in enumerate(action_types):
+        if not isinstance(row, dict) or not API_NAME.match(str(row.get("id", ""))):
+            issues.append({"severity": "ERROR", "path": f"action_types[{index}].id", "message": "A valid API name is required"})
+            continue
+        for position, mutation in enumerate((row.get("rules") or {}).get("object_mutations") or [] if isinstance(row.get("rules"), dict) else []):
+            target = mutation.get("object_type_id") if isinstance(mutation, dict) else None
+            if target and str(target) not in object_ids:
+                issues.append({"severity": "ERROR", "path": f"action_types[{index}].rules.object_mutations[{position}]",
+                               "message": f"Mutation targets object type '{target}', which this package does not contain; once installed it would write nowhere"})
     for index, row in enumerate(link_types):
         if not isinstance(row, dict) or not API_NAME.match(str(row.get("id", ""))):
             issues.append({"severity": "ERROR", "path": f"link_types[{index}].id", "message": "A valid API name is required"})
@@ -183,6 +230,12 @@ def _validate_manifest(db: Session, manifest: Dict[str, Any]) -> Dict[str, Any]:
         if not isinstance(dependency, dict) or not dependency.get("package_id") or not dependency.get("version"):
             issues.append({"severity": "ERROR", "path": f"dependencies[{index}]", "message": "Dependency package_id and version are required"})
             continue
+        # A cycle cannot form: a version may name only published versions, and a published
+        # version is immutable, so nothing published can come to name a later one. A package
+        # naming itself is the one loop left.
+        if manifest.get("package_id") and dependency["package_id"] == manifest.get("package_id"):
+            issues.append({"severity": "ERROR", "path": f"dependencies[{index}]", "message": "A package cannot depend on itself"})
+            continue
         dependency_version = db.query(OntologyPackageVersion).filter(
             OntologyPackageVersion.package_id == dependency["package_id"],
             OntologyPackageVersion.version == dependency["version"],
@@ -195,6 +248,8 @@ def _validate_manifest(db: Session, manifest: Dict[str, Any]) -> Dict[str, Any]:
         "status": "PASS" if errors == 0 else "FAIL",
         "summary": {"object_types": len(object_types), "link_types": len(link_types), "action_types": len(action_types), "dependencies": len(dependencies), "errors": errors},
         "issues": issues,
+        # Advice beside the verdict, never part of it (I5).
+        "pitfalls": ontology_pitfalls.scan(manifest) if not errors else None,
         "validated_at": _now(),
     }
 
@@ -546,7 +601,15 @@ def install_package_version(package_id: str, version: str, body: PackageInstallR
         existing = existing_rows["action_type"].get(resource_id)
         ownership = assert_ownership("action_type", resource_id, existing)
         prior_state.append({"resource_type": "action_type", "resource_id": resource_id, "state": {"project_id": existing.project_id, "display_name": existing.display_name, "description": existing.description, "parameters": existing.parameters, "rules": existing.rules} if existing else None})
-        values = {"project_id": body.target_project_id, "display_name": item["display_name"], "description": item.get("description"), "parameters": item.get("parameters") or {}, "rules": {**(item.get("rules") or {}), "__package": {"package_id": package_id, "version": version, "target_project_id": body.target_project_id}}}
+        # A mutation names an object type by its id in the package; installed, that type is
+        # `<namespace>__<id>` in the target project. Copied as written, the rule still named the
+        # source project's type, and running the installed action failed with "belongs to
+        # another project". I4 of GOAL_ONTOLOGY_INTERCHANGE_2026-12-22.
+        rules = json.loads(json.dumps(item.get("rules") or {}))
+        for mutation in rules.get("object_mutations") or [] if isinstance(rules, dict) else []:
+            if isinstance(mutation, dict) and mutation.get("object_type_id") in object_id_map:
+                mutation["object_type_id"] = object_id_map[mutation["object_type_id"]]
+        values = {"project_id": body.target_project_id, "display_name": item["display_name"], "description": item.get("description"), "parameters": item.get("parameters") or {}, "rules": {**rules, "__package": {"package_id": package_id, "version": version, "target_project_id": body.target_project_id}}}
         if existing:
             for key, value in values.items(): setattr(existing, key, value)
         else:
@@ -659,3 +722,36 @@ def export_package_version(package_id: str, version: str, principal: Principal =
     tenancy.assert_project_permission(db, principal, package.owning_project_id, "export")
     row = _version(db, package_id, version)
     return {"format": "ontology-package-v1", "package": _package_dict(db, package, principal), "version": _version_dict(row), "integrity": {"algorithm": "sha256", "checksum": row.checksum, "verified": row.checksum == _checksum(row.manifest or {})}}
+
+
+# I1 and I2 of GOAL_ONTOLOGY_INTERCHANGE_2026-12-22: a package version in the W3C's
+# vocabularies, OWL 2 for the model and SHACL for the rules on its values, as Turtle or
+# JSON-LD, and a version made from such a file. The mapping lives in ontology_interchange.
+
+@router.get("/ontology-packages/{package_id}/versions/{version}/export/rdf")
+def export_package_version_rdf(package_id: str, version: str, format: str = Query("turtle", pattern="^(turtle|jsonld)$"),
+                               principal: Principal = Depends(require_permission("export")), db: Session = Depends(get_db)):
+    package = _package(db, package_id)
+    tenancy.assert_project_permission(db, principal, package.owning_project_id, "export")
+    row = _version(db, package_id, version)
+    content = ontology_interchange.export_manifest(row.manifest or {}, package_id=package_id, version=version, fmt=format)
+    return {
+        "format": format, "media_type": "text/turtle" if format == "turtle" else "application/ld+json",
+        "package_id": package_id, "version": version, "checksum": row.checksum,
+        "base_iri": ontology_interchange.package_base(package_id, version), "content": content,
+    }
+
+
+@router.post("/ontology-packages/{package_id}/versions/import-rdf", status_code=201)
+def import_package_version_rdf(package_id: str, body: PackageRdfImport, principal: Principal = Depends(require_permission("edit")), db: Session = Depends(get_db)):
+    package = _package(db, package_id)
+    tenancy.assert_project_permission(db, principal, package.owning_project_id, "edit")
+    try:
+        result = ontology_interchange.import_text(body.content, body.format, package_id=package_id)
+    except (ontology_interchange.InterchangeError, ValueError, RecursionError) as exc:
+        raise HTTPException(status_code=422, detail={"message": "The file could not be read as " + body.format, "error": str(exc)[:500]})
+    if not result.manifest.get("object_types"):
+        raise HTTPException(status_code=422, detail={"message": "The file declares no class this platform can use as an object type", "import_report": result.report})
+    created = create_package_version(package_id, PackageVersionCreate(version=body.version, manifest=result.manifest), principal, db)
+    created["import_report"] = result.report
+    return created
