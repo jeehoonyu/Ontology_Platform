@@ -24,7 +24,9 @@ belong in a pipeline after the package is installed (step 6 below).
 
 OWL has no notion of a key: an individual is named by its IRI. A class that declares no key
 (no `op:primaryKey`) is given a required `id` property as its key, which the records in step 6
-fill with each individual's local name; the report says `KEY_ADDED`.
+fill with each individual's local name; the report says `KEY_ADDED`. Each class also gets a
+title key, the property lists show for an object: one named like a name (`name`, `title`,
+`label`, `prefLabel` and so on) if it has one, else the key.
 
 Turtle and JSON-LD are both read. A JSON-LD file must carry its context inline; a remote
 context is never fetched.

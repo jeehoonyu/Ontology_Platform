@@ -29,6 +29,8 @@ What each condition guards:
        types is refused the same way, and the preview counts them.
   I19  `ontology_cli.py load-records` does steps 8 and 9 for every file the converters
        wrote, and loading twice creates nothing twice.
+  I20  An imported type gets a title key (a name-like property, else its key), install
+       writes it, and a title key naming no property fails validation.
 
   python oms/test_second_project_end_to_end.py
 """
@@ -223,6 +225,8 @@ with SessionLocal() as db:
 health = ok(client.post("/ontology/health/run", json={"project_id": "depot"}), "health run")
 errors = [(finding["code"], finding["resource_id"]) for finding in health["findings"] if finding["severity"] == "ERROR"]
 check(errors == [], "I10: the health run finds no error: the key an install wrote is found", errors)
+check(not [finding for finding in health["findings"] if finding["code"] == "MISSING_TITLE_KEY"],
+      "I20: and every installed type has a title key", [finding["resource_id"] for finding in health["findings"]])
 check(health["metrics"]["objects"] == 4 and health["metrics"]["links"] == 2 and health["metrics"]["type_conformance"] == 1.0,
       "every value conforms", health["metrics"])
 validation = ok(client.get("/ontology/validate?project_id=depot"), "validate the project")
@@ -500,6 +504,25 @@ done = ok(client.post("/ontology-packages/logistics/versions/1.2.0/install", jso
 check(done["impact"]["links_checked"] == 2 and done["impact"]["newly_invalid_links"] == 0, "with nothing broken", done["impact"])
 health = ok(client.post("/ontology/health/run", json={"project_id": "depot2"}), "health run after the upgrade")
 check([finding["code"] for finding in health["findings"] if finding["severity"] == "ERROR"] == [], "with no error", health["findings"])
+
+# --- 7b. A title key, chosen at import and installed (I20) -----------------------------------------
+
+titled = oi.triples_to_manifest(oi.parse(MODEL.replace("lg:city a owl:DatatypeProperty", "lg:name a owl:DatatypeProperty"), "turtle"),
+                                package_id="logistics")
+titles = {row["id"]: row.get("title_key") for row in titled.manifest["object_types"]}
+check(titles == {"Warehouse": "name", "Shipment": "id"}, "I20: a name-like property is the title key, else the key", titles)
+check([note["subject"] for note in titled.report["notes"] if note["code"] == "TITLE_KEY_GUESSED"] == ["https://example.org/logistics#Warehouse"],
+      "a guessed title key is reported", titled.report["notes"])
+check({row["id"]: row.get("title_key") for row in oi.jsonschema_to_manifest(SIGNAL, package_id="s").manifest["object_types"]}
+      == {"Signal": "id", "Ticker": "symbol", "Source": "id"}, "the JSON Schema import chooses one the same way")
+bad_title = {"schema_version": 1, "package_id": "equity", "object_types": [{
+    "id": "fund", "display_name": "Fund", "properties": {"code": {"type": "string", "base_type": "string", "required": True}},
+    "primary_key": "code", "title_key": "nickname"}], "link_types": [], "action_types": []}
+refused_title = ok(client.post("/ontology-packages/equity/versions", json={"version": "4.0.0", "manifest": bad_title}),
+                   "a version whose title key names no property", 201)
+check(refused_title["validation"]["status"] == "FAIL"
+      and any(issue["path"] == "object_types[0].title_key" for issue in refused_title["validation"]["issues"]),
+      "fails validation", refused_title["validation"])
 
 # --- 8. The same path from the command line, in three commands (I19) ------------------------------
 

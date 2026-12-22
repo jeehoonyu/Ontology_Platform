@@ -960,6 +960,21 @@ class ImportResult:
     report: Dict[str, Any]
 
 
+TITLE_CANDIDATES = ("name", "title", "label", "displayName", "display_name", "prefLabel", "fullName", "full_name")
+
+
+def choose_title_key(properties: Dict[str, Any], primary_key: Optional[str]) -> Tuple[Optional[str], bool]:
+    """The property lists and links show for an object: a name-like string property, else the
+    key. Returns (property, guessed), guessed being False when it is the key."""
+    for candidate in TITLE_CANDIDATES:
+        spec = properties.get(candidate)
+        if isinstance(spec, dict) and property_base_type(spec) == "string":
+            return candidate, True
+    if primary_key and isinstance(properties.get(primary_key), dict):
+        return primary_key, False
+    return None, False
+
+
 def triples_to_manifest(triples: List[Triple], *, package_id: str) -> ImportResult:
     """Read OWL classes and properties and SHACL shapes into a package manifest.
 
@@ -1171,6 +1186,12 @@ def triples_to_manifest(triples: List[Triple], *, package_id: str) -> ImportResu
                 note("KEY_ADDED", iri, "No key was declared; added property `id` (the individual's local name) as the primary key")
             else:
                 note("NO_PRIMARY_KEY", iri, "No key was declared and the class already has a property `id`; set a primary key after import")
+        if not entry.get("title_key"):
+            title_key, guessed = choose_title_key(entry["properties"], entry.get("primary_key"))
+            if title_key:
+                entry["title_key"] = title_key
+                if guessed:
+                    note("TITLE_KEY_GUESSED", iri, f"`{title_key}` was taken as the property lists show for an object")
 
     manifest["object_types"].extend(new_types[iri] for iri in class_iris)
     manifest["link_types"].extend(links)
@@ -1646,8 +1667,12 @@ def jsonschema_to_manifest(document: Dict[str, Any], *, package_id: str,
             else:
                 note("NO_PRIMARY_KEY", name, "The property `id` is not required, so it was not taken as the key; set a primary key after import")
         entry_layout["primary_key"] = primary_key
+        title_key, guessed = choose_title_key(properties, primary_key)
+        if guessed:
+            note("TITLE_KEY_GUESSED", name, f"`{title_key}` was taken as the property lists show for an object")
         object_types.append({"id": type_id, "display_name": str(schema.get("title") or name),
-                             "description": schema.get("description"), "properties": properties, "primary_key": primary_key})
+                             "description": schema.get("description"), "properties": properties, "primary_key": primary_key,
+                             **({"title_key": title_key} if title_key else {})})
     skipped = [name for name, schema in definitions.items() if name not in type_ids]
     if skipped:
         note("DEFINITIONS_INLINED", ", ".join(sorted(skipped))[:200], "Definitions that are not objects (enums, scalars) were read into the properties that use them")

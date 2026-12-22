@@ -198,6 +198,9 @@ def _validate_manifest(db: Session, manifest: Dict[str, Any]) -> Dict[str, Any]:
                 except re.error:
                     issues.append({"severity": "ERROR", "path": f"object_types[{index}].properties.{name}.pattern",
                                    "message": "Pattern is not a valid regular expression"})
+        title_key = row.get("title_key")
+        if title_key is not None and (not isinstance(title_key, str) or title_key not in properties):
+            issues.append({"severity": "ERROR", "path": f"object_types[{index}].title_key", "message": "Title key must reference a declared property"})
         primary_key = row.get("primary_key")
         if primary_key and primary_key not in properties:
             issues.append({"severity": "ERROR", "path": f"object_types[{index}].primary_key", "message": "Primary key must reference a declared property"})
@@ -668,6 +671,8 @@ def _install(package_id: str, version: str, body: PackageInstallRequest, princip
         properties["__package"] = {"package_id": package_id, "version": version, "source_resource_id": item["id"], "target_project_id": body.target_project_id, "namespace": body.namespace}
         if item.get("primary_key"):
             properties.setdefault("__manager", {})["primary_key"] = item["primary_key"]
+        if item.get("title_key"):
+            properties.setdefault("__manager", {})["title_key"] = item["title_key"]
         if existing:
             existing.project_id = body.target_project_id
             existing.display_name, existing.description, existing.properties, existing.updated_at = item["display_name"], item.get("description"), properties, now
@@ -686,7 +691,7 @@ def _install(package_id: str, version: str, body: PackageInstallRequest, princip
             values = {
                 "api_name": profile_values.get("api_name") or item["id"],
                 "primary_key": profile_values.get("primary_key") or item.get("primary_key"),
-                "title_key": profile_values.get("title_key"), "icon": profile_values.get("icon"),
+                "title_key": profile_values.get("title_key") or item.get("title_key"), "icon": profile_values.get("icon"),
                 "color": profile_values.get("color"), "plural_name": profile_values.get("plural_name"),
                 "groups": profile_values.get("groups") or [],
                 "properties": json.loads(json.dumps(profile_properties if isinstance(profile_properties, dict) and profile_properties
@@ -702,6 +707,8 @@ def _install(package_id: str, version: str, body: PackageInstallRequest, princip
             existing_profile.properties = json.loads(json.dumps(item_properties))
             if item.get("primary_key"):
                 existing_profile.primary_key = item["primary_key"]
+            if item.get("title_key"):
+                existing_profile.title_key = item["title_key"]
             existing_profile.updated_at = now
         if ownership:
             ownership.installation_id, ownership.updated_at = installation_id, now
