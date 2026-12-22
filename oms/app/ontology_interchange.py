@@ -44,6 +44,7 @@ caller chose.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from dataclasses import dataclass
@@ -1511,7 +1512,13 @@ def _is_object_schema(schema: Any) -> bool:
         and isinstance(schema.get("properties"), dict)
 
 
-def jsonschema_to_manifest(document: Dict[str, Any], *, package_id: str) -> ImportResult:
+def jsonschema_to_manifest(document: Dict[str, Any], *, package_id: str,
+                           layout: Optional[Dict[str, Dict[str, Any]]] = None) -> ImportResult:
+    """`layout`, when given, is filled with how each definition's JSON keys map onto the
+    manifest, by definition name: `type_id`, `properties` (JSON key -> property name),
+    `links` (JSON key -> (link id, target definition name, many)) and `primary_key`. The
+    instance converter (I15) reads JSON data with it, so it names things exactly as the
+    import did."""
     if not isinstance(document, dict):
         raise InterchangeError("A JSON Schema must be a JSON object")
     definitions = _definitions(document)
@@ -1558,6 +1565,9 @@ def jsonschema_to_manifest(document: Dict[str, Any], *, package_id: str) -> Impo
         required = {str(item) for item in schema.get("required") or [] if isinstance(item, (str, int))}
         properties: Dict[str, Any] = {}
         prop_names: set = set()
+        entry_layout: Dict[str, Any] = {"type_id": type_id, "properties": {}, "links": {}, "primary_key": None}
+        if layout is not None:
+            layout[name] = entry_layout
         for raw_name, raw in (schema.get("properties") or {}).items():
             prop, nullable = resolve(raw)
             if not isinstance(prop, dict):
@@ -1572,6 +1582,7 @@ def jsonschema_to_manifest(document: Dict[str, Any], *, package_id: str) -> Impo
                                    "description": prop.get("description"), "source_object_type_id": type_id,
                                    "target_object_type_id": type_ids[items_target if many else target],
                                    "cardinality": "MANY_TO_MANY" if many else "MANY_TO_ONE"})
+                entry_layout["links"][str(raw_name)] = (link_id, items_target if many else target, many)
                 continue
             if isinstance(prop.get("anyOf") or prop.get("oneOf"), list):
                 note("UNION_TYPE", f"{name}.{raw_name}", "A choice between several schemas has no single base type; read as json")
@@ -1617,6 +1628,7 @@ def jsonschema_to_manifest(document: Dict[str, Any], *, package_id: str) -> Impo
             if _ref_name(prop.get("$ref")) and _ref_name(prop.get("$ref")) not in definitions:
                 note("UNRESOLVED_REF", f"{name}.{raw_name}", f"{prop['$ref']} is not defined in this file; read as json")
             properties[property_name] = spec
+            entry_layout["properties"][str(raw_name)] = property_name
         primary_key = None
         for candidate in ("id", f"{type_id[:1].lower()}{type_id[1:]}Id", f"{type_id.lower()}_id", "key", "code", "symbol"):
             spec = properties.get(candidate)
@@ -1624,6 +1636,16 @@ def jsonschema_to_manifest(document: Dict[str, Any], *, package_id: str) -> Impo
                 primary_key = candidate
                 note("PRIMARY_KEY_GUESSED", f"{name}.{candidate}", "JSON Schema has no notion of a key; this required property was chosen. Change it before publishing if it is wrong")
                 break
+        if primary_key is None:
+            # As for OWL (I10): a type with no key is given `id`, which the instance converter
+            # fills with a stable id when the data has none.
+            if "id" not in properties:
+                properties["id"] = {"type": "string", "base_type": "string", "required": True}
+                primary_key = "id"
+                note("KEY_ADDED", name, "No required id, key, code or symbol property; added property `id` as the primary key")
+            else:
+                note("NO_PRIMARY_KEY", name, "The property `id` is not required, so it was not taken as the key; set a primary key after import")
+        entry_layout["primary_key"] = primary_key
         object_types.append({"id": type_id, "display_name": str(schema.get("title") or name),
                              "description": schema.get("description"), "properties": properties, "primary_key": primary_key})
     skipped = [name for name, schema in definitions.items() if name not in type_ids]
@@ -1633,6 +1655,120 @@ def jsonschema_to_manifest(document: Dict[str, Any], *, package_id: str) -> Impo
     report = {"object_types": len(object_types), "link_types": len(link_types), "action_types": 0,
               "properties": sum(len(item["properties"]) for item in object_types), "from_platform_annotations": 0, "notes": notes}
     return ImportResult(manifest, report)
+
+
+# ---------------------------------------------------------------------------
+# JSON instances -> records (I15)
+# ---------------------------------------------------------------------------
+#
+# A project with a JSON Schema usually has its data as JSON too: what Pydantic's
+# `model_dump()` writes, nested objects and all. This turns that data into the same shape the
+# RDF converter gives (I9, I11): records per object type and link rows per link type, named
+# exactly as the schema import named them, so a pipeline maps them onto the installed types.
+# A nested object becomes a record of its own type and a link row; a key in place of a
+# nested object becomes a link row alone.
+
+
+def jsonschema_instances_to_records(document: Dict[str, Any], instances: Any, *, id_prefix: str = "") -> Dict[str, Any]:
+    if not ID_PREFIX_PATTERN.match(id_prefix or ""):
+        raise InterchangeError("id_prefix may hold up to 64 letters, digits, '_', '.', ':' or '-'")
+    layout: Dict[str, Dict[str, Any]] = {}
+    jsonschema_to_manifest(document, package_id="records", layout=layout)
+    by_type = {entry["type_id"]: name for name, entry in layout.items()}
+    if isinstance(instances, list):
+        root = str(document.get("title") or "records") if _is_object_schema(document) else None
+        if root is None or root not in layout:
+            raise InterchangeError("A list of instances needs a schema whose root is an object; otherwise send {type: [instances]}")
+        batches = [(root, instances)]
+    elif isinstance(instances, dict):
+        batches = []
+        for key, rows in instances.items():
+            name = key if key in layout else by_type.get(key)
+            if name is None:
+                raise InterchangeError(f"{key!r} is not an object type of this schema")
+            if not isinstance(rows, list):
+                raise InterchangeError(f"The instances of {key!r} must be a list")
+            batches.append((name, rows))
+    else:
+        raise InterchangeError("Instances must be a list, or an object of lists by type")
+
+    records: Dict[str, List[Dict[str, Any]]] = {}
+    seen: Dict[Tuple[str, str], Dict[str, Any]] = {}
+    links: Dict[str, List[Dict[str, Any]]] = {}
+    link_seen: set = set()
+    notes: List[Dict[str, str]] = []
+    generated: set = set()
+    key_only = 0
+    count = 0
+
+    def note(code: str, subject: str, message: str) -> None:
+        if len(notes) < 200:
+            notes.append({"code": code, "subject": subject, "message": message})
+
+    def walk(name: str, value: Dict[str, Any], depth: int) -> str:
+        nonlocal key_only, count
+        if depth > MAX_DEPTH:
+            raise InterchangeError("Instances are nested too deeply")
+        entry = layout[name]
+        type_id = entry["type_id"]
+        key_name = entry["primary_key"]
+        raw_key = next((raw for raw, prop in entry["properties"].items() if prop == key_name), None)
+        key_value = value.get(raw_key) if raw_key is not None else None
+        record: Dict[str, Any] = {}
+        if key_value is None or isinstance(key_value, (dict, list, bool)):
+            # No key in the data: a stable id from the content, so converting the same data
+            # twice gives the same ids and a re-run updates rather than duplicates.
+            canonical = json.dumps(value, sort_keys=True, separators=(",", ":"), default=str)
+            object_id = f"{id_prefix}{type_id}-{hashlib.sha256(canonical.encode('utf-8')).hexdigest()[:16]}"
+            generated.add(object_id)
+            if key_name == "id" and raw_key is None:
+                record["id"] = object_id
+        else:
+            object_id = f"{id_prefix}{key_value}"
+        record["_object_id"] = object_id
+        for raw, item in value.items():
+            if raw in entry["properties"]:
+                record[entry["properties"][raw]] = item
+            elif raw in entry["links"]:
+                link_id, target, many = entry["links"][raw]
+                targets = item if many and isinstance(item, list) else [item]
+                for target_value in targets:
+                    if isinstance(target_value, dict):
+                        target_id = walk(target, target_value, depth + 1)
+                    elif isinstance(target_value, (str, int)) and not isinstance(target_value, bool):
+                        target_id = f"{id_prefix}{target_value}"
+                        key_only += 1
+                    else:
+                        continue
+                    if (link_id, object_id, target_id) not in link_seen:
+                        link_seen.add((link_id, object_id, target_id))
+                        links.setdefault(link_id, []).append({"source_id": object_id, "target_id": target_id})
+            else:
+                note("UNKNOWN_FIELD", f"{name}.{raw}", "The schema does not declare this field; left out")
+        previous = seen.get((type_id, object_id))
+        if previous is None:
+            count += 1
+            if count > MAX_RECORDS:
+                raise InterchangeError(f"More than {MAX_RECORDS} records; split the data")
+            seen[(type_id, object_id)] = record
+            records.setdefault(type_id, []).append(record)
+        elif previous != record:
+            note("DUPLICATE_DIFFERS", object_id, f"{type_id} {object_id} appears more than once with different values; the first is kept")
+        return object_id
+
+    for name, rows in batches:
+        for row in rows:
+            if not isinstance(row, dict):
+                raise InterchangeError(f"Each instance of {name!r} must be a JSON object")
+            walk(name, row, 0)
+    if generated:
+        note("GENERATED_IDS", "", f"{len(generated)} object(s) had no key value; each was given a stable id from its content")
+    if key_only:
+        note("LINK_BY_KEY", "", f"{key_only} link row(s) name their target by key alone; that object must exist before the links are made")
+    for rows in links.values():
+        rows.sort(key=lambda row: (row["source_id"], row["target_id"]))
+    return {"records": records, "counts": {name: len(rows) for name, rows in records.items()},
+            "links": links, "link_counts": {name: len(rows) for name, rows in links.items()}, "notes": notes}
 
 
 def import_text(text: str, fmt: str, *, package_id: str) -> ImportResult:

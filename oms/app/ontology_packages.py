@@ -878,6 +878,30 @@ class RdfRecordsRequest(BaseModel):
     id_prefix: str = Field(default="", max_length=64)
 
 
+class JsonRecordsRequest(BaseModel):
+    schema_: Dict[str, Any] = Field(alias="schema")
+    instances: Any
+    id_prefix: str = Field(default="", max_length=64)
+
+    model_config = {"populate_by_name": True}
+
+
+@router.post("/ontology-packages/json/records")
+def json_records(body: JsonRecordsRequest, principal: Principal = Depends(require_permission("view"))):
+    """JSON data, as `model_dump()` writes it, as records and link rows for a JSON Schema's types (I15).
+
+    The counterpart of `/ontology-packages/rdf/records` for a project whose model came in as
+    JSON Schema. Reads nothing and writes nothing.
+    """
+    size = len(json.dumps(body.instances, default=str)) + len(json.dumps(body.schema_, default=str))
+    if size > ontology_interchange.MAX_INPUT_BYTES:
+        raise HTTPException(status_code=413, detail="The schema and instances are larger than the input limit; split the data")
+    try:
+        return ontology_interchange.jsonschema_instances_to_records(body.schema_, body.instances, id_prefix=body.id_prefix)
+    except (ontology_interchange.InterchangeError, ValueError, RecursionError) as exc:
+        raise HTTPException(status_code=422, detail={"message": "The instances could not be read against the schema", "error": str(exc)[:500]})
+
+
 @router.post("/ontology-packages/rdf/records")
 def rdf_records(body: RdfRecordsRequest, principal: Principal = Depends(require_permission("view"))):
     """The individuals in an RDF file as import-job records, one list per class (I9).

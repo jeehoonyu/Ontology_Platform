@@ -105,6 +105,11 @@ def build_parser() -> argparse.ArgumentParser:
     rdf_records.add_argument("--format", choices=["turtle", "jsonld"])
     rdf_records.add_argument("--output-dir", required=True, type=Path)
     rdf_records.add_argument("--id-prefix", default="", help="Prefix for every object id, e.g. the install namespace")
+    json_records = commands.add_parser("json-records", help="Write JSON data, read against a JSON Schema, as import-job records and link rows")
+    json_records.add_argument("--schema", required=True, type=Path)
+    json_records.add_argument("--input", required=True, type=Path)
+    json_records.add_argument("--output-dir", required=True, type=Path)
+    json_records.add_argument("--id-prefix", default="", help="Prefix for every object id, e.g. the install namespace")
     return parser
 
 
@@ -165,6 +170,20 @@ def execute(args: argparse.Namespace) -> Dict[str, Any]:
             _atomic_write(target, json.dumps(rows, indent=2, sort_keys=True) + "\n")
             written.append(str(target.resolve()))
         return {"counts": result["counts"], "link_counts": result.get("link_counts", {}), "files": written, "notes": result["notes"]}
+    if args.command == "json-records":
+        result = _call(args.base_url, "/ontology-packages/json/records", args.token,
+                       {"schema": json.loads(args.schema.read_text(encoding="utf-8")),
+                        "instances": json.loads(args.input.read_text(encoding="utf-8")), "id_prefix": args.id_prefix})
+        written = []
+        for name, rows in sorted(result["records"].items()):
+            target = args.output_dir / _safe_file_name(f"{name}.json")
+            _atomic_write(target, json.dumps(rows, indent=2, sort_keys=True) + "\n")
+            written.append(str(target.resolve()))
+        for link_id, rows in sorted(result["links"].items()):
+            target = args.output_dir / _safe_file_name(f"{link_id}.links.json")
+            _atomic_write(target, json.dumps(rows, indent=2, sort_keys=True) + "\n")
+            written.append(str(target.resolve()))
+        return {"counts": result["counts"], "link_counts": result["link_counts"], "files": written, "notes": result["notes"]}
     raise RuntimeError(f"Unsupported command: {args.command}")
 
 

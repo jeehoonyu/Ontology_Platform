@@ -21,6 +21,8 @@ What each condition guards:
   I14  An upgrade that would make stored objects fail their type's new rules is refused
        unless allowed, and a preview shows which objects, which dropped properties still
        hold values, and which resources the new version leaves in place.
+  I15  A JSON Schema project brings its JSON data the same way: nested objects become
+       records and link rows, a type with no key gets a stable id per object.
 
   python oms/test_second_project_end_to_end.py
 """
@@ -323,5 +325,86 @@ again = ok(client.post("/ontology-packages/logistics/versions/2.0.0/install/prev
 check(again["impact"]["newly_invalid_objects"] == 0 and again["impact"]["already_invalid_objects"] == 2
       and again["would_be_refused"] is False,
       "objects that were already failing are not blamed on a reinstall", again["impact"])
+
+# --- 5. A Python project: JSON Schema and JSON data (I15) --------------------------------------
+
+SIGNAL = {
+    "title": "Signal", "type": "object", "description": "A buy or sell call",
+    "properties": {"id": {"type": "string"}, "action": {"$ref": "#/$defs/Action"},
+                   "confidence": {"type": "number", "minimum": 0, "maximum": 1},
+                   "ticker": {"$ref": "#/$defs/Ticker"}, "sources": {"type": "array", "items": {"$ref": "#/$defs/Source"}}},
+    "required": ["id", "action", "ticker"],
+    "$defs": {"Action": {"enum": ["BUY", "SELL"], "type": "string"},
+              "Ticker": {"type": "object", "properties": {"symbol": {"type": "string", "pattern": "^[A-Z]+$"}, "exchange": {"type": "string"}},
+                         "required": ["symbol"]},
+              "Source": {"type": "object", "properties": {"url": {"type": "string"}, "weight": {"type": "number"}}}},
+}
+SIGNALS = [  # what `[signal.model_dump() for signal in signals]` writes
+    {"id": "s1", "action": "BUY", "confidence": 0.7, "ticker": {"symbol": "AAPL", "exchange": "NASDAQ"},
+     "sources": [{"url": "https://example.org/a", "weight": 1}, {"url": "https://example.org/b"}]},
+    {"id": "s2", "action": "SELL", "ticker": {"symbol": "AAPL", "exchange": "NASDAQ"}, "sources": [{"url": "https://example.org/a", "weight": 1}]},
+    {"id": "s3", "action": "BUY", "ticker": {"symbol": "MSFT", "exchange": "NASDAQ"}, "note": "not in the schema"},
+]
+
+schema_import = oi.jsonschema_to_manifest(SIGNAL, package_id="signals")
+keys = {row["id"]: row["primary_key"] for row in schema_import.manifest["object_types"]}
+check(keys == {"Signal": "id", "Ticker": "symbol", "Source": "id"}, "I15: a key is guessed where the schema has one and added where not", keys)
+check(any(note["code"] == "KEY_ADDED" and note["subject"] == "Source" for note in schema_import.report["notes"]), "the added key is reported")
+rows = oi.jsonschema_instances_to_records(SIGNAL, SIGNALS, id_prefix="tr:")
+check(rows["counts"] == {"Ticker": 2, "Source": 2, "Signal": 3}, "a nested object becomes a record of its own type, once", rows["counts"])
+check(rows["link_counts"] == {"ticker": 3, "sources": 3}, "and a link row per reference", rows["link_counts"])
+apple = next(row for row in rows["records"]["Ticker"] if row["symbol"] == "AAPL")
+check(apple["_object_id"] == "tr:AAPL" and apple["exchange"] == "NASDAQ", "a record's object id is its key, prefixed", apple)
+source_ids = sorted(row["_object_id"] for row in rows["records"]["Source"])
+check(all(row["id"] == row["_object_id"] for row in rows["records"]["Source"]) and source_ids[0].startswith("tr:Source-"),
+      "an object with no key gets a stable id from its content, also in its added `id`", source_ids)
+check(oi.jsonschema_instances_to_records(SIGNAL, SIGNALS, id_prefix="tr:")["records"]["Source"] == rows["records"]["Source"],
+      "the same data gives the same ids")
+check({note["code"] for note in rows["notes"]} == {"UNKNOWN_FIELD", "GENERATED_IDS"}, "an undeclared field is reported, not stored", rows["notes"])
+by_type = oi.jsonschema_instances_to_records(SIGNAL, {"Ticker": [{"symbol": "NVDA"}]})
+check(by_type["records"] == {"Ticker": [{"_object_id": "NVDA", "symbol": "NVDA"}]}, "instances can be given per type", by_type)
+by_key = oi.jsonschema_instances_to_records(SIGNAL, [{"id": "s9", "action": "BUY", "ticker": "NVDA"}])
+check(by_key["links"] == {"ticker": [{"source_id": "s9", "target_id": "NVDA"}]} and "Ticker" not in by_key["records"]
+      and any(note["code"] == "LINK_BY_KEY" for note in by_key["notes"]),
+      "a key in place of a nested object becomes a link row alone, and the report says its target must exist", by_key)
+for bad, label in ((42, "a bare number"), ({"Nope": []}, "an unknown type"), ({"Ticker": {"symbol": "X"}}, "a type whose instances are not a list")):
+    try:
+        oi.jsonschema_instances_to_records(SIGNAL, bad)
+        check(False, f"{label} is refused")
+    except oi.InterchangeError:
+        check(True, f"{label} is refused")
+
+ok(client.post("/tenancy/projects", json={"id": "trading", "organization_id": "acme", "display_name": "Trading"}), "create project", 201)
+# The creator is the new project's administrator.
+ok(client.post("/ontology-packages", json={"id": "signals", "organization_id": "acme", "owning_project_id": "models",
+                                           "display_name": "Signals"}), "create package", 201)
+import json as _json  # noqa: E402
+signals = ok(client.post("/ontology-packages/signals/versions/import-rdf",
+                         json={"version": "1.0.0", "format": "jsonschema", "content": _json.dumps(SIGNAL)}), "import the JSON Schema", 201)
+ok(client.post("/ontology-packages/signals/versions/1.0.0/publish", json={"expected_checksum": signals["checksum"]}), "publish it")
+ok(client.post("/ontology-packages/signals/versions/1.0.0/install",
+               json={"target_project_id": "trading", "namespace": "sig", "expected_checksum": signals["checksum"]}), "install it", 201)
+converted = ok(client.post("/ontology-packages/json/records", json={"schema": SIGNAL, "instances": SIGNALS, "id_prefix": "tr:"}),
+               "convert the JSON data")
+check(converted == rows, "the route gives what the converter gives")
+loads = [(f"trading_{name}", records, {"operation": "map_to_ontology", "object_type_id": f"sig__{name}", "object_id_field": "_object_id"})
+         for name, records in sorted(converted["records"].items())]
+loads += [(f"trading_{name}_links", records, {"operation": "link_objects", "link_type_id": f"sig__{name}",
+                                              "source_object_id_field": "source_id", "target_object_id_field": "target_id"})
+          for name, records in sorted(converted["links"].items())]
+for dataset_id, records, step in loads:
+    job = ok(client.post("/imports/json", json={"project_id": "trading", "display_name": dataset_id, "records": records}), f"job {dataset_id}", 201)
+    ok(client.post(f"/imports/jobs/{job['id']}/promote-to-dataset", json={"dataset_id": dataset_id}), f"promote {dataset_id}")
+    ok(client.post("/pipelines", json={"id": f"pl_{dataset_id}", "project_id": "trading", "display_name": dataset_id,
+                                       "input_asset_id": dataset_id, "steps": [step]}), f"pipeline {dataset_id}")
+    run = ok(client.post(f"/pipelines/pl_{dataset_id}/run"), f"run {dataset_id}")
+    check(run["status"] == "SUCCESS", f"{dataset_id} loads", run.get("error"))
+with SessionLocal() as db:
+    check(db.query(models.ObjectInstance).filter(models.ObjectInstance.project_id == "trading").count() == 7, "seven objects")
+    check(db.query(models.LinkInstance).filter(models.LinkInstance.project_id == "trading").count() == 6, "and six links")
+    check(db.get(models.ObjectInstance, "tr:AAPL").object_type_id == "sig__Ticker", "a ticker lands in the installed type")
+health = ok(client.post("/ontology/health/run", json={"project_id": "trading"}), "health run, JSON project")
+check([finding for finding in health["findings"] if finding["severity"] == "ERROR"] == [], "with no error", health["findings"])
+ok(client.post("/ontology-packages/json/records", json={"schema": SIGNAL, "instances": 42}), "bad instances are refused over HTTP", 422)
 
 print(f"second project end to end: {passed} checks passed")

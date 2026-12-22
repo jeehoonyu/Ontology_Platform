@@ -46,8 +46,17 @@ same format. Import it with `--format jsonschema`, or name the file `*.schema.js
 
 JSON Schema has no notion of a key, so a required `id`, `<type>Id`, `<type>_id`, `key`,
 `code` or `symbol` is taken as the primary key and the report says so; change it before
-publishing if it is wrong. `exclusiveMinimum`, `exclusiveMaximum`, `multipleOf` and array
+publishing if it is wrong. A type with none of these is given a required `id` as its key. `exclusiveMinimum`, `exclusiveMaximum`, `multipleOf` and array
 sizes have no manifest form and are reported.
+
+The data comes the same way. `python oms/ontology_cli.py json-records --schema signal.schema.json --input signals.json --output-dir records/`
+(or `POST /ontology-packages/json/records {"schema": ..., "instances": [...]}`) reads JSON as
+`[signal.model_dump() for signal in signals]` writes it. A nested object becomes a record of its
+own type plus a link row; a bare key in its place becomes a link row alone, whose target must
+already exist. Every record carries its object id as `_object_id`: its key's value, or, for an
+object with no key value, a stable id made from its content. Instances may also be given per
+type, `{"Ticker": [...], "Signal": [...]}`. From there, steps 7 to 10 below are the same, with
+`"object_id_field": "_object_id"` in the `map_to_ontology` step.
 
 ## Steps
 
@@ -112,4 +121,5 @@ travels as an annotation in this platform's own `op:` vocabulary, which other re
 
 `python oms/test_ontology_interchange.py` runs steps 1 to 6 on a hand-written portfolio
 model, and `python oms/test_second_project_end_to_end.py` runs all ten, on a hand-written
-logistics model, into two projects side by side.
+logistics model, into two projects side by side, then an upgrade, then a Pydantic-shaped
+signal model with its JSON data.
