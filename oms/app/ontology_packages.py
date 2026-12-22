@@ -646,14 +646,23 @@ def _install(package_id: str, version: str, body: PackageInstallRequest, princip
         else:
             existing_rows["object_type"][resource_id] = models.ObjectType(id=resource_id, project_id=body.target_project_id, display_name=item["display_name"], description=item.get("description"), properties=properties, created_at=now, updated_at=now)
             db.add(existing_rows["object_type"][resource_id])
+        # Once a type has a profile, writes take its schema from the profile, not the column
+        # (`object_writes.resolved_schema`). So the profile must carry the version's properties:
+        # a profile in the manifest with no properties used to install an empty schema, and a
+        # version with no profile left an earlier version's profile in place, so writes kept
+        # enforcing the old rules (I16).
+        item_properties = {name: spec for name, spec in (item.get("properties") or {}).items() if not str(name).startswith("__")}
         profile_values = item.get("profile")
         if isinstance(profile_values, dict):
+            profile_properties = profile_values.get("properties")
             values = {
                 "api_name": profile_values.get("api_name") or item["id"],
                 "primary_key": profile_values.get("primary_key") or item.get("primary_key"),
                 "title_key": profile_values.get("title_key"), "icon": profile_values.get("icon"),
                 "color": profile_values.get("color"), "plural_name": profile_values.get("plural_name"),
-                "groups": profile_values.get("groups") or [], "properties": profile_values.get("properties") or {},
+                "groups": profile_values.get("groups") or [],
+                "properties": json.loads(json.dumps(profile_properties if isinstance(profile_properties, dict) and profile_properties
+                                                    else item_properties)),
             }
             if existing_profile:
                 for key, value in values.items(): setattr(existing_profile, key, value)
@@ -661,6 +670,11 @@ def _install(package_id: str, version: str, body: PackageInstallRequest, princip
             else:
                 existing_profiles[resource_id] = ontology_core.ObjectTypeProfile(object_type_id=resource_id, **values, created_at=now, updated_at=now)
                 db.add(existing_profiles[resource_id])
+        elif existing_profile:
+            existing_profile.properties = json.loads(json.dumps(item_properties))
+            if item.get("primary_key"):
+                existing_profile.primary_key = item["primary_key"]
+            existing_profile.updated_at = now
         if ownership:
             ownership.installation_id, ownership.updated_at = installation_id, now
         else:

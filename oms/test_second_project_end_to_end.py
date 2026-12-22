@@ -23,6 +23,8 @@ What each condition guards:
        hold values, and which resources the new version leaves in place.
   I15  A JSON Schema project brings its JSON data the same way: nested objects become
        records and link rows, a type with no key gets a stable id per object.
+  I16  An installed type's live schema is the installed version's, whether or not the
+       version carries a profile, and a rollback restores the earlier one.
 
   python oms/test_second_project_end_to_end.py
 """
@@ -406,5 +408,65 @@ with SessionLocal() as db:
 health = ok(client.post("/ontology/health/run", json={"project_id": "trading"}), "health run, JSON project")
 check([finding for finding in health["findings"] if finding["severity"] == "ERROR"] == [], "with no error", health["findings"])
 ok(client.post("/ontology-packages/json/records", json={"schema": SIGNAL, "instances": 42}), "bad instances are refused over HTTP", 422)
+
+# --- 6. An installed type's live schema is the installed version's (I16) -----------------------
+
+from app import object_writes, ontology_core  # noqa: E402
+
+with SessionLocal() as db:
+    db.add(models.ObjectType(id="stock", project_id="models", display_name="Stock", description="A listed share",
+                             properties={"symbol": {"type": "string", "required": True}}, created_at=1, updated_at=1))
+    db.add(ontology_core.ObjectTypeProfile(object_type_id="stock", api_name="Stock", primary_key="symbol", title_key="symbol",
+                                           icon=None, color=None, plural_name="Stocks", groups=[],
+                                           properties={"symbol": {"base_type": "string", "required": True}}, created_at=1, updated_at=1))
+    db.commit()
+ok(client.post("/ontology-packages", json={"id": "equity", "organization_id": "acme", "owning_project_id": "models",
+                                           "display_name": "Equity"}), "create package", 201)
+captured = ok(client.post("/ontology-packages/equity/versions/capture", json={"version": "1.0.0", "object_type_ids": ["stock"]}),
+              "capture a type that has a profile", 201)
+ok(client.post("/ontology-packages/equity/versions/1.0.0/publish", json={"expected_checksum": captured["checksum"]}), "publish it")
+first = ok(client.post("/ontology-packages/equity/versions/1.0.0/install", json={"target_project_id": "trading", "namespace": "eq"}),
+           "install it", 201)
+
+
+def live_schema(type_id):
+    with SessionLocal() as db:
+        return object_writes.resolved_schema(db, db.get(models.ObjectType, type_id))
+
+
+check(set(live_schema("eq__stock")) == {"symbol"}, "the installed type's schema comes from its profile")
+second_manifest = {"schema_version": 1, "package_id": "equity", "object_types": [{
+    "id": "stock", "display_name": "Stock", "description": "A listed share", "primary_key": "symbol",
+    "properties": {"symbol": {"type": "string", "base_type": "string", "required": True},
+                   "sector": {"type": "string", "base_type": "string", "required": False, "enum": ["tech", "energy"]}}}],
+    "link_types": [], "action_types": []}
+second = ok(client.post("/ontology-packages/equity/versions", json={"version": "2.0.0", "manifest": second_manifest}),
+            "a version with no profile", 201)
+ok(client.post("/ontology-packages/equity/versions/2.0.0/publish", json={"expected_checksum": second["checksum"]}), "publish it")
+ok(client.post("/ontology-packages/equity/versions/2.0.0/install", json={"target_project_id": "trading", "namespace": "eq"}),
+   "install it over the first", 201)
+check(set(live_schema("eq__stock")) == {"symbol", "sector"},
+      "I16: a version with no profile replaces the earlier profile's properties, so writes enforce it", live_schema("eq__stock"))
+with SessionLocal() as db:
+    from app.runtime import validate_object_properties  # noqa: E402
+    stock = db.get(models.ObjectType, "eq__stock")
+    errors = validate_object_properties(stock, {"symbol": "AAPL", "sector": "retail"}, schema=object_writes.resolved_schema(db, stock))
+    check(any("sector" in error for error in errors), "the new version's enum is enforced", errors)
+installations = ok(client.get("/ontology-package-installations?project_id=trading"), "list installations")
+active = next(row for row in installations if row["namespace"] == "eq" and row["status"] == "ACTIVE")
+ok(client.post(f"/ontology-package-installations/{active['id']}/rollback"), "roll the second version back")
+check(set(live_schema("eq__stock")) == {"symbol"}, "and rolling back restores the first version's profile", live_schema("eq__stock"))
+
+empty_profile = {"schema_version": 1, "package_id": "equity", "object_types": [{
+    "id": "bond", "display_name": "Bond", "description": "A bond", "primary_key": "isin",
+    "properties": {"isin": {"type": "string", "base_type": "string", "required": True, "pattern": "^[A-Z]{2}[A-Z0-9]{10}$"}},
+    "profile": {"title_key": "isin"}}], "link_types": [], "action_types": []}
+third = ok(client.post("/ontology-packages/equity/versions", json={"version": "3.0.0", "manifest": empty_profile}),
+           "a version whose profile names no properties", 201)
+ok(client.post("/ontology-packages/equity/versions/3.0.0/publish", json={"expected_checksum": third["checksum"]}), "publish it")
+ok(client.post("/ontology-packages/equity/versions/3.0.0/install", json={"target_project_id": "trading", "namespace": "eqb"}),
+   "install it", 201)
+check(live_schema("eqb__bond") == empty_profile["object_types"][0]["properties"],
+      "its profile takes the type's properties, not an empty schema", live_schema("eqb__bond"))
 
 print(f"second project end to end: {passed} checks passed")
