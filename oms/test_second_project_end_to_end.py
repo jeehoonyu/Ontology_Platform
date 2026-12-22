@@ -27,6 +27,8 @@ What each condition guards:
        version carries a profile, and a rollback restores the earlier one.
   I18  An upgrade that would make stored links break a link type's new cardinality or end
        types is refused the same way, and the preview counts them.
+  I19  `ontology_cli.py load-records` does steps 8 and 9 for every file the converters
+       wrote, and loading twice creates nothing twice.
 
   python oms/test_second_project_end_to_end.py
 """
@@ -498,5 +500,56 @@ done = ok(client.post("/ontology-packages/logistics/versions/1.2.0/install", jso
 check(done["impact"]["links_checked"] == 2 and done["impact"]["newly_invalid_links"] == 0, "with nothing broken", done["impact"])
 health = ok(client.post("/ontology/health/run", json={"project_id": "depot2"}), "health run after the upgrade")
 check([finding["code"] for finding in health["findings"] if finding["severity"] == "ERROR"] == [], "with no error", health["findings"])
+
+# --- 8. The same path from the command line, in three commands (I19) ------------------------------
+
+import tempfile as _tempfile  # noqa: E402
+from unittest.mock import patch  # noqa: E402
+
+import ontology_cli  # noqa: E402
+
+
+def through_app(base_url, path, token=None, payload=None):
+    """The CLI's HTTP call, sent to this app instead of a server."""
+    response = client.post(path, json=payload) if payload is not None else client.get(path)
+    if response.status_code >= 400:
+        raise RuntimeError(f"Ontology API returned {response.status_code}: {response.text[:300]}")
+    return response.json()
+
+
+def cli(*argv):
+    with patch("ontology_cli._call", side_effect=through_app):
+        return ontology_cli.execute(ontology_cli.build_parser().parse_args(list(argv)))
+
+
+ok(client.post("/tenancy/projects", json={"id": "depot3", "organization_id": "acme", "display_name": "Depot 3"}), "create project", 201)
+ok(client.post("/ontology-packages/logistics/versions/1.0.0/install", json={"target_project_id": "depot3", "namespace": "lg3"}),
+   "install the model into a third project", 201)
+with _tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+    data_file, records_dir = Path(folder) / "logistics.ttl", Path(folder) / "records"
+    data_file.write_text(DATA, encoding="utf-8")
+    written = cli("rdf-records", "--input", str(data_file), "--output-dir", str(records_dir), "--id-prefix", "depot3:")
+    check(sorted(Path(path).name for path in written["files"]) == ["Shipment.json", "Warehouse.json", "storedAt.links.json"],
+          "rdf-records writes a file per class and per link type", written)
+    first_load = cli("load-records", "--records-dir", str(records_dir), "--project", "depot3", "--namespace", "lg3")
+    check(first_load["failed"] == 0 and [item["file"] for item in first_load["loaded"]] == ["Shipment.json", "Warehouse.json", "storedAt.links.json"],
+          "I19: load-records loads every file, types before links", first_load)
+    check(sum(item["objects_created"] for item in first_load["loaded"]) == 4
+          and sum(item["links_created"] for item in first_load["loaded"]) == 2, "four objects and two links", first_load["loaded"])
+    again = cli("load-records", "--records-dir", str(records_dir), "--project", "depot3", "--namespace", "lg3")
+    check(again["failed"] == 0 and sum(item["objects_created"] for item in again["loaded"]) == 0
+          and sum(item["links_created"] for item in again["loaded"]) == 0,
+          "loading again creates nothing twice", again["loaded"])
+    with SessionLocal() as db:
+        check(db.query(models.ObjectInstance).filter(models.ObjectInstance.project_id == "depot3").count() == 4, "still four objects")
+        check(db.query(models.LinkInstance).filter(models.LinkInstance.project_id == "depot3").count() == 2, "and two links")
+    (records_dir / "bad name.json").write_text("[]", encoding="utf-8")
+    try:
+        cli("load-records", "--records-dir", str(records_dir), "--project", "depot3", "--namespace", "lg3")
+        check(False, "a file name that is not a type name is refused")
+    except RuntimeError as exc:
+        check("nothing loaded" in str(exc), "a file name that is not a type name is refused before anything loads", exc)
+health = ok(client.post("/ontology/health/run", json={"project_id": "depot3"}), "health run, third project")
+check([finding for finding in health["findings"] if finding["severity"] == "ERROR"] == [], "with no error", health["findings"])
 
 print(f"second project end to end: {passed} checks passed")

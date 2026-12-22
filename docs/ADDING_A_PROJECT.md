@@ -58,6 +58,21 @@ object with no key value, a stable id made from its content. Instances may also 
 type, `{"Ticker": [...], "Signal": [...]}`. From there, steps 7 to 10 below are the same, with
 `"object_id_field": "_object_id"` in the `map_to_ontology` step.
 
+## The short way
+
+Once the package is installed (steps 1 to 5 below), three commands bring a file's data in:
+
+```
+python oms/ontology_cli.py rdf-records --input logistics.ttl --output-dir records/ --id-prefix depot:
+python oms/ontology_cli.py load-records --records-dir records/ --project depot --namespace lg
+```
+
+(`json-records --schema ... --input ...` in place of `rdf-records` for JSON data.) `load-records`
+does steps 8 and 9 for every file in the folder, types before links, through the same routes,
+and prints what each pipeline created. Loading again replaces the datasets and re-runs the same
+pipelines, so objects are updated and links already made are skipped, never duplicated. It
+exits with 1 if any pipeline failed.
+
 ## Steps
 
 The platform's own CLI talks to a running server (`--base-url`, default
