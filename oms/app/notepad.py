@@ -9,7 +9,7 @@ import uuid
 from typing import Optional, List, Any, Dict
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import String, Integer, JSON
+from sqlalchemy import String, Integer, JSON, func
 from sqlalchemy.orm import Mapped, mapped_column, Session
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -329,6 +329,41 @@ def render_document(document_id: str, db: Session = Depends(get_db),
     doc = document_for(db, principal, document_id, "view")
     scope = LiveScope(db, principal).prefetch(doc.blocks)
 
+    # Every count the blocks need, grouped by type and project in one query per 500 types,
+    # in place of a count per block (K10 of GOAL_CONTINUOUS: a 20-block document counted 20
+    # times).
+    counted: Dict[tuple, int] = {}
+    wanted = sorted({(str(block.get("object_type_id")), scope.type_project(block.get("object_type_id")))
+                     for block in (doc.blocks or []) if isinstance(block, dict)
+                     and (block.get("type") == "object_table"
+                          or (block.get("type") == "metric" and block.get("agg", "count") == "count"))
+                     and block.get("object_type_id") and scope.type_project(block.get("object_type_id"))})
+    for start in range(0, len(wanted), 500):
+        batch = wanted[start:start + 500]
+        for type_id, project_id, number in (db.query(models.ObjectInstance.object_type_id, models.ObjectInstance.project_id, func.count())
+                                            .filter(models.ObjectInstance.object_type_id.in_({item[0] for item in batch}),
+                                                    models.ObjectInstance.project_id.in_({item[1] for item in batch}))
+                                            .group_by(models.ObjectInstance.object_type_id, models.ObjectInstance.project_id)):
+            counted[(type_id, project_id)] = int(number)
+    # And the first five ids of each table block's type, numbered within each type by id.
+    samples: Dict[tuple, List[str]] = {}
+    tables = sorted({pair for pair in wanted if any(
+        isinstance(block, dict) and block.get("type") == "object_table" and str(block.get("object_type_id")) == pair[0]
+        for block in (doc.blocks or []))})
+    for start in range(0, len(tables), 500):
+        batch = tables[start:start + 500]
+        position = func.row_number().over(partition_by=(models.ObjectInstance.object_type_id, models.ObjectInstance.project_id),
+                                          order_by=models.ObjectInstance.id).label("position")
+        numbered = (db.query(models.ObjectInstance.object_type_id.label("type_id"), models.ObjectInstance.project_id.label("project_id"),
+                             models.ObjectInstance.id.label("object_id"), position)
+                    .filter(models.ObjectInstance.object_type_id.in_({item[0] for item in batch}),
+                            models.ObjectInstance.project_id.in_({item[1] for item in batch}))
+                    .subquery())
+        for type_id, project_id, object_id in (db.query(numbered.c.type_id, numbered.c.project_id, numbered.c.object_id)
+                                               .filter(numbered.c.position <= 5)
+                                               .order_by(numbered.c.type_id, numbered.c.project_id, numbered.c.position)):
+            samples.setdefault((type_id, project_id), []).append(object_id)
+
     resolved: List[Dict[str, Any]] = []
     for block in (doc.blocks or []):
         btype = block.get("type")
@@ -359,7 +394,7 @@ def render_document(document_id: str, db: Session = Depends(get_db),
                     continue
                 agg = block.get("agg", "count")
                 if agg == "count":
-                    value = instances.count() if instances is not None else 0
+                    value = counted.get((str(otype), project), 0) if instances is not None else 0
                 else:
                     total, numbers = 0, 0
                     if field and instances is not None:
@@ -373,9 +408,8 @@ def render_document(document_id: str, db: Session = Depends(get_db),
             else:
                 resolved.append({
                     "type": "object_table", "object_type_id": otype,
-                    "row_count": instances.count() if instances is not None else 0,
-                    "sample_ids": [row_id for (row_id,) in instances.with_entities(models.ObjectInstance.id).limit(5)]
-                    if instances is not None else [],
+                    "row_count": counted.get((str(otype), project), 0) if instances is not None else 0,
+                    "sample_ids": samples.get((str(otype), project), []) if instances is not None else [],
                 })
         else:
             resolved.append(dict(block))
