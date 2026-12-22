@@ -6,14 +6,14 @@ import json
 import re
 import time
 import uuid
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import Integer, JSON, String, UniqueConstraint, func
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
-from . import models, models_action, ontology_core, semantic_scope, tenancy
+from . import models, models_action, ontology_core, ontology_interchange, semantic_scope, tenancy
 from .database import Base, get_db
 from .production_auth import Principal, require_permission
 
@@ -113,6 +113,12 @@ class PackageCaptureRequest(BaseModel):
     object_type_ids: List[str] = Field(min_length=1)
     action_type_ids: List[str] = Field(default_factory=list)
     dependencies: List[Dict[str, str]] = Field(default_factory=list)
+
+
+class PackageRdfImport(BaseModel):
+    version: str
+    format: Literal["turtle", "jsonld"]
+    content: str = Field(min_length=1, max_length=ontology_interchange.MAX_INPUT_BYTES)
 
 
 class PackagePublishRequest(BaseModel):
@@ -659,3 +665,36 @@ def export_package_version(package_id: str, version: str, principal: Principal =
     tenancy.assert_project_permission(db, principal, package.owning_project_id, "export")
     row = _version(db, package_id, version)
     return {"format": "ontology-package-v1", "package": _package_dict(db, package, principal), "version": _version_dict(row), "integrity": {"algorithm": "sha256", "checksum": row.checksum, "verified": row.checksum == _checksum(row.manifest or {})}}
+
+
+# I1 and I2 of GOAL_ONTOLOGY_INTERCHANGE_2026-12-22: a package version in the W3C's
+# vocabularies, OWL 2 for the model and SHACL for the rules on its values, as Turtle or
+# JSON-LD, and a version made from such a file. The mapping lives in ontology_interchange.
+
+@router.get("/ontology-packages/{package_id}/versions/{version}/export/rdf")
+def export_package_version_rdf(package_id: str, version: str, format: str = Query("turtle", pattern="^(turtle|jsonld)$"),
+                               principal: Principal = Depends(require_permission("export")), db: Session = Depends(get_db)):
+    package = _package(db, package_id)
+    tenancy.assert_project_permission(db, principal, package.owning_project_id, "export")
+    row = _version(db, package_id, version)
+    content = ontology_interchange.export_manifest(row.manifest or {}, package_id=package_id, version=version, fmt=format)
+    return {
+        "format": format, "media_type": "text/turtle" if format == "turtle" else "application/ld+json",
+        "package_id": package_id, "version": version, "checksum": row.checksum,
+        "base_iri": ontology_interchange.package_base(package_id, version), "content": content,
+    }
+
+
+@router.post("/ontology-packages/{package_id}/versions/import-rdf", status_code=201)
+def import_package_version_rdf(package_id: str, body: PackageRdfImport, principal: Principal = Depends(require_permission("edit")), db: Session = Depends(get_db)):
+    package = _package(db, package_id)
+    tenancy.assert_project_permission(db, principal, package.owning_project_id, "edit")
+    try:
+        result = ontology_interchange.import_text(body.content, body.format, package_id=package_id)
+    except (ontology_interchange.InterchangeError, ValueError, RecursionError) as exc:
+        raise HTTPException(status_code=422, detail={"message": "The file could not be read as " + body.format, "error": str(exc)[:500]})
+    if not result.manifest.get("object_types"):
+        raise HTTPException(status_code=422, detail={"message": "The file declares no class this platform can use as an object type", "import_report": result.report})
+    created = create_package_version(package_id, PackageVersionCreate(version=body.version, manifest=result.manifest), principal, db)
+    created["import_report"] = result.report
+    return created

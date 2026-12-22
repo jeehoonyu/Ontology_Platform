@@ -359,6 +359,8 @@ The lifecycle is:
 6. Upgrade by installing a newer published version into the same namespace.
 7. Roll back the active installation when necessary.
 
+A version can also leave and enter as standard RDF. `GET /ontology-packages/{package_id}/versions/{version}/export/rdf?format=turtle|jsonld` writes it as OWL 2 classes and properties with SHACL shapes for its value rules, and `POST /ontology-packages/{package_id}/versions/import-rdf {version, format, content}` makes a version from such a file, including one this platform never wrote, with a report of what had no manifest form. An export read back has the checksum it left with. [ADDING_A_PROJECT.md](ADDING_A_PROJECT.md) walks through bringing another project in this way. Tests: `python oms/test_ontology_interchange.py`.
+
 Installations create namespaced resource IDs and persistent ownership records. An installer cannot overwrite a resource owned outside that package and namespace. Dependencies must already be active in the target project. Rollback restores the prior schema and installation; it refuses to remove a newly installed object type when live object instances depend on it.
 
 Every create, publish, install, and rollback operation emits audit evidence. Package versions, installations, ownership records, tenancy records, durable builder command receipts, and collaboration events are included in project JSON snapshot export/import. Database backup remains the authoritative disaster-recovery mechanism.

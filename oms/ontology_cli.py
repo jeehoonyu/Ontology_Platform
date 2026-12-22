@@ -4,6 +4,8 @@ Examples:
   python oms/ontology_cli.py list --project default
   python oms/ontology_cli.py schema --entry ontology_registry_... --output ontology.schema.json
   python oms/ontology_cli.py sdk --entry ontology_registry_... --language typescript --output-dir generated
+  python oms/ontology_cli.py export-rdf --package trading --version 1.0.0 --output trading.ttl
+  python oms/ontology_cli.py import-rdf --package trading --version 1.1.0 --input model.ttl
 """
 from __future__ import annotations
 
@@ -85,7 +87,25 @@ def build_parser() -> argparse.ArgumentParser:
     sdk.add_argument("--entry", required=True)
     sdk.add_argument("--language", required=True, choices=["typescript", "python"])
     sdk.add_argument("--output-dir", required=True, type=Path)
+
+    export_rdf = commands.add_parser("export-rdf", help="Write a package version as OWL 2 + SHACL (Turtle or JSON-LD)")
+    export_rdf.add_argument("--package", required=True)
+    export_rdf.add_argument("--version", required=True)
+    export_rdf.add_argument("--format", choices=["turtle", "jsonld"])
+    export_rdf.add_argument("--output", required=True, type=Path)
+
+    import_rdf = commands.add_parser("import-rdf", help="Create a package version from an OWL/RDFS/SHACL file")
+    import_rdf.add_argument("--package", required=True)
+    import_rdf.add_argument("--version", required=True)
+    import_rdf.add_argument("--format", choices=["turtle", "jsonld"])
+    import_rdf.add_argument("--input", required=True, type=Path)
     return parser
+
+
+def _rdf_format(path: Path, explicit: str | None) -> str:
+    if explicit:
+        return explicit
+    return "jsonld" if path.suffix.lower() in (".jsonld", ".json") else "turtle"
 
 
 def execute(args: argparse.Namespace) -> Dict[str, Any]:
@@ -107,6 +127,21 @@ def execute(args: argparse.Namespace) -> Dict[str, Any]:
         result = _call(args.base_url, f"/ontology/registry/{parse.quote(args.entry, safe='')}/sdk/{args.language}", args.token)
         written = _write_sdk_files(args.output_dir, result["files"])
         return {"registry_id": result["registry_id"], "checksum": result["checksum"], "language": args.language, "files": written}
+    if args.command == "export-rdf":
+        fmt = _rdf_format(args.output, args.format)
+        path = (f"/ontology-packages/{parse.quote(args.package, safe='')}/versions/{parse.quote(args.version, safe='')}"
+                f"/export/rdf?format={fmt}")
+        result = _call(args.base_url, path, args.token)
+        _atomic_write(args.output, result["content"])
+        return {"package_id": result["package_id"], "version": result["version"], "checksum": result["checksum"],
+                "format": fmt, "output": str(args.output.resolve())}
+    if args.command == "import-rdf":
+        fmt = _rdf_format(args.input, args.format)
+        content = args.input.read_text(encoding="utf-8")
+        result = _call(args.base_url, f"/ontology-packages/{parse.quote(args.package, safe='')}/versions/import-rdf",
+                       args.token, {"version": args.version, "format": fmt, "content": content})
+        return {"package_id": result["package_id"], "version": result["version"], "checksum": result["checksum"],
+                "validation": result["validation"]["status"], "import_report": result["import_report"]}
     raise RuntimeError(f"Unsupported command: {args.command}")
 
 
