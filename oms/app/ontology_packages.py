@@ -117,7 +117,7 @@ class PackageCaptureRequest(BaseModel):
 
 class PackageRdfImport(BaseModel):
     version: str
-    format: Literal["turtle", "jsonld"]
+    format: Literal["turtle", "jsonld", "jsonschema"]
     content: str = Field(min_length=1, max_length=ontology_interchange.MAX_INPUT_BYTES)
 
 

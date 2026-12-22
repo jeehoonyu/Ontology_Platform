@@ -1308,5 +1308,174 @@ def _apply_property_shape(graph: _Graph, target: IRI, property_shape: Term, new_
             note("CONSTRAINT_NOT_CARRIED", path, f"sh:{predicate} has no manifest form; not imported")
 
 
+# ---------------------------------------------------------------------------
+# JSON Schema -> manifest (I7)
+# ---------------------------------------------------------------------------
+#
+# Most Python and TypeScript projects never write OWL; they already have JSON Schema,
+# because Pydantic (`Model.model_json_schema()`), FastAPI and most API tools emit it. The
+# validation vocabulary of JSON Schema 2020-12 (draft-bhutton-json-schema-validation-00)
+# names the same value rules a property here declares -- `enum`, `const`, `minimum`,
+# `maximum`, `minLength`, `maxLength`, `pattern`, `required` -- and `format` `date` and
+# `date-time` name the two temporal base types. A definition that is an object becomes an
+# object type; a property that refers to another object definition becomes a link.
+
+_JSON_TYPES = {"string": "string", "integer": "integer", "number": "double", "boolean": "boolean",
+               "object": "json", "array": "array"}
+
+
+def _definitions(document: Dict[str, Any]) -> Dict[str, Any]:
+    found: Dict[str, Any] = {}
+    for key in ("$defs", "definitions"):
+        if isinstance(document.get(key), dict):
+            found.update(document[key])
+    return found
+
+
+def _ref_name(ref: Any) -> Optional[str]:
+    if isinstance(ref, str):
+        match = re.match(r"^#/(?:\$defs|definitions)/(.+)$", ref)
+        if match:
+            return match.group(1).replace("~1", "/").replace("~0", "~")
+    return None
+
+
+def _is_object_schema(schema: Any) -> bool:
+    return isinstance(schema, dict) and (schema.get("type") == "object" or isinstance(schema.get("properties"), dict)) \
+        and isinstance(schema.get("properties"), dict)
+
+
+def jsonschema_to_manifest(document: Dict[str, Any], *, package_id: str) -> ImportResult:
+    if not isinstance(document, dict):
+        raise InterchangeError("A JSON Schema must be a JSON object")
+    definitions = _definitions(document)
+    notes: List[Dict[str, str]] = []
+
+    def note(code: str, subject: str, message: str) -> None:
+        notes.append({"code": code, "subject": subject, "message": message})
+
+    objects: List[Tuple[str, Dict[str, Any]]] = [(name, schema) for name, schema in definitions.items() if _is_object_schema(schema)]
+    if _is_object_schema(document):
+        objects.insert(0, (str(document.get("title") or package_id), document))
+    taken: set = set()
+    type_ids: Dict[str, str] = {}
+    for name, _schema in objects:
+        type_ids[name] = _api_name(name, taken, "Type")
+
+    def resolve(schema: Any, depth: int = 0) -> Tuple[Any, bool]:
+        """Follow references to non-object definitions; unwrap a nullable anyOf/oneOf. Returns (schema, nullable)."""
+        nullable = False
+        while isinstance(schema, dict) and depth < MAX_DEPTH:
+            depth += 1
+            branches = schema.get("anyOf") or schema.get("oneOf")
+            if isinstance(branches, list):
+                real = [branch for branch in branches if not (isinstance(branch, dict) and branch.get("type") == "null")]
+                if len(real) == 1 and len(real) < len(branches):
+                    nullable = True
+                    merged = {k: v for k, v in schema.items() if k not in ("anyOf", "oneOf")}
+                    schema = {**real[0], **{k: v for k, v in merged.items() if k in ("title", "description", "default")}}
+                    continue
+                return schema, nullable
+            name = _ref_name(schema.get("$ref"))
+            if name is not None and name not in type_ids and name in definitions:
+                extra = {k: v for k, v in schema.items() if k != "$ref"}
+                schema = {**definitions[name], **extra}
+                continue
+            break
+        return schema, nullable
+
+    object_types: List[Dict[str, Any]] = []
+    link_types: List[Dict[str, Any]] = []
+    link_ids: set = set()
+    for name, schema in objects:
+        type_id = type_ids[name]
+        required = {str(item) for item in schema.get("required") or [] if isinstance(item, (str, int))}
+        properties: Dict[str, Any] = {}
+        prop_names: set = set()
+        for raw_name, raw in (schema.get("properties") or {}).items():
+            prop, nullable = resolve(raw)
+            if not isinstance(prop, dict):
+                prop = {}
+            target = _ref_name(prop.get("$ref"))
+            items = prop.get("items") if isinstance(prop.get("items"), dict) else None
+            items_target = _ref_name(items.get("$ref")) if items else None
+            if target in type_ids or (prop.get("type") == "array" and items_target in type_ids):
+                many = target not in type_ids
+                link_id = _api_name(str(raw_name), link_ids, "link")
+                link_types.append({"id": link_id, "display_name": str(prop.get("title") or raw_name),
+                                   "description": prop.get("description"), "source_object_type_id": type_id,
+                                   "target_object_type_id": type_ids[items_target if many else target],
+                                   "cardinality": "MANY_TO_MANY" if many else "MANY_TO_ONE"})
+                continue
+            if isinstance(prop.get("anyOf") or prop.get("oneOf"), list):
+                note("UNION_TYPE", f"{name}.{raw_name}", "A choice between several schemas has no single base type; read as json")
+            json_type = prop.get("type")
+            if isinstance(json_type, list):
+                kinds = [kind for kind in json_type if kind != "null"]
+                nullable = nullable or len(kinds) < len(json_type)
+                json_type = kinds[0] if len(kinds) == 1 else None
+            if json_type is None and "enum" in prop and prop["enum"]:
+                sample = prop["enum"][0]
+                json_type = "boolean" if isinstance(sample, bool) else "integer" if isinstance(sample, int) else "number" if isinstance(sample, float) else "string"
+            if json_type is None and "const" in prop:
+                json_type = "string" if isinstance(prop["const"], str) else "number"
+            base_type = _JSON_TYPES.get(str(json_type), "json")
+            if base_type == "string" and prop.get("format") == "date":
+                base_type = "date"
+            elif base_type == "string" and prop.get("format") in ("date-time", "datetime"):
+                base_type = "timestamp"
+            property_name = _api_name(str(raw_name), prop_names, "property")
+            spec: Dict[str, Any] = {"type": _runtime_type(base_type), "base_type": base_type,
+                                    "required": str(raw_name) in required and not nullable}
+            if prop.get("title") and prop["title"] != raw_name:
+                spec["display_name"] = str(prop["title"])
+            if prop.get("description"):
+                spec["description"] = str(prop["description"])
+            for source, target_key in (("minimum", "minimum"), ("maximum", "maximum"), ("minLength", "min_length"), ("maxLength", "max_length")):
+                value = prop.get(source)
+                if isinstance(value, (int, float)) and not isinstance(value, bool):
+                    spec[target_key] = value
+            if isinstance(prop.get("enum"), list) and prop["enum"]:
+                spec["enum"] = list(prop["enum"])
+            elif "const" in prop:
+                spec["enum"] = [prop["const"]]
+            if isinstance(prop.get("pattern"), str):
+                try:
+                    re.compile(prop["pattern"])
+                    spec["pattern"] = prop["pattern"]
+                except re.error:
+                    note("BAD_PATTERN", f"{name}.{raw_name}", "The pattern is not a regular expression this platform can run; not imported")
+            for keyword in ("exclusiveMinimum", "exclusiveMaximum", "multipleOf", "uniqueItems", "minItems", "maxItems"):
+                if keyword in prop:
+                    note("CONSTRAINT_NOT_CARRIED", f"{name}.{raw_name}", f"{keyword} has no manifest form; not imported")
+            if _ref_name(prop.get("$ref")) and _ref_name(prop.get("$ref")) not in definitions:
+                note("UNRESOLVED_REF", f"{name}.{raw_name}", f"{prop['$ref']} is not defined in this file; read as json")
+            properties[property_name] = spec
+        primary_key = None
+        for candidate in ("id", f"{type_id[:1].lower()}{type_id[1:]}Id", f"{type_id.lower()}_id", "key", "code", "symbol"):
+            spec = properties.get(candidate)
+            if spec and spec["base_type"] in {"string", "integer", "long"} and spec.get("required"):
+                primary_key = candidate
+                note("PRIMARY_KEY_GUESSED", f"{name}.{candidate}", "JSON Schema has no notion of a key; this required property was chosen. Change it before publishing if it is wrong")
+                break
+        object_types.append({"id": type_id, "display_name": str(schema.get("title") or name),
+                             "description": schema.get("description"), "properties": properties, "primary_key": primary_key})
+    skipped = [name for name, schema in definitions.items() if name not in type_ids]
+    if skipped:
+        note("DEFINITIONS_INLINED", ", ".join(sorted(skipped))[:200], "Definitions that are not objects (enums, scalars) were read into the properties that use them")
+    manifest = {"schema_version": 1, "package_id": package_id, "object_types": object_types, "link_types": link_types, "action_types": []}
+    report = {"object_types": len(object_types), "link_types": len(link_types), "action_types": 0,
+              "properties": sum(len(item["properties"]) for item in object_types), "from_platform_annotations": 0, "notes": notes}
+    return ImportResult(manifest, report)
+
+
 def import_text(text: str, fmt: str, *, package_id: str) -> ImportResult:
+    if fmt == "jsonschema":
+        if len(text.encode("utf-8")) > MAX_INPUT_BYTES:
+            raise InterchangeError("Input is larger than 5 MB")
+        try:
+            document = json.loads(text)
+        except json.JSONDecodeError as exc:
+            raise InterchangeError(f"Not JSON: {exc.msg} on line {exc.lineno}") from exc
+        return jsonschema_to_manifest(document, package_id=package_id)
     return triples_to_manifest(parse(text, fmt), package_id=package_id)

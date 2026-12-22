@@ -25,6 +25,26 @@ belong in a pipeline after the package is installed.
 Turtle and JSON-LD are both read. A JSON-LD file must carry its context inline; a remote
 context is never fetched.
 
+## A project that has JSON Schema instead
+
+A Python project with Pydantic models has its schema already:
+`json.dumps(Signal.model_json_schema())` writes it, and FastAPI and most API tools emit the
+same format. Import it with `--format jsonschema`, or name the file `*.schema.json`:
+
+| In the schema | Becomes |
+| --- | --- |
+| the root object, and each object in `$defs` (or `definitions`) | an object type; `title` is its display name |
+| a property whose `$ref` is another object definition | a many-to-one link; an `array` whose `items` refer to one is many-to-many |
+| a property whose `$ref` is an enum or scalar definition | that definition, read into the property |
+| `type` with `format: date` / `date-time` | the `date` / `timestamp` base type; `number` is `double` |
+| `required`; `anyOf` with `{"type": "null"}` (Pydantic's `Optional`) | required, unless nullable |
+| `enum`, `const`, `minimum`, `maximum`, `minLength`, `maxLength`, `pattern` | the property's value rules |
+
+JSON Schema has no notion of a key, so a required `id`, `<type>Id`, `<type>_id`, `key`,
+`code` or `symbol` is taken as the primary key and the report says so; change it before
+publishing if it is wrong. `exclusiveMinimum`, `exclusiveMaximum`, `multipleOf` and array
+sizes have no manifest form and are reported.
+
 ## Steps
 
 The platform's own CLI talks to a running server (`--base-url`, default
@@ -33,7 +53,8 @@ The platform's own CLI talks to a running server (`--base-url`, default
 1. Create a package in the project that will own it:
    `POST /ontology-packages {"id": "portfolio", "organization_id": "...", "owning_project_id": "...", "display_name": "Portfolio"}`.
 2. Import the file as a version:
-   `python oms/ontology_cli.py import-rdf --package portfolio --version 0.1.0 --input portfolio.ttl`.
+   `python oms/ontology_cli.py import-rdf --package portfolio --version 0.1.0 --input portfolio.ttl`
+   (or `--input signal.schema.json` for a JSON Schema).
    The answer gives the version's checksum, its validation status and the import report.
    A file with no usable class, or one that is not valid Turtle or JSON-LD, is refused
    with a 422 that says why.

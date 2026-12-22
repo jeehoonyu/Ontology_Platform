@@ -27,6 +27,11 @@ none was measured against a published method.
   `sh:pattern` and `sh:in` match the constraints a property here can declare. Its
   validation report (one `sh:ValidationResult` per failure, naming the focus node, path,
   value, source constraint component and severity) is the shape I3 adopts.
+- **JSON Schema 2020-12** ([validation vocabulary, draft-bhutton-json-schema-validation-00](https://json-schema.org/draft/2020-12/draft-bhutton-json-schema-validation-00))
+  for projects that never wrote OWL. Pydantic, FastAPI and most API tools emit it, and its
+  `enum`, `const`, `minimum`, `maximum`, `minLength`, `maxLength`, `pattern` and `required`
+  are again the platform's own value rules; `format` `date` and `date-time` name its two
+  temporal base types.
 - **Turtle** ([W3C Recommendation, 25 February 2014](https://www.w3.org/TR/2014/REC-turtle-20140225/))
   and JSON-LD as the two syntaxes, read and written without adding a dependency.
 - **The OOPS! pitfall catalogue** ([oops.linkeddata.es/catalogue.jsp](http://oops.linkeddata.es/catalogue.jsp),
@@ -45,6 +50,7 @@ none was measured against a published method.
 | **I4** | Manifest validation rejects what install would get wrong: an unknown property base type, an invalid pattern, a primary key on a type that cannot be a key, duplicate link or action ids, an action mutation aimed at a type the package lacks, and a package naming itself as a dependency; an installed action's mutations point at the installed type | **Met** | `_validate_manifest`; install now rewrites `object_mutations[].object_type_id` to `<namespace>__<id>`, where it used to copy the source project's id so the installed action failed with "belongs to another project". A dependency cycle cannot form, because a version may name only published versions and those are immutable. Same test, which runs the installed action |
 | **I5** | The OOPS! catalogue pitfalls that apply to this model are detected, each under its catalogue code and name: P03, P04, P07, P08, P21, P22, P23, P32, P35 and, for packages, P41 | **Met** | `oms/app/ontology_pitfalls.py`; package validation carries `pitfalls` beside its verdict without changing it; `GET /ontology/pitfalls?project_id=` scans a project. P13 (undeclared inverses) does not apply: a link type here is already traversable both ways. Same test |
 | **I6** | Adding another project's model has a written path, from file to installed package, that a test runs end to end | **Met** | [ADDING_A_PROJECT.md](ADDING_A_PROJECT.md); `oms/ontology_cli.py import-rdf` / `export-rdf`; the HTTP half of `test_ontology_interchange.py` |
+| **I7** | A JSON Schema, as Pydantic and most API tools emit it, becomes a valid package version: object definitions become object types, references to them links (an array of references many-to-many), value rules and formats carry over, Optional fields are not required, and what was guessed (the key) or left out (exclusive bounds, multipleOf, array sizes) is reported | **Met** | `POST /ontology-packages/{id}/versions/import-rdf` with `format: jsonschema`; `ontology_cli.py import-rdf --input model.schema.json`; `python oms/test_ontology_interchange.py` (a Pydantic-shaped trading signal model) |
 
 ## Limits
 

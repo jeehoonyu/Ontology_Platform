@@ -94,10 +94,10 @@ def build_parser() -> argparse.ArgumentParser:
     export_rdf.add_argument("--format", choices=["turtle", "jsonld"])
     export_rdf.add_argument("--output", required=True, type=Path)
 
-    import_rdf = commands.add_parser("import-rdf", help="Create a package version from an OWL/RDFS/SHACL file")
+    import_rdf = commands.add_parser("import-rdf", help="Create a package version from an OWL/RDFS/SHACL file or a JSON Schema")
     import_rdf.add_argument("--package", required=True)
     import_rdf.add_argument("--version", required=True)
-    import_rdf.add_argument("--format", choices=["turtle", "jsonld"])
+    import_rdf.add_argument("--format", choices=["turtle", "jsonld", "jsonschema"])
     import_rdf.add_argument("--input", required=True, type=Path)
     return parser
 
@@ -105,6 +105,9 @@ def build_parser() -> argparse.ArgumentParser:
 def _rdf_format(path: Path, explicit: str | None) -> str:
     if explicit:
         return explicit
+    name = path.name.lower()
+    if name.endswith(".schema.json"):
+        return "jsonschema"
     return "jsonld" if path.suffix.lower() in (".jsonld", ".json") else "turtle"
 
 

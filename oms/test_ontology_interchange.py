@@ -326,11 +326,73 @@ ok(client.get("/ontology-packages/portfolio/versions/0.1.0/export/rdf"), "a proj
 active[0] = carol
 ok(client.get("/ontology-packages/portfolio/versions/0.1.0/export/rdf"), "another organization cannot export", 403)
 
+# --- 4b. A JSON Schema, as Pydantic and most API tools emit (I7) ----------------------------
+
+PYDANTIC = {
+    "title": "Signal", "type": "object", "description": "A buy or sell call on one ticker",
+    "properties": {
+        "id": {"title": "Id", "type": "string"},
+        "action": {"$ref": "#/$defs/Action"},
+        "confidence": {"title": "Confidence", "type": "number", "minimum": 0, "maximum": 1},
+        "issued": {"title": "Issued", "type": "string", "format": "date-time"},
+        "ticker": {"$ref": "#/$defs/Ticker"},
+        "peers": {"title": "Peers", "type": "array", "items": {"$ref": "#/$defs/Ticker"}},
+        "tags": {"title": "Tags", "type": "array", "items": {"type": "string"}},
+        "note": {"anyOf": [{"type": "string", "maxLength": 280}, {"type": "null"}], "default": None, "title": "Note"},
+        "edge": {"title": "Edge", "type": "number", "exclusiveMinimum": 0},
+    },
+    "required": ["id", "action", "confidence", "issued", "ticker", "note"],
+    "$defs": {
+        "Action": {"title": "Action", "enum": ["BUY", "SELL", "HOLD"], "type": "string"},
+        "Ticker": {"title": "Ticker", "type": "object", "description": "A listed equity",
+                   "properties": {"symbol": {"title": "Symbol", "type": "string", "pattern": "^[A-Z.]{1,6}$"},
+                                  "listed": {"title": "Listed", "type": "string", "format": "date"},
+                                  "lot": {"title": "Lot", "type": "integer", "minimum": 1}},
+                   "required": ["symbol"]},
+    },
+}
+schema_import = oi.import_text(json.dumps(PYDANTIC), "jsonschema", package_id="signals")
+types = {item["id"]: item for item in schema_import.manifest["object_types"]}
+check(set(types) == {"Signal", "Ticker"}, "the root model and each object definition become object types", sorted(types))
+signal = types["Signal"]["properties"]
+check(signal["action"]["enum"] == ["BUY", "SELL", "HOLD"] and signal["action"]["required"] is True,
+      "a reference to an enum definition is read into the property", signal["action"])
+check(signal["confidence"]["base_type"] == "double" and signal["confidence"]["minimum"] == 0 and signal["confidence"]["maximum"] == 1,
+      "number with bounds", signal["confidence"])
+check(signal["issued"]["base_type"] == "timestamp" and types["Ticker"]["properties"]["listed"]["base_type"] == "date",
+      "format date-time and date pick the temporal base types")
+check(signal["note"]["required"] is False and signal["note"]["max_length"] == 280,
+      "an Optional field (anyOf with null) is not required, and keeps its rule", signal["note"])
+check(signal["tags"]["base_type"] == "array", "an array of strings is an array property")
+check("minimum" not in signal["edge"], "exclusiveMinimum is not passed off as inclusive")
+check(types["Ticker"]["primary_key"] == "symbol" and types["Signal"]["primary_key"] == "id",
+      "a required id or symbol is taken as the key, and the report says so")
+links = {item["id"]: item for item in schema_import.manifest["link_types"]}
+check(links["ticker"]["cardinality"] == "MANY_TO_ONE" and links["peers"]["cardinality"] == "MANY_TO_MANY"
+      and links["peers"]["target_object_type_id"] == "Ticker", "references to an object become links; an array of them many-to-many", links)
+codes = {item["code"] for item in schema_import.report["notes"]}
+check({"PRIMARY_KEY_GUESSED", "CONSTRAINT_NOT_CARRIED", "DEFINITIONS_INLINED"} <= codes, "the report says what was guessed or left out", codes)
+with SessionLocal() as db:
+    from app.ontology_packages import _validate_manifest  # noqa: E402
+    check(_validate_manifest(db, schema_import.manifest)["status"] == "PASS", "the result is a valid manifest")
+try:
+    oi.import_text("[1, 2]", "jsonschema", package_id="x")
+    check(False, "a JSON Schema must be an object")
+except oi.InterchangeError:
+    check(True, "a JSON Schema must be an object")
+active[0] = alice
+ok(client.post("/ontology-packages", json={"id": "signals", "organization_id": "acme", "owning_project_id": "research",
+                                           "display_name": "Signals (JSON Schema)"}), "create a package for a JSON Schema", 201)
+from_schema = ok(client.post("/ontology-packages/signals/versions/import-rdf",
+                             json={"version": "1.0.0", "format": "jsonschema", "content": json.dumps(PYDANTIC)}), "import it over HTTP", 201)
+check(from_schema["validation"]["status"] == "PASS" and from_schema["import_report"]["object_types"] == 2, "and it validates", from_schema["validation"])
+
 # --- 5. The command line ----------------------------------------------------------------------
 
 import ontology_cli  # noqa: E402
 
-check(ontology_cli._rdf_format(Path("model.ttl"), None) == "turtle" and ontology_cli._rdf_format(Path("m.jsonld"), None) == "jsonld",
+check(ontology_cli._rdf_format(Path("model.ttl"), None) == "turtle" and ontology_cli._rdf_format(Path("m.jsonld"), None) == "jsonld"
+      and ontology_cli._rdf_format(Path("signal.schema.json"), None) == "jsonschema",
       "the CLI picks the syntax from the file extension")
 args = ontology_cli.build_parser().parse_args(["import-rdf", "--package", "p", "--version", "1.0.0", "--input", "x.ttl"])
 check(args.command == "import-rdf" and args.input == Path("x.ttl"), "import-rdf is a CLI command")
