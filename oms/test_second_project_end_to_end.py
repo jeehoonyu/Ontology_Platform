@@ -18,6 +18,9 @@ What each condition guards:
   I12  A second project loading the same individuals prefixes their ids; without the
        prefix the run fails with an error that says what to do.
   I13  `/ontology/validate` accepts every operation the pipeline executor runs.
+  I14  An upgrade that would make stored objects fail their type's new rules is refused
+       unless allowed, and a preview shows which objects, which dropped properties still
+       hold values, and which resources the new version leaves in place.
 
   python oms/test_second_project_end_to_end.py
 """
@@ -264,5 +267,61 @@ ok(client.post("/pipelines", json={"id": "pl_bad", "project_id": "depot", "displ
                                    "steps": [{"operation": "teleport"}]}), "a pipeline with a step no one runs")
 validation = ok(client.get("/ontology/validate?project_id=depot"), "validate once more")
 check([issue["code"] for issue in validation["issues"]] == ["pipeline_unknown_operation"], "is still reported", validation["issues"])
+
+# --- 4. Upgrading a package over stored objects (I14) ------------------------------------------
+
+def publish(version_id, content):
+    imported = ok(client.post("/ontology-packages/logistics/versions/import-rdf",
+                              json={"version": version_id, "format": "turtle", "content": content}), f"import {version_id}", 201)
+    ok(client.post(f"/ontology-packages/logistics/versions/{version_id}/publish", json={"expected_checksum": imported["checksum"]}),
+       f"publish {version_id}")
+    return imported
+
+
+ADDITIVE = MODEL + "lg:openedOn a owl:DatatypeProperty ; rdfs:domain lg:Warehouse ; rdfs:range xsd:date .\n"
+publish("1.1.0", ADDITIVE)
+upgrade = ok(client.post("/ontology-packages/logistics/versions/1.1.0/install", json={"target_project_id": "depot", "namespace": "lg"}),
+             "an additive upgrade installs", 201)
+check(upgrade["impact"]["objects_checked"] == 4 and upgrade["impact"]["newly_invalid_objects"] == 0,
+      "I14: it checks every stored object and breaks none", upgrade["impact"])
+
+BREAKING = (MODEL.replace("lg:city a owl:DatatypeProperty ; rdfs:domain lg:Warehouse ; rdfs:range xsd:string .\n", "")
+            .replace("lg:storedAt a owl:ObjectProperty ; rdfs:domain lg:Shipment ; rdfs:range lg:Warehouse .\n", "")
+            .replace('sh:property [ sh:path lg:code ; sh:minCount 1 ; sh:pattern "^[A-Z]{3}$" ] .',
+                     'sh:property [ sh:path lg:code ; sh:minCount 1 ; sh:pattern "^[A-Z]{3}$" ] ;\n'
+                     '  sh:property [ sh:path lg:capacity ; sh:minCount 1 ; sh:datatype xsd:integer ] .'))
+check("lg:city" not in BREAKING and "lg:storedAt" not in BREAKING and "lg:capacity" in BREAKING, "the breaking model is what it says")
+publish("2.0.0", BREAKING)
+preview = ok(client.post("/ontology-packages/logistics/versions/2.0.0/install/preview",
+                         json={"target_project_id": "depot", "namespace": "lg"}), "preview the breaking upgrade")
+impact = preview["impact"]
+check(preview["dry_run"] is True and preview["would_be_refused"] is True and preview["previous_version"] == "1.1.0",
+      "the preview says the install would be refused", preview)
+check(impact["newly_invalid_objects"] == 2 and impact["by_type"]["lg__Warehouse"]["newly_invalid"] == 2
+      and "Missing required property 'capacity'" in impact["by_type"]["lg__Warehouse"]["examples"][0]["errors"],
+      "both warehouses would miss the new required property", impact)
+check(impact["by_type"]["lg__Warehouse"]["dropped_properties_with_values"] == {"city": 2},
+      "and their city values would no longer be declared", impact["by_type"]["lg__Warehouse"])
+check({"resource_type": "link_type", "resource_id": "lg__storedAt"} in impact["resources_left_in_place"],
+      "the link type the new version drops is named as left in place", impact["resources_left_in_place"])
+with SessionLocal() as db:
+    warehouse = db.get(models.ObjectType, "lg__Warehouse")
+    check("city" in warehouse.properties and "capacity" not in warehouse.properties, "the preview wrote nothing")
+refused = ok(client.post("/ontology-packages/logistics/versions/2.0.0/install", json={"target_project_id": "depot", "namespace": "lg"}),
+             "the breaking upgrade is refused", 409)
+check(refused["detail"]["impact"]["newly_invalid_objects"] == 2 and "allow_invalid_objects" in refused["detail"]["message"],
+      "with the impact, and the way to go ahead anyway", refused["detail"])
+installations = ok(client.get("/ontology-package-installations?project_id=depot"), "list installations")
+check([row["version"] for row in installations if row["status"] == "ACTIVE" and row["namespace"] == "lg"] == ["1.1.0"],
+      "the refused install left 1.1.0 active", installations)
+forced = ok(client.post("/ontology-packages/logistics/versions/2.0.0/install",
+                        json={"target_project_id": "depot", "namespace": "lg", "allow_invalid_objects": True}),
+            "with allow_invalid_objects it installs", 201)
+check(forced["impact"]["newly_invalid_objects"] == 2, "and still reports what it broke", forced["impact"])
+again = ok(client.post("/ontology-packages/logistics/versions/2.0.0/install/preview",
+                       json={"target_project_id": "depot", "namespace": "lg"}), "preview the same version again")
+check(again["impact"]["newly_invalid_objects"] == 0 and again["impact"]["already_invalid_objects"] == 2
+      and again["would_be_refused"] is False,
+      "objects that were already failing are not blamed on a reinstall", again["impact"])
 
 print(f"second project end to end: {passed} checks passed")

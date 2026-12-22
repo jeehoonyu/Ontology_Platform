@@ -94,6 +94,16 @@ The platform's own CLI talks to a running server (`--base-url`, default
     its key at import (step 3's report says `KEY_ADDED`), so the health run finds no error;
     what it still warns about (no description, no title key, no object view) is yours to fill in.
 
+## Upgrading
+
+Publish the new model as a new version and install it under the same namespace. First
+`POST /ontology-packages/{id}/versions/{v}/install/preview` with the same body: it shows which
+stored objects the new version would make invalid (a new required property, a tighter rule),
+which values sit in properties it no longer declares, and which resources it leaves in place.
+An install that would break objects that were valid is refused until they are fixed, or until
+you install with `"allow_invalid_objects": true`. `POST /ontology-package-installations/{id}/rollback`
+returns to the previous version.
+
 Going the other way, `python oms/ontology_cli.py export-rdf --package portfolio --version 0.1.0 --output portfolio.ttl`
 writes any version as OWL 2 + SHACL (`.jsonld` for JSON-LD), so another tool, or another
 installation of this platform, can read it. Read back here, an export is the same manifest

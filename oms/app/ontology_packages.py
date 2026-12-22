@@ -129,6 +129,9 @@ class PackageInstallRequest(BaseModel):
     target_project_id: str
     namespace: str = Field(min_length=1, max_length=80, pattern=r"^[A-Za-z][A-Za-z0-9_]*$")
     expected_checksum: Optional[str] = None
+    # An upgrade that would make objects already stored fail their type's new rules is
+    # refused unless the caller says it knows (I14); the preview route shows which.
+    allow_invalid_objects: bool = False
 
 
 def _checksum(manifest: Dict[str, Any]) -> str:
@@ -468,8 +471,89 @@ def _owned_resource(db: Session, project_id: str, resource_type: str, resource_i
     return db.query(OntologyPackageResource).filter(OntologyPackageResource.target_project_id == project_id, OntologyPackageResource.resource_type == resource_type, OntologyPackageResource.resource_id == resource_id).first()
 
 
+IMPACT_EXAMPLES = 5
+
+
+def _populated_types(db: Session, project_id: str, type_ids: List[str]) -> List[str]:
+    """Which of `type_ids` hold at least one object in the project, 500 types a query."""
+    ordered = sorted(set(type_ids))
+    found: List[str] = []
+    for start in range(0, len(ordered), 500):
+        found.extend(type_id for (type_id,) in db.query(models.ObjectInstance.object_type_id).filter(
+            models.ObjectInstance.project_id == project_id,
+            models.ObjectInstance.object_type_id.in_(ordered[start:start + 500]),
+        ).group_by(models.ObjectInstance.object_type_id))
+    return sorted(found)
+
+
+def _install_impact(db: Session, project_id: str, types: Dict[str, Any], profiles: Dict[str, Any],
+                    old_schemas: Dict[str, Dict[str, Any]], left_in_place: List[Dict[str, str]]) -> Dict[str, Any]:
+    """What an install does to the objects already stored in the types it writes (I14).
+
+    Runs after the install's rows are flushed and before they are committed, so the schema
+    it checks against is the one writes will use from then on. Every object of a type that
+    held objects before the install is checked, 500 a query in id order: against the new
+    schema, and against the schema the type had before, so an object that was already failing
+    is told apart from one this install breaks. Values held in a property the new version no
+    longer declares are counted: they stay stored, but nothing checks or shows them.
+    """
+    from . import ontology_runtime_v1
+    from .runtime import validate_object_properties
+
+    by_type: Dict[str, Dict[str, Any]] = {}
+    new_schemas = {type_id: ontology_runtime_v1._property_specs(db, types[type_id], profiles=profiles)[0]
+                   for type_id in old_schemas}
+    ordered = sorted(old_schemas)
+    for start in range(0, len(ordered), 500):
+        chunk = ordered[start:start + 500]
+        last_id = ""
+        while True:
+            rows = db.query(models.ObjectInstance.id, models.ObjectInstance.object_type_id,
+                            models.ObjectInstance.properties).filter(
+                models.ObjectInstance.project_id == project_id,
+                models.ObjectInstance.object_type_id.in_(chunk),
+                models.ObjectInstance.id > last_id,
+            ).order_by(models.ObjectInstance.id).limit(500).all()
+            if not rows:
+                break
+            last_id = rows[-1][0]
+            for object_id, type_id, properties in rows:
+                properties = properties if isinstance(properties, dict) else {}
+                new_schema, old_schema = new_schemas[type_id], old_schemas[type_id]
+                entry = by_type.setdefault(type_id, {"objects": 0, "newly_invalid": 0, "already_invalid": 0,
+                                                     "examples": [], "dropped_properties_with_values": {}})
+                entry["objects"] += 1
+                errors = validate_object_properties(types[type_id], properties, schema=new_schema)
+                if errors:
+                    if validate_object_properties(types[type_id], properties, schema=old_schema):
+                        entry["already_invalid"] += 1
+                    else:
+                        entry["newly_invalid"] += 1
+                        if len(entry["examples"]) < IMPACT_EXAMPLES:
+                            entry["examples"].append({"object_id": object_id, "errors": errors[:3]})
+                for name in old_schema:
+                    if name not in new_schema and properties.get(name) is not None:
+                        dropped = entry["dropped_properties_with_values"]
+                        dropped[name] = dropped.get(name, 0) + 1
+    return {"objects_checked": sum(entry["objects"] for entry in by_type.values()),
+            "newly_invalid_objects": sum(entry["newly_invalid"] for entry in by_type.values()),
+            "already_invalid_objects": sum(entry["already_invalid"] for entry in by_type.values()),
+            "by_type": {type_id: by_type[type_id] for type_id in sorted(by_type)},
+            "resources_left_in_place": left_in_place}
+
+
+@router.post("/ontology-packages/{package_id}/versions/{version}/install/preview")
+def preview_package_install(package_id: str, version: str, body: PackageInstallRequest, principal: Principal = Depends(require_permission("edit")), db: Session = Depends(get_db)):
+    """The install, applied and rolled back: what it would write and what it would do to stored objects."""
+    return _install(package_id, version, body, principal, db, dry_run=True)
+
+
 @router.post("/ontology-packages/{package_id}/versions/{version}/install", status_code=201)
 def install_package_version(package_id: str, version: str, body: PackageInstallRequest, principal: Principal = Depends(require_permission("edit")), db: Session = Depends(get_db)):
+    return _install(package_id, version, body, principal, db, dry_run=False)
+
+
+def _install(package_id: str, version: str, body: PackageInstallRequest, principal: Principal, db: Session, *, dry_run: bool) -> Dict[str, Any]:
     package = _package(db, package_id)
     tenancy.assert_project_permission(db, principal, package.owning_project_id, "view")
     tenancy.assert_project_permission(db, principal, body.target_project_id, "edit")
@@ -494,7 +578,7 @@ def install_package_version(package_id: str, version: str, body: PackageInstallR
         OntologyPackageInstallation.namespace == body.namespace,
         OntologyPackageInstallation.status == "ACTIVE",
     ).first()
-    if previous and previous.version == version:
+    if previous and previous.version == version and not dry_run:
         return {
             "id": previous.id, "package_id": package_id, "version": version,
             "target_project_id": body.target_project_id, "namespace": body.namespace,
@@ -534,6 +618,13 @@ def install_package_version(package_id: str, version: str, body: PackageInstallR
             raise HTTPException(status_code=409, detail={"message": "Target resource is owned outside this package installation", "resource_type": resource_type, "resource_id": resource_id})
         return ownership
 
+    # The schema each existing type has before this install, to tell an object this install
+    # breaks from one that was already failing.
+    from . import ontology_runtime_v1
+
+    old_schemas = {resource_id: ontology_runtime_v1._property_specs(db, existing_rows["object_type"][resource_id],
+                                                                    profiles=existing_profiles)[0]
+                   for resource_id in _populated_types(db, body.target_project_id, list(existing_rows["object_type"]))}
     object_id_map = {item["id"]: _resource_id(body.namespace, item["id"]) for item in manifest.get("object_types") or []}
     for item in object_items:
         resource_id = object_id_map[item["id"]]
@@ -622,13 +713,35 @@ def install_package_version(package_id: str, version: str, body: PackageInstallR
             db.add(owned["action_type"][resource_id])
         installed_resources.append({"resource_type": "action_type", "resource_id": resource_id, "source_resource_id": item["id"]})
 
+    # A previous version's resources this version no longer names stay installed, with their
+    # data; the install says so rather than leaving them unmentioned.
+    now_installed = {(item["resource_type"], item["resource_id"]) for item in installed_resources}
+    left_in_place = [{"resource_type": item.get("resource_type"), "resource_id": item.get("resource_id")}
+                     for item in (previous.installed_resources if previous else None) or []
+                     if isinstance(item, dict) and (item.get("resource_type"), item.get("resource_id")) not in now_installed]
+    db.flush()
+    impact = _install_impact(db, body.target_project_id, existing_rows["object_type"], existing_profiles,
+                             old_schemas, left_in_place)
+    if dry_run:
+        db.rollback()
+        return {"dry_run": True, "package_id": package_id, "version": version, "target_project_id": body.target_project_id,
+                "namespace": body.namespace, "installed_resources": installed_resources,
+                "previous_version": previous.version if previous else None, "impact": impact,
+                "would_be_refused": bool(impact["newly_invalid_objects"]) and not body.allow_invalid_objects}
+    if impact["newly_invalid_objects"] and not body.allow_invalid_objects:
+        db.rollback()
+        raise HTTPException(status_code=409, detail={
+            "message": "This version would make objects already stored fail their type's rules; fix them, or "
+                       "install with allow_invalid_objects",
+            "impact": impact})
     installation = OntologyPackageInstallation(id=installation_id, package_id=package_id, package_version_id=row.id, version=version, target_project_id=body.target_project_id, namespace=body.namespace, status="ACTIVE", installed_resources=installed_resources, prior_state=prior_state, previous_installation_id=previous.id if previous else None, installed_by=principal.id, installed_at=now, rolled_back_at=None)
     db.add(installation)
     if previous:
         previous.status = "SUPERSEDED"
-    _audit(db, principal, "ontology.package.installed", installation.id, {"package_id": package_id, "version": version, "target_project_id": body.target_project_id, "namespace": body.namespace, "checksum": row.checksum, "resources": installed_resources})
+    _audit(db, principal, "ontology.package.installed", installation.id, {"package_id": package_id, "version": version, "target_project_id": body.target_project_id, "namespace": body.namespace, "checksum": row.checksum, "resources": installed_resources,
+                                                                        "newly_invalid_objects": impact["newly_invalid_objects"]})
     db.commit()
-    return {"id": installation.id, "package_id": package_id, "version": version, "target_project_id": body.target_project_id, "namespace": body.namespace, "status": installation.status, "installed_resources": installed_resources, "previous_installation_id": installation.previous_installation_id, "installed_at": now}
+    return {"id": installation.id, "package_id": package_id, "version": version, "target_project_id": body.target_project_id, "namespace": body.namespace, "status": installation.status, "installed_resources": installed_resources, "previous_installation_id": installation.previous_installation_id, "installed_at": now, "impact": impact}
 
 
 @router.get("/ontology-package-installations")
