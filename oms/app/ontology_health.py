@@ -11,8 +11,8 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
-from sqlalchemy import Integer, JSON, String, distinct, exists, func, or_
-from sqlalchemy.orm import Mapped, Session, mapped_column
+from sqlalchemy import Integer, JSON, String, and_, distinct, exists, func, or_
+from sqlalchemy.orm import Mapped, Session, aliased, mapped_column
 
 from . import models, models_action, object_views_ops, ontology_core, ontology_pitfalls, ops_control, platform_core, property_masking, runtime, tenancy, workspace_routes
 from .database import Base, get_db
@@ -416,13 +416,35 @@ def _evaluate_health(db: Session, body: OntologyHealthRequest) -> tuple[List[Dic
     targets = dict(link_query.with_entities(per_type, func.count(distinct(models.LinkInstance.target_object_id))).group_by(per_type).all())
     pair_rows = link_query.with_entities(per_type, models.LinkInstance.source_object_id, models.LinkInstance.target_object_id).distinct().subquery()
     pairs = dict(db.query(pair_rows.c.link_type_id, func.count()).group_by(pair_rows.c.link_type_id).all())
+    # The write path (`runtime.validate_link_instance_candidate`) also refuses a link whose
+    # ends are of the wrong types; links stored before a type changed, or by a writer that
+    # skipped the check, are counted here, per link type, in one grouped read.
+    source_object, target_object = aliased(models.ObjectInstance), aliased(models.ObjectInstance)
+    mismatched = dict(link_query.join(models.LinkType, models.LinkType.id == models.LinkInstance.link_type_id).join(
+        source_object, and_(source_object.id == models.LinkInstance.source_object_id, source_object.project_id == body.project_id),
+    ).join(
+        target_object, and_(target_object.id == models.LinkInstance.target_object_id, target_object.project_id == body.project_id),
+    ).filter(or_(source_object.object_type_id != models.LinkType.source_object_type_id,
+                 target_object.object_type_id != models.LinkType.target_object_type_id)).with_entities(
+        per_type, func.count()).group_by(per_type).all())
+    for link in scoped_links:
+        if mismatched.get(link.id):
+            _finding(findings, code="LINK_END_TYPE_MISMATCH", severity="ERROR", category="relationships", resource_type="link_type",
+                     resource_id=link.id, object_type_id=link.source_object_type_id, title="Links join objects of the wrong types",
+                     detail=f"{mismatched[link.id]} links do not join a {link.source_object_type_id} to a {link.target_object_type_id}.",
+                     recommendation="Remove or re-point these links; every write path refuses them.", count=mismatched[link.id])
     for link in scoped_links:
         total = totals.get(link.id, 0)
         violations = total - pairs.get(link.id, 0)
-        if link.cardinality == "ONE_TO_ONE":
+        # The same meanings as the write path, which reads the cardinality case-blind:
+        # MANY_TO_ONE allows one target per source, ONE_TO_MANY one source per target.
+        cardinality = (link.cardinality or "MANY_TO_MANY").upper()
+        if cardinality == "ONE_TO_ONE":
             violations += (total - sources.get(link.id, 0)) + (total - targets.get(link.id, 0))
-        elif link.cardinality == "ONE_TO_MANY":
+        elif cardinality == "ONE_TO_MANY":
             violations += total - targets.get(link.id, 0)
+        elif cardinality == "MANY_TO_ONE":
+            violations += total - sources.get(link.id, 0)
         if violations:
             _finding(findings, code="CARDINALITY_VIOLATION", severity="ERROR", category="relationships", resource_type="link_type", resource_id=link.id,
                      object_type_id=link.source_object_type_id, title="Link cardinality is violated",
