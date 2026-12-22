@@ -475,6 +475,9 @@ def _owned_resource(db: Session, project_id: str, resource_type: str, resource_i
 
 
 IMPACT_EXAMPLES = 5
+# The impact check reads every stored object of a rewritten type, a page of this many at a
+# time in id order until none is left; it is a batch size, not a cap on what is checked.
+IMPACT_PAGE_SIZE = 500
 
 
 def _populated_types(db: Session, project_id: str, type_ids: List[str]) -> List[str]:
@@ -516,7 +519,7 @@ def _install_impact(db: Session, project_id: str, types: Dict[str, Any], profile
                 models.ObjectInstance.project_id == project_id,
                 models.ObjectInstance.object_type_id.in_(chunk),
                 models.ObjectInstance.id > last_id,
-            ).order_by(models.ObjectInstance.id).limit(500).all()
+            ).order_by(models.ObjectInstance.id).limit(IMPACT_PAGE_SIZE).all()
             if not rows:
                 break
             last_id = rows[-1][0]
