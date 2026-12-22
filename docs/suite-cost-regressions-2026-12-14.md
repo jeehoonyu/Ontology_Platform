@@ -64,3 +64,18 @@ Three routes the 0069 census never saw arrived above the ceiling of 6:
 | `POST /domains/maintenance/bootstrap` | 20 |
 | `POST /domains/sentinel/bootstrap` | 13 |
 | `POST /classification/compute-data` | 7 |
+
+## Driven back, 2026-12-22
+
+| Route | Was | Now | How |
+| --- | --- | --- | --- |
+| `POST /ontology/health/run` | 1000 | 1 | Every type's objects come from one statement ordered by type, folded type by type, in place of a statement per type. `test_ontology_health_type_bounds.py` now allows 60 statements for 1,000 types, not 1,060. |
+| `GET /jobs/summary` | 20 | 1 | Reaping stale jobs reads the running jobs' leases 500 jobs a query, not one query per running job. `test_jobs_summary_bounds.py` no longer allows two statements per running job. |
+| `GET /notepad/documents/{document_id}/render` | 20 | 1 | The counts every table and count-metric block needs come from one grouped query, and each table's first five ids from one windowed query. `test_notepad_block_bounds.py` checks that no statement shape runs once per block. |
+
+Not yet driven back, and why:
+
+- `POST /api/v1/streams/processors/{processor_id}/process` reads, for each event, its join input and its matches. The matches depend on rows the same run added a moment earlier and on rows other runs committed meanwhile, so batching them changes join semantics. That needs a design, not a rewrite at night.
+- `POST /pipeline-builder/graphs/{graph_id}/deliver` closes each delivered object's open bitemporal interval with one UPDATE. That is in `ontology_runtime_v1`, the single path every object write takes. A batched close is possible, but it changes the core write path and wants its owner's review.
+- `POST /decision/evaluate` and `POST /decision/scenarios` repeat a read once per batch of 500 objects. That is bounded by the data size, not per item.
+- `POST /domains/maintenance/bootstrap` and `GET /system/event-consistency` repeat SQLite schema introspection (`PRAGMA table_info`, `sqlite_master`), which production PostgreSQL does not run.

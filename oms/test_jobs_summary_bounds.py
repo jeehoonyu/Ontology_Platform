@@ -3,8 +3,9 @@
 `GET /jobs/summary` loaded every job the caller can see as a full row, payload and result
 included, to count them by status and type and find the oldest queued one, then loaded the
 leases of all of them through a list of every job id. It now counts and finds the oldest in
-SQL and matches leases to the caller's jobs with a join. Running jobs are still read, one by
-one, to reap stale ones, so the corpus keeps them few. Measured as the high-water mark of the
+SQL and matches leases to the caller's jobs with a join. Running jobs are read to reap stale
+ones, and since K10 of GOAL_CONTINUOUS their leases are read 500 jobs a query rather than one
+query per running job. Measured as the high-water mark of the
 session's identity map, and checked against the counts worked out here.
 
 Run from the repository root:  python oms/test_jobs_summary_bounds.py
@@ -101,7 +102,7 @@ with IdentityMapWatch() as watch, StatementCount() as statements:
 check(response.status_code == 200, "the summary answers", response.text[:300])
 body = response.json()
 check(watch.peak <= CEILING, f"held at most {CEILING} rows, not every job", watch.peak)
-check(statements.count <= STATEMENT_CEILING + 2 * RUNNING, "no statement per job beyond the running ones", statements.count)
+check(statements.count <= STATEMENT_CEILING, "no statement per job, running ones included", statements.count)
 check(body["reaped_stale_jobs"] == 0, "no running job was stale", body["reaped_stale_jobs"])
 check(body["counts"] == dict(Counter(row["status"] for row in jobs)), "jobs by status as the old count", body["counts"])
 by_type = {}

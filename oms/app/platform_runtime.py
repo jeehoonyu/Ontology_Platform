@@ -2822,8 +2822,15 @@ def _reap_stale_jobs(db: Session) -> int:
     running = db.query(PlatformJob).filter(
         PlatformJob.status == "RUNNING",
     ).with_for_update(skip_locked=True).all()
+    # Each running job's lease, read 500 jobs a query, in place of one query per job (K10 of
+    # GOAL_CONTINUOUS: GET /jobs/summary repeated the lease read 20 times for 20 running jobs).
+    leases: Dict[str, PlatformJobLease] = {}
+    running_ids = [row.id for row in running]
+    for start in range(0, len(running_ids), 500):
+        for found in db.query(PlatformJobLease).filter(PlatformJobLease.job_id.in_(running_ids[start:start + 500])):
+            leases.setdefault(found.job_id, found)
     for row in running:
-        lease = _lease_for_job(db, row.id)
+        lease = leases.get(row.id)
         execution = _execution(row)
         timed_out = bool(row.started_at and row.started_at + int(execution.get("timeout_seconds", 900)) <= now)
         lease_expired = not lease or lease.expires_at <= now
@@ -2833,7 +2840,8 @@ def _reap_stale_jobs(db: Session) -> int:
         reason = "timeout" if timed_out else "lease_expired"
         prior_worker_id = lease.worker_id if lease else None
         prior_lease_expires_at = lease.expires_at if lease else None
-        _release_job_lease(db, row.id)
+        if lease:
+            db.delete(lease)
         row.updated_at = now
         row.error = f"Worker execution {reason.replace('_', ' ')}"
         if row.attempt < max_attempts:
