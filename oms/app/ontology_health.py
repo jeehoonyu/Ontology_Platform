@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import Integer, JSON, String, distinct, exists, func, or_
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
-from . import models, models_action, object_views_ops, ontology_core, ontology_pitfalls, ops_control, platform_core, property_masking, tenancy, workspace_routes
+from . import models, models_action, object_views_ops, ontology_core, ontology_pitfalls, ops_control, platform_core, property_masking, runtime, tenancy, workspace_routes
 from .database import Base, get_db
 from .production_auth import Principal, require_permission
 
@@ -112,29 +112,6 @@ def _type_facts(db: Session, type_ids: List[str]) -> tuple[Dict[str, Any], set, 
         governed.update(value for (value,) in db.query(Rule.object_type_id)
                         .filter(Rule.object_type_id.in_(batch), Rule.active == True).distinct())  # noqa: E712
     return profiles, viewed, governed
-
-
-def _matches_type(value: Any, base_type: str) -> bool:
-    if value is None:
-        return True
-    kind = base_type or "string"
-    if kind in {"string", "date", "timestamp", "attachment", "mediaReference", "timeSeries", "marking", "cipherText"}:
-        return isinstance(value, str)
-    if kind in {"byte", "short", "integer", "long"}:
-        return isinstance(value, int) and not isinstance(value, bool)
-    # `number` is the local schema's numeric type (ontology_core.LOCAL_SCHEMA_TYPES), the one
-    # the write path checks as a number. Missing here, it fell through to "anything goes".
-    if kind in {"float", "double", "decimal", "number"}:
-        return isinstance(value, (int, float)) and not isinstance(value, bool)
-    if kind == "boolean":
-        return isinstance(value, bool)
-    if kind in {"array", "vector"}:
-        return isinstance(value, list)
-    if kind in {"struct", "object", "json"}:
-        return isinstance(value, dict)
-    if kind in {"geopoint", "geoshape", "geometry", "geojson"}:
-        return isinstance(value, (dict, list, str))
-    return True
 
 
 SAMPLE_LIMIT = 20
@@ -313,7 +290,10 @@ def _evaluate_health(db: Session, body: OntologyHealthRequest) -> tuple[List[Dic
                 if value is not None:
                     checked_values += 1
                     base_type = str((spec or {}).get("base_type") or (spec or {}).get("type") or "string") if isinstance(spec, dict) else str(spec)
-                    if _matches_type(value, base_type):
+                    # The write path's own check (I8): the run used a looser copy of its own,
+                    # which flagged a list in a `json` property that every write accepts, and
+                    # passed a geohash string in a `geopoint` property that every write refuses.
+                    if runtime._matches_type(value, runtime._schema_type(spec)):
                         valid_values += 1
                         for component, message in _rule_failures(rules.get(name), value):
                             broken_rules[(name, component)] += 1

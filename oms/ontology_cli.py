@@ -99,6 +99,11 @@ def build_parser() -> argparse.ArgumentParser:
     import_rdf.add_argument("--version", required=True)
     import_rdf.add_argument("--format", choices=["turtle", "jsonld", "jsonschema"])
     import_rdf.add_argument("--input", required=True, type=Path)
+
+    rdf_records = commands.add_parser("rdf-records", help="Write the individuals in an RDF file as import-job records, one JSON file per class")
+    rdf_records.add_argument("--input", required=True, type=Path)
+    rdf_records.add_argument("--format", choices=["turtle", "jsonld"])
+    rdf_records.add_argument("--output-dir", required=True, type=Path)
     return parser
 
 
@@ -145,6 +150,16 @@ def execute(args: argparse.Namespace) -> Dict[str, Any]:
                        args.token, {"version": args.version, "format": fmt, "content": content})
         return {"package_id": result["package_id"], "version": result["version"], "checksum": result["checksum"],
                 "validation": result["validation"]["status"], "import_report": result["import_report"]}
+    if args.command == "rdf-records":
+        fmt = _rdf_format(args.input, args.format)
+        result = _call(args.base_url, "/ontology-packages/rdf/records", args.token,
+                       {"format": fmt, "content": args.input.read_text(encoding="utf-8")})
+        written = []
+        for class_name, rows in sorted(result["records"].items()):
+            target = args.output_dir / _safe_file_name(f"{class_name}.json")
+            _atomic_write(target, json.dumps(rows, indent=2, sort_keys=True) + "\n")
+            written.append(str(target.resolve()))
+        return {"counts": result["counts"], "files": written, "notes": result["notes"]}
     raise RuntimeError(f"Unsupported command: {args.command}")
 
 
