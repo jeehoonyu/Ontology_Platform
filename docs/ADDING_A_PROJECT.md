@@ -20,7 +20,7 @@ Whatever has no place in a package is listed in the import report instead of dro
 silently: a property with no domain, an unknown datatype, an exclusive bound (rules here
 are inclusive), `sh:flags`, a sequence or inverse path, `owl:imports` of a file outside
 this platform (import that file as its own package), and individuals, which are data and
-belong in a pipeline after the package is installed.
+belong in a pipeline after the package is installed (step 6 below).
 
 Turtle and JSON-LD are both read. A JSON-LD file must carry its context inline; a remote
 context is never fetched.
@@ -64,6 +64,15 @@ The platform's own CLI talks to a running server (`--base-url`, default
    `POST /ontology-packages/portfolio/versions/0.1.0/install {"target_project_id": "...", "namespace": "pf"}`.
    The types arrive as `pf__Equity` and so on, and the imported value rules are enforced
    on every write from then on.
+
+6. If the file also carries data (individuals such as `pf:apple a pf:Equity`), turn it into
+   import-job records: `python oms/ontology_cli.py rdf-records --input portfolio.ttl --output-dir records/`
+   writes one JSON file per class (or `POST /ontology-packages/rdf/records`). Each record is
+   keyed the way the import named the properties, with the individual's local name as `id`,
+   its IRI as `_iri`, and a reference to another individual as that individual's `id`. Send a
+   class's records to `POST /imports/json {"project_id": "...", "records": [...]}` in the
+   project that installed the types, and map the job onto the type there; the data then
+   arrives with the same checks and lineage as any other import.
 
 Going the other way, `python oms/ontology_cli.py export-rdf --package portfolio --version 0.1.0 --output portfolio.ttl`
 writes any version as OWL 2 + SHACL (`.jsonld` for JSON-LD), so another tool, or another

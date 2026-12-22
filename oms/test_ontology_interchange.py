@@ -326,6 +326,30 @@ ok(client.get("/ontology-packages/portfolio/versions/0.1.0/export/rdf"), "a proj
 active[0] = carol
 ok(client.get("/ontology-packages/portfolio/versions/0.1.0/export/rdf"), "another organization cannot export", 403)
 
+# --- 4a. The data in a file becomes import-job records (I9) -----------------------------------
+
+DATA = FOREIGN + r'''
+pf:msft a pf:Equity ; pf:ticker "MSFT" ; pf:shares 12 ; pf:board "NASDAQ" .
+pf:ust10 a pf:Bond ; pf:name "US Treasury 10y" ; pf:couponRate 4.25 ; pf:issuedBy pf:treasury .
+pf:treasury a pf:Issuer .
+pf:mine a pf:Portfolio ; pf:holds pf:apple, pf:msft, pf:ust10 ; pf:weight 1.0 .
+'''
+active[0] = alice
+converted = ok(client.post("/ontology-packages/rdf/records", json={"format": "turtle", "content": DATA}), "convert individuals to records")
+check(converted["counts"] == {"Bond": 1, "Equity": 2, "Issuer": 1, "Portfolio": 1}, "one list of records per class", converted["counts"])
+equities = {row["id"]: row for row in converted["records"]["Equity"]}
+check(equities["msft"]["ticker"] == "MSFT" and equities["msft"]["shares"] == 12 and equities["msft"]["board"] == "NASDAQ",
+      "literals keep their types, keyed like the imported properties", equities["msft"])
+check(converted["records"]["Bond"][0]["couponRate"] == 4.25 and converted["records"]["Bond"][0]["issuedBy"] == "treasury",
+      "a decimal stays a number, and a reference becomes the referenced record's id", converted["records"]["Bond"][0])
+check(sorted(converted["records"]["Portfolio"][0]["holds"]) == ["apple", "msft", "ust10"], "several values become a list")
+check(set(equities["msft"]) <= {"id", "_iri", "ticker", "shares", "board"} and equities["msft"]["_iri"] == "https://example.org/portfolio#msft",
+      "each record keeps its IRI", equities["msft"])
+job = ok(client.post("/imports/json", json={"project_id": "trading", "display_name": "Equities from RDF",
+                                             "records": converted["records"]["Equity"]}), "the records start an import job", 201)
+check(job["record_count"] == 2 and job["project_id"] == "trading", "with every record, in the project that installed the types", job)
+ok(client.post("/ontology-packages/rdf/records", json={"format": "turtle", "content": "@prefix x: <"}), "malformed data is refused", 422)
+
 # --- 4b. A JSON Schema, as Pydantic and most API tools emit (I7) ----------------------------
 
 PYDANTIC = {

@@ -1309,6 +1309,70 @@ def _apply_property_shape(graph: _Graph, target: IRI, property_shape: Term, new_
 
 
 # ---------------------------------------------------------------------------
+# Individuals -> records (I9)
+# ---------------------------------------------------------------------------
+#
+# A file can carry data as well as a model: `pf:apple a pf:Equity ; pf:ticker "AAPL"`. The
+# schema import reports such individuals and leaves them, because data enters this platform
+# through an import job and a pipeline, where it is mapped, checked and given lineage. This
+# turns them into the records an import job takes (`POST /imports/json {"records": [...]}`),
+# one list per class, keyed the way the schema import names properties, so a record lines up
+# with the installed type's properties.
+
+SCHEMA_TYPES = {OWL + "Class", RDFS + "Class", OWL + "DatatypeProperty", OWL + "ObjectProperty", OWL + "Ontology",
+                SH + "NodeShape", SH + "PropertyShape", OWL + "FunctionalProperty", OWL + "InverseFunctionalProperty",
+                RDF + "Property", OP + "ActionType", OWL + "AnnotationProperty", OWL + "TransitiveProperty",
+                OWL + "SymmetricProperty", OWL + "NamedIndividual"}
+MAX_RECORDS = 50000
+
+
+def triples_to_records(triples: List[Triple]) -> Dict[str, Any]:
+    graph = _Graph(triples)
+    class_iris = {subject for subject in graph.subjects_of_type(OWL + "Class", RDFS + "Class") if isinstance(subject, IRI)}
+    taken: set = set()
+    class_names: Dict[str, str] = {}
+
+    def class_name(iri: str) -> str:
+        if iri not in class_names:
+            class_names[iri] = _api_name(local_name(iri), taken, "Type")
+        return class_names[iri]
+
+    for iri in sorted(class_iris, key=lambda term: term.value):
+        class_name(iri.value)
+    individuals = [subject for subject in graph.by_subject if isinstance(subject, IRI)
+                   and (graph.types(subject) - SCHEMA_TYPES) and subject not in class_iris]
+    if len(individuals) > MAX_RECORDS:
+        raise InterchangeError(f"More than {MAX_RECORDS} individuals; split the file")
+    ids = {subject: local_name(subject.value) for subject in individuals}
+    records: Dict[str, List[Dict[str, Any]]] = {}
+    untyped_values = 0
+    for subject in sorted(individuals, key=lambda term: term.value):
+        types = sorted(graph.types(subject) - SCHEMA_TYPES)
+        for type_iri in types:
+            owner = class_name(type_iri)
+            record: Dict[str, Any] = {"id": ids[subject], "_iri": subject.value}
+            for predicate, values in sorted(graph.by_subject[subject].items()):
+                if predicate == RDF_TYPE:
+                    continue
+                key = _api_name(_property_local(predicate, owner), {"id", "_iri"}, "property")
+                converted = []
+                for value in values:
+                    if isinstance(value, Literal):
+                        converted.append(_literal_value(value))
+                    elif isinstance(value, IRI):
+                        converted.append(ids.get(value, value.value))
+                    else:
+                        untyped_values += 1
+                record[key] = converted[0] if len(converted) == 1 else converted
+            records.setdefault(owner, []).append(record)
+    notes = []
+    if untyped_values:
+        notes.append({"code": "BLANK_NODE_VALUES", "subject": "", "message": f"{untyped_values} value(s) were blank nodes, which have no record form; left out"})
+    return {"records": records, "counts": {name: len(rows) for name, rows in records.items()},
+            "individuals": len(individuals), "notes": notes}
+
+
+# ---------------------------------------------------------------------------
 # JSON Schema -> manifest (I7)
 # ---------------------------------------------------------------------------
 #
