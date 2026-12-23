@@ -11,8 +11,8 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
-from sqlalchemy import Integer, JSON, String, distinct, exists, func, or_
-from sqlalchemy.orm import Mapped, Session, mapped_column
+from sqlalchemy import Integer, JSON, String, and_, distinct, exists, func, or_
+from sqlalchemy.orm import Mapped, Session, aliased, mapped_column
 
 from . import models, models_action, object_views_ops, ontology_core, ontology_pitfalls, ops_control, platform_core, property_masking, runtime, tenancy, workspace_routes
 from .database import Base, get_db
@@ -241,8 +241,12 @@ def _evaluate_health(db: Session, body: OntologyHealthRequest) -> tuple[List[Dic
             _finding(findings, code="EMPTY_SCHEMA", severity="ERROR", category="schema", resource_type="object_type",
                      resource_id=object_type.id, object_type_id=object_type.id, title="Object type has no visible properties",
                      detail="The object type cannot carry a useful operational state.", recommendation="Add a primary key and operational properties.")
-        primary_key = profile.primary_key if profile else None
-        title_key = profile.title_key if profile else None
+        # A type with no profile keeps its keys in `__manager`, as a package install and the
+        # versioning import write them; capture and the pipeline builder read the same place.
+        manager = (object_type.properties or {}).get("__manager") if isinstance(object_type.properties, dict) else None
+        manager = manager if isinstance(manager, dict) else {}
+        primary_key = (profile.primary_key if profile else None) or manager.get("primary_key")
+        title_key = (profile.title_key if profile else None) or manager.get("title_key")
         if not primary_key or primary_key not in properties:
             _finding(findings, code="MISSING_PRIMARY_KEY", severity="ERROR", category="identity", resource_type="object_type",
                      resource_id=object_type.id, object_type_id=object_type.id, title="Stable primary key is not configured",
@@ -412,13 +416,29 @@ def _evaluate_health(db: Session, body: OntologyHealthRequest) -> tuple[List[Dic
     targets = dict(link_query.with_entities(per_type, func.count(distinct(models.LinkInstance.target_object_id))).group_by(per_type).all())
     pair_rows = link_query.with_entities(per_type, models.LinkInstance.source_object_id, models.LinkInstance.target_object_id).distinct().subquery()
     pairs = dict(db.query(pair_rows.c.link_type_id, func.count()).group_by(pair_rows.c.link_type_id).all())
+    # The write path (`runtime.validate_link_instance_candidate`) also refuses a link whose
+    # ends are of the wrong types; links stored before a type changed, or by a writer that
+    # skipped the check, are counted here, per link type, in one grouped read.
+    source_object, target_object = aliased(models.ObjectInstance), aliased(models.ObjectInstance)
+    mismatched = dict(link_query.join(models.LinkType, models.LinkType.id == models.LinkInstance.link_type_id).join(
+        source_object, and_(source_object.id == models.LinkInstance.source_object_id, source_object.project_id == body.project_id),
+    ).join(
+        target_object, and_(target_object.id == models.LinkInstance.target_object_id, target_object.project_id == body.project_id),
+    ).filter(or_(source_object.object_type_id != models.LinkType.source_object_type_id,
+                 target_object.object_type_id != models.LinkType.target_object_type_id)).with_entities(
+        per_type, func.count()).group_by(per_type).all())
     for link in scoped_links:
-        total = totals.get(link.id, 0)
-        violations = total - pairs.get(link.id, 0)
-        if link.cardinality == "ONE_TO_ONE":
-            violations += (total - sources.get(link.id, 0)) + (total - targets.get(link.id, 0))
-        elif link.cardinality == "ONE_TO_MANY":
-            violations += total - targets.get(link.id, 0)
+        if mismatched.get(link.id):
+            _finding(findings, code="LINK_END_TYPE_MISMATCH", severity="ERROR", category="relationships", resource_type="link_type",
+                     resource_id=link.id, object_type_id=link.source_object_type_id, title="Links join objects of the wrong types",
+                     detail=f"{mismatched[link.id]} links do not join a {link.source_object_type_id} to a {link.target_object_type_id}.",
+                     recommendation="Remove or re-point these links; every write path refuses them.", count=mismatched[link.id])
+    for link in scoped_links:
+        # The same meanings as the write path, which reads the cardinality case-blind:
+        # MANY_TO_ONE allows one target per source, ONE_TO_MANY one source per target.
+        violations = cardinality_violations(link.cardinality, {
+            "total": totals.get(link.id, 0), "pairs": pairs.get(link.id, 0),
+            "sources": sources.get(link.id, 0), "targets": targets.get(link.id, 0)})
         if violations:
             _finding(findings, code="CARDINALITY_VIOLATION", severity="ERROR", category="relationships", resource_type="link_type", resource_id=link.id,
                      object_type_id=link.source_object_type_id, title="Link cardinality is violated",
@@ -490,6 +510,50 @@ def _create_standard_view(db: Session, object_type: models.ObjectType, actor: st
         view.published_version_id = version.id
         version_id = version.id
     return {"created": True, "view_id": view.id, "object_type_id": object_type.id, "published_version_id": version_id, "property_count": len(visible), "link_type_count": len(linked)}
+
+
+def cardinality_violations(cardinality: Optional[str], counts: Dict[str, int]) -> int:
+    """Links over what `cardinality` allows, from per-link-type counts: `total` links, distinct
+    `pairs`, distinct `sources` and distinct `targets`. The meanings are the write path's."""
+    total = counts.get("total", 0)
+    violations = total - counts.get("pairs", 0)
+    rule = (cardinality or "MANY_TO_MANY").upper()
+    if rule == "ONE_TO_ONE":
+        violations += (total - counts.get("sources", 0)) + (total - counts.get("targets", 0))
+    elif rule == "ONE_TO_MANY":
+        violations += total - counts.get("targets", 0)
+    elif rule == "MANY_TO_ONE":
+        violations += total - counts.get("sources", 0)
+    return violations
+
+
+def link_rule_counts(db: Session, project_id: str, link_type_ids: List[str]) -> Dict[str, Dict[str, int]]:
+    """Per link type of the project: its links, distinct pairs, sources and targets, and how many
+    join present objects of other types than the link type's ends as they stand in the session
+    now. Grouped reads, 500 link types at a time; link types with no links are left out."""
+    out: Dict[str, Dict[str, int]] = {}
+    ordered = sorted(set(link_type_ids))
+    per_type = models.LinkInstance.link_type_id
+    for start in range(0, len(ordered), 500):
+        chunk = ordered[start:start + 500]
+        links = db.query(models.LinkInstance).filter(models.LinkInstance.project_id == project_id, per_type.in_(chunk))
+        for link_id, total, sources, targets in links.with_entities(
+                per_type, func.count(), func.count(distinct(models.LinkInstance.source_object_id)),
+                func.count(distinct(models.LinkInstance.target_object_id))).group_by(per_type):
+            out[link_id] = {"total": total, "sources": sources, "targets": targets, "pairs": 0, "mismatched": 0}
+        pair_rows = links.with_entities(per_type, models.LinkInstance.source_object_id, models.LinkInstance.target_object_id).distinct().subquery()
+        for link_id, pairs in db.query(pair_rows.c.link_type_id, func.count()).group_by(pair_rows.c.link_type_id):
+            out[link_id]["pairs"] = pairs
+        source_object, target_object = aliased(models.ObjectInstance), aliased(models.ObjectInstance)
+        for link_id, mismatched in links.join(models.LinkType, models.LinkType.id == per_type).join(
+            source_object, and_(source_object.id == models.LinkInstance.source_object_id, source_object.project_id == project_id),
+        ).join(
+            target_object, and_(target_object.id == models.LinkInstance.target_object_id, target_object.project_id == project_id),
+        ).filter(or_(source_object.object_type_id != models.LinkType.source_object_type_id,
+                     target_object.object_type_id != models.LinkType.target_object_type_id)).with_entities(
+                per_type, func.count()).group_by(per_type):
+            out[link_id]["mismatched"] = mismatched
+    return out
 
 
 @router.post("/ontology/health/run")

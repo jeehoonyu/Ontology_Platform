@@ -311,8 +311,11 @@ with SessionLocal() as db:
     check(equity_type is not None and equity_type.project_id == "trading", "the installed type belongs to the target project")
     errors = validate_object_properties(equity_type, {"ticker": "aapl", "name": "Apple"})
     check(any("pattern" in error for error in errors), "an imported sh:pattern is enforced on write", errors)
-    check(validate_object_properties(equity_type, {"ticker": "AAPL", "name": "Apple", "board": "NYSE"}) == [],
-          "a conforming object is accepted", validate_object_properties(equity_type, {"ticker": "AAPL", "name": "Apple", "board": "NYSE"}))
+    conforming = {"id": "aapl", "ticker": "AAPL", "name": "Apple", "board": "NYSE"}
+    check(validate_object_properties(equity_type, conforming) == [], "a conforming object is accepted",
+          validate_object_properties(equity_type, conforming))
+    check("Missing required property 'id'" in validate_object_properties(equity_type, {"ticker": "AAPL", "name": "Apple"}),
+          "a class with no declared key gets `id`, the individual's local name, as a required key")
 
 ok(client.post("/ontology-packages/portfolio/versions/import-rdf", json={"version": "0.2.0", "format": "turtle", "content": "@prefix x: <"}),
    "malformed Turtle is refused", 422)

@@ -45,4 +45,30 @@ try:
 except RuntimeError:
     mark()
 
+# rdf-records and json-records write one file per type and one `<link>.links.json` per link type.
+converted = {"records": {"Warehouse": [{"id": "d:yvr"}]}, "counts": {"Warehouse": 1},
+             "links": {"storedAt": [{"source_id": "d:s1", "target_id": "d:yvr"}]}, "link_counts": {"storedAt": 1}, "notes": []}
+with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+    source = Path(folder) / "logistics.ttl"
+    source.write_text("@prefix lg: <https://example.org/l#> .", encoding="utf-8")
+    args = parser.parse_args(["rdf-records", "--input", str(source), "--output-dir", str(Path(folder) / "out"), "--id-prefix", "d:"])
+    with patch("ontology_cli._call", return_value=converted) as call:
+        result = ontology_cli.execute(args)
+    assert call.call_args.args[3]["id_prefix"] == "d:" and call.call_args.args[3]["format"] == "turtle"
+    assert json.loads((Path(folder) / "out" / "storedAt.links.json").read_text(encoding="utf-8")) == converted["links"]["storedAt"]
+    assert result["link_counts"] == {"storedAt": 1} and len(result["files"]) == 2
+mark()
+
+with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+    schema, data = Path(folder) / "signal.schema.json", Path(folder) / "signals.json"
+    schema.write_text(json.dumps({"title": "Signal", "type": "object", "properties": {"id": {"type": "string"}}}), encoding="utf-8")
+    data.write_text(json.dumps([{"id": "s1"}]), encoding="utf-8")
+    args = parser.parse_args(["json-records", "--schema", str(schema), "--input", str(data), "--output-dir", str(Path(folder) / "out")])
+    with patch("ontology_cli._call", return_value=converted) as call:
+        result = ontology_cli.execute(args)
+    assert call.call_args.args[1] == "/ontology-packages/json/records"
+    assert call.call_args.args[3]["instances"] == [{"id": "s1"}] and call.call_args.args[3]["schema"]["title"] == "Signal"
+    assert sorted(Path(path).name for path in result["files"]) == ["Warehouse.json", "storedAt.links.json"]
+mark()
+
 print(f"Ontology registry CLI verified: {passed} assertions passed.")
