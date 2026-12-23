@@ -71,7 +71,9 @@ python oms/ontology_cli.py load-records --records-dir records/ --project depot -
 
 (`json-records --schema ... --input ...` in place of `rdf-records` for JSON data.) `load-records`
 does steps 8 and 9 for every file in the folder, types before links, through the same routes,
-and prints what each pipeline created. Loading again replaces the datasets and re-runs the same
+and prints what each pipeline created. Each object gets only the properties its type declares;
+the records' bookkeeping fields (`_object_id`, `_iri`) and references kept as values stay in the
+dataset, where the links are made from. Loading again replaces the datasets and re-runs the same
 pipelines, so objects are updated and links already made are skipped, never duplicated. It
 exits with 1 if any pipeline failed.
 
