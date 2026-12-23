@@ -88,6 +88,15 @@ def _load_records(args: argparse.Namespace) -> Dict[str, Any]:
             raise RuntimeError(f"Unexpected record file name, nothing loaded: {path.name!r}")
     existing = {row.get("id") for row in _call(args.base_url, "/pipelines?" + parse.urlencode({"project_id": args.project}), args.token)
                 if isinstance(row, dict)}
+    # The installed types' declared properties: a record's other fields (`_object_id`, `_iri`,
+    # a reference kept as a value) are left out of the object, so it holds only what its type
+    # declares. A type the namespace does not hold stops the load before anything is written.
+    declared = {row.get("id"): {name for name in (row.get("properties") or {}) if not str(name).startswith("__")}
+                for row in _call(args.base_url, "/object-types?" + parse.urlencode({"project_id": args.project}), args.token)
+                if isinstance(row, dict)}
+    missing = [path.name for path in types if f"{args.namespace}__{path.name[:-len('.json')]}" not in declared]
+    if missing:
+        raise RuntimeError(f"Nothing loaded: no installed type in {args.project} under {args.namespace} for {', '.join(missing)}")
     loaded = []
     for path, is_link in [(path, False) for path in types] + [(path, True) for path in link_files]:
         name = path.name[:-len(".links.json")] if is_link else path.name[:-len(".json")]
@@ -101,7 +110,9 @@ def _load_records(args: argparse.Namespace) -> Dict[str, Any]:
                     "source_object_id_field": "source_id", "target_object_id_field": "target_id"}
         else:
             id_field = "_object_id" if rows and "_object_id" in rows[0] else "id"
-            step = {"operation": "map_to_ontology", "object_type_id": target, "object_id_field": id_field}
+            present = {key for row in rows for key in row}
+            step = {"operation": "map_to_ontology", "object_type_id": target, "object_id_field": id_field,
+                    "property_map": {name: f"${name}" for name in sorted(declared[target] & present)}, "omit_nulls": True}
         job = _call(args.base_url, "/imports/json", args.token,
                     {"project_id": args.project, "display_name": f"{target} from {path.name}", "records": rows})
         _call(args.base_url, f"/imports/jobs/{parse.quote(job['id'], safe='')}/promote-to-dataset", args.token,
