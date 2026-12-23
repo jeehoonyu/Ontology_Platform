@@ -31,6 +31,7 @@ What each condition guards:
        wrote, and loading twice creates nothing twice.
   I20  An imported type gets a title key (a name-like property, else its key), install
        writes it, and a title key naming no property fails validation.
+  I21  Objects `load-records` writes hold only the properties their type declares.
 
   python oms/test_second_project_end_to_end.py
 """
@@ -565,7 +566,16 @@ with _tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
           "loading again creates nothing twice", again["loaded"])
     with SessionLocal() as db:
         check(db.query(models.ObjectInstance).filter(models.ObjectInstance.project_id == "depot3").count() == 4, "still four objects")
+        check(set(db.get(models.ObjectInstance, "depot3:yvr").properties) == {"id", "code", "city"}
+              and set(db.get(models.ObjectInstance, "depot3:s1").properties) == {"id", "weightKg", "shippedOn"},
+              "I21: an object holds only what its type declares, not the record's _iri or a reference kept as a value",
+              db.get(models.ObjectInstance, "depot3:s1").properties)
         check(db.query(models.LinkInstance).filter(models.LinkInstance.project_id == "depot3").count() == 2, "and two links")
+    try:
+        cli("load-records", "--records-dir", str(records_dir), "--project", "depot3", "--namespace", "nope")
+        check(False, "a namespace the project has not installed is refused")
+    except RuntimeError as exc:
+        check("Nothing loaded" in str(exc), "a namespace the project has not installed is refused before anything loads", exc)
     (records_dir / "bad name.json").write_text("[]", encoding="utf-8")
     try:
         cli("load-records", "--records-dir", str(records_dir), "--project", "depot3", "--namespace", "lg3")
