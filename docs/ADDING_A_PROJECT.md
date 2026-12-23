@@ -22,6 +22,12 @@ are inclusive), `sh:flags`, a sequence or inverse path, `owl:imports` of a file 
 this platform (import that file as its own package), and individuals, which are data and
 belong in a pipeline after the package is installed (step 6 below).
 
+OWL has no notion of a key: an individual is named by its IRI. A class that declares no key
+(no `op:primaryKey`) is given a required `id` property as its key, which the records in step 6
+fill with each individual's local name; the report says `KEY_ADDED`. Each class also gets a
+title key, the property lists show for an object: one named like a name (`name`, `title`,
+`label`, `prefLabel` and so on) if it has one, else the key.
+
 Turtle and JSON-LD are both read. A JSON-LD file must carry its context inline; a remote
 context is never fetched.
 
@@ -42,8 +48,32 @@ same format. Import it with `--format jsonschema`, or name the file `*.schema.js
 
 JSON Schema has no notion of a key, so a required `id`, `<type>Id`, `<type>_id`, `key`,
 `code` or `symbol` is taken as the primary key and the report says so; change it before
-publishing if it is wrong. `exclusiveMinimum`, `exclusiveMaximum`, `multipleOf` and array
+publishing if it is wrong. A type with none of these is given a required `id` as its key. `exclusiveMinimum`, `exclusiveMaximum`, `multipleOf` and array
 sizes have no manifest form and are reported.
+
+The data comes the same way. `python oms/ontology_cli.py json-records --schema signal.schema.json --input signals.json --output-dir records/`
+(or `POST /ontology-packages/json/records {"schema": ..., "instances": [...]}`) reads JSON as
+`[signal.model_dump() for signal in signals]` writes it. A nested object becomes a record of its
+own type plus a link row; a bare key in its place becomes a link row alone, whose target must
+already exist. Every record carries its object id as `_object_id`: its key's value, or, for an
+object with no key value, a stable id made from its content. Instances may also be given per
+type, `{"Ticker": [...], "Signal": [...]}`. From there, steps 7 to 10 below are the same, with
+`"object_id_field": "_object_id"` in the `map_to_ontology` step.
+
+## The short way
+
+Once the package is installed (steps 1 to 5 below), three commands bring a file's data in:
+
+```
+python oms/ontology_cli.py rdf-records --input logistics.ttl --output-dir records/ --id-prefix depot:
+python oms/ontology_cli.py load-records --records-dir records/ --project depot --namespace lg
+```
+
+(`json-records --schema ... --input ...` in place of `rdf-records` for JSON data.) `load-records`
+does steps 8 and 9 for every file in the folder, types before links, through the same routes,
+and prints what each pipeline created. Loading again replaces the datasets and re-runs the same
+pipelines, so objects are updated and links already made are skipped, never duplicated. It
+exits with 1 if any pipeline failed.
 
 ## Steps
 
@@ -65,14 +95,41 @@ The platform's own CLI talks to a running server (`--base-url`, default
    The types arrive as `pf__Equity` and so on, and the imported value rules are enforced
    on every write from then on.
 
-6. If the file also carries data (individuals such as `pf:apple a pf:Equity`), turn it into
-   import-job records: `python oms/ontology_cli.py rdf-records --input portfolio.ttl --output-dir records/`
-   writes one JSON file per class (or `POST /ontology-packages/rdf/records`). Each record is
-   keyed the way the import named the properties, with the individual's local name as `id`,
-   its IRI as `_iri`, and a reference to another individual as that individual's `id`. Send a
-   class's records to `POST /imports/json {"project_id": "...", "records": [...]}` in the
-   project that installed the types, and map the job onto the type there; the data then
-   arrives with the same checks and lineage as any other import.
+6. If the file also carries data (individuals such as `lg:yvr a lg:Warehouse`), turn it into
+   records: `python oms/ontology_cli.py rdf-records --input logistics.ttl --output-dir records/`
+   writes one JSON file per class and one `<link>.links.json` per link type (or
+   `POST /ontology-packages/rdf/records`). Each record is keyed the way the import named the
+   properties, with the individual's local name as `id`, its IRI as `_iri`, and a reference to
+   another individual as that individual's `id`. Each link row is `{"source_id", "target_id"}`.
+7. Object ids are unique across the whole platform. If another project already holds these
+   individuals, give this project's a prefix: `--id-prefix depot2:` (or `"id_prefix"`), which
+   applies to ids, references and link rows alike. Without it, the pipeline in step 9 fails
+   with "belongs to another project".
+8. For each class, then each link type, start an import job in the project that installed the
+   types and promote it to a dataset:
+   `POST /imports/json {"project_id": "depot", "records": [...]}`, then
+   `POST /imports/jobs/{job_id}/promote-to-dataset {"dataset_id": "depot_Warehouse"}`.
+9. Map each dataset onto the installed type with a pipeline, classes before links:
+   `POST /pipelines {"project_id": "depot", "input_asset_id": "depot_Warehouse", "steps": [{"operation": "map_to_ontology", "object_type_id": "lg__Warehouse", "object_id_field": "id"}]}`
+   and, for a link dataset,
+   `{"operation": "link_objects", "link_type_id": "lg__storedAt", "source_object_id_field": "source_id", "target_object_id_field": "target_id"}`.
+   Run each with `POST /pipelines/{id}/run`. The objects arrive with the same checks and
+   lineage as any other import: an imported `sh:pattern` refuses a bad value here too.
+10. Check the result: `POST /ontology/health/run {"project_id": "depot"}` and
+    `GET /ontology/validate?project_id=depot`. A class with no declared key was given `id` as
+    its key at import (step 3's report says `KEY_ADDED`), so the health run finds no error;
+    what it still warns about (no description, no title key, no object view) is yours to fill in.
+
+## Upgrading
+
+Publish the new model as a new version and install it under the same namespace. First
+`POST /ontology-packages/{id}/versions/{v}/install/preview` with the same body: it shows which
+stored objects the new version would make invalid (a new required property, a tighter rule),
+which stored links a tighter cardinality or new end types would break,
+which values sit in properties it no longer declares, and which resources it leaves in place.
+An install that would break objects or links that were valid is refused until they are fixed, or until
+you install with `"allow_invalid_objects": true`. `POST /ontology-package-installations/{id}/rollback`
+returns to the previous version.
 
 Going the other way, `python oms/ontology_cli.py export-rdf --package portfolio --version 0.1.0 --output portfolio.ttl`
 writes any version as OWL 2 + SHACL (`.jsonld` for JSON-LD), so another tool, or another
@@ -80,5 +137,7 @@ installation of this platform, can read it. Read back here, an export is the sam
 it was, with the same checksum: what has no standard term (an icon, an action type's rules)
 travels as an annotation in this platform's own `op:` vocabulary, which other readers ignore.
 
-`python oms/test_ontology_interchange.py` runs this whole path, steps 1 to 5, on a
-hand-written portfolio model.
+`python oms/test_ontology_interchange.py` runs steps 1 to 6 on a hand-written portfolio
+model, and `python oms/test_second_project_end_to_end.py` runs all ten, on a hand-written
+logistics model, into two projects side by side, then an upgrade, then a Pydantic-shaped
+signal model with its JSON data.

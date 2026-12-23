@@ -2348,7 +2348,9 @@ def hydrate_objects(
         }
         if existing:
             if existing.project_id != object_type.project_id:
-                raise ValueError(f"ObjectInstance '{object_id}' belongs to another project")
+                raise ValueError(f"ObjectInstance '{object_id}' belongs to another project; object ids are unique "
+                                 "across projects, so prefix this project's ids (a namespace_id step, or id_prefix "
+                                 "when converting RDF records)")
             # An object of another type holding the id was updated with this type's
             # properties, validated against this type's schema, and kept its own type.
             # Pipeline Builder rejects the same row as OBJECT_ID_CONFLICT.
@@ -2607,6 +2609,15 @@ def pipeline_step_reference_errors(db: Session, project_id: str, steps: Any) -> 
             if owner != project_id:
                 errors.append(f"Step {index} ({operation}) names a {label} in another project")
     return errors
+
+
+# Every operation execute_pipeline_steps runs. The integrity check reads this same set,
+# so a step the executor runs is never reported as unsupported, nor the reverse.
+PIPELINE_OPERATIONS = frozenset({
+    "filter", "project", "select", "derive", "namespace_id", "derive_geo_point", "derive_mgrs",
+    "normalize", "classify", "summarize", "map_to_ontology", "link_objects", "join", "union",
+    "dedupe", "distinct", "cast", "aggregate", "group_by", "rename", "sort", "limit",
+})
 
 
 def execute_pipeline_steps(
@@ -3152,7 +3163,6 @@ def validate_ontology_integrity(db: Session, project_id: Optional[str] = None) -
                             message=f"Mutation literal for '{field}' does not match declared type '{declared_type}'.",
                         )
 
-    supported_pipeline_ops = {"filter", "project", "select", "derive", "derive_geo_point", "derive_mgrs", "normalize", "classify", "summarize", "map_to_ontology", "link_objects"}
     for pipeline in pipelines.values():
         if pipeline.input_asset_id not in data_assets:
             _validation_issue(issues, severity="ERROR", code="pipeline_missing_input_asset", resource_type="pipeline", resource_id=pipeline.id, message=f"Input asset '{pipeline.input_asset_id}' does not exist.")
@@ -3163,7 +3173,7 @@ def validate_ontology_integrity(db: Session, project_id: Optional[str] = None) -
             continue
         for index, step in enumerate(pipeline.steps or []):
             operation = step.get("operation") or step.get("type") if isinstance(step, dict) else None
-            if operation not in supported_pipeline_ops:
+            if operation not in PIPELINE_OPERATIONS:
                 _validation_issue(issues, severity="ERROR", code="pipeline_unknown_operation", resource_type="pipeline", resource_id=pipeline.id, message=f"Step {index} uses unsupported operation '{operation}'.")
             if operation == "map_to_ontology":
                 object_type_id = step.get("object_type_id")

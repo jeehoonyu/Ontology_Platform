@@ -6,6 +6,8 @@ Examples:
   python oms/ontology_cli.py sdk --entry ontology_registry_... --language typescript --output-dir generated
   python oms/ontology_cli.py export-rdf --package trading --version 1.0.0 --output trading.ttl
   python oms/ontology_cli.py import-rdf --package trading --version 1.1.0 --input model.ttl
+  python oms/ontology_cli.py rdf-records --input data.ttl --output-dir records --id-prefix depot2:
+  python oms/ontology_cli.py load-records --records-dir records --project depot2 --namespace lg2
 """
 from __future__ import annotations
 
@@ -62,6 +64,62 @@ def _write_sdk_files(output_dir: Path, files: Dict[str, str]) -> list[str]:
     return written
 
 
+_LOAD_NAME = re.compile(r"^[A-Za-z][A-Za-z0-9_]*$")
+
+
+def _load_records(args: argparse.Namespace) -> Dict[str, Any]:
+    """Each file of records becomes an import job, a dataset and a pipeline in the project.
+
+    Only existing routes are called, so every check and permission they apply still applies.
+    The dataset and pipeline ids are made from the project, namespace and file name, so
+    loading again replaces the datasets and re-runs the same pipelines: objects are updated,
+    not duplicated, and links already made are skipped.
+    """
+    if not _LOAD_NAME.match(args.namespace):
+        raise RuntimeError("--namespace must start with a letter and hold only letters, digits and '_'")
+    files = sorted(path for path in args.records_dir.glob("*.json") if path.is_file())
+    types = [path for path in files if not path.name.endswith(".links.json")]
+    link_files = [path for path in files if path.name.endswith(".links.json")]
+    if not types and not link_files:
+        raise RuntimeError(f"No *.json record files in {args.records_dir}")
+    for path in files:
+        name = path.name[:-len(".links.json")] if path.name.endswith(".links.json") else path.name[:-len(".json")]
+        if not _LOAD_NAME.match(name):
+            raise RuntimeError(f"Unexpected record file name, nothing loaded: {path.name!r}")
+    existing = {row.get("id") for row in _call(args.base_url, "/pipelines?" + parse.urlencode({"project_id": args.project}), args.token)
+                if isinstance(row, dict)}
+    loaded = []
+    for path, is_link in [(path, False) for path in types] + [(path, True) for path in link_files]:
+        name = path.name[:-len(".links.json")] if is_link else path.name[:-len(".json")]
+        rows = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+            raise RuntimeError(f"{path.name} must hold a JSON list of records")
+        target = f"{args.namespace}__{name}"
+        stem = f"{args.project}_{args.namespace}_{name}" + ("_links" if is_link else "")
+        if is_link:
+            step = {"operation": "link_objects", "link_type_id": target,
+                    "source_object_id_field": "source_id", "target_object_id_field": "target_id"}
+        else:
+            id_field = "_object_id" if rows and "_object_id" in rows[0] else "id"
+            step = {"operation": "map_to_ontology", "object_type_id": target, "object_id_field": id_field}
+        job = _call(args.base_url, "/imports/json", args.token,
+                    {"project_id": args.project, "display_name": f"{target} from {path.name}", "records": rows})
+        _call(args.base_url, f"/imports/jobs/{parse.quote(job['id'], safe='')}/promote-to-dataset", args.token,
+              {"dataset_id": stem, "replace": True})
+        pipeline_id = f"load_{stem}"
+        if pipeline_id not in existing:
+            _call(args.base_url, "/pipelines", args.token, {"id": pipeline_id, "project_id": args.project,
+                                                            "display_name": f"Load {target}", "input_asset_id": stem, "steps": [step]})
+        run = _call(args.base_url, f"/pipelines/{parse.quote(pipeline_id, safe='')}/run", args.token, {})
+        metrics = run.get("metrics") or {}
+        loaded.append({"file": path.name, "target": target, "kind": "links" if is_link else "objects", "records": len(rows),
+                       "dataset_id": stem, "pipeline_id": pipeline_id, "status": run.get("status"), "error": run.get("error"),
+                       "objects_created": metrics.get("materialized_objects", 0), "objects_updated": metrics.get("updated_objects", 0),
+                       "links_created": metrics.get("materialized_links", 0), "links_skipped": metrics.get("skipped_links", 0)})
+    failed = [item for item in loaded if item["status"] != "SUCCESS"]
+    return {"project_id": args.project, "namespace": args.namespace, "loaded": loaded, "failed": len(failed)}
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Consume governed Ontology Platform registry contracts.")
     parser.add_argument("--base-url", default=os.getenv("ONTOLOGY_BASE_URL", "http://127.0.0.1:8000"))
@@ -104,6 +162,19 @@ def build_parser() -> argparse.ArgumentParser:
     rdf_records.add_argument("--input", required=True, type=Path)
     rdf_records.add_argument("--format", choices=["turtle", "jsonld"])
     rdf_records.add_argument("--output-dir", required=True, type=Path)
+    rdf_records.add_argument("--id-prefix", default="", help="Prefix for every object id, e.g. the install namespace")
+    load_records = commands.add_parser(
+        "load-records",
+        help="Load what rdf-records or json-records wrote into the types a package installed: an import job, "
+             "a dataset and a pipeline per file, types before links, each pipeline run once")
+    load_records.add_argument("--records-dir", required=True, type=Path)
+    load_records.add_argument("--project", required=True)
+    load_records.add_argument("--namespace", required=True, help="The namespace the package was installed under")
+    json_records = commands.add_parser("json-records", help="Write JSON data, read against a JSON Schema, as import-job records and link rows")
+    json_records.add_argument("--schema", required=True, type=Path)
+    json_records.add_argument("--input", required=True, type=Path)
+    json_records.add_argument("--output-dir", required=True, type=Path)
+    json_records.add_argument("--id-prefix", default="", help="Prefix for every object id, e.g. the install namespace")
     return parser
 
 
@@ -153,21 +224,42 @@ def execute(args: argparse.Namespace) -> Dict[str, Any]:
     if args.command == "rdf-records":
         fmt = _rdf_format(args.input, args.format)
         result = _call(args.base_url, "/ontology-packages/rdf/records", args.token,
-                       {"format": fmt, "content": args.input.read_text(encoding="utf-8")})
+                       {"format": fmt, "content": args.input.read_text(encoding="utf-8"), "id_prefix": args.id_prefix})
         written = []
         for class_name, rows in sorted(result["records"].items()):
             target = args.output_dir / _safe_file_name(f"{class_name}.json")
             _atomic_write(target, json.dumps(rows, indent=2, sort_keys=True) + "\n")
             written.append(str(target.resolve()))
-        return {"counts": result["counts"], "files": written, "notes": result["notes"]}
+        for link_id, rows in sorted(result.get("links", {}).items()):
+            target = args.output_dir / _safe_file_name(f"{link_id}.links.json")
+            _atomic_write(target, json.dumps(rows, indent=2, sort_keys=True) + "\n")
+            written.append(str(target.resolve()))
+        return {"counts": result["counts"], "link_counts": result.get("link_counts", {}), "files": written, "notes": result["notes"]}
+    if args.command == "load-records":
+        return _load_records(args)
+    if args.command == "json-records":
+        result = _call(args.base_url, "/ontology-packages/json/records", args.token,
+                       {"schema": json.loads(args.schema.read_text(encoding="utf-8")),
+                        "instances": json.loads(args.input.read_text(encoding="utf-8")), "id_prefix": args.id_prefix})
+        written = []
+        for name, rows in sorted(result["records"].items()):
+            target = args.output_dir / _safe_file_name(f"{name}.json")
+            _atomic_write(target, json.dumps(rows, indent=2, sort_keys=True) + "\n")
+            written.append(str(target.resolve()))
+        for link_id, rows in sorted(result["links"].items()):
+            target = args.output_dir / _safe_file_name(f"{link_id}.links.json")
+            _atomic_write(target, json.dumps(rows, indent=2, sort_keys=True) + "\n")
+            written.append(str(target.resolve()))
+        return {"counts": result["counts"], "link_counts": result["link_counts"], "files": written, "notes": result["notes"]}
     raise RuntimeError(f"Unsupported command: {args.command}")
 
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
-        print(json.dumps(execute(args), indent=2, sort_keys=True))
-        return 0
+        result = execute(args)
+        print(json.dumps(result, indent=2, sort_keys=True))
+        return 1 if isinstance(result, dict) and result.get("failed") else 0
     except RuntimeError as exc:
         print(str(exc), file=sys.stderr)
         return 1

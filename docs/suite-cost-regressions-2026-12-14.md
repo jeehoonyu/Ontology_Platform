@@ -75,6 +75,8 @@ Three routes the 0069 census never saw arrived above the ceiling of 6:
 
 Not yet driven back, and why:
 
+A design for the first two, waiting for approval, is in [DESIGN_BATCHED_JOIN_AND_INTERVAL_CLOSE_2026-12-23.md](DESIGN_BATCHED_JOIN_AND_INTERVAL_CLOSE_2026-12-23.md).
+
 - `POST /api/v1/streams/processors/{processor_id}/process` reads, for each event, its join input and its matches. The matches depend on rows the same run added a moment earlier and on rows other runs committed meanwhile, so batching them changes join semantics. That needs a design, not a rewrite at night.
 - `POST /pipeline-builder/graphs/{graph_id}/deliver` closes each delivered object's open bitemporal interval with one UPDATE. That is in `ontology_runtime_v1`, the single path every object write takes. A batched close is possible, but it changes the core write path and wants its owner's review.
 - `POST /decision/evaluate` and `POST /decision/scenarios` repeat a read once per batch of 500 objects. That is bounded by the data size, not per item.
