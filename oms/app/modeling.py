@@ -14,7 +14,7 @@ from sqlalchemy.orm import Mapped, mapped_column, Session, relationship
 from pydantic import BaseModel, ConfigDict, Field
 
 from .database import Base, get_db
-from . import models, models_action, tenancy
+from . import models, models_action, semantic_scope, tenancy
 from .production_auth import Principal, require_permission
 
 # ---------------------------------------------------------------------------
@@ -266,7 +266,7 @@ def _asset_project_id(db: Session, asset_id: str) -> str:
     asset = db.get(models.DataAsset, asset_id)
     if not asset:
         raise HTTPException(status_code=404, detail=f"DataAsset '{asset_id}' not found")
-    return str((asset.asset_schema or {}).get("project_id") or "default")
+    return semantic_scope.asset_project(asset)
 
 
 def _assert_asset_project(db: Session, asset_id: Optional[str], project_id: str) -> None:
@@ -275,7 +275,7 @@ def _assert_asset_project(db: Session, asset_id: Optional[str], project_id: str)
     asset = db.get(models.DataAsset, asset_id)
     # Modeling accepts external dataset references; enforce ownership whenever
     # the identifier resolves to a locally governed DataAsset.
-    if asset and str((asset.asset_schema or {}).get("project_id") or "default") != project_id:
+    if asset and semantic_scope.asset_project(asset) != project_id:
         raise HTTPException(status_code=403, detail="Modeling dataset belongs to another project")
 
 

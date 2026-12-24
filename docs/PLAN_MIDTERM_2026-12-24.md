@@ -61,6 +61,7 @@ the order below; the rest stays in this document with its state.
 | P25 | **List lengths and the registry's JSON Schema (I41).** Added 24 December. A list's length was exported with the wrong SHACL meaning and dropped by two imports. | Item counts on lists survive every format. | `test_list_lengths.py`. | No |
 | P26 | **Write RDF/XML (I42).** Added 24 December. The export wrote Turtle and JSON-LD only. | Tools that read only RDF/XML take the platform's models. | `test_rdfxml_writer.py`, statement for statement against Turtle. | No |
 | P27 | **Compact JSON-LD (I43).** Added 24 December. The JSON-LD export of a few hundred classes could not be imported back. | Exports in either text format round-trip at the same model sizes. | `test_jsonld_export.py`. | No |
+| P28 | **One place for a dataset's project (T11, DataAsset side).** Added 24 December. Four modules read only the legacy marker, so a column-only dataset was "default" to them. | A project's models and monitors take its own datasets, and no other project's. | `test_asset_project_reads.py` scans every module. | No |
 
 Order and why: P1 and P2 come first because they finish what the 22 December goal started:
 projects that depend on each other, and upgrades that say what they change. P3 is already
@@ -116,4 +117,5 @@ exception only if a comparison test shows a difference the design does not descr
 | P25 | Done: I41 | `test_list_lengths.py` (9 checks) |
 | P26 | Done: I42 | `test_rdfxml_writer.py` (9 checks) |
 | P27 | Done: I43 | `test_jsonld_export.py` (5 checks) |
+| P28 | Done: T11 note | `test_asset_project_reads.py` (12 checks) |
 | Review | A separate reviewer read P13 to P26 and found six defects; all six are fixed with tests: duplicates set by an earlier update in the same transaction (I38), control characters in RDF/XML (I42), list lengths in OWL data ranges and optional lists turned required (I41), SKOS and unique-shape lookups that grew with the square of the file (I34, I38), and the panel guessing `.json` differently from the CLI (I40) | the tests named in each item |
