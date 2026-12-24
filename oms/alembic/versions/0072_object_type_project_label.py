@@ -77,6 +77,9 @@ def upgrade() -> None:
     inspector = sa.inspect(bind)
     if not inspector.has_table(TABLE):
         return
+    # A schema built without the properties column has no label to settle.
+    if not {"id", "project_id", "properties"} <= {c["name"] for c in inspector.get_columns(TABLE)}:
+        return
     rows = bind.execute(sa.text(f"SELECT id, project_id, properties FROM {TABLE}")).all()
     instances = inspector.has_table("object_instances")
     events = inspector.has_table("object_change_events")
