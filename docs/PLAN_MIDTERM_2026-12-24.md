@@ -66,7 +66,7 @@ exception only if a comparison test shows a difference the design does not descr
 | # | State | Where |
 | --- | --- | --- |
 | P1 | Done: I22 | `test_package_dependencies.py` (37 checks) |
-| P2 | Planned | |
+| P2 | Done: I23 | `test_package_version_diff.py` (83 checks) |
 | P3 | Planned | |
 | P4 | Planned | |
 | P5 | Planned | |

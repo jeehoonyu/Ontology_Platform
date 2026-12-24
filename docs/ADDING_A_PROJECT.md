@@ -134,7 +134,10 @@ A model written in OWL does the same by naming the other package's type by its I
 
 ## Upgrading
 
-Publish the new model as a new version and install it under the same namespace. First
+Publish the new model as a new version and install it under the same namespace. Give it a
+version number that says what changed: `GET /ontology-packages/{id}/versions/{old}/diff/{new}`
+lists the changes and marks those that break, and publish refuses a breaking change that keeps
+the major version (1.x to 1.y) unless you add `"allow_breaking": true`. Then
 `POST /ontology-packages/{id}/versions/{v}/install/preview` with the same body: it shows which
 stored objects the new version would make invalid (a new required property, a tighter rule),
 which stored links a tighter cardinality or new end types would break,

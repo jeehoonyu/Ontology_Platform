@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import Integer, JSON, String, UniqueConstraint, func
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
-from . import models, models_action, ontology_core, ontology_interchange, ontology_pitfalls, semantic_scope, tenancy
+from . import models, models_action, ontology_core, ontology_interchange, ontology_package_diff, ontology_pitfalls, semantic_scope, tenancy
 from .database import Base, get_db
 from .production_auth import Principal, require_permission
 
@@ -123,6 +123,9 @@ class PackageRdfImport(BaseModel):
 
 class PackagePublishRequest(BaseModel):
     expected_checksum: Optional[str] = None
+    # A breaking change published under the same major version (1.x to 1.y) is refused unless
+    # the publisher says so (I23).
+    allow_breaking: bool = False
 
 
 class PackageInstallRequest(BaseModel):
@@ -453,8 +456,21 @@ def publish_package_version(package_id: str, version: str, body: PackagePublishR
     validation = _validate_manifest(db, row.manifest or {})
     if validation["status"] != "PASS":
         raise HTTPException(status_code=422, detail={"message": "Package validation failed", "validation": validation})
+    # The newest published version below this one, by semantic version, is what an installer
+    # upgrades from; the change from it decides whether this number is honest (I23).
+    compared = _previous_published(db, package_id, version)
+    change = None
+    if compared is not None:
+        change = ontology_package_diff.diff_manifests(compared.manifest or {}, row.manifest or {})
+        problem = ontology_package_diff.required_bump(compared.version, version, change["breaking"])
+        if problem and not body.allow_breaking:
+            raise HTTPException(status_code=409, detail={"message": problem + ", or publish with allow_breaking",
+                                                         "compared_with": compared.version,
+                                                         "breaking_changes": [item for item in change["changes"] if item["breaking"]]})
     now = _now()
-    row.validation = validation
+    row.validation = {**validation, "compared_with": compared.version if compared is not None else None,
+                      "change_summary": change["summary"] if change else None,
+                      "breaking": change["breaking"] if change else None}
     row.status = "PUBLISHED"
     row.published_at = now
     package.current_version = version
@@ -463,6 +479,32 @@ def publish_package_version(package_id: str, version: str, body: PackagePublishR
     _audit(db, principal, "ontology.package.published", package_id, {"version": version, "checksum": row.checksum})
     db.commit()
     return _version_dict(row)
+
+
+def _previous_published(db: Session, package_id: str, version: str) -> Optional["OntologyPackageVersion"]:
+    """The highest published semantic version below `version`, or None (I23)."""
+    target = ontology_package_diff.parse_version(version)
+    if target is None:
+        return None
+    best = None
+    for row in db.query(OntologyPackageVersion).filter(OntologyPackageVersion.package_id == package_id,
+                                                       OntologyPackageVersion.status == "PUBLISHED").all():
+        parsed = ontology_package_diff.parse_version(row.version)
+        if parsed is not None and parsed < target and (best is None or parsed > best[0]):
+            best = (parsed, row)
+    return best[1] if best else None
+
+
+@router.get("/ontology-packages/{package_id}/versions/{version}/diff/{other_version}")
+def diff_package_versions(package_id: str, version: str, other_version: str, principal: Principal = Depends(require_permission("view")),
+                          db: Session = Depends(get_db)):
+    """What changed from `version` to `other_version`, each change marked breaking or not (I23)."""
+    package = _package(db, package_id)
+    tenancy.assert_project_permission(db, principal, package.owning_project_id, "view")
+    older, newer = _version(db, package_id, version), _version(db, package_id, other_version)
+    change = ontology_package_diff.diff_manifests(older.manifest or {}, newer.manifest or {})
+    return {"package_id": package_id, "from": version, "to": other_version, **change,
+            "version_problem": ontology_package_diff.required_bump(version, other_version, change["breaking"])}
 
 
 def _resource_id(namespace: str, source_id: str) -> str:
