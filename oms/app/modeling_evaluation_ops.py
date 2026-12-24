@@ -16,6 +16,13 @@ SPECIFIC release (deployment_config.release_id). "promote" explicitly re-points 
 environment to "production"; it does not silently rebind any deployment. We use the
 explicit specific-release binding model throughout.
 
+Server-side evaluation (`POST /modeling/objectives/{id}/evaluate` without predictions) scores
+the evaluation dataset with the submission's own model through `modeling._predict` (plan A4):
+a fitted local model, a bring-your-own endpoint, or, for a submission that declares no model,
+the deterministic stand-in. The result is stored as the submission's measured evaluation and
+the automatic checks are judged on it. Labels that are not 0/1 are scored by exact match with
+macro-averaged precision, recall and F1.
+
 All ORM classes / tables are prefixed Mev / mev_ to avoid collisions on the shared Base.
 The base modeling tables (ModelingObjective, ModelSubmission, ModelDeployment) are imported
 read-only from app.modeling.
@@ -30,7 +37,7 @@ from sqlalchemy import String, Integer, JSON, Boolean, Float, ForeignKey
 from sqlalchemy.orm import Mapped, mapped_column, Session
 from pydantic import BaseModel, ConfigDict, Field
 from typing import Optional, List, Any, Dict, Tuple
-import time, uuid, math
+import json, time, uuid, math
 
 # ---------------------------------------------------------------------------
 # SQLAlchemy ORM models  (prefix Mev / mev_)
@@ -778,11 +785,53 @@ def _regression_metrics(preds: List[float], actuals: List[float]) -> Dict[str, A
     return out
 
 
+_BINARY_CODES = {"0", "1", "0.0", "1.0", "True", "False", "true", "false"}
+
+
+def _binary_coded(values: List[Any]) -> bool:
+    return all(str(v) in _BINARY_CODES for v in values)
+
+
+def _multiclass_metrics(preds: List[Any], actuals: List[Any]) -> Dict[str, Any]:
+    """Exact-match accuracy and macro-averaged precision, recall and F1 over the labels seen.
+
+    Used when the labels are not 0/1: the binary path counted every label that is not 1 as
+    the negative class, so "yes"/"no" targets scored a perfect accuracy whatever was predicted.
+    """
+    n = len(actuals)
+    key = lambda v: json.dumps(v, sort_keys=True, default=str)  # noqa: E731
+    p = [key(x) for x in preds]
+    a = [key(x) for x in actuals]
+    labels = sorted(set(a) | set(p))
+    precisions, recalls, f1s = [], [], []
+    for label in labels:
+        tp = sum(1 for pi, ai in zip(p, a) if pi == label and ai == label)
+        fp = sum(1 for pi, ai in zip(p, a) if pi == label and ai != label)
+        fn = sum(1 for pi, ai in zip(p, a) if pi != label and ai == label)
+        precision = tp / (tp + fp) if (tp + fp) else 0.0
+        recall = tp / (tp + fn) if (tp + fn) else 0.0
+        precisions.append(precision)
+        recalls.append(recall)
+        f1s.append((2 * precision * recall / (precision + recall)) if (precision + recall) else 0.0)
+    k = len(labels)
+    return {
+        "count": n,
+        "accuracy": round(sum(1 for pi, ai in zip(p, a) if pi == ai) / n, 6),
+        "precision": round(sum(precisions) / k, 6),
+        "recall": round(sum(recalls) / k, 6),
+        "f1": round(sum(f1s) / k, 6),
+        "averaging": "macro",
+        "label_count": k,
+    }
+
+
 def _binary_classification_metrics(preds: List[Any], actuals: List[Any],
                                    probability: Optional[List[float]] = None) -> Dict[str, Any]:
     n = len(actuals)
     if n == 0:
         raise HTTPException(status_code=422, detail="no rows to evaluate")
+    if not _binary_coded(list(preds) + list(actuals)):
+        return _multiclass_metrics(preds, actuals)
     # Treat 1/"1"/True as the positive class deterministically.
     def _pos(v: Any) -> int:
         return 1 if v in (1, "1", True, 1.0) else 0
@@ -865,8 +914,8 @@ def evaluate(objective_id: str, body: MevEvaluateRequest,
     if (body.predictions is None) != (body.actuals is None):
         raise HTTPException(status_code=422, detail="give predictions and actuals together, or neither to score the evaluation dataset")
     if body.predictions is None:
-        predictions, actuals, rows = _score_eval_dataset(db, objective, ds)
-        probability, predictions_source = None, "server"
+        predictions, actuals, rows, probability = _score_eval_dataset(db, objective, ds, sub)
+        predictions_source = "server"
     else:
         # Predictions the caller sends are measured by no one but the caller, and the gate judges
         # what is stored here: sending them takes the right to approve a check (review of D5),
@@ -944,12 +993,14 @@ def evaluate(objective_id: str, body: MevEvaluateRequest,
     }
 
 
-def _score_eval_dataset(db: Session, objective: ModelingObjective,
-                        ds: MevEvalDataset) -> Tuple[List[Any], List[Any], List[Dict[str, Any]]]:
-    """Predictions, actuals and rows for an evaluation dataset scored by the server.
+def _score_eval_dataset(db: Session, objective: ModelingObjective, ds: MevEvalDataset,
+                        submission: ModelSubmission) -> Tuple[List[Any], List[Any], List[Dict[str, Any]], Optional[List[float]]]:
+    """Predictions, actuals, rows and positive-class scores for an evaluation dataset scored by the server.
 
     The records come from the dataset's asset; each row with a value in the objective's
-    target field is scored by the same deterministic inference deployments use.
+    target field is scored by the submission's own model (plan A4) -- its local fit or its
+    endpoint, the same adapter its deployments use -- so two models score differently on one
+    dataset. A submission that declares no model is scored by the deterministic stand-in.
     """
     if not ds.asset_id:
         raise HTTPException(status_code=422, detail="the evaluation dataset names no asset to score; send predictions and actuals")
@@ -962,8 +1013,8 @@ def _score_eval_dataset(db: Session, objective: ModelingObjective,
     rows = [dict(row) for row in (asset.records or []) if isinstance(row, dict) and row.get(target) is not None]
     if not rows:
         raise HTTPException(status_code=422, detail=f"no rows with a value for '{target}' to evaluate")
-    predictions = modeling._predict_records(rows, objective)
-    return predictions, [row[target] for row in rows], rows
+    predicted = modeling._predict(rows, objective, submission)
+    return predicted.predictions, [row[target] for row in rows], rows, predicted.scores
 
 
 # ---------------------------------------------------------------------------

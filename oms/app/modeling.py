@@ -1,5 +1,17 @@
 """
 Foundry Model Studio — modeling objectives, training submissions, and live/batch deployments.
+
+A submission is a model (plan A4, GOAL_REPAIR R9). Training on a dataset with a target fits a
+linear or logistic regression here (`model_adapters.fit`), stores its parameters on the
+submission (`model_kind` "local_fit", `model_artifact`) and measures it on a seeded held-out
+split, so its metrics are "measured". A submission may instead bring its own model: an HTTP
+endpoint (`model_endpoint`) and the name of an environment variable holding its bearer token
+(`secret_ref`; the token is never stored or returned), measured on the training dataset when
+one is given. Deployments, ModelOps monitors and server-side evaluation all predict through
+`_predict_records(records, objective, submission)`. Only a submission that declares no model
+(trained without data, or on fewer rows than can be fitted and held out) falls back to the
+deterministic stand-in, and its metrics stay hash-made "placeholder" ones that no release gate
+decides on.
 """
 
 from typing import Optional, List, Any, Dict
@@ -7,15 +19,17 @@ import time
 import uuid
 import hashlib
 import math
+import os
 
 from fastapi import APIRouter, Body, Depends, HTTPException
 from sqlalchemy import String, Integer, JSON, Boolean, Float, ForeignKey
 from sqlalchemy.orm import Mapped, mapped_column, Session, relationship
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from .database import Base, get_db
 from . import models, models_action, semantic_scope, tenancy
 from .production_auth import Principal, require_permission
+from . import model_adapters
 
 # Where a submission's metrics came from (R9 of GOAL_REPAIR_2026-08-23, plan P7).
 # "placeholder": made by training from a hash of the objective and algorithm, never measured.
@@ -66,10 +80,11 @@ class ModelSubmission(Base):
     project_id: Mapped[str] = mapped_column(String, default="default", index=True)
     objective_id: Mapped[str] = mapped_column(String, ForeignKey("modeling_objectives.id"), index=True)
     algorithm: Mapped[str] = mapped_column(String)
-    # What training stored. Training here does not fit anything: these numbers are made from a
-    # hash (`_pseudo_metric`), so `metrics_source` marks them "placeholder" (R9, plan P7).
+    # What training stored: a fitted or endpoint model's metrics on held-out rows ("measured"),
+    # or, for a submission that declares no model, numbers made from a hash (`_pseudo_metric`),
+    # marked "placeholder" (R9, plans P7 and A4).
     metrics: Mapped[dict] = mapped_column(JSON, default=dict)
-    # Where `metrics` came from: "placeholder" (training) or "measured".
+    # Where `metrics` came from: "placeholder" or "measured".
     metrics_source: Mapped[str] = mapped_column(String, default="placeholder", server_default="placeholder")
     # The latest evaluation on data (`POST /modeling/objectives/{id}/evaluate`): its metrics,
     # marked "measured", with when, by whom and on which evaluation dataset. None until then.
@@ -83,6 +98,14 @@ class ModelSubmission(Base):
     target_column: Mapped[Optional[str]] = mapped_column(String, nullable=True)
     eval_metric: Mapped[Optional[str]] = mapped_column(String, nullable=True)
     quality_preset: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    # What predicts for this submission (migration 0075, plan A4): "stand_in" (no model
+    # declared), "local_fit" (parameters in `model_artifact`) or "endpoint" (`model_endpoint`,
+    # with the token read from the environment variable `secret_ref` names at call time).
+    model_kind: Mapped[str] = mapped_column(String, default=model_adapters.KIND_STAND_IN,
+                                            server_default=model_adapters.KIND_STAND_IN)
+    model_artifact: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
+    model_endpoint: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    secret_ref: Mapped[Optional[str]] = mapped_column(String, nullable=True)
     created_at: Mapped[int] = mapped_column(Integer)
 
     objective = relationship("ModelingObjective")
@@ -152,6 +175,13 @@ class ModelSubmissionRead(BaseModel):
     target_column: Optional[str] = None
     eval_metric: Optional[str] = None
     quality_preset: Optional[str] = None
+    model_kind: str = model_adapters.KIND_STAND_IN
+    # The fitted parameters of a local model, or why none was fitted.
+    model_artifact: Optional[Dict[str, Any]] = None
+    model_endpoint: Optional[str] = None
+    # The name of the environment variable holding the endpoint's token, never its value.
+    secret_ref: Optional[str] = None
+    secret_configured: bool = False
     created_at: int
 
     @field_validator("metrics_source", mode="before")
@@ -159,6 +189,16 @@ class ModelSubmissionRead(BaseModel):
     def _unmarked_is_placeholder(cls, value: Any) -> str:
         # A row written before the column existed carries nothing; none of those was measured.
         return value or METRICS_PLACEHOLDER
+
+    @field_validator("model_kind", mode="before")
+    @classmethod
+    def _unmarked_is_stand_in(cls, value: Any) -> str:
+        return value or model_adapters.KIND_STAND_IN
+
+    @model_validator(mode="after")
+    def _secret_state(self) -> "ModelSubmissionRead":
+        self.secret_configured = bool(self.secret_ref and os.getenv(self.secret_ref))
+        return self
 
 
 # Valid AutoML trainer types accepted by the enriched /train endpoint.
@@ -177,6 +217,13 @@ class TrainRequest(BaseModel):
     target_column: Optional[str] = None
     eval_metric: Optional[str] = None
     quality_preset: Optional[str] = None
+    # Bring your own model: an http(s) endpoint answering {"predictions": [...]} for
+    # {"records": [...]}, and the name of an environment variable holding its bearer token.
+    model_endpoint: Optional[str] = None
+    secret_ref: Optional[str] = None
+    # Local fit options: ridge, max_iter, seed, holdout_fraction, features (a subset of the
+    # objective's feature fields).
+    parameters: Dict[str, Any] = Field(default_factory=dict)
 
 
 class ReleaseRequest(BaseModel):
@@ -240,32 +287,6 @@ def _build_metrics(objective_id: str, algorithm: str, problem_type: str) -> Dict
             "r2": accuracy,
         }
     return {"accuracy": accuracy, "auc": auc, "f1": _pseudo_metric(seed_base + ":f1")}
-
-
-# ---------------------------------------------------------------------------
-# Deterministic local inference helpers
-# ---------------------------------------------------------------------------
-
-def _infer_regression(record: Dict[str, Any], feature_fields: List[str]) -> float:
-    values = []
-    for f in feature_fields:
-        v = record.get(f, 0)
-        try:
-            values.append(float(v))
-        except (TypeError, ValueError):
-            values.append(0.0)
-    return round(sum(values) / max(len(values), 1), 6)
-
-
-_CLASSIFICATION_LABELS = ["class_A", "class_B", "class_C", "class_D"]
-
-
-def _infer_classification(
-    record: Dict[str, Any], feature_fields: List[str], objective_id: str
-) -> str:
-    sig = objective_id + ":" + ":".join(str(record.get(f, "")) for f in feature_fields)
-    idx = int(hashlib.md5(sig.encode()).hexdigest(), 16) % len(_CLASSIFICATION_LABELS)
-    return _CLASSIFICATION_LABELS[idx]
 
 
 # ---------------------------------------------------------------------------
@@ -421,7 +442,11 @@ def train_model(objective_id: str, body: TrainRequest, principal: Principal = De
     metric_family = "regression" if (trainer_type in ("regression", "forecasting")) else (
         "classification" if trainer_type == "classification" else objective.problem_type
     )
-    metrics = _build_metrics(objective_id, algorithm, metric_family)
+    target = body.target_column or objective.target_field
+    parameters = _fit_parameters(body.parameters, objective)
+    model_kind, artifact, metrics, metrics_source = _train(db, objective, body, metric_family, target, parameters)
+    if metrics is None:
+        metrics = _build_metrics(objective_id, algorithm, metric_family)
 
     submission_id = uuid.uuid4().hex
     row = ModelSubmission(
@@ -430,7 +455,7 @@ def train_model(objective_id: str, body: TrainRequest, principal: Principal = De
         objective_id=objective_id,
         algorithm=algorithm,
         metrics=metrics,
-        metrics_source=METRICS_PLACEHOLDER,
+        metrics_source=metrics_source,
         released=False,
         # A synchronous train in this reference implementation completes
         # immediately; we still expose the documented lifecycle field.
@@ -440,6 +465,10 @@ def train_model(objective_id: str, body: TrainRequest, principal: Principal = De
         target_column=body.target_column,
         eval_metric=body.eval_metric,
         quality_preset=body.quality_preset,
+        model_kind=model_kind,
+        model_artifact=artifact,
+        model_endpoint=body.model_endpoint if model_kind == model_adapters.KIND_ENDPOINT else None,
+        secret_ref=body.secret_ref if model_kind == model_adapters.KIND_ENDPOINT else None,
         created_at=_now(),
     )
     db.add(row)
@@ -459,12 +488,120 @@ def train_model(objective_id: str, body: TrainRequest, principal: Principal = De
             "quality_preset": body.quality_preset,
             "status": "success",
             "metrics": metrics,
-            "metrics_source": METRICS_PLACEHOLDER,
+            "metrics_source": metrics_source,
+            "model_kind": model_kind,
+            "model_endpoint": row.model_endpoint,
         }, actor=principal.id,
     )
     db.commit()
     db.refresh(row)
     return row
+
+
+def _fit_parameters(raw: Dict[str, Any], objective: ModelingObjective) -> Dict[str, Any]:
+    """Checked local-fit options; anything malformed is a 422, not a silent default."""
+    out: Dict[str, Any] = {}
+    unknown = set(raw or {}) - {"ridge", "max_iter", "seed", "holdout_fraction", "features"}
+    if unknown:
+        raise HTTPException(status_code=422, detail=f"unknown training parameters: {sorted(unknown)}")
+    try:
+        if "ridge" in raw:
+            out["ridge"] = float(raw["ridge"])
+            if not (0.0 <= out["ridge"] <= 1e6):
+                raise ValueError("ridge must be between 0 and 1e6")
+        if "max_iter" in raw:
+            out["max_iter"] = int(raw["max_iter"])
+            if not (1 <= out["max_iter"] <= 200):
+                raise ValueError("max_iter must be between 1 and 200")
+        out["seed"] = int(raw.get("seed", model_adapters.DEFAULT_SEED))
+        out["holdout_fraction"] = float(raw.get("holdout_fraction", model_adapters.HOLDOUT_FRACTION))
+        if not (0.05 <= out["holdout_fraction"] <= 0.5):
+            raise ValueError("holdout_fraction must be between 0.05 and 0.5")
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=422, detail=f"invalid training parameters: {exc}") from exc
+    if "features" in raw:
+        features = raw["features"]
+        if not isinstance(features, list) or not features or not all(isinstance(f, str) and f for f in features):
+            raise HTTPException(status_code=422, detail="parameters.features must be a non-empty list of field names")
+        allowed = list(objective.feature_fields or [])
+        if allowed and not set(features) <= set(allowed):
+            raise HTTPException(status_code=422, detail="parameters.features must be among the objective's feature fields")
+        out["features"] = list(dict.fromkeys(features))
+    return out
+
+
+def _training_rows(db: Session, dataset_id: Optional[str], target: str, project_id: str) -> Optional[List[Dict[str, Any]]]:
+    """The training dataset's rows that have a target value, or None when there is no dataset here."""
+    if not dataset_id:
+        return None
+    asset = db.get(models.DataAsset, dataset_id)
+    if not asset or semantic_scope.asset_project(asset) != project_id:
+        return None  # the route has already refused another project's asset; this is the same rule
+    return [dict(r) for r in (asset.records or []) if isinstance(r, dict) and model_adapters._present(r.get(target))]
+
+
+def _measure(problem_type: str, predictions: model_adapters.Prediction, actuals: List[Any]) -> Dict[str, Any]:
+    from .modeling_evaluation_ops import _compute_metrics
+    try:
+        return _compute_metrics(problem_type, predictions.predictions, actuals, predictions.scores)
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=422, detail=f"the model's predictions could not be measured against '{problem_type}' targets: {exc}") from exc
+
+
+def _train(db: Session, objective: ModelingObjective, body: TrainRequest, problem_type: str, target: str,
+           parameters: Dict[str, Any]):
+    """(model_kind, model_artifact, metrics or None for placeholders, metrics_source)."""
+    rows = _training_rows(db, body.training_dataset_id, target, objective.project_id)
+    if body.model_endpoint:
+        try:
+            from .model_gateway import _validate_model_url
+            _validate_model_url(body.model_endpoint, resolve=False)
+        except RuntimeError as exc:
+            raise HTTPException(status_code=422, detail=f"model_endpoint refused: {exc}") from exc
+        if body.secret_ref and not model_adapters.SECRET_REF_PATTERN.match(body.secret_ref):
+            raise HTTPException(status_code=422, detail="secret_ref must be the name of an environment variable")
+        if not rows:
+            # Declared but not measured: no hash-made numbers for a real model.
+            return model_adapters.KIND_ENDPOINT, {"kind": model_adapters.KIND_ENDPOINT, "measured_on": None}, {}, METRICS_PLACEHOLDER
+        adapter = model_adapters.EndpointAdapter(body.model_endpoint, body.secret_ref,
+                                                 list(objective.feature_fields or []), target)
+        try:
+            predicted = adapter.predict(rows)
+        except model_adapters.ModelError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+        metrics = _measure(problem_type, predicted, [r[target] for r in rows])
+        # Nothing was fitted here, so every row with a target is a held-out row.
+        artifact = {"kind": model_adapters.KIND_ENDPOINT,
+                    "measured_on": {"dataset_id": body.training_dataset_id, "rows": len(rows), "split": "all rows"}}
+        return model_adapters.KIND_ENDPOINT, artifact, metrics, METRICS_MEASURED
+    if body.secret_ref:
+        raise HTTPException(status_code=422, detail="secret_ref is only for a model_endpoint")
+
+    if rows is None:
+        reason = ("no training dataset was given" if not body.training_dataset_id
+                  else "the training dataset is not a dataset on this platform")
+    elif len(rows) < model_adapters.MIN_FIT_ROWS:
+        reason = (f"{len(rows)} rows with a value for '{target}' is fewer than the "
+                  f"{model_adapters.MIN_FIT_ROWS} needed to fit and hold out")
+    else:
+        seed = parameters["seed"]
+        train, held = model_adapters.split_rows(rows, seed, parameters["holdout_fraction"])
+        features = parameters.get("features") or list(objective.feature_fields or []) or sorted(
+            {k for r in rows for k in r if k != target})
+        try:
+            artifact = model_adapters.fit(train, features=features, target=target, problem_type=problem_type,
+                                          parameters=parameters, seed=seed)
+        except model_adapters.NotFittable as exc:
+            reason = str(exc)
+        else:
+            predicted = model_adapters.LocalFitAdapter(artifact).predict(held)
+            metrics = _measure(problem_type, predicted, [r[target] for r in held])
+            artifact["training"].update({
+                "dataset_id": body.training_dataset_id, "rows_total": len(rows), "rows_held_out": len(held),
+                "seed": seed, "holdout_fraction": parameters["holdout_fraction"],
+            })
+            return model_adapters.KIND_LOCAL_FIT, artifact, metrics, METRICS_MEASURED
+    return model_adapters.KIND_STAND_IN, {"kind": model_adapters.KIND_STAND_IN, "reason": reason}, None, METRICS_PLACEHOLDER
 
 
 @router.get("/modeling/objectives/{objective_id}/submissions", response_model=List[ModelSubmissionRead])
@@ -589,21 +726,28 @@ def list_deployments(project_id: Optional[str] = None, principal: Principal = De
 
 # --- Inference ---
 
+def _predict(
+    records: List[Dict[str, Any]],
+    objective: "ModelingObjective",
+    submission: Optional["ModelSubmission"] = None,
+) -> model_adapters.Prediction:
+    """Predictions (and, for a binary classifier, positive-class scores) from the submission's model.
+
+    A submission that declares no model, or no submission, uses the deterministic stand-in.
+    """
+    try:
+        return model_adapters.predict(records, objective, submission)
+    except model_adapters.ModelError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+
 def _predict_records(
     records: List[Dict[str, Any]],
     objective: "ModelingObjective",
+    submission: Optional["ModelSubmission"] = None,
 ) -> List[Any]:
-    """Run deterministic inference over a list of feature records."""
-    feature_fields: List[str] = list(objective.feature_fields or [])
-    predictions: List[Any] = []
-    for record in records:
-        if not isinstance(record, dict):
-            record = {}
-        if objective.problem_type == "regression":
-            predictions.append(_infer_regression(record, feature_fields))
-        else:
-            predictions.append(_infer_classification(record, feature_fields, objective.id))
-    return predictions
+    """Run inference over a list of feature records with the submission's model."""
+    return _predict(records, objective, submission).predictions
 
 
 def _record_modelops_prediction_log(
@@ -665,7 +809,7 @@ def infer(
         records = body.get("records")
         if not isinstance(records, list):
             raise HTTPException(status_code=422, detail="'records' must be a list of records")
-        predictions = _predict_records(records, objective)
+        predictions = _predict_records(records, objective, deployment.submission)
         response = {"predictions": predictions}
         _record_modelops_prediction_log(
             db,
@@ -699,7 +843,7 @@ def infer(
                 status_code=422,
                 detail=f"Input '{input_name}' must be a list of field:value objects",
             )
-        predictions = _predict_records(records, objective)
+        predictions = _predict_records(records, objective, deployment.submission)
         out_records = [{PREDICTION_FIELD: p} for p in predictions]
         # Canonical single-input/single-output case uses the documented default
         # output name; otherwise namespace each output by its source input.
