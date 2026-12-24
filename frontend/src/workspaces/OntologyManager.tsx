@@ -976,6 +976,7 @@ function rowEditState(row: TableRow): JsonObject {
     required: Boolean(row.required),
     indexed: Boolean(row.indexed),
     sensitive: Boolean(row.sensitive),
+    unique: Boolean(row.unique),
     description: asString(row.description, ""),
     minimum: row.minimum ?? "",
     maximum: row.maximum ?? "",
@@ -1170,6 +1171,7 @@ function PropertyEditor({
                       ))}
                       <label className="checkbox-field"><input type="checkbox" checked={Boolean(draft.indexed)} onChange={(event) => updateDraft(name, { indexed: event.target.checked })} />Indexed</label>
                       <label className="checkbox-field"><input type="checkbox" checked={Boolean(draft.sensitive)} onChange={(event) => updateDraft(name, { sensitive: event.target.checked })} />Sensitive / masked</label>
+                      <label className="checkbox-field"><input type="checkbox" checked={Boolean(draft.unique)} onChange={(event) => updateDraft(name, { unique: event.target.checked })} />Unique across objects</label>
                     </div>
                   </details>
                 </SortablePropertyRow>

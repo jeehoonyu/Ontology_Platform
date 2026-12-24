@@ -99,6 +99,10 @@ def _rule_changes(type_id: str, name: str, old: Dict[str, Any], new: Dict[str, A
             change("rule_removed", False, f"{key} {before} removed")
         else:
             change("rule_added" if not before else "rule_changed", True, f"{key} {before} -> {after}" if before else f"{key} {after} added")
+    if bool(old.get("unique")) != bool(new.get("unique")):
+        # A value two objects already share refuses the next write of either (I38).
+        change("rule_added" if new.get("unique") else "rule_removed", bool(new.get("unique")),
+               "now unique" if new.get("unique") else "no longer unique")
     old_enum, new_enum = old.get("enum"), new.get("enum")
     if old_enum != new_enum:
         if not isinstance(new_enum, list):

@@ -121,7 +121,8 @@ _RULE_NAMES = {"InConstraintComponent": "enum", "PatternConstraintComponent": "p
                "MinExclusiveConstraintComponent": "exclusive_minimum", "MaxExclusiveConstraintComponent": "exclusive_maximum",
                "MinLengthConstraintComponent": "min_length", "MaxLengthConstraintComponent": "max_length",
                "LessThanConstraintComponent": "less_than", "LessThanOrEqualsConstraintComponent": "less_than_or_equals",
-               "EqualsConstraintComponent": "equals", "DisjointConstraintComponent": "disjoint"}
+               "EqualsConstraintComponent": "equals", "DisjointConstraintComponent": "disjoint",
+               "MaxCountConstraintComponent": "unique"}
 
 
 def _value_rules(properties: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
@@ -280,6 +281,10 @@ def _evaluate_health(db: Session, body: OntologyHealthRequest) -> tuple[List[Dic
         # sensitive property's value is kept masked whoever ran it (R16 of GOAL_REPAIR).
         sensitive = {name for name, spec in properties.items() if property_masking._spec_flags_sensitive(spec)}
         primary_values: Counter[str] = Counter()
+        # A unique property's values, and the objects holding each (I38).
+        unique_names = [name for name, spec in properties.items() if isinstance(spec, dict) and spec.get("unique")
+                        and str(spec.get("status", "active")).lower() == "active" and name != primary_key]
+        unique_holders: Dict[tuple, List[str]] = {}
         stale_count = 0
         for item in objects:
             object_count += 1
@@ -290,6 +295,9 @@ def _evaluate_health(db: Session, body: OntologyHealthRequest) -> tuple[List[Dic
                 stale_count += 1
             if primary_key and values.get(primary_key) not in (None, ""):
                 primary_values[str(values.get(primary_key))] += 1
+            for name in unique_names:
+                if values.get(name) is not None:
+                    unique_holders.setdefault((name, json.dumps(values[name], sort_keys=True, default=str)), []).append(item.id)
             for name, spec in properties.items():
                 value = values.get(name)
                 if name in required and value in (None, ""):
@@ -315,6 +323,14 @@ def _evaluate_health(db: Session, body: OntologyHealthRequest) -> tuple[List[Dic
                 broken_rules[(name, component)] += 1
                 value = values.get(name)
                 _sample(samples, item.id, name, value if name not in sensitive else property_masking.MASK_VALUE, component, message)
+        for (name, _), holders in sorted(unique_holders.items()):
+            if len(holders) > 1:
+                # SHACL states uniqueness as at most one focus node on the inverse path, so a
+                # duplicate is reported as that path's MaxCount failure.
+                broken_rules[(name, "MaxCountConstraintComponent")] += len(holders) - 1
+                for holder in sorted(holders)[1:]:
+                    _sample(samples, holder, name, None, "MaxCountConstraintComponent",
+                            f"'{name}' must be unique and {len(holders) - 1} other object(s) hold the same value")
         if missing_required:
             _finding(findings, code="REQUIRED_VALUE_MISSING", severity="ERROR", category="data_quality", resource_type="object_type",
                      resource_id=object_type.id, object_type_id=object_type.id, title="Required object values are missing",

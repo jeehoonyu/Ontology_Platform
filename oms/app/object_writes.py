@@ -175,6 +175,27 @@ def _validate_against(object_type: models.ObjectType, properties: Dict[str, Any]
     return validate_object_properties(object_type, properties or {}, schema=schema)
 
 
+def unique_errors(db: Session, object_type_id: str, schema: Dict[str, Any], properties: Dict[str, Any],
+                  object_id: Optional[str]) -> List[str]:
+    """A refusal for each `unique` property whose value another object of the type holds (I38).
+
+    Only a type that declares a unique property pays for this check. Objects added earlier in
+    the same transaction are flushed first, because the session does not flush on its own and
+    a batch that writes the same value twice must be refused like two separate writes."""
+    names = [name for name, spec in (schema or {}).items()
+             if isinstance(spec, dict) and spec.get("unique") and str(spec.get("status", "active")).lower() == "active"
+             and (properties or {}).get(name) is not None]
+    if not names:
+        return []
+    if any(isinstance(item, models.ObjectInstance) for item in db.new):
+        db.flush()
+    errors: List[str] = []
+    for name in names:
+        if any(row.id != object_id for row in holding_value(db, object_type_id, name, properties[name])):
+            errors.append(f"Property '{name}' must be unique, and another object of this type already holds this value")
+    return errors
+
+
 def _object_type(db: Session, object_type_id: str) -> Optional[models.ObjectType]:
     return db.get(models.ObjectType, object_type_id)
 
@@ -220,6 +241,7 @@ def create_object(
         live = schema if schema is not None else resolved_schema(db, declared)
         properties = drop_unrepresentable_nulls(live, properties or {})
         errors = _validate_against(declared, properties, live)
+        errors = errors or unique_errors(db, object_type_id, live, properties, object_id)
         if errors:
             raise HTTPException(status_code=422, detail=errors)
 
@@ -281,6 +303,8 @@ def update_object(
         live = schema if schema is not None else resolved_schema(db, declared)
         after = drop_unrepresentable_nulls(live, after)
         errors = _validate_against(declared, after, live)
+        changed = {name: value for name, value in after.items() if before.get(name) != value}
+        errors = errors or unique_errors(db, instance.object_type_id, live, changed, instance.id)
         if errors:
             raise HTTPException(status_code=422, detail=errors)
 

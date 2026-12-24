@@ -268,6 +268,9 @@ def manifest_to_nodes(manifest: Dict[str, Any], *, package_id: str, version: str
                 # The same facts the shape below states, in OWL's own terms, for tools that read
                 # OWL and not SHACL (I30): one value at most, and at least one if required.
                 prop_pairs.append((RDF_TYPE, IRI(OWL + "FunctionalProperty")))
+            if spec.get("unique"):
+                # No two individuals share a value (I38).
+                prop_pairs.append((RDF_TYPE, IRI(OWL + "InverseFunctionalProperty")))
             nodes[prop_iri] = Node(prop_pairs)
             if spec.get("required") and str(spec.get("status", "")).lower() != "archived":
                 class_pairs.append((RDFS + "subClassOf", Node([(RDF_TYPE, IRI(OWL + "Restriction")), (OWL + "onProperty", IRI(prop_iri)),
@@ -1496,6 +1499,8 @@ def triples_to_manifest(triples: List[Triple], *, package_id: str) -> ImportResu
             if comment:
                 spec["description"] = comment
             spec.update(json.loads(json.dumps(range_rules)))
+            if OWL + "InverseFunctionalProperty" in graph.types(prop):
+                spec["unique"] = True  # I38
             property_specs[(target, name)] = spec
 
     # Object properties become link types between two imported classes.
@@ -1667,8 +1672,7 @@ def triples_to_manifest(triples: List[Triple], *, package_id: str) -> ImportResu
                                if isinstance(b, IRI) and b in new_types and b != a), key=lambda pair: pair[0].value):
         note("EQUIVALENT_CLASSES", left, f"owl:equivalentClass {right.value}: both were imported as separate object types; merge them if they are one")
     for prop in sorted(set(datatype_props) | set(object_props), key=lambda term: term.value):
-        kinds = {OWL + "InverseFunctionalProperty": "unique values (owl:InverseFunctionalProperty)",
-                 OWL + "TransitiveProperty": "transitivity", OWL + "SymmetricProperty": "symmetry",
+        kinds = {OWL + "TransitiveProperty": "transitivity", OWL + "SymmetricProperty": "symmetry",
                  OWL + "AsymmetricProperty": "asymmetry", OWL + "ReflexiveProperty": "reflexivity",
                  OWL + "IrreflexiveProperty": "irreflexivity"}
         stated = sorted(words for kind, words in kinds.items() if kind in graph.types(prop))

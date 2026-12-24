@@ -176,6 +176,9 @@ class PropertySpec(BaseModel):
     less_than_or_equals: Optional[str] = None
     equals: Optional[str] = None
     disjoint: Optional[str] = None
+    # No two objects of the type hold the same value (I38), as OWL's
+    # owl:InverseFunctionalProperty states for an identifier such as an LEI or an ISIN.
+    unique: Optional[bool] = None
     min_length: Optional[int] = Field(default=None, ge=0)
     max_length: Optional[int] = Field(default=None, ge=0)
     pattern: Optional[str] = None
@@ -275,6 +278,9 @@ class ObjectTypePropertyCreate(BaseModel):
     less_than_or_equals: Optional[str] = None
     equals: Optional[str] = None
     disjoint: Optional[str] = None
+    # No two objects of the type hold the same value (I38), as OWL's
+    # owl:InverseFunctionalProperty states for an identifier such as an LEI or an ISIN.
+    unique: Optional[bool] = None
     min_length: Optional[int] = Field(default=None, ge=0)
     max_length: Optional[int] = Field(default=None, ge=0)
     pattern: Optional[str] = None
@@ -309,6 +315,9 @@ class ObjectTypePropertyPatch(BaseModel):
     less_than_or_equals: Optional[str] = None
     equals: Optional[str] = None
     disjoint: Optional[str] = None
+    # No two objects of the type hold the same value (I38), as OWL's
+    # owl:InverseFunctionalProperty states for an identifier such as an LEI or an ISIN.
+    unique: Optional[bool] = None
     min_length: Optional[int] = Field(default=None, ge=0)
     max_length: Optional[int] = Field(default=None, ge=0)
     pattern: Optional[str] = None
@@ -518,6 +527,7 @@ def _property_rows(obj_type: models.ObjectType, profile: Optional[ObjectTypeProf
                 "less_than_or_equals": spec.get("less_than_or_equals") if isinstance(spec, dict) else None,
                 "equals": spec.get("equals") if isinstance(spec, dict) else None,
                 "disjoint": spec.get("disjoint") if isinstance(spec, dict) else None,
+                "unique": bool(spec.get("unique")) if isinstance(spec, dict) else False,
                 "min_length": spec.get("min_length") if isinstance(spec, dict) else None,
                 "max_length": spec.get("max_length") if isinstance(spec, dict) else None,
                 "pattern": spec.get("pattern") if isinstance(spec, dict) else None,
@@ -552,6 +562,7 @@ def _property_rows(obj_type: models.ObjectType, profile: Optional[ObjectTypeProf
             "less_than_or_equals": (spec or {}).get("less_than_or_equals") if isinstance(spec, dict) else None,
             "equals": (spec or {}).get("equals") if isinstance(spec, dict) else None,
             "disjoint": (spec or {}).get("disjoint") if isinstance(spec, dict) else None,
+            "unique": bool((spec or {}).get("unique")) if isinstance(spec, dict) else False,
             "min_length": (spec or {}).get("min_length") if isinstance(spec, dict) else None,
             "max_length": (spec or {}).get("max_length") if isinstance(spec, dict) else None,
             "pattern": (spec or {}).get("pattern") if isinstance(spec, dict) else None,
@@ -1305,7 +1316,7 @@ def add_object_type_property(object_type_id: str, body: ObjectTypePropertyCreate
             "max_length": body.max_length, "pattern": body.pattern, "pattern_flags": body.pattern_flags, "enum": body.enum,
             "unit": body.unit, "geometry_type": body.geometry_type,
             "less_than": body.less_than, "less_than_or_equals": body.less_than_or_equals,
-            "equals": body.equals, "disjoint": body.disjoint,
+            "equals": body.equals, "disjoint": body.disjoint, "unique": True if body.unique else None,
         },
         profile_backed=profile_backed,
     )
@@ -1381,10 +1392,11 @@ def update_object_type_property(object_type_id: str, property_name: str, body: O
         render_hint=render_hint,
         shared_property_type_id=shared_property_type_id,
         constraints={
-            key: patch[key] if key in patch else existing.get(key)
-            for key in ("minimum", "maximum", "exclusive_minimum", "exclusive_maximum", "min_length", "max_length",
-                        "pattern", "pattern_flags", "enum", "unit", "geometry_type",
-                        "less_than", "less_than_or_equals", "equals", "disjoint")
+            **{key: patch[key] if key in patch else existing.get(key)
+               for key in ("minimum", "maximum", "exclusive_minimum", "exclusive_maximum", "min_length", "max_length",
+                           "pattern", "pattern_flags", "enum", "unit", "geometry_type",
+                           "less_than", "less_than_or_equals", "equals", "disjoint")},
+            "unique": True if (patch["unique"] if "unique" in patch else existing.get("unique")) else None,
         },
         profile_backed=profile_backed,
     )

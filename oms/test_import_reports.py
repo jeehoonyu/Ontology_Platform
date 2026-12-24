@@ -2,7 +2,7 @@
 
 PLAN_MIDTERM_2026-12-24 P21. An import of a typical published model dropped several facts
 without a word: two classes declared equivalent became two unrelated types; a property's
-uniqueness (owl:InverseFunctionalProperty), transitivity or symmetry vanished; and a transitive
+transitivity or symmetry vanished (uniqueness too, until I38 gave it a form); and a transitive
 or symmetric property was counted as a "typed individual", so the report said data had been
 skipped when none had. Descriptions written as skos:definition or Dublin Core's description,
 which many published ontologies use in place of rdfs:comment, were left out.
@@ -52,8 +52,10 @@ check(types["Company"]["properties"]["lei"].get("description") == "Legal Entity 
 check(any(note["code"] == "EQUIVALENT_CLASSES" and note["subject"].endswith("Firm") for note in notes),
       "two equivalent classes imported as two types are reported", notes)
 characteristics = " ".join(note["message"] for note in notes if note["code"] == "CHARACTERISTIC_NOT_CARRIED")
-check("unique values" in characteristics and "transitivity" in characteristics and "symmetry" in characteristics,
-      "uniqueness, transitivity and symmetry are reported", characteristics)
+check("transitivity" in characteristics and "symmetry" in characteristics,
+      "transitivity and symmetry are reported", characteristics)
+check(types["Company"]["properties"]["lei"].get("unique") is True and "InverseFunctional" not in characteristics,
+      "uniqueness is carried, since I38 gave it a form", types["Company"]["properties"]["lei"])
 check("INDIVIDUALS_SKIPPED" not in codes, "a transitive or symmetric property is not counted as data skipped", codes)
 check({link["id"] for link in result.manifest["link_types"]} == {"parent", "knows"}, "the properties themselves still import")
 

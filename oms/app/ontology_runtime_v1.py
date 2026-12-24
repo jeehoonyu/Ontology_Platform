@@ -1090,7 +1090,7 @@ def materialize_semantic_definitions(
             counts["properties"] += 1
             constraint_keys = {"minimum", "maximum", "exclusive_minimum", "exclusive_maximum", "min_length", "max_length",
                                "pattern", "pattern_flags", "enum", "unit", "geometry_type",
-                               "less_than", "less_than_or_equals", "equals", "disjoint"}
+                               "less_than", "less_than_or_equals", "equals", "disjoint", "unique"}
             constraints = {key: value for key, value in spec.items() if key in constraint_keys and value is not None}
             if constraints:
                 _upsert_resource(
