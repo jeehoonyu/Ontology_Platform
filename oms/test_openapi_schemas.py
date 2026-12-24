@@ -124,4 +124,32 @@ except RuntimeError as exc:
     refused = str(exc)
 check(refused and "not valid YAML" in refused, "a YAML tag that would run code is refused, not run", refused)
 
+# Review of P57 and P58.
+values = Path(tmpdir.name) / "values.yaml"
+values.write_text("a:\n  2024-01-01: x\nb: 2019-01-01 10:00:60\nc: [NO, ON, yes, off, true, False]\n", encoding="utf-8")
+check(json.loads(ontology_cli._read_text(values)) == {"a": {"2024-01-01": "x"}, "b": "2019-01-01 10:00:60",
+                                                       "c": ["NO", "ON", "yes", "off", True, False]},
+      "YAML is read as YAML 1.2 reads it: dates stay text, and only true and false are booleans", ontology_cli._read_text(values))
+bomb = Path(tmpdir.name) / "bomb.yaml"
+bomb.write_text("\n".join(["l0: &l0 [x, x, x, x, x, x, x, x, x, x]"] +
+                          [f"l{i}: &l{i} [" + ", ".join([f"*l{i - 1}"] * 10) + "]" for i in range(1, 9)]) + "\n", encoding="utf-8")
+for name, text, expected in (("bomb.yaml", None, "aliases are written out"), ("loop.yaml", "a: &x [*x]\n", "refers to itself")):
+    target = bomb if text is None else Path(tmpdir.name) / name
+    if text is not None:
+        target.write_text(text, encoding="utf-8")
+    try:
+        ontology_cli._read_text(target)
+        message = None
+    except RuntimeError as exc:
+        message = str(exc)
+    check(message and expected in message, f"{name}: refused before it is written out", message)
+check(ontology_cli._rdf_format(Path("model.yaml"), None) == "turtle", "an export to a .yaml name is still Turtle")
+odd = {"openapi": "3.0.0", "paths": {"/x": {"get": {"parameters": 5, "responses": {}}}}}
+check(oi.import_text(json.dumps(odd), "jsonschema", package_id="odd").manifest["object_types"] == [], "parameters that are not a list are none")
+kept = {"openapi": "3.0.0", "components": {"schemas": {"xRequest": {"type": "string", "enum": ["a"]}}},
+        "paths": {"/x": {"post": {"operationId": "x", "requestBody": {"content": {"application/json": {"schema": {
+            "type": "object", "properties": {"n": {"type": "string"}}}}}}, "responses": {}}}}}
+check(not any(note["code"] == "OPERATION_BODIES_READ" for note in oi.import_text(json.dumps(kept), "jsonschema", package_id="k").report["notes"]),
+      "a body whose name a schema already has is not reported as read")
+
 print(f"test_openapi_schemas: {passed} checks passed")

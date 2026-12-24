@@ -132,17 +132,17 @@ Turtle export reads back to the same manifest. The platform's whole OpenAPI desc
 ## Public OpenAPI descriptions
 
 The APIs.guru directory (`APIs/**/openapi.yaml`), one OpenAPI 3 description per provider, 487
-files, each read as YAML with the safe loader and imported as a JSON Schema (I73, I74): 14 are
-not YAML the safe loader reads, three are over the 5 MB input limit, and the other 470 import,
-as 23,058 types, 144,478 properties and 18,784 links, none failing otherwise. All 470 read back
-from their Turtle export unchanged. 103 of them give no types, because they describe their
-request and response bodies inline in each operation and have no `components.schemas`. Since
-I75 those bodies are types named after their operations: the 470 give 27,092 types and only 55
-give none (Swagger 2.0: 4,592 types from 149).
+files, each read as the CLI reads YAML (I74) and imported as a JSON Schema (I73): 8 are not YAML
+the safe loader reads (four use a tag it has no constructor for, four have characters YAML
+does not allow), four are over the 5 MB input limit, and the other 475 import, as 28,186
+types, 166,916 properties and 21,123 links, none failing otherwise, and all reading back from
+their Turtle export unchanged. Before I75, 114 gave no types, mostly because they declare their
+request and response bodies inline in each operation and have no `components.schemas`; now 55
+do.
 
 The older Swagger 2.0 form keeps its schemas under `definitions`, which the reader already
 read: 150 of the directory's `swagger.yaml` files (one per provider) give 149 that import, as
-4,311 types and 4,322 links, all reading back unchanged; one is not YAML the safe loader reads.
+4,592 types and 4,380 links, all reading back unchanged; one uses a tag the safe loader refuses.
 
 ## How to repeat it
 

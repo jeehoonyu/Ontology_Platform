@@ -3255,7 +3255,7 @@ def _operation_schemas(document: Dict[str, Any]) -> Dict[str, Any]:
             base = str(operation.get("operationId") or f"{method}_{path}")
             body = operation.get("requestBody")
             add(f"{base}Request", json_schema(body.get("content")) if isinstance(body, dict) else None)
-            for parameter in operation.get("parameters") or []:
+            for parameter in operation.get("parameters") if isinstance(operation.get("parameters"), list) else []:
                 if isinstance(parameter, dict) and parameter.get("in") == "body":  # Swagger 2.0
                     add(f"{base}Request", parameter.get("schema"))
             responses = operation.get("responses") if isinstance(operation.get("responses"), dict) else {}
@@ -3339,7 +3339,7 @@ def jsonschema_to_manifest(document: Dict[str, Any], *, package_id: str,
         raise InterchangeError("A JSON Schema must be a JSON object")
     raw_definitions = _definitions(document)
     raw_root = document
-    from_operations = sorted(name for name in _operation_schemas(document) if name in raw_definitions)
+    from_operations = sorted(name for name, body in _operation_schemas(document).items() if raw_definitions.get(name) is body)
     memo: Dict[str, Any] = {}
     definitions = {name: memo[name] if name in memo else memo.setdefault(name, _flatten_all_of(schema, raw_definitions, 0, {name}, memo))
                    for name, schema in raw_definitions.items()}
