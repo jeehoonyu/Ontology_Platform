@@ -507,11 +507,7 @@ def _asset_project(asset) -> str:
     Same shape as `semantic_scope.object_type_project`: the column wins wherever it says
     anything, and "default" is what it says when nobody set it.
     """
-    column = str(getattr(asset, "project_id", "") or "")
-    if column and column != "default":
-        return column
-    legacy = str((getattr(asset, "asset_schema", None) or {}).get("project_id") or "")
-    return legacy or column or "default"
+    return semantic_scope.asset_project(asset)
 
 
 def _sync_target(db: Session, sync: "ConnectionSync"):

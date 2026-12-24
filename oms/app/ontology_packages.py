@@ -115,10 +115,17 @@ class PackageCaptureRequest(BaseModel):
     dependencies: List[Dict[str, str]] = Field(default_factory=list)
 
 
+class PackageRdfFile(BaseModel):
+    format: Literal["turtle", "jsonld", "rdfxml"]
+    content: str = Field(min_length=1, max_length=ontology_interchange.MAX_INPUT_BYTES)
+
+
 class PackageRdfImport(BaseModel):
     version: str
-    format: Literal["turtle", "jsonld", "rdfxml", "jsonschema"]
-    content: str = Field(min_length=1, max_length=ontology_interchange.MAX_INPUT_BYTES)
+    format: Literal["turtle", "jsonld", "rdfxml", "jsonschema"] = "turtle"
+    content: str = Field(default="", max_length=ontology_interchange.MAX_INPUT_BYTES)
+    # Or the files of a modular ontology, read as one model (I50); `content` is then left empty.
+    files: List[PackageRdfFile] = Field(default_factory=list, max_length=ontology_interchange.MAX_FILES)
     # Carry the file's typed individuals as reference data of their types (I27).
     individuals_as_reference_data: bool = False
 
@@ -227,6 +234,11 @@ def _validate_manifest(db: Session, manifest: Dict[str, Any]) -> Dict[str, Any]:
                                    "message": str(exc)})
             for message in property_pairs.declaration_errors(name, spec, properties):
                 issues.append({"severity": "ERROR", "path": f"object_types[{index}].properties.{name}", "message": message})
+        parents = row.get("parents")
+        if parents is not None and (not isinstance(parents, list) or any(not isinstance(parent, str) or parent not in object_ids
+                                                                          or parent == row.get("id") for parent in parents)):
+            issues.append({"severity": "ERROR", "path": f"object_types[{index}].parents",
+                           "message": "Parents must be a list of other object types in the package (I52)"})
         title_key = row.get("title_key")
         if title_key is not None and (not isinstance(title_key, str) or title_key not in properties):
             issues.append({"severity": "ERROR", "path": f"object_types[{index}].title_key", "message": "Title key must reference a declared property"})
@@ -1225,11 +1237,17 @@ def export_package_version_rdf(package_id: str, version: str, format: str = Quer
 def import_package_version_rdf(package_id: str, body: PackageRdfImport, principal: Principal = Depends(require_permission("edit")), db: Session = Depends(get_db)):
     package = _package(db, package_id)
     tenancy.assert_project_permission(db, principal, package.owning_project_id, "edit")
+    if bool(body.content) == bool(body.files):
+        raise HTTPException(status_code=422, detail="Give either content or files, not both")
     try:
-        result = ontology_interchange.import_text(body.content, body.format, package_id=package_id,
-                                                  individuals=body.individuals_as_reference_data and body.format != "jsonschema")
+        if body.files:
+            result = ontology_interchange.import_texts([(item.content, item.format) for item in body.files], package_id=package_id,
+                                                       individuals=body.individuals_as_reference_data)
+        else:
+            result = ontology_interchange.import_text(body.content, body.format, package_id=package_id,
+                                                      individuals=body.individuals_as_reference_data and body.format != "jsonschema")
     except (ontology_interchange.InterchangeError, ValueError, RecursionError) as exc:
-        raise HTTPException(status_code=422, detail={"message": "The file could not be read as " + body.format, "error": str(exc)[:500]})
+        raise HTTPException(status_code=422, detail={"message": "The files could not be read" if body.files else "The file could not be read as " + body.format, "error": str(exc)[:500]})
     if not result.manifest.get("object_types"):
         raise HTTPException(status_code=422, detail={"message": "The file declares no class this platform can use as an object type", "import_report": result.report})
     created = create_package_version(package_id, PackageVersionCreate(version=body.version, manifest=result.manifest), principal, db)

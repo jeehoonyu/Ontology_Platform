@@ -59,6 +59,12 @@ OWL = "http://www.w3.org/2002/07/owl#"
 XSD = "http://www.w3.org/2001/XMLSchema#"
 SH = "http://www.w3.org/ns/shacl#"
 SKOS = "http://www.w3.org/2004/02/skos/core#"
+DCT = "http://purl.org/dc/terms/"
+# schema.org's loose domain and range, under both of its namespaces (I48).
+_INCLUDES = {
+    "http://www.w3.org/2000/01/rdf-schema#domain": tuple(base + "domainIncludes" for base in ("http://schema.org/", "https://schema.org/")),
+    "http://www.w3.org/2000/01/rdf-schema#range": tuple(base + "rangeIncludes" for base in ("http://schema.org/", "https://schema.org/")),
+}
 OP = "urn:ontology-platform:vocab:"
 
 PREFIXES: Dict[str, str] = {"rdf": RDF, "rdfs": RDFS, "owl": OWL, "xsd": XSD, "sh": SH, "op": OP}
@@ -189,6 +195,92 @@ def package_base(package_id: str, version: str) -> str:
     return f"urn:ontology-platform:package:{package_id}:{version}:"
 
 
+class _Hierarchy:
+    """The parents a manifest's object types name (I52), and what each type adds to them.
+
+    A type's `properties` is its full list, inherited ones included. A property is the type's
+    own when no parent has it with the same definition; a parent named later wins over an
+    earlier one. A type is written compactly only when it keeps every property its parents
+    have, and no parent is unknown or part of a cycle; otherwise it is written in full, as
+    before, and names no parent.
+    """
+
+    def __init__(self, object_types: List[Dict[str, Any]]):
+        self.by_id = {str(item.get("id", "")): item for item in object_types if isinstance(item, dict)}
+        self._own: Dict[str, Dict[str, Any]] = {}
+        self._parents: Dict[str, List[str]] = {}
+        for type_id in self.by_id:
+            self._settle(type_id, ())
+
+    @staticmethod
+    def _properties(item: Dict[str, Any]) -> Dict[str, Any]:
+        return item.get("properties") if isinstance(item.get("properties"), dict) else {}
+
+    def _settle(self, type_id: str, path: Tuple[str, ...]) -> bool:
+        """Whether the type is written compactly; settles its parents first."""
+        if type_id in self._own:
+            return bool(self._parents.get(type_id))
+        item = self.by_id[type_id]
+        properties = self._properties(item)
+        named = item.get("parents") if isinstance(item.get("parents"), list) else []
+        named = [str(parent) for parent in named]
+        compact = bool(named) and len(path) < MAX_DEPTH and all(
+            parent in self.by_id and parent != type_id and parent not in path for parent in named)
+        if compact:
+            for parent in named:
+                self._settle(parent, path + (type_id,))
+            inherited: Dict[str, Any] = {}
+            for parent in named:
+                inherited.update(self._properties(self.by_id[parent]))
+            compact = set(inherited) <= set(properties)
+        if not compact:
+            self._own[type_id], self._parents[type_id] = properties, []
+            return False
+        self._own[type_id] = {name: spec for name, spec in properties.items() if inherited.get(name) != spec}
+        self._parents[type_id] = named
+        return True
+
+    def own(self, type_id: str) -> Dict[str, Any]:
+        return self._own.get(type_id, self._properties(self.by_id.get(type_id, {})))
+
+    def parents(self, type_id: str) -> List[str]:
+        return self._parents.get(type_id, [])
+
+    def owner(self, type_id: str, name: str) -> str:
+        """The type whose class declares the property in the export. The parents of a compact
+        type are settled and acyclic, so the walk ends at a type that has it as its own."""
+        current, seen = type_id, set()
+        while name not in self.own(current) and current not in seen:
+            seen.add(current)
+            parent = next((parent for parent in reversed(self.parents(current))
+                           if name in self._properties(self.by_id[parent])), None)
+            if parent is None:
+                break
+            current = parent
+        return current
+
+
+def inherit_properties(object_types: List[Dict[str, Any]], compact: set) -> None:
+    """Rebuild the full property list of each type the export wrote compactly (I52)."""
+    by_id = {str(item.get("id", "")): item for item in object_types}
+    done: set = set()
+
+    def settle(type_id: str, path: Tuple[str, ...]) -> None:
+        if type_id in done or type_id not in compact or type_id in path or len(path) > MAX_DEPTH:
+            return
+        item = by_id[type_id]
+        inherited: Dict[str, Any] = {}
+        for parent in item.get("parents") or []:
+            if parent in by_id and parent not in path:
+                settle(parent, path + (type_id,))
+                inherited.update(by_id[parent].get("properties") or {})
+        item["properties"] = {**inherited, **(item.get("properties") or {})}
+        done.add(type_id)
+
+    for type_id in list(by_id):
+        settle(type_id, ())
+
+
 def _term(base: str, *parts: str) -> str:
     return base + "-".join(parts)
 
@@ -237,6 +329,11 @@ def manifest_to_nodes(manifest: Dict[str, Any], *, package_id: str, version: str
         (RDFS + "label", Literal(package_id)),
         (OP + "manifest", _json_lit(rest)),
     ]
+    licence_text = str(manifest.get("license") or "").strip()
+    if licence_text:
+        # In Dublin Core's term (I44), for a reader that does not know op:manifest.
+        writable = re.match(r"^https?://[^\s<>\"{}|\\^`]+$", licence_text)
+        ontology_pairs.append((DCT + "license", IRI(licence_text) if writable else Literal(licence_text)))
     for dependency in manifest.get("dependencies") or []:
         if isinstance(dependency, dict) and dependency.get("package_id") and dependency.get("version"):
             ontology_pairs.append((OWL + "imports", IRI(package_base(str(dependency["package_id"]), str(dependency["version"])).rstrip(":"))))
@@ -257,6 +354,7 @@ def manifest_to_nodes(manifest: Dict[str, Any], *, package_id: str, version: str
     links_from: Dict[str, List[Dict[str, Any]]] = {}
     for link in link_types:
         links_from.setdefault(str(link.get("source_object_type_id")), []).append(link)
+    hierarchy = _Hierarchy(object_types)
     for position, item in enumerate(object_types):
         type_id = str(item.get("id", ""))
         class_iri = _term(base, type_id)
@@ -270,10 +368,21 @@ def manifest_to_nodes(manifest: Dict[str, Any], *, package_id: str, version: str
         if item.get("primary_key"):
             class_pairs.append((OP + "primaryKey", Literal(str(item["primary_key"]))))
         properties = item.get("properties") if isinstance(item.get("properties"), dict) else {}
+        own_properties = hierarchy.own(type_id)
+        compact = bool(hierarchy.parents(type_id))
+        if compact:
+            # Stated once, on the class that declares it (I52): the class names its parents and
+            # writes only what it adds or changes, and a reader inherits the rest.
+            for parent in hierarchy.parents(type_id):
+                class_pairs.append((RDFS + "subClassOf", IRI(_term(base, parent))))
+            class_pairs.append((OP + "inheritsProperties", _lit(True)))
+
+        def declared(name: str) -> str:
+            return _term(base, hierarchy.owner(type_id, name), name)
         if item.get("primary_key") in properties:
             # The same key in OWL 2's own terms (I36), for a reader that does not know op:.
-            class_pairs.append((OWL + "hasKey", Collection([IRI(_term(base, type_id, str(item["primary_key"])))])))
-        for name in sorted(properties):
+            class_pairs.append((OWL + "hasKey", Collection([IRI(declared(str(item["primary_key"])))])))
+        for name in sorted(own_properties):
             spec = properties[name] if isinstance(properties[name], dict) else {}
             prop_iri = _term(base, type_id, name)
             base_type = property_base_type(spec)
@@ -296,6 +405,9 @@ def manifest_to_nodes(manifest: Dict[str, Any], *, package_id: str, version: str
                 # The same facts the shape below states, in OWL's own terms, for tools that read
                 # OWL and not SHACL (I30): one value at most, and at least one if required.
                 prop_pairs.append((RDF_TYPE, IRI(OWL + "FunctionalProperty")))
+            if str(spec.get("status", "")).lower() == "archived":
+                # OWL 2's own word for a term kept only for old data (I45).
+                prop_pairs.append((OWL + "deprecated", _lit(True)))
             if spec.get("unique"):
                 # No two individuals share a value (I38), in OWL's terms and in SHACL's.
                 prop_pairs.append((RDF_TYPE, IRI(OWL + "InverseFunctionalProperty")))
@@ -340,7 +452,7 @@ def manifest_to_nodes(manifest: Dict[str, Any], *, package_id: str, version: str
                 # constraints: the object is that property's IRI.
                 other = spec.get(key)
                 if isinstance(other, str) and other in properties:
-                    shape.append((SH + _PAIR_PREDICATES[key], IRI(_term(base, type_id, other))))
+                    shape.append((SH + _PAIR_PREDICATES[key], IRI(declared(other))))
             if archived:
                 shape.append((SH + "deactivated", _lit(True)))
             class_pairs.append((SH + "property", Node(shape)))
@@ -354,7 +466,7 @@ def manifest_to_nodes(manifest: Dict[str, Any], *, package_id: str, version: str
                 link_shape.append((SH + "maxCount", _lit(1)))
             class_pairs.append((SH + "property", Node(link_shape)))
         class_pairs.append((OP + "position", _lit(position)))
-        class_pairs.append((OP + "item", _json_lit(item)))
+        class_pairs.append((OP + "item", _json_lit({**item, "properties": own_properties} if compact else item)))
         nodes[class_iri] = Node(class_pairs)
 
     for position, link in enumerate(link_types):
@@ -536,10 +648,44 @@ def _jsonld_node(pairs: Sequence[Tuple[str, Any]], subject: Optional[str] = None
     return node
 
 
-def to_jsonld(nodes: Dict[str, Node]) -> str:
-    """Expanded JSON-LD: full IRIs, no context, so any JSON-LD processor reads it as is."""
-    graph = [_jsonld_node(nodes[subject].pairs, subject) for subject in sorted(nodes)]
-    return json.dumps({"@graph": graph}, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
+def to_jsonld(nodes: Dict[str, Node], base: Optional[str] = None) -> str:
+    """JSON-LD with an inline context of the standard prefixes, so any JSON-LD processor reads
+    it as is and IRIs are written as `owl:Class` rather than in full (I43): the expanded form
+    was four times the Turtle export, so a model of a few hundred classes passed the 5 MB
+    import limit as JSON-LD alone."""
+    prefixes = {**PREFIXES, "skos": SKOS, **({"pkg": base} if base else {})}
+    ordered = sorted(prefixes.items(), key=lambda item: -len(item[1]))
+
+    def compact(iri: str) -> str:
+        for prefix, namespace in ordered:
+            if iri.startswith(namespace) and len(iri) > len(namespace) and not iri[len(namespace):].startswith("//"):
+                return f"{prefix}:{iri[len(namespace):]}"
+        return iri
+
+    def walk(value: Any, in_value_object: bool = False) -> Any:
+        if isinstance(value, list):
+            return [walk(item) for item in value]
+        if not isinstance(value, dict):
+            return value
+        is_value = "@value" in value
+        out: Dict[str, Any] = {}
+        for key, item in value.items():
+            if key == "@id" and isinstance(item, str):
+                out[key] = compact(item)
+            elif key == "@type":
+                if is_value:
+                    out[key] = item if item == "@json" else compact(str(item))
+                else:
+                    out[key] = [compact(str(entry)) for entry in item] if isinstance(item, list) else compact(str(item))
+            elif key.startswith("@"):
+                out[key] = item if key in ("@value", "@language") else walk(item)
+            else:
+                out[compact(key)] = walk(item)
+        return out
+
+    graph = [walk(_jsonld_node(nodes[subject].pairs, subject)) for subject in sorted(nodes)]
+    return json.dumps({"@context": dict(sorted(prefixes.items())), "@graph": graph}, indent=1, sort_keys=True,
+                      ensure_ascii=False) + "\n"
 
 
 def export_manifest(manifest: Dict[str, Any], *, package_id: str, version: str, fmt: str) -> str:
@@ -547,7 +693,7 @@ def export_manifest(manifest: Dict[str, Any], *, package_id: str, version: str, 
     if fmt == "turtle":
         return to_turtle(nodes, base=base)
     if fmt == "jsonld":
-        return to_jsonld(nodes)
+        return to_jsonld(nodes, base=base)
     if fmt == "rdfxml":
         return to_rdfxml(_TurtleParser(to_turtle(nodes, base=base)).parse(), base=base)
     raise InterchangeError("format must be 'turtle', 'jsonld' or 'rdfxml'")
@@ -874,6 +1020,15 @@ def parse_turtle(text: str) -> List[Triple]:
 # ---------------------------------------------------------------------------
 
 
+# Remote contexts this reader knows without fetching them (I53). schema.org's published context
+# (https://schema.org/docs/jsonldcontext.json) sets "@vocab" to "http://schema.org/".
+_KNOWN_CONTEXTS: Dict[str, Dict[str, Any]] = {
+    address: {"@vocab": "http://schema.org/", "schema": "http://schema.org/", "id": "@id", "type": "@type"}
+    for address in ("https://schema.org", "http://schema.org", "https://schema.org/docs/jsonldcontext.json",
+                    "http://schema.org/docs/jsonldcontext.json", "https://schema.org/docs/jsonldcontext.jsonld")
+}
+
+
 def parse_jsonld(text: str) -> List[Triple]:
     if len(text.encode("utf-8")) > MAX_INPUT_BYTES:
         raise InterchangeError("Input is larger than 5 MB")
@@ -905,6 +1060,10 @@ def parse_jsonld(text: str) -> List[Triple]:
         for item in local if isinstance(local, list) else [local]:
             if isinstance(item, dict):
                 result.update(item)
+            elif isinstance(item, str) and item.rstrip("/") in _KNOWN_CONTEXTS:
+                # schema.org's context, which nearly every page's structured data names (I53),
+                # is known here and never fetched: its terms are schema.org's vocabulary.
+                result.update(_KNOWN_CONTEXTS[item.rstrip("/")])
             elif item is not None:
                 raise InterchangeError("Remote JSON-LD contexts are not fetched; inline the context")
         return result
@@ -977,6 +1136,10 @@ def parse_jsonld(text: str) -> List[Triple]:
         if depth > MAX_DEPTH:
             raise InterchangeError("Nesting is too deep")
         context = merged(context, item.get("@context")) if "@context" in item else context
+        # A term the context makes an alias of @id or @type, as schema.org's context does with
+        # `id` and `type` (I53), stands for that keyword.
+        item = {(context[key] if isinstance(context.get(key), str) and context[key] in ("@id", "@type") else key): value
+                for key, value in item.items()}
         subject: Union[IRI, BNode] = _node_ref(str(item["@id"]), context) if "@id" in item else fresh()
         for key, values in item.items():
             if key in ("@id", "@context"):
@@ -1020,13 +1183,65 @@ _RDFXML_NO_NODE = {RDF + name for name in ("RDF", "ID", "about", "parseType", "r
                                             "aboutEach", "aboutEachPrefix", "bagID")}
 
 
+# Each part matches one way only (a comment's body cannot hold "-->", the subset's text cannot
+# hold "]" outside quotes), so a document that does not match fails in linear time.
+_COMMENT = r"<!--(?:[^-]|-(?!->))*-->"
+_DOCTYPE = re.compile(r"\A(\ufeff?\s*(?:<\?xml[^>]*\?>)?\s*(?:" + _COMMENT + r"\s*)*)<!DOCTYPE\s+[\w:.-]+\s*\[((?:[^\]\"']|\"[^\"]*\"|'[^']*')*)\]\s*>")
+_ENTITY = re.compile(r"<!ENTITY\s+([A-Za-z_][\w.-]*)\s+(?:\"([^\"]*)\"|'([^']*)')\s*>")
+_XML_PREDEFINED = {"amp", "lt", "gt", "quot", "apos"}
+MAX_ENTITIES = 1000
+
+
+def _expand_prefix_entities(text: str) -> str:
+    """Expand the entities of an RDF/XML document type that only abbreviate text (I49).
+
+    Protégé and the EDM Council's FIBO write `<!DOCTYPE rdf:RDF [<!ENTITY owl "http://…#">]>` and
+    then `&owl;Class` in attribute values. Only that shape is read: an internal subset made of
+    nothing but comments and general entities whose values are plain text, with no `&`, `%`, `<`,
+    `>` or quote, so no entity refers to another, nothing is fetched (no SYSTEM or PUBLIC) and
+    no markup is added. The expanded document may not exceed the input limit. Anything else in
+    the document type leaves it in place, and the caller refuses it as before.
+    """
+    match = _DOCTYPE.match(text)
+    if not match:
+        return text
+    subset = match.group(2)
+    rest = re.sub(_COMMENT, "", subset)
+    entities: Dict[str, str] = {}
+    for declaration in _ENTITY.finditer(rest):
+        name, value = declaration.group(1), declaration.group(2) if declaration.group(2) is not None else declaration.group(3)
+        if name in _XML_PREDEFINED or name in entities or re.search(r"[&%<>\"']", value) or len(value) > 2000:
+            return text
+        entities[name] = value
+    if _ENTITY.sub("", rest).strip() or len(entities) > MAX_ENTITIES:
+        return text  # a parameter entity, an external one or another declaration: refused
+    body = text[match.end():]
+    references = re.compile(r"&(" + "|".join(re.escape(name) for name in sorted(entities, key=len, reverse=True)) + r");") if entities else None
+    if references is None:
+        return match.group(1) + body
+    # A CDATA section's text is literal, and a comment's is not read: neither is expanded, and a
+    # CDATA marker inside a comment does not hide the references after it.
+    parts = re.split(r"(" + _COMMENT + r"|<!\[CDATA\[(?:[^\]]|\](?!\]>))*\]\]>)", body)
+    size = len(match.group(1).encode("utf-8"))
+    for index in range(0, len(parts), 2):
+        size += len(parts[index].encode("utf-8")) + sum(len(entities[found.group(1)].encode("utf-8")) - len(found.group(0))
+                                                        for found in references.finditer(parts[index]))
+    size += sum(len(parts[index].encode("utf-8")) for index in range(1, len(parts), 2))
+    if size > MAX_INPUT_BYTES:
+        raise InterchangeError(f"Input is larger than {MAX_INPUT_BYTES} bytes once its entities are expanded")
+    for index in range(0, len(parts), 2):
+        parts[index] = references.sub(lambda found: entities[found.group(1)], parts[index])
+    return match.group(1) + "".join(parts)
+
+
 def parse_rdfxml(text: str) -> List[Triple]:
     """Read RDF/XML (W3C RDF 1.1 XML Syntax), the one syntax OWL 2 requires a tool to read.
 
     Covers node elements (typed or `rdf:Description`), `rdf:about`, `rdf:ID`, `rdf:nodeID`,
     property attributes, `rdf:resource`, `rdf:datatype`, `xml:lang`, `xml:base`, `rdf:li`, and
     `rdf:parseType` "Resource", "Collection" and "Literal". It does not reify a statement whose
-    property element carries `rdf:ID`; the statement itself is kept. A document type or entity
+    property element carries `rdf:ID`; the statement itself is kept. Of a document type, only the
+    namespace abbreviations Protégé and FIBO write are read (`_expand_prefix_entities`); any other
     declaration is refused rather than expanded, because the caller chooses the file.
     """
     import xml.etree.ElementTree as ElementTree
@@ -1034,6 +1249,7 @@ def parse_rdfxml(text: str) -> List[Triple]:
 
     if len(text.encode("utf-8")) > MAX_INPUT_BYTES:
         raise InterchangeError(f"Input is larger than {MAX_INPUT_BYTES} bytes")
+    text = _expand_prefix_entities(text)
     if re.search(r"<!\s*(DOCTYPE|ENTITY)", text, re.IGNORECASE):
         raise InterchangeError("RDF/XML with a DOCTYPE or entity declarations is not read")
     try:
@@ -1220,6 +1436,16 @@ def _label(graph: _Graph, subject: Any, predicate: str) -> Optional[str]:
     return None
 
 
+def _is_true(term: Any) -> bool:
+    """A boolean annotation, as xsd:boolean or as the plain text many ontologies write."""
+    return isinstance(term, Literal) and term.lexical.strip().lower() in ("true", "1")
+
+
+def _name_of(graph: "_Graph", subject: Any) -> Optional[str]:
+    """rdfs:label, or skos:prefLabel where an ontology names its terms that way (I47)."""
+    return _label(graph, subject, RDFS + "label") or _label(graph, subject, SKOS + "prefLabel")
+
+
 def _description(graph: "_Graph", subject: Any) -> Optional[str]:
     """rdfs:comment, or the SKOS and Dublin Core terms many published ontologies use instead (I37)."""
     for predicate in (RDFS + "comment", SKOS + "definition", "http://purl.org/dc/terms/description",
@@ -1266,6 +1492,29 @@ _FACETS = {"minInclusive": "minimum", "maxInclusive": "maximum", "minExclusive":
            "maxExclusive": "exclusive_maximum", "minLength": "min_length", "maxLength": "max_length", "pattern": "pattern"}
 
 
+# schema.org's own data types (I51), under both of its namespaces. schema.org declares them as
+# classes (`schema:Text a rdfs:Class, schema:DataType`), so they would otherwise become object types.
+_SCHEMA_DATATYPES = {f"{base}{name}": XSD + xsd for base in ("http://schema.org/", "https://schema.org/") for name, xsd in {
+    "Text": "string", "URL": "anyURI", "Number": "decimal", "Integer": "integer", "Float": "double", "Boolean": "boolean",
+    "Date": "date", "DateTime": "dateTime", "Time": "time", "DataType": "string"}.items()}
+
+
+def _schema_datatype(graph: "_Graph", iri: Any, depth: int = 0) -> Optional[str]:
+    """The XSD datatype a schema.org data type, or a subclass of one, stands for (I51)."""
+    if not isinstance(iri, IRI) or depth > 8:
+        return None
+    if iri.value in _SCHEMA_DATATYPES:
+        return _SCHEMA_DATATYPES[iri.value]
+    for parent in graph.values(iri, RDFS + "subClassOf"):
+        found = _schema_datatype(graph, parent, depth + 1)
+        if found:
+            return found
+    kinds = graph.types(iri)
+    if any(kind in _SCHEMA_DATATYPES for kind in kinds) and (RDFS + "Class" in kinds or OWL + "Class" in kinds):
+        return XSD + "string"  # a data type schema.org added later, such as CssSelectorType
+    return None
+
+
 def _data_range(graph: "_Graph", term: Optional[Term], depth: int = 0) -> Tuple[Optional[str], Dict[str, Any], List[str]]:
     """The XSD datatype a property's range comes down to, the rules the range states, and what
     it states that has no form here. A named datatype is followed to its definition."""
@@ -1274,6 +1523,9 @@ def _data_range(graph: "_Graph", term: Optional[Term], depth: int = 0) -> Tuple[
     if isinstance(term, IRI):
         if base_type_for(term.value):
             return term.value, {}, []
+        schema_type = _schema_datatype(graph, term)
+        if schema_type:
+            return schema_type, {}, []
         definition = graph.one(term, OWL + "equivalentClass")
         if definition is not None and RDFS + "Datatype" in graph.types(term):
             return _data_range(graph, definition, depth + 1)
@@ -1480,6 +1732,7 @@ def triples_to_manifest(triples: List[Triple], *, package_id: str) -> ImportResu
     # -- items this platform wrote: taken whole, in their recorded order.
     own: Dict[str, List[Tuple[int, Dict[str, Any]]]] = {"object_types": [], "link_types": [], "action_types": []}
     own_subjects: set = set()
+    compact_ids: set = set()
     for subject, predicates in graph.by_subject.items():
         item = predicates.get(OP + "item")
         if not item or not isinstance(item[0], Literal) or item[0].datatype != RDF_JSON:
@@ -1491,8 +1744,11 @@ def triples_to_manifest(triples: List[Triple], *, package_id: str) -> ImportResu
         if bucket is None:
             continue
         position = _number(graph.one(subject, OP + "position"))
-        own[bucket].append((int(position) if isinstance(position, (int, float)) else 1 << 30, json.loads(item[0].lexical)))
+        stored_item = json.loads(item[0].lexical)
+        own[bucket].append((int(position) if isinstance(position, (int, float)) else 1 << 30, stored_item))
         own_subjects.add(subject)
+        if bucket == "object_types" and _literal_value(graph.one(subject, OP + "inheritsProperties") or Literal("false", XSD + "boolean")) is True:
+            compact_ids.add(str(stored_item.get("id", "")))
     for subject in graph.subjects_of_type(OWL + "Ontology"):
         extra = graph.one(subject, OP + "manifest")
         if isinstance(extra, Literal) and extra.datatype == RDF_JSON:
@@ -1504,10 +1760,13 @@ def triples_to_manifest(triples: List[Triple], *, package_id: str) -> ImportResu
         manifest["package_id"] = package_id
     for bucket, entries in own.items():
         manifest[bucket] = [entry for _, entry in sorted(entries, key=lambda pair: pair[0])]
+    if compact_ids:
+        inherit_properties(manifest["object_types"], compact_ids)
 
     # -- everything described only in standard terms.
     class_iris = [subject for subject in graph.subjects_of_type(OWL + "Class", RDFS + "Class")
-                  if isinstance(subject, IRI) and subject not in own_subjects and not subject.value.startswith((OWL, RDFS, RDF, XSD, SH))]
+                  if isinstance(subject, IRI) and subject not in own_subjects and not subject.value.startswith((OWL, RDFS, RDF, XSD, SH))
+                  and not _schema_datatype(graph, subject)]
     listed = set(class_iris)
     for shape in graph.subjects_of_type(SH + "NodeShape"):
         for target in graph.values(shape, SH + "targetClass"):
@@ -1531,11 +1790,13 @@ def triples_to_manifest(triples: List[Triple], *, package_id: str) -> ImportResu
     for iri in class_iris:
         type_id = _api_name(local_name(iri.value), taken, "Type")
         class_ids[iri] = type_id
-        entry: Dict[str, Any] = {"id": type_id, "display_name": _label(graph, iri, RDFS + "label") or local_name(iri.value),
+        entry: Dict[str, Any] = {"id": type_id, "display_name": _name_of(graph, iri) or local_name(iri.value),
                                  "description": _description(graph, iri), "properties": {}, "primary_key": None}
         primary_key = _text(graph.one(iri, OP + "primaryKey"))
         if primary_key:
             entry["primary_key"] = primary_key
+        if _is_true(graph.one(iri, OWL + "deprecated")) or OWL + "DeprecatedClass" in graph.types(iri):
+            note("DEPRECATED_CLASS", iri, "The class is marked deprecated; an object type here has no such status, so it was imported as any other")
         new_types[iri] = entry
 
     def dependency_type(iri: Any) -> Optional[str]:
@@ -1556,9 +1817,33 @@ def triples_to_manifest(triples: List[Triple], *, package_id: str) -> ImportResu
             manifest["dependencies"].append(dependency)
         return f"{package}:{type_id}"
 
+    includes_read: set = set()
+
+    def inherited(prop: Any, predicate: str) -> List[Term]:
+        """A property's own rdfs:domain or rdfs:range, or, where it states none, the nearest
+        super-property's (I46): in RDFS a sub-property's statements entail its super's, so the
+        super's domain and range hold for it too."""
+        seen, frontier = {prop}, [prop]
+        loose = _INCLUDES.get(predicate, ())
+        while frontier:
+            found = [value for term in frontier for value in graph.values(term, predicate)]
+            if not found:
+                # schema.org's domainIncludes and rangeIncludes, which SOSA, DCAT's profiles and
+                # schema.org itself use in place of rdfs:domain and rdfs:range (I48): each class
+                # named may carry the property, so it is read as a union, as owl:unionOf is.
+                found = [value for term in frontier for name in loose for value in graph.values(term, name)]
+                if found:
+                    includes_read.add(prop)
+            if found:
+                return found
+            frontier = [parent for term in frontier for parent in graph.values(term, RDFS + "subPropertyOf")
+                        if isinstance(parent, IRI) and parent not in seen]
+            seen.update(frontier)
+        return []
+
     def domains(prop: Any) -> List[IRI]:
         found: List[IRI] = []
-        for domain in graph.values(prop, RDFS + "domain"):
+        for domain in inherited(prop, RDFS + "domain"):
             if isinstance(domain, IRI):
                 found.append(domain)
             elif isinstance(domain, BNode):
@@ -1573,7 +1858,9 @@ def triples_to_manifest(triples: List[Triple], *, package_id: str) -> ImportResu
     property_names: Dict[Tuple[IRI, IRI], str] = {}
     datatype_props = [subject for subject in graph.by_subject if isinstance(subject, IRI) and subject not in own_subjects and (
         OWL + "DatatypeProperty" in graph.types(subject)
-        or any(_data_range(graph, rng)[0] for rng in graph.values(subject, RDFS + "range"))
+        or (any(_data_range(graph, rng)[0] for rng in inherited(subject, RDFS + "range"))
+            # schema.org's `rangeIncludes Text, Person` may hold either: the link to the class is kept (I51).
+            and not (subject in includes_read and any(isinstance(rng, IRI) and rng in new_types for rng in inherited(subject, RDFS + "range"))))
     )]
     for prop in sorted(datatype_props, key=lambda term: term.value):
         targets = [domain for domain in domains(prop) if domain in new_types]
@@ -1584,7 +1871,7 @@ def triples_to_manifest(triples: List[Triple], *, package_id: str) -> ImportResu
             continue
         if len(graph.values(prop, RDFS + "domain")) > 1:
             note("MULTIPLE_DOMAINS", prop, "OWL reads several domains as their intersection; the property was added to each class instead")
-        ranges = graph.values(prop, RDFS + "range")
+        ranges = inherited(prop, RDFS + "range")
         range_term = next((rng for rng in ranges if isinstance(rng, IRI)), None) or next(iter(ranges), None)
         datatype, range_rules, not_carried = _data_range(graph, range_term)
         for other in ranges:
@@ -1592,6 +1879,8 @@ def triples_to_manifest(triples: List[Triple], *, package_id: str) -> ImportResu
             # one together mean the restricted one (I39).
             if other is not range_term:
                 other_type, other_rules, other_lost = _data_range(graph, other)
+                if prop in includes_read and datatype and other_type and other_type != datatype:
+                    datatype = XSD + "string"  # rangeIncludes is a union: text holds either (I51)
                 datatype = datatype or other_type
                 range_rules = {**range_rules, **other_rules}
                 not_carried = not_carried + other_lost
@@ -1608,7 +1897,7 @@ def triples_to_manifest(triples: List[Triple], *, package_id: str) -> ImportResu
             name = _api_name(_property_local(prop.value, class_ids.get(target, "")), names, "property")
             property_names[(target, prop)] = name
             spec: Dict[str, Any] = {"type": _runtime_type(base_type), "base_type": base_type, "required": False}
-            label = _label(graph, prop, RDFS + "label")
+            label = _name_of(graph, prop)
             if label and label != name:
                 spec["display_name"] = label
             comment = _description(graph, prop)
@@ -1617,6 +1906,8 @@ def triples_to_manifest(triples: List[Triple], *, package_id: str) -> ImportResu
             spec.update(json.loads(json.dumps(range_rules)))
             if OWL + "InverseFunctionalProperty" in graph.types(prop):
                 spec["unique"] = True  # I38
+            if _is_true(graph.one(prop, OWL + "deprecated")) or OWL + "DeprecatedProperty" in graph.types(prop):
+                spec["status"] = "archived"  # I45: kept for old data, enforced on nothing
             property_specs[(target, name)] = spec
 
     # Object properties become link types between two imported classes.
@@ -1625,7 +1916,7 @@ def triples_to_manifest(triples: List[Triple], *, package_id: str) -> ImportResu
     link_ids = {str(item.get("id")) for item in manifest["link_types"]}
     object_props = [subject for subject in graph.by_subject if isinstance(subject, IRI) and subject not in own_subjects and (
         OWL + "ObjectProperty" in graph.types(subject)
-        or any(isinstance(rng, IRI) and rng in new_types for rng in graph.values(subject, RDFS + "range"))
+        or any(isinstance(rng, IRI) and rng in new_types for rng in inherited(subject, RDFS + "range"))
     ) and subject not in datatype_set]
     inverse_seen: set = set()
     link_by_prop: Dict[IRI, Dict[str, Any]] = {}
@@ -1644,7 +1935,7 @@ def triples_to_manifest(triples: List[Triple], *, package_id: str) -> ImportResu
         # An end may be another platform package's type, named by that version's IRI: it
         # becomes `<package_id>:<type_id>` and the package a dependency (I22).
         sources = [domain for domain in domains(prop) if domain in new_types or dependency_type(domain)]
-        targets = [rng for rng in graph.values(prop, RDFS + "range") if isinstance(rng, IRI)
+        targets = [rng for rng in inherited(prop, RDFS + "range") if isinstance(rng, IRI)
                    and (rng in new_types or dependency_type(rng))]
         if not any(end in new_types for end in sources + targets):
             sources, targets = [], []
@@ -1653,6 +1944,8 @@ def triples_to_manifest(triples: List[Triple], *, package_id: str) -> ImportResu
         if not sources or not targets:
             note("NO_ENDPOINTS", prop, "Object property needs an rdfs:domain and rdfs:range among the imported classes to become a link type")
             continue
+        if any(_data_range(graph, rng)[0] for rng in inherited(prop, RDFS + "range")):
+            note("DATA_RANGE_DROPPED", prop, "The range also allows a plain value, such as text; the link to the class was kept and the plain value is not")
         types = graph.types(prop)
         functional = OWL + "FunctionalProperty" in types
         inverse_functional = OWL + "InverseFunctionalProperty" in types
@@ -1662,12 +1955,16 @@ def triples_to_manifest(triples: List[Triple], *, package_id: str) -> ImportResu
             for target in targets:
                 source_id, target_id = end_id(source), end_id(target)
                 link_id = _api_name(local_name(prop.value) if len(sources) * len(targets) == 1 else f"{local_name(prop.value)}_{local_name(source_id)}_{local_name(target_id)}", link_ids, "link")
-                link = {"id": link_id, "display_name": _label(graph, prop, RDFS + "label") or local_name(prop.value),
+                link = {"id": link_id, "display_name": _name_of(graph, prop) or local_name(prop.value),
                         "description": _description(graph, prop),
                         "source_object_type_id": source_id, "target_object_type_id": target_id,
                         "cardinality": cardinality}
                 links.append(link)
                 link_by_prop.setdefault(prop, link)
+                link_by_prop[(prop, source_id, target_id)] = link  # type: ignore[index]
+
+    for prop in sorted(includes_read, key=lambda term: term.value):
+        note("INCLUDES_READ", prop, "schema:domainIncludes or rangeIncludes was read as the property's classes, each of which may carry it")
 
     # SHACL shapes add the value rules, and may declare properties OWL did not.
     pair_rules: List[Tuple[IRI, IRI, str, IRI]] = []
@@ -1687,6 +1984,11 @@ def triples_to_manifest(triples: List[Triple], *, package_id: str) -> ImportResu
     # Subclasses inherit their superclasses' properties (RDFS: a domain applies to every subclass).
     parents: Dict[IRI, List[IRI]] = {iri: [parent for parent in graph.values(iri, RDFS + "subClassOf") if isinstance(parent, IRI) and parent in new_types]
                                      for iri in new_types}
+    for iri, named in parents.items():
+        if named:
+            # The hierarchy, kept so that the export can state each property once, on the class
+            # that declares it (I52). The type's own properties stay the full, inherited list.
+            new_types[iri]["parents"] = list(dict.fromkeys(new_types[parent]["id"] for parent in named if parent != iri))
 
     cycles_noted: set = set()
 
@@ -1787,8 +2089,17 @@ def triples_to_manifest(triples: List[Triple], *, package_id: str) -> ImportResu
     manifest["object_types"].extend(new_types[iri] for iri in class_iris)
     manifest["link_types"].extend(links)
 
+    # An ontology read in the same set of files (I50), by its IRI or its version IRI.
+    imports_noted: set = set()
+    read_here = {iri.value.rstrip("/#") for subject in graph.subjects_of_type(OWL + "Ontology") if isinstance(subject, IRI)
+                 for iri in [subject, *graph.values(subject, OWL + "versionIRI")] if isinstance(iri, IRI)}
     for subject in graph.subjects_of_type(OWL + "Ontology"):
         for imported in graph.values(subject, OWL + "imports"):
+            if isinstance(imported, IRI) and imported.value.rstrip("/#") in read_here:
+                continue
+            if imported in imports_noted:
+                continue  # several modules import the same ontology: one note
+            imports_noted.add(imported)
             if isinstance(imported, IRI):
                 match = re.match(r"^urn:ontology-platform:package:([^:]+):([^:]+)$", imported.value)
                 if match:
@@ -1796,7 +2107,19 @@ def triples_to_manifest(triples: List[Triple], *, package_id: str) -> ImportResu
                     if dependency not in manifest["dependencies"]:
                         manifest["dependencies"].append(dependency)
                 else:
-                    note("IMPORT_NOT_FOLLOWED", imported, "owl:imports of an ontology outside this platform is not fetched; import that file as its own package")
+                    note("IMPORT_NOT_FOLLOWED", imported, "owl:imports of an ontology outside this platform is not fetched; import its file in the same set (I50), or as its own package")
+        # The ontology's licence (I44), which the pitfall scan asks every package for, as Dublin
+        # Core or Creative Commons write it. A manifest this platform wrote keeps its own.
+        if not manifest.get("license"):
+            for predicate in (DCT + "license", DCT + "rights", "http://purl.org/dc/elements/1.1/rights",
+                              "http://creativecommons.org/ns#license", "https://schema.org/license", "http://schema.org/license"):
+                stated = graph.one(subject, predicate)
+                if isinstance(stated, IRI):
+                    manifest["license"] = stated.value
+                elif isinstance(stated, Literal) and stated.lexical.strip():
+                    manifest["license"] = stated.lexical.strip()
+                if manifest.get("license"):
+                    break
 
     skos = _skos_schemes(graph, manifest, own_subjects, notes)
     known = {OWL + "Class", RDFS + "Class", OWL + "DatatypeProperty", OWL + "ObjectProperty", OWL + "Ontology",
@@ -1954,6 +2277,20 @@ def _runtime_type(base_type: str) -> str:
     return "string"
 
 
+def _is_subclass(graph: "_Graph", candidate: IRI, ancestor_id: str, class_ids: Dict[IRI, str]) -> bool:
+    """Whether the class is the type `ancestor_id` or one of its subclasses."""
+    seen, frontier = set(), [candidate]
+    while frontier and len(seen) < 10000:
+        current = frontier.pop()
+        if current in seen:
+            continue
+        seen.add(current)
+        if class_ids.get(current) == ancestor_id:
+            return True
+        frontier.extend(parent for parent in graph.values(current, RDFS + "subClassOf") if isinstance(parent, IRI))
+    return False
+
+
 def _apply_property_shape(graph: _Graph, target: IRI, property_shape: Term, new_types: Dict[IRI, Dict[str, Any]],
                           class_ids: Dict[IRI, str], property_specs: Dict[Tuple[IRI, str], Dict[str, Any]],
                           property_names: Dict[Tuple[IRI, IRI], str], links: List[Dict[str, Any]], link_ids: set,
@@ -1974,15 +2311,24 @@ def _apply_property_shape(graph: _Graph, target: IRI, property_shape: Term, new_
         if target_class not in new_types:
             note("CLASS_NOT_IMPORTED", path, f"sh:class {target_class.value} is not a class in this file")
             return
-        existing = link_by_prop.get(path)
+        source_id, target_id = class_ids[target], class_ids[target_class]
+        existing = link_by_prop.get((path, source_id, target_id))  # type: ignore[call-overload]
+        first = link_by_prop.get(path)
+        if existing is None and first is not None and first["source_object_type_id"] == source_id \
+                and _is_subclass(graph, target_class, first["target_object_type_id"], class_ids):
+            existing = first  # the same class narrowing the property's range: one link
         if existing is None:
-            link_id = _api_name(local_name(path.value), link_ids, "link")
-            existing = {"id": link_id, "display_name": _label(graph, path, RDFS + "label") or local_name(path.value),
+            # A link for each class that a shape or a restriction gives the property (I55): a
+            # subclass's restriction is its own link, since a link here joins exact types.
+            plain = local_name(path.value)
+            link_id = _api_name(plain if first is None else f"{plain}_{source_id}_{target_id}", link_ids, "link")
+            existing = {"id": link_id, "display_name": _name_of(graph, path) or plain,
                         "description": _description(graph, path),
-                        "source_object_type_id": class_ids[target], "target_object_type_id": class_ids[target_class],
+                        "source_object_type_id": source_id, "target_object_type_id": target_id,
                         "cardinality": "MANY_TO_ONE" if max_count == 1 else "MANY_TO_MANY"}
             links.append(existing)
-            link_by_prop[path] = existing
+            link_by_prop.setdefault(path, existing)
+            link_by_prop[(path, source_id, target_id)] = existing  # type: ignore[index]
         elif max_count == 1 and existing["cardinality"] == "MANY_TO_MANY":
             existing["cardinality"] = "MANY_TO_ONE"
         elif max_count == 1 and existing["cardinality"] == "ONE_TO_MANY":
@@ -1997,7 +2343,7 @@ def _apply_property_shape(graph: _Graph, target: IRI, property_shape: Term, new_
         name = _api_name(_property_local(path.value, class_ids.get(target, "")), names, "property")
         property_names[(target, path)] = name
         property_specs[(target, name)] = {"type": "string", "base_type": "string", "required": False}
-        label = _label(graph, path, RDFS + "label") or _label(graph, property_shape, SH + "name")
+        label = _name_of(graph, path) or _label(graph, property_shape, SH + "name")
         if label and label != name:
             property_specs[(target, name)]["display_name"] = label
     spec = property_specs[(target, name)]
@@ -2101,7 +2447,7 @@ def _model_link_index(triples: List[Triple], graph: "_Graph") -> Dict[Tuple[str,
     index: Dict[Tuple[str, str, str], Tuple[str, bool]] = {}
     for (source, target), link_ids in by_endpoints.items():
         for link_id in link_ids:
-            for subject in graph.subjects_of_type(OWL + "ObjectProperty"):
+            for subject in graph.subjects_of_type(OWL + "ObjectProperty", RDF + "Property"):
                 if not isinstance(subject, IRI):
                     continue
                 name = local_name(subject.value)
@@ -2115,9 +2461,80 @@ def _model_link_index(triples: List[Triple], graph: "_Graph") -> Dict[Tuple[str,
     return index
 
 
+NESTED_NODE = "urn:ontology-platform:nested:"
+
+
+def _name_nested_nodes(triples: List[Triple]) -> List[Triple]:
+    """Give each typed blank node a name made from where it sits (I54).
+
+    Structured data nests objects without identifiers: a Product's `offers` is an Offer with no
+    @id. Such a node is named after the node that refers to it and the property it is under,
+    `<parent>.<property>`, numbered when one property holds several or the node is an item of
+    an RDF list; a node no other refers to is `node<n>` in reading order. The name is the same
+    each time the same file is read, so a reload updates the same record. The IRI also carries
+    the outermost named node, so nodes under two parents of the same local name stay apart.
+    Untyped blank nodes, and those typed only with the model's own vocabulary, are left as they are.
+    """
+    from urllib.parse import quote
+
+    graph = _Graph(triples)
+    typed = {subject for subject in graph.by_subject if isinstance(subject, BNode)
+             and any(not kind.startswith((OWL, RDFS, RDF, SH, XSD, OP)) for kind in graph.types(subject) - SCHEMA_TYPES)}
+    if not typed:
+        return triples
+    # Who refers to each blank node, and under which property. An item of an RDF list is
+    # placed under the property that holds the list, with its position.
+    referrers: Dict[BNode, Tuple[Any, str, int]] = {}
+    for subject, predicates in graph.by_subject.items():
+        for predicate, values in predicates.items():
+            if predicate in (RDF + "first", RDF + "rest"):
+                continue
+            nodes = [value for value in values if isinstance(value, BNode) and value in graph.by_subject]
+            for position, value in enumerate(nodes):
+                if value in referrers:
+                    continue
+                if RDF + "first" in graph.by_subject.get(value, {}):
+                    cell, index, seen = value, 1, set()
+                    while isinstance(cell, BNode) and cell not in seen and index <= MAX_RECORDS:
+                        seen.add(cell)
+                        item = graph.one(cell, RDF + "first")
+                        if isinstance(item, BNode) and item not in referrers:
+                            referrers[item] = (subject, predicate, index)
+                        cell, index = graph.one(cell, RDF + "rest"), index + 1
+                    continue
+                referrers[value] = (subject, predicate, position + 1 if len(nodes) > 1 else 0)
+    names: Dict[BNode, Tuple[str, str]] = {}
+    loose = [0]
+
+    def name(node: BNode, path: Tuple[BNode, ...]) -> Tuple[str, str]:
+        """(the outermost named node's IRI, the dotted path from it)."""
+        if node in names:
+            return names[node]
+        found = referrers.get(node)
+        if found is None or node in path or len(path) > MAX_DEPTH:
+            loose[0] += 1
+            names[node] = ("", f"node{loose[0]}")
+            return names[node]
+        parent, predicate, position = found
+        root, head = name(parent, path + (node,)) if isinstance(parent, BNode) else (parent.value, local_name(parent.value))
+        names[node] = (root, f"{head}.{local_name(predicate)}" + (f".{position}" if position else ""))
+        return names[node]
+
+    for node in sorted(typed, key=lambda term: term.label):
+        name(node, ())
+    renamed = {node: IRI(f"{NESTED_NODE}{quote(root, safe='')}#{text}") for node, (root, text) in names.items()
+               if node in typed or any(child in typed for child, (parent, _, _) in referrers.items() if parent == node)}
+
+    def swap(term: Term) -> Term:
+        return renamed.get(term, term) if isinstance(term, BNode) else term
+
+    return [(swap(subject), predicate, swap(obj)) for subject, predicate, obj in triples]
+
+
 def triples_to_records(triples: List[Triple], *, id_prefix: str = "") -> Dict[str, Any]:
     if not ID_PREFIX_PATTERN.match(id_prefix or ""):
         raise InterchangeError("id_prefix may hold up to 64 letters, digits, '_', '.', ':' or '-'")
+    triples = _name_nested_nodes(triples)
     graph = _Graph(triples)
     class_iris = {subject for subject in graph.subjects_of_type(OWL + "Class", RDFS + "Class") if isinstance(subject, IRI)}
     taken: set = set()
@@ -2606,6 +3023,42 @@ def individuals_as_reference_data(triples: List[Triple], result: ImportResult) -
     result.report["notes"] = notes
     result.report["reference_rows"] = total if blocks else 0
     return result
+
+
+MAX_FILES = 500  # FIBO in full is a few hundred modules
+MAX_SET_BYTES = 4 * MAX_INPUT_BYTES
+
+
+def import_texts(files: List[Tuple[str, str]], *, package_id: str, individuals: bool = False) -> ImportResult:
+    """Several files read as one model (I50): a modular ontology such as FIBO, whose modules
+    owl:import one another, arrives whole, with each owl:imports of a file in the set followed.
+
+    Each file is parsed alone, its blank nodes kept apart from the other files', and a statement
+    two files share is counted once. JSON Schema is imported one file at a time.
+    """
+    if not files:
+        raise InterchangeError("No file was given")
+    if len(files) > MAX_FILES:
+        raise InterchangeError(f"At most {MAX_FILES} files are imported together")
+    if sum(len(text.encode("utf-8")) for text, _ in files) > MAX_SET_BYTES:
+        raise InterchangeError(f"The files together are larger than {MAX_SET_BYTES} bytes")
+    if len(files) == 1:
+        return import_text(files[0][0], files[0][1], package_id=package_id, individuals=individuals)
+    if any(fmt == "jsonschema" for _, fmt in files):
+        raise InterchangeError("JSON Schema files are imported one at a time")
+    merged: Dict[Triple, None] = {}
+    for index, (text, fmt) in enumerate(files):
+        def scoped(term: Term) -> Term:
+            return BNode(f"f{index}.{term.label}") if isinstance(term, BNode) else term
+        try:
+            for subject, predicate, obj in parse(text, fmt):
+                merged.setdefault((scoped(subject), predicate, scoped(obj)), None)
+        except InterchangeError as exc:
+            raise InterchangeError(f"File {index + 1}: {exc}") from None
+    triples = list(merged)
+    result = triples_to_manifest(triples, package_id=package_id)
+    result.report["files"] = len(files)
+    return individuals_as_reference_data(triples, result) if individuals else result
 
 
 def import_text(text: str, fmt: str, *, package_id: str, individuals: bool = False) -> ImportResult:

@@ -60,6 +60,19 @@ the order below; the rest stays in this document with its state.
 | P24 | **Import a model file from the screen (I40).** Added 24 December. Only the CLI could bring a file in. | Someone without a terminal adds another project's model. | Typecheck, build and the UI audits; no browser run here. | No |
 | P25 | **List lengths and the registry's JSON Schema (I41).** Added 24 December. A list's length was exported with the wrong SHACL meaning and dropped by two imports. | Item counts on lists survive every format. | `test_list_lengths.py`. | No |
 | P26 | **Write RDF/XML (I42).** Added 24 December. The export wrote Turtle and JSON-LD only. | Tools that read only RDF/XML take the platform's models. | `test_rdfxml_writer.py`, statement for statement against Turtle. | No |
+| P27 | **Compact JSON-LD (I43).** Added 24 December. The JSON-LD export of a few hundred classes could not be imported back. | Exports in either text format round-trip at the same model sizes. | `test_jsonld_export.py`. | No |
+| P28 | **One place for a dataset's project (T11, DataAsset side).** Added 24 December. Four modules read only the legacy marker, so a column-only dataset was "default" to them. | A project's models and monitors take its own datasets, and no other project's. | `test_asset_project_reads.py` scans every module. | No |
+| P29 | **Licences (I44).** Added 24 December. A licensed model was flagged as unlicensed after import. | Reuse terms travel with a shared model. | `test_ontology_licence.py`. | No |
+| P30 | **Deprecated terms (I45).** Added 24 December. A deprecated OWL property arrived active. | Old terms stay readable without being enforced. | `test_owl_deprecated.py`. | No |
+| P31 | **Sub-properties (I46).** Added 24 December. A sub-property with no domain of its own was dropped. | FIBO-style models keep their specialised properties. | `test_sub_properties.py`. | No |
+| P32 | **schema.org's loose domains (I48).** Added 24 December after importing SOSA. Its links arrived as nothing. | Sensor and IoT models (SOSA/SSN) arrive with their links. | `test_schema_includes.py`. | No |
+| P33 | **FIBO's RDF/XML (I49).** Added 24 December after importing FIBO. Its entity abbreviations were refused. | FIBO modules can be read at all. | `test_rdfxml_entities.py`, with the refused shapes. | No |
+| P34 | **Modular ontologies (I50).** Added 24 December after importing FIBO. Each module arrived without the classes of the others. | FIBO, and any model split over files, arrives whole in one version. | `test_model_file_sets.py`, through the route and the CLI. | No |
+| P35 | **schema.org (I51).** Added 24 December after importing schema.org. Its data types became object types. | schema.org's vocabulary arrives with plain properties typed. | `test_schema_datatypes.py`. | No |
+| P36 | **Class hierarchy in the export (I52).** Added 24 December after exporting schema.org. Every inherited property was written again on every subclass. | Large models round-trip at a seventh of the size. | `test_export_hierarchy.py`, three formats and a standard-only reader. | No |
+| P37 | **schema.org's context (I53).** Added 24 December. Structured data from web pages was refused for naming schema.org's context. | Product, organisation and event data from pages comes in. | `test_jsonld_known_context.py`, with the network closed. | No |
+| P38 | **Nested objects as records (I54).** Added 24 December. Only the top object of a page's data arrived. | Offers, sellers and addresses arrive with what holds them. | `test_nested_records.py`. | No |
+| P39 | **A link per restricted subclass (I55).** Added 24 December after importing FIBO. Subclass restrictions were folded into the first class's link. | FIBO's roles and relations can be held between the right types. | `test_restriction_links.py`. | No |
 
 Order and why: P1 and P2 come first because they finish what the 22 December goal started:
 projects that depend on each other, and upgrades that say what they change. P3 is already
@@ -114,4 +127,18 @@ exception only if a comparison test shows a difference the design does not descr
 | P24 | Done: I40; not opened in a browser here | typecheck, build, inert-controls and truncation audits |
 | P25 | Done: I41 | `test_list_lengths.py` (9 checks) |
 | P26 | Done: I42 | `test_rdfxml_writer.py` (9 checks) |
+| P27 | Done: I43 | `test_jsonld_export.py` (5 checks) |
+| P28 | Done: T11 note | `test_asset_project_reads.py` (12 checks) |
+| P29 | Done: I44 | `test_ontology_licence.py` (7 checks) |
+| P30 | Done: I45 | `test_owl_deprecated.py` (5 checks) |
+| P31 | Done: I46 | `test_sub_properties.py` (5 checks) |
+| P32 | Done: I48 | `test_schema_includes.py` (6 checks) |
+| P33 | Done: I49 | `test_rdfxml_entities.py` (11 checks) |
+| P34 | Done: I50 | `test_model_file_sets.py` (13 checks); FIBO FND, 59 files: 453 types, 182 links |
+| P35 | Done: I51 | `test_schema_datatypes.py` (7 checks); schema.org 29.2: 907 types, 1,952 links |
+| P36 | Done: I52 | `test_export_hierarchy.py` (13 checks); schema.org export 20 MB to 2.9 MB |
+| P37 | Done: I53 | `test_jsonld_known_context.py` (8 checks) |
+| P38 | Done: I54 | `test_nested_records.py` (6 checks) |
+| P39 | Done: I55 | `test_restriction_links.py` (7 checks); FIBO FND+BE 240 to 533 links |
 | Review | A separate reviewer read P13 to P26 and found six defects; all six are fixed with tests: duplicates set by an earlier update in the same transaction (I38), control characters in RDF/XML (I42), list lengths in OWL data ranges and optional lists turned required (I41), SKOS and unique-shape lookups that grew with the square of the file (I34, I38), and the panel guessing `.json` differently from the CLI (I40) | the tests named in each item |
+| Review 2 | A separate reviewer read P27 to P38 and found six defects; all are fixed with tests: a run of comments before an RDF/XML root that made the DOCTYPE pattern take exponential time (I49), a CDATA marker in a comment that stopped entity expansion (I49), nested objects of two parents with the same local name merged into one record (I54), a licence that is not a writable IRI breaking the Turtle and RDF/XML export (I44), a key inherited down more than 64 levels naming an undeclared property and a type with no properties key gaining one (I52). Also from the review: list items named by position, schema.org's `id` and `type` aliases, plain-text `owl:deprecated \"true\"`, a body ceiling on the import routes (`app/body_limits.py`), and the panel no longer keeping a stale file | the tests named in each item; `test_model_file_sets.py` for the ceiling |

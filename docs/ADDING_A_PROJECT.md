@@ -10,10 +10,12 @@ installed into whichever project needs it. I6 of
 
 | In the file | Becomes |
 | --- | --- |
-| `owl:Class` or `rdfs:Class` | an object type; `rdfs:label` (English or untagged first) is its display name, `rdfs:comment` its description (else `skos:definition` or Dublin Core's description) |
+| `owl:Class` or `rdfs:Class` | an object type; `rdfs:label` (English or untagged first, else `skos:prefLabel`) is its display name, `rdfs:comment` its description (else `skos:definition` or Dublin Core's description) |
 | `owl:DatatypeProperty`, or any property whose `rdfs:range` is a datatype | a property of each class in its `rdfs:domain` (an `owl:unionOf` domain gives it to each member); the XML Schema range picks the base type |
 | a range such as `xsd:integer[> 0]` (`owl:onDatatype` with `owl:withRestrictions`), `owl:oneOf` over literals, or a named `rdfs:Datatype` defined by either | the property's bounds, lengths, pattern or allowed values (I35) |
 | `rdfs:subClassOf` | the subclass also receives its superclasses' properties, and its key |
+| `rdfs:subPropertyOf` | a sub-property with no domain or range of its own takes its super-property's |
+| `schema:domainIncludes`, `schema:rangeIncludes` | read where `rdfs:domain` or `rdfs:range` is absent; each class named receives the property or the link |
 | `owl:Restriction` on a class (`owl:minCardinality`, `owl:cardinality`, `owl:someValuesFrom`, `owl:maxCardinality 1`), also inside an `owl:equivalentClass` intersection | required and single-valued properties, read as the SHACL shapes below would be (I29) |
 | `owl:hasKey` with one property | the type's primary key (I36) |
 | `owl:InverseFunctionalProperty` on a data property | the property is unique across the type's objects (I38) |
@@ -36,8 +38,9 @@ its key, which the records in step 6 fill with each individual's local name; the
 like a name (`name`, `title`, `label`, `prefLabel` and so on) if it has one, else the key.
 
 Turtle, RDF/XML (`.owl`, `.rdf`, as Protégé saves) and JSON-LD are read. A JSON-LD file must
-carry its context inline; a remote context is never fetched, and an RDF/XML file with a DOCTYPE
-is refused. The export writes Turtle, JSON-LD or RDF/XML and states each rule in both SHACL and OWL
+carry its context inline, except schema.org's, which is known (I53); a remote context is never fetched, and an RDF/XML file's document type
+is read only when it holds plain namespace abbreviations (`<!ENTITY owl "...">`, as Protégé and
+FIBO write); any other declaration is refused. The export writes Turtle, JSON-LD or RDF/XML and states each rule in both SHACL and OWL
 terms, so either kind of tool reads it.
 
 ## A project that has JSON Schema instead
@@ -84,6 +87,15 @@ python oms/ontology_cli.py add-model --input logistics.ttl --package logistics -
 Without a terminal, the ontology manager's Governed Packages panel does the same: pick or
 create the package, choose the file and **Import file as** the version, read what the import
 reported, then **Publish** and **Install package** (I40).
+
+A model split over several files, such as FIBO, whose modules import one another, comes in as
+one version: give `--input` every file, or the folder that holds them (each `.ttl`, `.rdf`,
+`.owl`, `.xml` and `.jsonld` under it is read), or choose all the files at once in the panel.
+An `owl:imports` of a file in the set is followed; one outside it is reported (I50).
+
+```
+python oms/ontology_cli.py add-model --input fibo/FND --package fibo-fnd --version 1.0.0 --project markets --namespace fnd
+```
 
 Run it again with a new version to upgrade. A breaking change under the same major version is
 refused at publish (`--allow-breaking` to publish it anyway), and an install that would break

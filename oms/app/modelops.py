@@ -17,7 +17,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import Boolean, Integer, JSON, String, func
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
-from . import models, models_action, tenancy
+from . import models, models_action, semantic_scope, tenancy
 from .database import Base, get_db
 from .modeling import ModelDeployment, ModelingObjective, ModelSubmission, _predict_records
 from .production_auth import Principal, require_permission
@@ -191,7 +191,7 @@ def _get_asset(db: Session, asset_id: str) -> models.DataAsset:
 
 def _assert_asset_project(db: Session, asset_id: str, project_id: str) -> models.DataAsset:
     asset = _get_asset(db, asset_id)
-    if str((asset.asset_schema or {}).get("project_id") or "default") != project_id:
+    if semantic_scope.asset_project(asset) != project_id:
         raise HTTPException(status_code=403, detail="Model monitor dataset belongs to another project")
     return asset
 

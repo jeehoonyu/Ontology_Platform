@@ -89,6 +89,30 @@ def recorded_manager_project(properties) -> str:
     return str(manager.get("project_id") or "") if isinstance(manager, dict) else ""
 
 
+def asset_project(asset) -> str:
+    """The project owning a dataset, from the two places this schema records it (T11).
+
+    `DataAsset.project_id` is a column; `asset_schema["project_id"]` is a marker that datasets
+    created before first-class project ownership carry instead, and that several writers still
+    set beside the column. Four modules read the marker alone, so a dataset whose writer set
+    only the column (the ontology generator's, the data plane's) was "default" to them: refused
+    to its own project's models and monitors, and allowed to a default-project one. The column
+    wins where it says anything, as for `object_type_project`; the marker is the fallback where
+    the column was never set."""
+    column = str(getattr(asset, "project_id", "") or "")
+    if column and column != "default":
+        return column
+    return recorded_asset_project(getattr(asset, "asset_schema", None)) or column or "default"
+
+
+def recorded_asset_project(asset_schema) -> str:
+    """The project a dataset's legacy marker (`asset_schema["project_id"]`) names, or "".
+
+    The only place that reads it (`test_asset_project_reads.py` holds every other module to
+    that). A record to reconcile, not an answer: the answer is `asset_project`."""
+    return str(asset_schema.get("project_id") or "") if isinstance(asset_schema, dict) else ""
+
+
 def object_type_projects(db: Session, object_type_ids) -> Dict[str, str]:
     """`object_type_project` for many types at once: their id, project and properties only,
     read in batches of 500, in place of one object type read per caller. A type that does not

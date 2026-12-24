@@ -161,6 +161,11 @@ def diff_manifests(old: Dict[str, Any], new: Dict[str, Any]) -> Dict[str, Any]:
         for key in ("display_name", "description", "title_key"):
             if before.get(key) != after.get(key):
                 add(f"{key}_changed", f"object_types.{type_id}.{key}", False)
+        # The parents a type names (I52) change no stored object, since `properties` is already
+        # the full, inherited list; a reader of the hierarchy still wants to know.
+        if (before.get("parents") or []) != (after.get("parents") or []):
+            add("parents_changed", f"object_types.{type_id}.parents", False,
+                f"{before.get('parents') or []} -> {after.get('parents') or []}")
 
     old_links, new_links = _by_id(old.get("link_types")), _by_id(new.get("link_types"))
     for link_id in sorted(set(old_links) - set(new_links)):

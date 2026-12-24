@@ -59,4 +59,16 @@ check(types["Company"]["properties"]["lei"].get("unique") is True and "InverseFu
 check("INDIVIDUALS_SKIPPED" not in codes, "a transitive or symmetric property is not counted as data skipped", codes)
 check({link["id"] for link in result.manifest["link_types"]} == {"parent", "knows"}, "the properties themselves still import")
 
+# I47: a term named with skos:prefLabel, as many published ontologies do, keeps that name.
+named = oi.import_text("""@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+@prefix skos: <http://www.w3.org/2004/02/skos/core#> .
+@prefix ex: <https://example.org/n#> .
+ex:LegalEntity a owl:Class ; skos:prefLabel "legal entity"@en .
+ex:lei a owl:DatatypeProperty ; rdfs:domain ex:LegalEntity ; rdfs:range xsd:string ; skos:prefLabel "LEI"@en .
+""", "turtle", package_id="named").manifest["object_types"][0]
+check(named["display_name"] == "legal entity" and named["properties"]["lei"].get("display_name") == "LEI",
+      "I47: skos:prefLabel names a class and a property when rdfs:label is absent", named)
+
 print(f"import reports: {passed} checks passed")
