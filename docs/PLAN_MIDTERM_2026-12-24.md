@@ -70,6 +70,8 @@ the order below; the rest stays in this document with its state.
 | P34 | **Modular ontologies (I50).** Added 24 December after importing FIBO. Each module arrived without the classes of the others. | FIBO, and any model split over files, arrives whole in one version. | `test_model_file_sets.py`, through the route and the CLI. | No |
 | P35 | **schema.org (I51).** Added 24 December after importing schema.org. Its data types became object types. | schema.org's vocabulary arrives with plain properties typed. | `test_schema_datatypes.py`. | No |
 | P36 | **Class hierarchy in the export (I52).** Added 24 December after exporting schema.org. Every inherited property was written again on every subclass. | Large models round-trip at a seventh of the size. | `test_export_hierarchy.py`, three formats and a standard-only reader. | No |
+| P37 | **schema.org's context (I53).** Added 24 December. Structured data from web pages was refused for naming schema.org's context. | Product, organisation and event data from pages comes in. | `test_jsonld_known_context.py`, with the network closed. | No |
+| P38 | **Nested objects as records (I54).** Added 24 December. Only the top object of a page's data arrived. | Offers, sellers and addresses arrive with what holds them. | `test_nested_records.py`. | No |
 
 Order and why: P1 and P2 come first because they finish what the 22 December goal started:
 projects that depend on each other, and upgrades that say what they change. P3 is already
@@ -134,4 +136,6 @@ exception only if a comparison test shows a difference the design does not descr
 | P34 | Done: I50 | `test_model_file_sets.py` (13 checks); FIBO FND, 59 files: 453 types, 182 links |
 | P35 | Done: I51 | `test_schema_datatypes.py` (7 checks); schema.org 29.2: 907 types, 1,952 links |
 | P36 | Done: I52 | `test_export_hierarchy.py` (13 checks); schema.org export 20 MB to 2.9 MB |
+| P37 | Done: I53 | `test_jsonld_known_context.py` (8 checks) |
+| P38 | Done: I54 | `test_nested_records.py` (6 checks) |
 | Review | A separate reviewer read P13 to P26 and found six defects; all six are fixed with tests: duplicates set by an earlier update in the same transaction (I38), control characters in RDF/XML (I42), list lengths in OWL data ranges and optional lists turned required (I41), SKOS and unique-shape lookups that grew with the square of the file (I34, I38), and the panel guessing `.json` differently from the CLI (I40) | the tests named in each item |

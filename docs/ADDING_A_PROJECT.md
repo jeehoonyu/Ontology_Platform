@@ -38,7 +38,7 @@ its key, which the records in step 6 fill with each individual's local name; the
 like a name (`name`, `title`, `label`, `prefLabel` and so on) if it has one, else the key.
 
 Turtle, RDF/XML (`.owl`, `.rdf`, as Protégé saves) and JSON-LD are read. A JSON-LD file must
-carry its context inline; a remote context is never fetched, and an RDF/XML file's document type
+carry its context inline, except schema.org's, which is known (I53); a remote context is never fetched, and an RDF/XML file's document type
 is read only when it holds plain namespace abbreviations (`<!ENTITY owl "...">`, as Protégé and
 FIBO write); any other declaration is refused. The export writes Turtle, JSON-LD or RDF/XML and states each rule in both SHACL and OWL
 terms, so either kind of tool reads it.

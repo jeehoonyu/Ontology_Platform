@@ -1014,6 +1014,15 @@ def parse_turtle(text: str) -> List[Triple]:
 # ---------------------------------------------------------------------------
 
 
+# Remote contexts this reader knows without fetching them (I53). schema.org's published context
+# (https://schema.org/docs/jsonldcontext.json) sets "@vocab" to "http://schema.org/".
+_KNOWN_CONTEXTS: Dict[str, Dict[str, Any]] = {
+    address: {"@vocab": "http://schema.org/", "schema": "http://schema.org/"}
+    for address in ("https://schema.org", "http://schema.org", "https://schema.org/docs/jsonldcontext.json",
+                    "http://schema.org/docs/jsonldcontext.json", "https://schema.org/docs/jsonldcontext.jsonld")
+}
+
+
 def parse_jsonld(text: str) -> List[Triple]:
     if len(text.encode("utf-8")) > MAX_INPUT_BYTES:
         raise InterchangeError("Input is larger than 5 MB")
@@ -1045,6 +1054,10 @@ def parse_jsonld(text: str) -> List[Triple]:
         for item in local if isinstance(local, list) else [local]:
             if isinstance(item, dict):
                 result.update(item)
+            elif isinstance(item, str) and item.rstrip("/") in _KNOWN_CONTEXTS:
+                # schema.org's context, which nearly every page's structured data names (I53),
+                # is known here and never fetched: its terms are schema.org's vocabulary.
+                result.update(_KNOWN_CONTEXTS[item.rstrip("/")])
             elif item is not None:
                 raise InterchangeError("Remote JSON-LD contexts are not fetched; inline the context")
         return result
@@ -2406,9 +2419,64 @@ def _model_link_index(triples: List[Triple], graph: "_Graph") -> Dict[Tuple[str,
     return index
 
 
+NESTED_NODE = "urn:ontology-platform:nested:"
+
+
+def _name_nested_nodes(triples: List[Triple]) -> List[Triple]:
+    """Give each typed blank node a name made from where it sits (I54).
+
+    Structured data nests objects without identifiers: a Product's `offers` is an Offer with no
+    @id. Such a node is named after the node that refers to it and the property it is under,
+    `<parent>.<property>`, numbered when one property holds several; a node no other refers to
+    is `node<n>` in reading order. The name is the same each time the same file is read, so a
+    reload updates the same record. Untyped blank nodes are left as they are.
+    """
+    graph = _Graph(triples)
+    typed = [subject for subject in graph.by_subject if isinstance(subject, BNode)
+             and any(not kind.startswith((OWL, RDFS, RDF, SH, XSD, OP)) for kind in graph.types(subject) - SCHEMA_TYPES)]
+    if not typed:
+        return triples
+    referrers: Dict[BNode, Tuple[Any, str, int]] = {}
+    for subject, predicates in graph.by_subject.items():
+        for predicate, values in predicates.items():
+            nodes = [value for value in values if isinstance(value, BNode) and value in graph.by_subject]
+            for position, value in enumerate(nodes):
+                if value not in referrers:
+                    referrers[value] = (subject, predicate, position + 1 if len(nodes) > 1 else 0)
+    names: Dict[BNode, str] = {}
+    loose = [0]
+
+    def name(node: BNode, path: Tuple[BNode, ...]) -> str:
+        if node in names:
+            return names[node]
+        found = referrers.get(node)
+        if found is None or node in path or len(path) > MAX_DEPTH:
+            loose[0] += 1
+            names[node] = f"node{loose[0]}"
+            return names[node]
+        parent, predicate, position = found
+        if isinstance(parent, BNode):
+            head = name(parent, path + (node,))
+        else:
+            head = local_name(parent.value)
+        names[node] = f"{head}.{local_name(predicate)}" + (f".{position}" if position else "")
+        return names[node]
+
+    for node in sorted(typed, key=lambda term: term.label):
+        name(node, ())
+    renamed = {node: IRI(NESTED_NODE + text) for node, text in names.items() if node in typed or any(
+        child in typed for child, (parent, _, _) in referrers.items() if parent == node)}
+
+    def swap(term: Term) -> Term:
+        return renamed.get(term, term) if isinstance(term, BNode) else term
+
+    return [(swap(subject), predicate, swap(obj)) for subject, predicate, obj in triples]
+
+
 def triples_to_records(triples: List[Triple], *, id_prefix: str = "") -> Dict[str, Any]:
     if not ID_PREFIX_PATTERN.match(id_prefix or ""):
         raise InterchangeError("id_prefix may hold up to 64 letters, digits, '_', '.', ':' or '-'")
+    triples = _name_nested_nodes(triples)
     graph = _Graph(triples)
     class_iris = {subject for subject in graph.subjects_of_type(OWL + "Class", RDFS + "Class") if isinstance(subject, IRI)}
     taken: set = set()

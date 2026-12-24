@@ -231,7 +231,7 @@ for bad, fmt, label in (
     ("ex:a ex:b ex:c .", "turtle", "an undeclared prefix"),
     ("@prefix ex: <https://e/> . ex:a ex:b", "turtle", "a statement with no object"),
     ("@prefix ex: <https://e/> . ex:a ex:b " + "[ ex:c " * 80 + "1" + " ]" * 80 + " .", "turtle", "nesting past the depth limit"),
-    ('{"@context": "https://schema.org/", "@id": "x"}', "jsonld", "a remote context, which is never fetched"),
+    ('{"@context": "https://example.org/context.jsonld", "@id": "x"}', "jsonld", "a remote context, which is never fetched"),
     ("not json", "jsonld", "text that is not JSON"),
 ):
     try:
