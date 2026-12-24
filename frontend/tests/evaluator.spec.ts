@@ -380,6 +380,11 @@ test("ModelOps completes objective-to-monitor lifecycle through structured contr
   await page.getByLabel("Gate threshold").fill("10");
   await page.getByRole("button", { name: "Add gate" }).click();
   await expect(page.getByRole("status")).toContainText("Evaluation gate created");
+  // Training metrics are placeholders: the automatic gate waits for an evaluation on data (D5).
+  await page.getByLabel("Evaluation data").selectOption(baselineId);
+  await page.getByRole("button", { name: "Evaluate on data" }).click();
+  await expect(page.getByRole("status")).toContainText("Evaluated on data");
+  await expect(page.locator(".modelops-evaluation-step")).toContainText("mae");
   await page.getByRole("button", { name: "Evaluate all gates" }).click();
   await expect(page.getByRole("status")).toContainText("Evaluation gates executed");
   await expect(page.locator(".modelops-gate-list")).toContainText("approved");

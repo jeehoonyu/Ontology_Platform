@@ -42,9 +42,11 @@ with SessionLocal() as db:
         id="obj", display_name="Churn", description=None, problem_type="classification",
         target_field="churn", feature_fields=["age"], input_asset_id=None, created_at=now, updated_at=now))
     db.add(modeling.ModelSubmission(id="sub_good", objective_id="obj", algorithm="xgb",
-                                    metrics={"accuracy": 0.90}, released=False, created_at=now))
+                                    metrics={"accuracy": 0.90}, metrics_source="measured",
+                                    released=False, created_at=now))
     db.add(modeling.ModelSubmission(id="sub_bad", objective_id="obj", algorithm="logreg",
-                                    metrics={"accuracy": 0.82}, released=False, created_at=now))
+                                    metrics={"accuracy": 0.82}, metrics_source="measured",
+                                    released=False, created_at=now))
     db.commit()
 
 

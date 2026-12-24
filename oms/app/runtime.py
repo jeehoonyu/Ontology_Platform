@@ -7,7 +7,7 @@ import math
 import re
 import time
 import uuid
-from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 from sqlalchemy import (Float, and_, case, cast, func, literal, null, or_, type_coerce,
                         not_ as sqlalchemy_not, or_ as sqlalchemy_or)
@@ -1135,15 +1135,21 @@ def _stream_object_rows(
             yield row
 
 
-def _object_base_query(db: Session, *, object_type_id: str, project_id: Optional[str] = None):
-    """The type-scoped query, after confirming the object type exists."""
+def _object_base_query(db: Session, *, object_type_id: str, project_id: Optional[str] = None,
+                       object_type_ids: Optional[Sequence[str]] = None):
+    """The type-scoped query, after confirming the object type exists.
+
+    `object_type_ids`, when given, is the set the query covers in place of the named type alone:
+    the type and its subtypes (`type_hierarchy.with_subtypes`, D7).
+    """
     type_query = db.query(models.ObjectType).filter(models.ObjectType.id == object_type_id)
     if project_id is not None:
         type_query = type_query.filter(models.ObjectType.project_id == project_id)
     if not type_query.first():
         raise ValueError(f"ObjectType '{object_type_id}' not found")
     query = db.query(models.ObjectInstance).filter(
-        models.ObjectInstance.object_type_id == object_type_id
+        models.ObjectInstance.object_type_id.in_(list(object_type_ids)) if object_type_ids
+        else models.ObjectInstance.object_type_id == object_type_id
     )
     if project_id is not None:
         query = query.filter(models.ObjectInstance.project_id == project_id)
@@ -1156,6 +1162,7 @@ def _prepared_object_query(
     object_type_id: str,
     project_id: Optional[str] = None,
     filters: Optional[Any] = None,
+    object_type_ids: Optional[Sequence[str]] = None,
 ):
     """The type-scoped query with pushdown applied, plus the residual predicates.
 
@@ -1165,7 +1172,8 @@ def _prepared_object_query(
     residual must be applied in Python over a stream.
     """
     normalized = _normalize_filters(filters)
-    query = _object_base_query(db, object_type_id=object_type_id, project_id=project_id)
+    query = _object_base_query(db, object_type_id=object_type_id, project_id=project_id,
+                               object_type_ids=object_type_ids)
     conditions, exact = _pushdown_conditions(db, normalized)
     for condition in conditions:
         query = query.filter(condition)
@@ -1220,6 +1228,7 @@ def query_object_set(
     with_total: bool = True,
     max_total: Optional[int] = None,
     include_lineage: bool = True,
+    object_type_ids: Optional[Sequence[str]] = None,
 ) -> Dict[str, Any]:
     """Read a page of an object set.
 
@@ -1233,11 +1242,15 @@ def query_object_set(
 
     Left at None the behaviour is unchanged, so no existing caller silently
     starts receiving a different number.
+
+    `object_type_ids` widens the read to the named type and its subtypes (D7); the page, the
+    total and the cursor then count that whole set. Left at None, only the named type is read.
     """
     start = _decode_cursor(cursor) if cursor else max(0, int(offset or 0))
     bounded_limit = max(0, min(int(limit), 10000))
     query, residual, exact = _prepared_object_query(
-        db, object_type_id=object_type_id, project_id=project_id, filters=filters)
+        db, object_type_id=object_type_id, project_id=project_id, filters=filters,
+        object_type_ids=object_type_ids)
 
     total_is_capped = False
     if not residual:
@@ -2294,6 +2307,12 @@ def hydrate_objects(
     object_id_expr = step.get("object_id")
     property_map = step.get("property_map") or {}
     upsert = bool(step.get("upsert", True))
+    # The field holding the IRI a record was read from (`_iri` in what `rdf-records` writes).
+    # An object's id is its IRI's last segment, so two IRIs can give one id: the IRI is kept
+    # in the object's lineage, and a record from another IRI is refused rather than written
+    # over it (decision D8).
+    iri_field = step.get("iri_field")
+    batch_iris: Dict[str, str] = {}
     hydrated_records: List[Dict[str, Any]] = []
     materialized = 0
     updated = 0
@@ -2364,6 +2383,18 @@ def hydrate_objects(
                 "pipeline_run_id": run_id,
                 "operation": "map_to_ontology",
             }
+            iri = record.get(iri_field) if iri_field else None
+            if isinstance(iri, str) and iri:
+                earlier = batch_iris.get(str(object_id))
+                if earlier is None and existing is not None and existing.object_type_id == object_type_id:
+                    recorded = (existing.lineage or {}).get("iri") if isinstance(existing.lineage, dict) else None
+                    earlier = recorded if isinstance(recorded, str) and recorded else None
+                if earlier and earlier != iri:
+                    raise ValueError(f"ObjectInstance '{object_id}' came from <{earlier}>, and this record is <{iri}>: "
+                                     "two IRIs with one last segment give one id, so load one of them under another "
+                                     "id prefix")
+                batch_iris[str(object_id)] = iri
+                lineage["iri"] = iri
             if existing:
                 if existing.project_id != object_type.project_id:
                     raise ValueError(f"ObjectInstance '{object_id}' belongs to another project; object ids are unique "
@@ -2373,7 +2404,10 @@ def hydrate_objects(
                 # properties, validated against this type's schema, and kept its own type.
                 # Pipeline Builder rejects the same row as OBJECT_ID_CONFLICT.
                 if existing.object_type_id != object_type_id:
-                    raise ValueError(f"ObjectInstance '{object_id}' belongs to another object type")
+                    recorded = (existing.lineage or {}).get("iri") if isinstance(existing.lineage, dict) else None
+                    detail = (f" (it came from <{recorded}>, and this record is <{iri}>)"
+                              if isinstance(recorded, str) and recorded and isinstance(iri, str) and iri and recorded != iri else "")
+                    raise ValueError(f"ObjectInstance '{object_id}' belongs to another object type{detail}")
                 if not upsert:
                     raise ValueError(f"ObjectInstance '{object_id}' already exists")
                 existing.source_asset_id = source_asset_id
@@ -3387,7 +3421,8 @@ def apply_action_mutations(
         existing = db.query(models.ObjectInstance).filter(models.ObjectInstance.id == str(object_id)).first()
         if not existing and not mutation.get("create_if_missing"):
             raise ValueError(f"ObjectInstance '{object_id}' not found")
-        if existing and existing.project_id != object_type.project_id:
+        if existing and existing.project_id not in semantic_scope.instance_projects(
+                object_type, semantic_scope.object_type_project(object_type)):
             raise ValueError(f"ObjectInstance '{object_id}' belongs to another project")
         # The mutation names a type and validates against it; an object of another type
         # with the id would take this type's properties and keep its own type.

@@ -112,12 +112,17 @@ class ScheduleRunRequest(BaseModel):
     context: Dict[str, Any] = Field(default_factory=dict)
 
 
+TRIGGERED = "TRIGGERED"
+
+
 class ScheduleMetricsRead(BaseModel):
     schedule_id: str
     total: int
     success: int
     failed: int
     ignored: int
+    # Builds asked for and not executed (decision D6); `success` counts builds that ran.
+    triggered: int = 0
     last_run: Optional[int] = None
     last_status: Optional[str] = None
 
@@ -270,7 +275,11 @@ def trigger_schedule(
     db: Session = Depends(get_db),
     principal: production_auth.Principal = Depends(production_auth.require_permission("execute")),
 ) -> Build:
-    """Manually trigger a schedule, creating a build record with status 'success'."""
+    """Manually trigger a schedule, recording a build with status `TRIGGERED` (decision D6).
+
+    Nothing here executes the schedule's target, so the build is recorded as asked for, not as
+    run: it was `success`, and the schedule metrics counted every manual trigger as a build
+    that succeeded. `success` is kept for a build that ran."""
     actor = production_auth.acting_as(principal, actor)
     row = semantic_scope.owned_row(db, principal, Schedule, schedule_id, "execute", "Schedule")
 
@@ -282,11 +291,11 @@ def trigger_schedule(
         schedule_id=schedule_id,
         target_type=row.target_type,
         target_id=row.target_id,
-        status="success",
+        status=TRIGGERED,
         triggered_by=actor,
-        metrics={"duration_ms": 0},
+        metrics={"executed": False},
         created_at=now,
-        completed_at=now,
+        completed_at=None,
     )
     db.add(build)
     _append_audit(
@@ -316,10 +325,9 @@ def run_schedule(
 ) -> Build:
     """
     Evaluate the schedule's trigger against the supplied context and record a
-    build. If the trigger is satisfied the build status is 'success'; if the
-    trigger evaluates FALSE the build is recorded with status 'IGNORED' (a
-    distinct outcome from success/failed). This does not change the existing
-    /trigger endpoint, which always records 'success'.
+    build. If the trigger is satisfied the build status is `TRIGGERED`, since
+    nothing here executes the target (decision D6; it was 'success'); if the
+    trigger evaluates FALSE the build is recorded with status 'IGNORED'.
     """
     actor = production_auth.acting_as(principal, actor)
     row = semantic_scope.owned_row(db, principal, Schedule, schedule_id, "execute", "Schedule")
@@ -341,7 +349,7 @@ def run_schedule(
 
     result = _ops.evaluate_trigger(trigger, context)
     satisfied = bool(result.get("satisfied"))
-    status = "success" if satisfied else "IGNORED"
+    status = TRIGGERED if satisfied else "IGNORED"
 
     build_id = uuid.uuid4().hex
     now = _now()
@@ -353,9 +361,9 @@ def run_schedule(
         target_id=row.target_id,
         status=status,
         triggered_by=actor,
-        metrics={"duration_ms": 0, "satisfied": satisfied, "trigger": trigger},
+        metrics={"executed": False, "satisfied": satisfied, "trigger": trigger},
         created_at=now,
-        completed_at=now,
+        completed_at=None if satisfied else now,
     )
     db.add(build)
     _append_audit(
@@ -389,6 +397,7 @@ def get_schedule_metrics(schedule_id: str, db: Session = Depends(get_db), princi
     success = by_status.get("success", 0)
     failed = by_status.get("failed", 0)
     ignored = by_status.get("ignored", 0)
+    triggered = by_status.get("triggered", 0)
 
     newest = builds.with_entities(Build.created_at, Build.status).order_by(Build.created_at.desc()).first()
     last_run = newest.created_at if newest else None
@@ -400,6 +409,7 @@ def get_schedule_metrics(schedule_id: str, db: Session = Depends(get_db), princi
         success=success,
         failed=failed,
         ignored=ignored,
+        triggered=triggered,
         last_run=last_run,
         last_status=last_status,
     )

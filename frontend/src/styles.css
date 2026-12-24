@@ -8482,6 +8482,14 @@ pre {
   border-top: 1px solid #dbe2e5;
 }
 
+.modelops-evaluation-step {
+  margin-bottom: 12px;
+}
+
+.model-metric-evidence h3 .badge {
+  margin-left: 6px;
+}
+
 .model-metric-evidence {
   margin-top: 14px;
   padding-top: 10px;

@@ -1043,7 +1043,7 @@ def _snapshot_collections(db: Session, project_id: Optional[str] = None) -> Dict
             for row in _for_project(db.query(modeling.ModelingObjective), modeling.ModelingObjective.project_id, project_id).all()
         ],
         "model_submissions": lambda: [
-            _row_dict(row, ["id", "project_id", "objective_id", "algorithm", "metrics", "released", "status", "trainer_type", "training_dataset_id", "target_column", "eval_metric", "quality_preset", "created_at"])
+            _row_dict(row, ["id", "project_id", "objective_id", "algorithm", "metrics", "metrics_source", "measured_evaluation", "released", "status", "trainer_type", "training_dataset_id", "target_column", "eval_metric", "quality_preset", "created_at"])
             for row in _for_project(db.query(modeling.ModelSubmission), modeling.ModelSubmission.project_id, project_id).all()
         ],
         "model_deployments": lambda: [
@@ -2908,7 +2908,7 @@ def import_project(
         track(_upsert_model(db, object_explorer_ops.ObjectExplorerExploration, row, ["id", "project_id", "display_name", "description", "object_type_id", "filters", "columns", "charts", "perspective", "owner", "created_at", "updated_at"]))
     model_restore_specs = [
         ("modeling_objectives", modeling.ModelingObjective, ["id", "project_id", "display_name", "description", "problem_type", "target_field", "feature_fields", "input_asset_id", "created_at", "updated_at"]),
-        ("model_submissions", modeling.ModelSubmission, ["id", "project_id", "objective_id", "algorithm", "metrics", "released", "status", "trainer_type", "training_dataset_id", "target_column", "eval_metric", "quality_preset", "created_at"]),
+        ("model_submissions", modeling.ModelSubmission, ["id", "project_id", "objective_id", "algorithm", "metrics", "metrics_source", "measured_evaluation", "released", "status", "trainer_type", "training_dataset_id", "target_column", "eval_metric", "quality_preset", "created_at"]),
         ("model_deployments", modeling.ModelDeployment, ["id", "project_id", "objective_id", "submission_id", "mode", "status", "created_at"]),
         ("mev_releases", modeling_evaluation_ops.MevRelease, ["id", "project_id", "objective_id", "submission_id", "version", "environment", "notes", "created_at"]),
         ("mev_checks", modeling_evaluation_ops.MevCheck, ["id", "project_id", "objective_id", "name", "check_type", "metric", "operator", "threshold", "created_at"]),

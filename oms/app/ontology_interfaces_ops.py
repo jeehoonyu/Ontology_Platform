@@ -21,10 +21,10 @@ NEW tables (all prefixed Iface/iface_ to avoid Base collisions):
 """
 
 from .database import Base, get_db
-from . import models, models_action, production_auth, property_masking, semantic_scope, tenancy
+from . import models, models_action, ontology_interfaces, production_auth, property_masking, semantic_scope, tenancy
 from .ontology_interfaces import OntologyInterface, SharedPropertyType, VALID_BASE_TYPES  # noqa: F401  (read-only reuse)
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import String, Integer, JSON, Boolean, Float, ForeignKey
+from sqlalchemy import String, Integer, JSON, Boolean, Float, ForeignKey, or_
 from sqlalchemy.orm import Mapped, mapped_column, Session
 from pydantic import BaseModel, ConfigDict, Field
 from typing import Optional, List, Any, Dict
@@ -170,11 +170,32 @@ VALID_OPERATIONS = {"create", "modify", "delete"}
 # Helpers
 # ---------------------------------------------------------------------------
 
-def _get_interface(db: Session, interface_id: str) -> OntologyInterface:
-    iface = db.query(OntologyInterface).filter(OntologyInterface.id == interface_id).first()
-    if not iface:
-        raise HTTPException(status_code=404, detail=f"OntologyInterface '{interface_id}' not found")
-    return iface
+def _get_interface(db: Session, interface_id: str, principal: production_auth.Principal,
+                   permission: str = "view") -> OntologyInterface:
+    """The interface, checked against the caller's projects when it is a project's own (D2)."""
+    return ontology_interfaces.interface_for(db, principal, interface_id, permission)
+
+
+def _ancestry(db: Session, root: OntologyInterface) -> List[OntologyInterface]:
+    """The interface and what it extends, nearest first (breadth first, cycle-safe). A walk
+    stays among the shared interfaces and the root's own project's, the only ones an interface
+    may extend (D2), so a parent named in another project's interface is never reached."""
+    order: List[OntologyInterface] = [root]
+    seen = {root.id}
+    queue = list(root.extends or [])
+    while queue:
+        cur = queue.pop(0)
+        if cur in seen:
+            continue
+        seen.add(cur)
+        node = db.query(OntologyInterface).filter(
+            OntologyInterface.id == cur,
+            or_(OntologyInterface.project_id.is_(None), OntologyInterface.project_id == root.project_id)).first()
+        if node is None:
+            continue
+        order.append(node)
+        queue.extend(parent for parent in (node.extends or []) if parent not in seen)
+    return order
 
 
 def _readable_implementations(db: Session, principal: production_auth.Principal, query) -> List["IfaceImplementation"]:
@@ -191,7 +212,7 @@ def _readable_implementations(db: Session, principal: production_auth.Principal,
     return query.all()
 
 
-def _resolve_properties(db: Session, interface_id: str) -> (Dict[str, dict], Dict[str, str]):
+def _resolve_properties(db: Session, interface: OntologyInterface) -> (Dict[str, dict], Dict[str, str]):
     """
     BFS the `extends` chain (cycle-safe). Union parents' properties with local;
     local overrides parent on name clash. Returns (flattened_props, inherited_from).
@@ -201,35 +222,14 @@ def _resolve_properties(db: Session, interface_id: str) -> (Dict[str, dict], Dic
     processing the inheritance tree breadth-first and letting nearer-to-self
     definitions win.
     """
-    # Collect interfaces in order from self outward (self, then parents, then grandparents...).
-    order: List[str] = []
-    seen = set()
-    queue = [interface_id]
-    while queue:
-        cur = queue.pop(0)
-        if cur in seen:
-            continue
-        seen.add(cur)
-        node = db.query(OntologyInterface).filter(OntologyInterface.id == cur).first()
-        if not node:
-            continue
-        order.append(cur)
-        for parent in (node.extends or []):
-            if parent not in seen:
-                queue.append(parent)
-
-    # Build the flattened dict: process from farthest ancestor to self so that
-    # nearer (more-derived) definitions overwrite. `order` is self-first BFS, so
-    # reverse it -> ancestors first, self last.
+    # `_ancestry` is self-first, so it is reversed: ancestors first, self last, and nearer
+    # (more-derived) definitions overwrite.
     flattened: Dict[str, dict] = {}
     inherited_from: Dict[str, str] = {}
-    for iface_id in reversed(order):
-        node = db.query(OntologyInterface).filter(OntologyInterface.id == iface_id).first()
-        if not node:
-            continue
+    for node in reversed(_ancestry(db, interface)):
         for prop_name, spec in (node.properties or {}).items():
             flattened[prop_name] = dict(spec)
-            inherited_from[prop_name] = iface_id
+            inherited_from[prop_name] = node.id
     return flattened, inherited_from
 
 
@@ -259,7 +259,7 @@ _LEGACY_TO_BASE = {
 }
 
 
-def _declared_base_types(db: Session, object_type_id: str) -> Dict[str, str]:
+def _declared_base_types(db: Session, ot: "models.ObjectType") -> Dict[str, str]:
     """Property name -> declared base type, normalized profile first.
 
     The profile is authoritative because it records real base types. The legacy
@@ -276,15 +276,13 @@ def _declared_base_types(db: Session, object_type_id: str) -> Dict[str, str]:
     bind = db.get_bind()
     profile = None
     if bind is not None and sa_inspect(bind).has_table(ObjectTypeProfile.__tablename__):
-        profile = db.get(ObjectTypeProfile, object_type_id)
+        profile = db.get(ObjectTypeProfile, ot.id)
     if profile is not None and profile.properties:
         return {
             name: ((spec or {}).get("base_type") or "") if isinstance(spec, dict) else ""
             for name, spec in profile.properties.items()
         }
-    obj = db.query(models.ObjectType).filter(models.ObjectType.id == object_type_id).first()
-    if obj is None:
-        return {}
+    obj = ot  # the type the caller was authorized for
     resolved: Dict[str, str] = {}
     for name, spec in (obj.properties or {}).items():
         raw = (spec or {}).get("type", "") if isinstance(spec, dict) else ""
@@ -316,26 +314,12 @@ def base_type_satisfies(declared: str, required: str) -> bool:
     return required in _WIDENING.get(declared, set())
 
 
-def _resolve_link_constraints(db: Session, interface_id: str) -> Dict[str, IfaceLinkConstraint]:
+def _resolve_link_constraints(db: Session, interface: OntologyInterface) -> Dict[str, IfaceLinkConstraint]:
     """
     Resolve inherited link constraints over the `extends` chain (cycle-safe).
     Keyed by api_name; nearer (more-derived) definitions override ancestors.
     """
-    order: List[str] = []
-    seen = set()
-    queue = [interface_id]
-    while queue:
-        cur = queue.pop(0)
-        if cur in seen:
-            continue
-        seen.add(cur)
-        node = db.query(OntologyInterface).filter(OntologyInterface.id == cur).first()
-        if not node:
-            continue
-        order.append(cur)
-        for parent in (node.extends or []):
-            if parent not in seen:
-                queue.append(parent)
+    order: List[str] = [node.id for node in _ancestry(db, interface)]
 
     resolved: Dict[str, IfaceLinkConstraint] = {}
     for iface_id in reversed(order):  # ancestors first, self last (self wins)
@@ -360,7 +344,7 @@ def create_link_constraint(
     db: Session = Depends(get_db),
     principal: production_auth.Principal = Depends(production_auth.require_permission("edit")),
 ):
-    _get_interface(db, interface_id)
+    source = _get_interface(db, interface_id, principal, "edit")
     if body.target_kind not in VALID_TARGET_KINDS:
         raise HTTPException(status_code=422, detail=f"target_kind must be one of {sorted(VALID_TARGET_KINDS)}")
     if body.cardinality not in VALID_CARDINALITIES:
@@ -370,6 +354,11 @@ def create_link_constraint(
     if body.target_kind == "interface":
         if not db.query(OntologyInterface).filter(OntologyInterface.id == body.target_id).first():
             raise HTTPException(status_code=404, detail=f"Target interface '{body.target_id}' not found")
+        target = _get_interface(db, body.target_id, principal, "view")
+        if not ontology_interfaces.usable_from(target, source.project_id):
+            raise HTTPException(status_code=422, detail=(
+                f"Target interface '{body.target_id}' belongs to project '{target.project_id}', "
+                f"which interface '{interface_id}' cannot reach"))
     else:
         # An unscoped existence check answered "does this project have this type" for any
         # project; the target has to be one the caller can read.
@@ -408,10 +397,11 @@ def list_link_constraints(
     interface_id: str,
     resolved: bool = Query(False, description="If true, include inherited constraints"),
     db: Session = Depends(get_db),
+    principal: production_auth.Principal = Depends(production_auth.require_permission("view")),
 ) -> Dict[str, Any]:
-    _get_interface(db, interface_id)
+    iface = _get_interface(db, interface_id, principal, "view")
     if resolved:
-        resolved_map = _resolve_link_constraints(db, interface_id)
+        resolved_map = _resolve_link_constraints(db, iface)
         constraints = list(resolved_map.values())
     else:
         constraints = (
@@ -433,7 +423,7 @@ def delete_link_constraint(
     db: Session = Depends(get_db),
     principal: production_auth.Principal = Depends(production_auth.require_permission("edit")),
 ) -> Dict[str, Any]:
-    _get_interface(db, interface_id)
+    iface = _get_interface(db, interface_id, principal, "edit")
     row = (
         db.query(IfaceLinkConstraint)
         .filter(IfaceLinkConstraint.id == cid, IfaceLinkConstraint.interface_id == interface_id)
@@ -461,10 +451,14 @@ def delete_link_constraint(
 # ---------------------------------------------------------------------------
 
 @router.get("/interfaces/{interface_id}/all-properties")
-def get_all_properties(interface_id: str, db: Session = Depends(get_db)) -> Dict[str, Any]:
-    _get_interface(db, interface_id)
-    flattened, inherited_from = _resolve_properties(db, interface_id)
-    link_constraints = _resolve_link_constraints(db, interface_id)
+def get_all_properties(
+    interface_id: str,
+    db: Session = Depends(get_db),
+    principal: production_auth.Principal = Depends(production_auth.require_permission("view")),
+) -> Dict[str, Any]:
+    iface = _get_interface(db, interface_id, principal, "view")
+    flattened, inherited_from = _resolve_properties(db, iface)
+    link_constraints = _resolve_link_constraints(db, iface)
     return {
         "interface_id": interface_id,
         "properties": flattened,
@@ -495,7 +489,13 @@ def implement_interface(
     # schema back out of the 422 body, which quotes each declared base type.
     # T2 of GOAL_TENANCY_2026-08-27.
     ot = semantic_scope.object_type_for(db, principal, object_type_id, "edit")
-    iface = _get_interface(db, body.interface_id)
+    iface = _get_interface(db, body.interface_id, principal, "view")
+    # A project's own interface is implemented by its own types only; a shared one by any (D2).
+    owner = semantic_scope.object_type_project(ot)
+    if not ontology_interfaces.usable_from(iface, owner):
+        raise HTTPException(status_code=422, detail=(
+            f"Interface '{iface.id}' belongs to project '{iface.project_id}', and object type "
+            f"'{object_type_id}' to '{owner}'"))
 
     # Enforce uniqueness on (object_type_id, interface_id).
     existing = (
@@ -512,9 +512,9 @@ def implement_interface(
             detail=f"ObjectType '{object_type_id}' already implements interface '{body.interface_id}'",
         )
 
-    flattened, _ = _resolve_properties(db, body.interface_id)
+    flattened, _ = _resolve_properties(db, iface)
     ot_prop_names = set((ot.properties or {}).keys())
-    declared_types = _declared_base_types(db, object_type_id)
+    declared_types = _declared_base_types(db, ot)
     ot_prop_names |= set(declared_types)
 
     unmet: List[str] = []
@@ -544,7 +544,7 @@ def implement_interface(
 
     # For every REQUIRED resolved link constraint there must be a link_mapping to an
     # existing LinkType whose source == ot (and target matches when target_kind=object_type).
-    resolved_constraints = _resolve_link_constraints(db, body.interface_id)
+    resolved_constraints = _resolve_link_constraints(db, iface)
     for api_name, constraint in resolved_constraints.items():
         if not constraint.required:
             continue
@@ -622,7 +622,7 @@ def list_interface_implementations(
     db: Session = Depends(get_db),
     principal: production_auth.Principal = Depends(production_auth.require_permission("view")),
 ) -> Dict[str, Any]:
-    _get_interface(db, interface_id)
+    iface = _get_interface(db, interface_id, principal, "view")
     # Every implementer in the deployment was listed, with its property mappings: a directory
     # of other projects' schemas for anyone who could name the interface.
     impls = _readable_implementations(
@@ -644,11 +644,11 @@ def check_object_type(
     db: Session = Depends(get_db),
     principal: production_auth.Principal = Depends(production_auth.require_permission("view")),
 ):
-    _get_interface(db, interface_id)
+    iface = _get_interface(db, interface_id, principal, "view")
     ot = semantic_scope.object_type_for(db, principal, body.object_type_id, "view")
 
-    flattened, _ = _resolve_properties(db, interface_id)
-    resolved_constraints = _resolve_link_constraints(db, interface_id)
+    flattened, _ = _resolve_properties(db, iface)
+    resolved_constraints = _resolve_link_constraints(db, iface)
     ot_prop_names = set((ot.properties or {}).keys())
 
     # Use recorded implementation (if any) for mapping-aware conformance.
@@ -711,8 +711,8 @@ def query_objects(
     db: Session = Depends(get_db),
     principal: production_auth.Principal = Depends(production_auth.require_permission("view")),
 ) -> Dict[str, Any]:
-    _get_interface(db, interface_id)
-    flattened, _ = _resolve_properties(db, interface_id)
+    iface = _get_interface(db, interface_id, principal, "view")
+    flattened, _ = _resolve_properties(db, iface)
     iface_prop_names = set(flattened.keys())
 
     # An interface names a capability, not a tenancy scope. Walking its
@@ -820,7 +820,7 @@ def create_interface_action(
     db: Session = Depends(get_db),
     principal: production_auth.Principal = Depends(production_auth.require_permission("edit")),
 ):
-    _get_interface(db, interface_id)
+    iface = _get_interface(db, interface_id, principal, "edit")
     if body.operation not in VALID_OPERATIONS:
         raise HTTPException(status_code=422, detail=f"operation must be one of {sorted(VALID_OPERATIONS)}")
 
@@ -828,7 +828,7 @@ def create_interface_action(
     # a shared property usable as a primary key across all implementers. Reject (422) if absent
     # or not one of the interface's resolved properties. Modify/delete actions don't need it.
     if body.operation == "create":
-        flattened, _ = _resolve_properties(db, interface_id)
+        flattened, _ = _resolve_properties(db, iface)
         if not body.parameter_property:
             raise HTTPException(
                 status_code=422,
@@ -870,8 +870,12 @@ def create_interface_action(
 
 
 @router.get("/interfaces/{interface_id}/actions")
-def list_interface_actions(interface_id: str, db: Session = Depends(get_db)) -> Dict[str, Any]:
-    _get_interface(db, interface_id)
+def list_interface_actions(
+    interface_id: str,
+    db: Session = Depends(get_db),
+    principal: production_auth.Principal = Depends(production_auth.require_permission("view")),
+) -> Dict[str, Any]:
+    iface = _get_interface(db, interface_id, principal, "view")
     actions = (
         db.query(IfaceAction)
         .filter(IfaceAction.interface_id == interface_id)

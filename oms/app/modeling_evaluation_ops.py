@@ -22,14 +22,14 @@ read-only from app.modeling.
 """
 
 from .database import Base, get_db
-from . import models, models_action, production_auth, semantic_scope, tenancy
+from . import modeling, models, models_action, production_auth, semantic_scope, tenancy
 from .modeling import ModelingObjective, ModelSubmission, ModelDeployment
 from .production_auth import Principal, require_permission
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import String, Integer, JSON, Boolean, Float, ForeignKey
 from sqlalchemy.orm import Mapped, mapped_column, Session
 from pydantic import BaseModel, ConfigDict, Field
-from typing import Optional, List, Any, Dict
+from typing import Optional, List, Any, Dict, Tuple
 import time, uuid, math
 
 # ---------------------------------------------------------------------------
@@ -252,10 +252,17 @@ class MevEvalSubsetRead(BaseModel):
 
 
 class MevEvaluateRequest(BaseModel):
+    """Evaluate a submission on data.
+
+    Give `predictions` and `actuals` together, or neither: then the server scores the
+    submission over the records of the evaluation dataset's asset and takes the actuals from
+    the objective's target field (rows without a target value are skipped), which is what
+    the ModelOps screen's "Evaluate on data" step does.
+    """
     submission_id: str
     eval_dataset_id: str
-    predictions: List[Any]
-    actuals: List[Any]
+    predictions: Optional[List[Any]] = None
+    actuals: Optional[List[Any]] = None
     probability: Optional[List[float]] = None
     rows: Optional[List[Dict[str, Any]]] = None  # optional per-row attributes for subset slicing
 
@@ -443,39 +450,80 @@ def _objective_checks(db: Session, submission: ModelSubmission) -> List[MevCheck
                                      MevCheck.project_id == submission.project_id).all()
 
 
+# A check named for one spelling of ROC AUC is judged by the other when only that one was
+# measured: training stored "auc", evaluation on data reports "roc_auc".
+_METRIC_ALIASES = {"auc": "roc_auc", "roc_auc": "auc"}
+
+# The comment an automatic check's pending result carries while the submission has no
+# measured metrics. The result's status stays "pending" (VALID_CHECK_STATUS): not evaluated.
+NOT_EVALUATED = "not evaluated: only placeholder metrics; evaluate the submission on data"
+
+
+def _measured_value(measured: Dict[str, Any], metric: Optional[str]) -> Any:
+    if metric in measured:
+        return measured[metric]
+    return measured.get(_METRIC_ALIASES.get(metric or ""))
+
+
+def _automatic_outcome(chk: MevCheck, measured: Optional[Dict[str, Any]]) -> Tuple[str, str, Optional[int]]:
+    """(status, comment, decided_at) of an automatic check on what was measured.
+
+    With no measured metrics the check is not evaluated: it stays "pending" with
+    `NOT_EVALUATED` as its comment and no decision time, and blocks release like a pending
+    manual check, because placeholder metrics can neither pass nor fail a gate (R9, D5).
+    With measured metrics it is "approved" or "rejected" by the measured value; a metric the
+    evaluation did not report cannot satisfy the gate and rejects.
+    """
+    if measured is None:
+        return "pending", NOT_EVALUATED, None
+    metric_val = _measured_value(measured, chk.metric)
+    if metric_val is None or isinstance(metric_val, (dict, list)):
+        status = "rejected"  # missing metric cannot satisfy the gate
+    else:
+        status = "approved" if _compare(float(metric_val), chk.operator, float(chk.threshold)) else "rejected"
+    return status, f"auto (measured): {chk.metric}={metric_val} {chk.operator} {chk.threshold}", _now()
+
+
 def _evaluate_submission_checks(db: Session, submission: ModelSubmission,
                                 checks: Optional[List[MevCheck]] = None) -> List[MevCheckResult]:
     """
-    Materialize check results for a submission. Automatic checks evaluate the submission's stored
-    metric vs threshold/operator -> approved/rejected automatically. Manual checks start pending.
-    Idempotent per (submission, check): existing results are reused. A caller that already
-    loaded the objective's checks passes them, so they are not read twice.
+    Materialize check results for a submission. Manual checks start pending. Automatic checks
+    judge the submission's measured metrics (`modeling.measured_metrics`) against
+    threshold/operator -> approved/rejected; with only placeholder metrics they stay pending
+    (`_automatic_outcome`). One result per (submission, check): a manual result, or an
+    automatic one a person decided, is reused as it is; an automatic result the system
+    decided is judged again on the latest measurement and updated in place, so a new
+    evaluation on data (or one made after the result) is what the gate reads. A caller that
+    already loaded the objective's checks passes them, so they are not read twice.
     """
     if checks is None:
         checks = _objective_checks(db, submission)
     results: List[MevCheckResult] = []
-    metrics = submission.metrics or {}
+    measured = modeling.measured_metrics(submission)
     for chk in checks:
         existing = db.query(MevCheckResult).filter(
             MevCheckResult.submission_id == submission.id,
             MevCheckResult.check_id == chk.id,
         ).first()
-        if existing:
-            results.append(existing)
-            continue
         if chk.check_type == "automatic":
-            metric_val = metrics.get(chk.metric)
-            if metric_val is None:
-                status = "rejected"  # missing metric cannot satisfy the gate
-            else:
-                status = "approved" if _compare(float(metric_val), chk.operator, float(chk.threshold)) else "rejected"
+            if existing and existing.reviewer not in (None, "system"):
+                results.append(existing)  # a person's decision stands
+                continue
+            status, comment, decided_at = _automatic_outcome(chk, measured)
+            if existing:
+                if (existing.status, existing.comment, existing.reviewer) != (status, comment, "system"):
+                    existing.status, existing.comment, existing.decided_at = status, comment, decided_at
+                    existing.reviewer = "system"
+                results.append(existing)
+                continue
             res = MevCheckResult(
                 id=uuid.uuid4().hex, project_id=submission.project_id, submission_id=submission.id, check_id=chk.id,
-                status=status, reviewer="system",
-                comment=f"auto: {chk.metric}={metric_val} {chk.operator} {chk.threshold}",
-                decided_at=_now(),
+                status=status, reviewer="system", comment=comment, decided_at=decided_at,
             )
         else:
+            if existing:
+                results.append(existing)
+                continue
             res = MevCheckResult(
                 id=uuid.uuid4().hex, project_id=submission.project_id, submission_id=submission.id, check_id=chk.id,
                 status="pending", reviewer=None, comment=None, decided_at=None,
@@ -538,13 +586,17 @@ def decide_check_result(submission_id: str, body: MevCheckDecision,
 
 def _release_eligibility(db: Session, submission: ModelSubmission) -> Dict[str, Any]:
     """
-    A submission is release-eligible iff no check is rejected AND all manual checks are approved.
+    A submission is release-eligible iff no check is rejected, all manual checks are approved,
+    and no automatic check is pending. An automatic check is pending while the submission has
+    only placeholder metrics (`pending_automatic_checks`); evaluating it on data decides it.
+    `metrics_source` says which the automatic checks judged: "measured" or "placeholder".
     Ensures check results exist (materializes automatic ones) before judging.
     """
     # The checks are read once. What judging needs from them is taken before the evaluation
     # commits: after the commit each check would load again (audit_suite_cost counted the
     # second read of the objective's checks on every route that asks the gate).
     submission_id, project_id = submission.id, submission.project_id
+    source = modeling.METRICS_MEASURED if modeling.measured_metrics(submission) is not None else modeling.METRICS_PLACEHOLDER
     checks = _objective_checks(db, submission)
     kinds = {check.id: check.check_type for check in checks}
     _evaluate_submission_checks(db, submission, checks)
@@ -556,8 +608,13 @@ def _release_eligibility(db: Session, submission: ModelSubmission) -> Dict[str, 
         r.check_id for r in results
         if r.status == "pending" and kinds.get(r.check_id) == "manual"
     ]
-    eligible = (len(rejected) == 0) and (len(pending_manual) == 0)
-    return {"eligible": eligible, "rejected_checks": rejected, "pending_manual_checks": pending_manual}
+    pending_automatic = [
+        r.check_id for r in results
+        if r.status == "pending" and kinds.get(r.check_id) == "automatic"
+    ]
+    eligible = not rejected and not pending_manual and not pending_automatic
+    return {"eligible": eligible, "rejected_checks": rejected, "pending_manual_checks": pending_manual,
+            "pending_automatic_checks": pending_automatic, "metrics_source": source}
 
 
 @router.get("/modeling/submissions/{submission_id}/release-eligibility")
@@ -591,6 +648,7 @@ def create_release(objective_id: str, body: MevReleaseCreate,
             "error": "submission not release-eligible",
             "rejected_checks": elig["rejected_checks"],
             "pending_manual_checks": elig["pending_manual_checks"],
+            "pending_automatic_checks": elig["pending_automatic_checks"],
         })
     rid = body.id or uuid.uuid4().hex
     if db.query(MevRelease).filter(MevRelease.id == rid).first():
@@ -804,46 +862,108 @@ def evaluate(objective_id: str, body: MevEvaluateRequest,
     if not ds:
         raise HTTPException(status_code=404,
                             detail=f"MevEvalDataset '{body.eval_dataset_id}' not found for objective")
-    if len(body.predictions) != len(body.actuals):
+    if (body.predictions is None) != (body.actuals is None):
+        raise HTTPException(status_code=422, detail="give predictions and actuals together, or neither to score the evaluation dataset")
+    if body.predictions is None:
+        predictions, actuals, rows = _score_eval_dataset(db, objective, ds)
+        probability, predictions_source = None, "server"
+    else:
+        # Predictions the caller sends are measured by no one but the caller, and the gate judges
+        # what is stored here: sending them takes the right to approve a check (review of D5),
+        # where scoring the evaluation dataset takes only the right to run one.
+        if not principal.allows("approve"):
+            raise HTTPException(status_code=403, detail="Permission 'approve' is required to evaluate on predictions you send")
+        tenancy.assert_project_permission(db, principal, objective.project_id, "approve")
+        predictions, actuals, rows = list(body.predictions), list(body.actuals or []), body.rows or []
+        probability, predictions_source = body.probability, "request"
+    if len(predictions) != len(actuals):
         raise HTTPException(status_code=422, detail="predictions and actuals must be the same length")
-    if not body.predictions:
+    if not predictions:
         raise HTTPException(status_code=422, detail="no rows to evaluate")
 
-    overall = _compute_metrics(objective.problem_type, body.predictions, body.actuals, body.probability)
+    overall = _compute_metrics(objective.problem_type, predictions, actuals, probability)
 
     # Per-subset (fairness slice) metrics: filter rows where filter_column value in filter_values.
     subset_metrics: Dict[str, Any] = {}
     subsets = db.query(MevEvalSubset).filter(
         MevEvalSubset.eval_dataset_id == body.eval_dataset_id).all()
-    rows = body.rows or []
     for ss in subsets:
         if not rows:
             subset_metrics[ss.name] = {"count": 0, "note": "no per-row attributes supplied"}
             continue
         idxs = [i for i, r in enumerate(rows)
-                if i < len(body.predictions) and r.get(ss.filter_column) in ss.filter_values]
+                if i < len(predictions) and isinstance(r, dict) and r.get(ss.filter_column) in ss.filter_values]
         if not idxs:
             subset_metrics[ss.name] = {"count": 0}
             continue
-        s_preds = [body.predictions[i] for i in idxs]
-        s_actuals = [body.actuals[i] for i in idxs]
-        s_prob = ([body.probability[i] for i in idxs]
-                  if body.probability is not None and len(body.probability) == len(body.predictions)
+        s_preds = [predictions[i] for i in idxs]
+        s_actuals = [actuals[i] for i in idxs]
+        s_prob = ([probability[i] for i in idxs]
+                  if probability is not None and len(probability) == len(predictions)
                   else None)
         subset_metrics[ss.name] = _compute_metrics(
             objective.problem_type, s_preds, s_actuals, s_prob)
 
+    # Stored on the submission (D5, plan P7): the release gate's automatic checks judge the
+    # latest evaluation, not the placeholders training made. `metrics` is left as it was.
+    evaluated_at = _now()
+    evaluation = {
+        "metrics_source": modeling.METRICS_MEASURED,
+        "metrics": overall,
+        "subset_metrics": subset_metrics,
+        "eval_dataset_id": body.eval_dataset_id,
+        "eval_asset_id": ds.asset_id,
+        "row_count": len(predictions),
+        "predictions_source": predictions_source,
+        "evaluated_at": evaluated_at,
+        "evaluated_by": principal.id,
+    }
+    sub.measured_evaluation = evaluation
     _audit(db, "modeling.evaluation.run", "model_submission", body.submission_id,
            {"objective_id": objective_id, "eval_dataset_id": body.eval_dataset_id,
-            "project_id": objective.project_id}, principal.id)
+            "project_id": objective.project_id, "metrics_source": modeling.METRICS_MEASURED,
+            "metrics": overall, "row_count": len(predictions),
+            "predictions_source": predictions_source}, principal.id)
     db.commit()
+    # Judge the automatic checks on the new measurement now, so the results the Gates tab
+    # lists agree with the gate without another call.
+    check_results = [{"check_id": r.check_id, "status": r.status}
+                     for r in _evaluate_submission_checks(db, sub)]
     return {
         "submission_id": body.submission_id,
         "eval_dataset_id": body.eval_dataset_id,
         "problem_type": objective.problem_type,
         "metrics": overall,
         "subset_metrics": subset_metrics,
+        "metrics_source": modeling.METRICS_MEASURED,
+        "stored": True,
+        "row_count": len(predictions),
+        "predictions_source": predictions_source,
+        "evaluated_at": evaluated_at,
+        "check_results": check_results,
     }
+
+
+def _score_eval_dataset(db: Session, objective: ModelingObjective,
+                        ds: MevEvalDataset) -> Tuple[List[Any], List[Any], List[Dict[str, Any]]]:
+    """Predictions, actuals and rows for an evaluation dataset scored by the server.
+
+    The records come from the dataset's asset; each row with a value in the objective's
+    target field is scored by the same deterministic inference deployments use.
+    """
+    if not ds.asset_id:
+        raise HTTPException(status_code=422, detail="the evaluation dataset names no asset to score; send predictions and actuals")
+    asset = db.get(models.DataAsset, ds.asset_id)
+    if not asset:
+        raise HTTPException(status_code=404, detail=f"DataAsset '{ds.asset_id}' not found")
+    if semantic_scope.asset_project(asset) != objective.project_id:
+        raise HTTPException(status_code=409, detail="Dataset belongs to a different project")
+    target = objective.target_field
+    rows = [dict(row) for row in (asset.records or []) if isinstance(row, dict) and row.get(target) is not None]
+    if not rows:
+        raise HTTPException(status_code=422, detail=f"no rows with a value for '{target}' to evaluate")
+    predictions = modeling._predict_records(rows, objective)
+    return predictions, [row[target] for row in rows], rows
 
 
 # ---------------------------------------------------------------------------

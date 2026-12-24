@@ -11,11 +11,32 @@ import math
 from fastapi import APIRouter, Body, Depends, HTTPException
 from sqlalchemy import String, Integer, JSON, Boolean, Float, ForeignKey
 from sqlalchemy.orm import Mapped, mapped_column, Session, relationship
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from .database import Base, get_db
 from . import models, models_action, semantic_scope, tenancy
 from .production_auth import Principal, require_permission
+
+# Where a submission's metrics came from (R9 of GOAL_REPAIR_2026-08-23, plan P7).
+# "placeholder": made by training from a hash of the objective and algorithm, never measured.
+# "measured": computed from predictions against actuals on an evaluation dataset.
+METRICS_PLACEHOLDER = "placeholder"
+METRICS_MEASURED = "measured"
+
+
+def measured_metrics(submission: "ModelSubmission") -> Optional[Dict[str, Any]]:
+    """The metrics a release gate may judge a submission by, or None when it has none.
+
+    The latest stored evaluation on data wins; a submission whose own `metrics` are marked
+    measured (a restored or seeded row) is judged by those. Placeholder metrics never count.
+    """
+    evaluation = submission.measured_evaluation
+    if isinstance(evaluation, dict) and isinstance(evaluation.get("metrics"), dict):
+        return evaluation["metrics"]
+    if submission.metrics_source == METRICS_MEASURED:
+        return submission.metrics or {}
+    return None
+
 
 # ---------------------------------------------------------------------------
 # SQLAlchemy ORM models
@@ -45,7 +66,14 @@ class ModelSubmission(Base):
     project_id: Mapped[str] = mapped_column(String, default="default", index=True)
     objective_id: Mapped[str] = mapped_column(String, ForeignKey("modeling_objectives.id"), index=True)
     algorithm: Mapped[str] = mapped_column(String)
+    # What training stored. Training here does not fit anything: these numbers are made from a
+    # hash (`_pseudo_metric`), so `metrics_source` marks them "placeholder" (R9, plan P7).
     metrics: Mapped[dict] = mapped_column(JSON, default=dict)
+    # Where `metrics` came from: "placeholder" (training) or "measured".
+    metrics_source: Mapped[str] = mapped_column(String, default="placeholder", server_default="placeholder")
+    # The latest evaluation on data (`POST /modeling/objectives/{id}/evaluate`): its metrics,
+    # marked "measured", with when, by whom and on which evaluation dataset. None until then.
+    measured_evaluation: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
     released: Mapped[bool] = mapped_column(Boolean, default=False)
     # Status lifecycle for a training submission: pending | running | success.
     status: Mapped[str] = mapped_column(String, default="success")
@@ -114,6 +142,9 @@ class ModelSubmissionRead(BaseModel):
     objective_id: str
     algorithm: str
     metrics: Dict[str, Any]
+    # "placeholder" for what training stored; see ModelSubmission.metrics_source.
+    metrics_source: str = METRICS_PLACEHOLDER
+    measured_evaluation: Optional[Dict[str, Any]] = None
     released: bool
     status: str
     trainer_type: Optional[str] = None
@@ -122,6 +153,12 @@ class ModelSubmissionRead(BaseModel):
     eval_metric: Optional[str] = None
     quality_preset: Optional[str] = None
     created_at: int
+
+    @field_validator("metrics_source", mode="before")
+    @classmethod
+    def _unmarked_is_placeholder(cls, value: Any) -> str:
+        # A row written before the column existed carries nothing; none of those was measured.
+        return value or METRICS_PLACEHOLDER
 
 
 # Valid AutoML trainer types accepted by the enriched /train endpoint.
@@ -393,6 +430,7 @@ def train_model(objective_id: str, body: TrainRequest, principal: Principal = De
         objective_id=objective_id,
         algorithm=algorithm,
         metrics=metrics,
+        metrics_source=METRICS_PLACEHOLDER,
         released=False,
         # A synchronous train in this reference implementation completes
         # immediately; we still expose the documented lifecycle field.
@@ -421,6 +459,7 @@ def train_model(objective_id: str, body: TrainRequest, principal: Principal = De
             "quality_preset": body.quality_preset,
             "status": "success",
             "metrics": metrics,
+            "metrics_source": METRICS_PLACEHOLDER,
         }, actor=principal.id,
     )
     db.commit()
@@ -471,6 +510,7 @@ def release_model(objective_id: str, body: ReleaseRequest, principal: Principal 
             "error": "submission not release-eligible",
             "rejected_checks": eligibility["rejected_checks"],
             "pending_manual_checks": eligibility["pending_manual_checks"],
+            "pending_automatic_checks": eligibility["pending_automatic_checks"],
         })
 
     # Mark all others as not released, then mark target

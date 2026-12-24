@@ -15,7 +15,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import Integer, JSON, String, UniqueConstraint, func
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
-from . import models, models_action, ontology_core, ontology_interchange, ontology_package_diff, ontology_pitfalls, pattern_rules, property_masking, property_pairs, semantic_scope, tenancy
+from . import models, models_action, ontology_core, ontology_interchange, ontology_package_diff, ontology_pitfalls, pattern_rules, property_masking, property_pairs, semantic_scope, tenancy, type_hierarchy
 from .database import Base, get_db
 from .production_auth import Principal, require_permission
 
@@ -511,6 +511,7 @@ def capture_package_version(package_id: str, body: PackageCaptureRequest, princi
     profiles = _rows_by_key(db, ontology_core.ObjectTypeProfile.object_type_id, list(body.object_type_ids))
     loaded_actions = _rows_by_key(db, models.ActionType.id, list(body.action_type_ids))
     object_types = []
+    captured = set(body.object_type_ids)
     for object_type_id in body.object_type_ids:
         row = semantic_scope.object_type_for(db, principal, object_type_id, "view")
         properties = {name: value for name, value in (row.properties or {}).items() if not name.startswith("__")}
@@ -521,7 +522,12 @@ def capture_package_version(package_id: str, body: PackageCaptureRequest, princi
             "icon": profile.icon, "color": profile.color, "plural_name": profile.plural_name,
             "groups": profile.groups or [], "properties": profile.properties or {},
         }
-        object_types.append({"id": row.id, "display_name": row.display_name, "description": row.description, "properties": properties, "primary_key": profile.primary_key if profile else manager.get("primary_key"), "profile": profile_manifest})
+        # The parents an install recorded (D7) that are captured with it, so the captured
+        # version keeps the hierarchy; a parent left out of the capture is not named.
+        parents = [parent for parent in type_hierarchy.recorded_parents(row.properties)
+                   if parent in captured and parent != row.id]
+        object_types.append({"id": row.id, "display_name": row.display_name, "description": row.description, "properties": properties, "primary_key": profile.primary_key if profile else manager.get("primary_key"), "profile": profile_manifest,
+                             **({"parents": list(dict.fromkeys(parents))} if parents else {})})
     selected = set(body.object_type_ids)
     links = db.query(models.LinkType).filter(models.LinkType.source_object_type_id.in_(selected), models.LinkType.target_object_type_id.in_(selected)).all()
     link_types = [{"id": row.id, "display_name": row.display_name, "description": row.description, "source_object_type_id": row.source_object_type_id, "target_object_type_id": row.target_object_type_id, "cardinality": row.cardinality} for row in links]
@@ -860,6 +866,18 @@ def _install(package_id: str, version: str, body: PackageInstallRequest, princip
             properties.setdefault("__manager", {})["primary_key"] = item["primary_key"]
         if item.get("title_key"):
             properties.setdefault("__manager", {})["title_key"] = item["title_key"]
+        # The class hierarchy the version records (I52), named by the installed ids, so a query
+        # may ask for a type's subtypes (D7, `type_hierarchy`). Only what this version names is
+        # kept: an upgrade that drops a parent drops it here.
+        if isinstance(properties.get("__manager"), dict):
+            properties["__manager"].pop("parents", None)
+            # The installed type's project is the install's target, in its column (D3): a
+            # manifest naming another project here would otherwise be read as the owner.
+            properties["__manager"].pop("project_id", None)
+        parents = list(dict.fromkeys(object_id_map[parent] for parent in item.get("parents") or []
+                                     if isinstance(parent, str) and parent in object_id_map and parent != item["id"]))
+        if parents:
+            properties.setdefault("__manager", {})["parents"] = parents
         if existing:
             existing.project_id = body.target_project_id
             existing.display_name, existing.description, existing.properties, existing.updated_at = item["display_name"], item.get("description"), properties, now

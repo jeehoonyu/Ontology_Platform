@@ -8,7 +8,7 @@ from pathlib import Path
 import time
 import os
 
-from . import models, models_action, object_writes, property_masking, schemas, semantic_scope
+from . import models, models_action, object_writes, property_masking, schemas, semantic_scope, type_hierarchy
 # New Foundry tool-equivalent modules (self-contained routers + ORM models).
 # Importing them here registers their tables on the shared Base before create_all().
 from . import workspace_routes
@@ -569,6 +569,13 @@ def create_object_type(obj: schemas.ObjectTypeCreate,
                        db: Session = Depends(get_db),
                        principal: production_auth.Principal = Depends(production_auth.require_permission("edit"))):
     semantic_scope.assert_project(db, principal, obj.project_id, "edit")
+    # The type's project is its column (decision D3): a second record naming another project
+    # would move it there unchecked, so it may only repeat the column.
+    named = semantic_scope.recorded_manager_project(obj.properties)
+    if named and named != (obj.project_id or "default"):
+        raise HTTPException(status_code=403, detail=(
+            f"properties.__manager.project_id names '{named}', but project_id is '{obj.project_id}'; "
+            f"name the project in project_id"))
     db_obj = db.query(models.ObjectType).filter(models.ObjectType.id == obj.id).first()
     if db_obj:
         raise HTTPException(status_code=400, detail="ObjectType already exists")
@@ -680,15 +687,21 @@ def create_object_instance(obj: schemas.ObjectInstanceCreate,
 def list_object_instances(
     object_type_id: str,
     limit: Annotated[int, Query(ge=1, le=10000)] = 100,
+    include_subtypes: bool = False,
     db: Session = Depends(get_db),
     principal: production_auth.Principal = Depends(production_auth.require_permission("view")),
 ):
     object_type = semantic_scope.object_type_for(db, principal, object_type_id, "view")
+    # Opt-in (D7): the type and the types below it in the same project, by the parents a
+    # package install recorded. Off, the list is the named type's alone, as before.
+    type_ids = (type_hierarchy.with_subtypes(db, object_type_id, object_type.project_id)
+                if include_subtypes else [object_type_id])
     rows = db.query(models.ObjectInstance).filter(
-        models.ObjectInstance.object_type_id == object_type_id,
+        models.ObjectInstance.object_type_id.in_(type_ids) if include_subtypes
+        else models.ObjectInstance.object_type_id == object_type_id,
         models.ObjectInstance.project_id == object_type.project_id,
     ).limit(limit).all()
-    mask = _object_mask(db, principal, object_type.project_id, [object_type_id])
+    mask = _object_mask(db, principal, object_type.project_id, type_ids)
     return rows if mask.empty else [mask.object(_object_to_dict(row)) for row in rows]
 
 
@@ -899,8 +912,13 @@ def search_object_sets(request: schemas.ObjectSetQuery,
                        db: Session = Depends(get_db),
                        principal: production_auth.Principal = Depends(production_auth.require_permission("view"))):
     object_type = semantic_scope.object_type_for(db, principal, request.object_type_id, "view")
-    mask = _object_mask(db, principal, object_type.project_id, [request.object_type_id])
-    mask.refuse(request.object_type_id, {"filter": property_masking.filter_fields(request.filters)})
+    # Opt-in (D7): the type and the types below it in the same project; the page, total and
+    # cursor count the whole set, and a filter over a property masked on any of them is refused.
+    type_ids = (type_hierarchy.with_subtypes(db, request.object_type_id, object_type.project_id)
+                if request.include_subtypes else [request.object_type_id])
+    mask = _object_mask(db, principal, object_type.project_id, type_ids)
+    for type_id in type_ids:
+        mask.refuse(type_id, {"filter": property_masking.filter_fields(request.filters)})
     try:
         result = query_object_set(
             db,
@@ -912,6 +930,7 @@ def search_object_sets(request: schemas.ObjectSetQuery,
             cursor=request.cursor,
             with_total=request.with_total,
             include_lineage=request.include_lineage,
+            **({"object_type_ids": type_ids} if request.include_subtypes else {}),
         )
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc))

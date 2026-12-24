@@ -51,6 +51,9 @@ ok(client.post("/modeling/objectives", json={
 }), "reject cross-project objective dataset", 403)
 submission = ok(client.post("/modeling/objectives/alpha-objective/train", json={"trainer_type": "regression", "training_dataset_id": "alpha-baseline"}), "train")
 check = ok(client.post("/modeling/objectives/alpha-objective/checks", json={"name": "quality", "check_type": "automatic", "metric": "mae", "operator": "<=", "threshold": 10}), "check")
+# Trained metrics are placeholders; the automatic check is decided by an evaluation on data (D5).
+ok(client.post("/modeling/objectives/alpha-objective/eval-datasets", json={"id": "alpha-eval", "asset_id": "alpha-baseline", "display_name": "Alpha eval"}), "eval dataset")
+ok(client.post("/modeling/objectives/alpha-objective/evaluate", json={"submission_id": submission["id"], "eval_dataset_id": "alpha-eval"}), "evaluate on data")
 ok(client.post(f"/modeling/submissions/{submission['id']}/evaluate-checks"), "evaluate checks")
 release = ok(client.post("/modeling/objectives/alpha-objective/releases", json={"submission_id": submission["id"], "version": "v1", "environment": "staging"}), "release")
 deployment = ok(client.post("/modeling/deployments", json={"id": "alpha-deployment", "objective_id": objective["id"], "submission_id": submission["id"], "mode": "live"}), "deploy")

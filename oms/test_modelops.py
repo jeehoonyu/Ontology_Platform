@@ -84,6 +84,16 @@ check = ok(client.post(f"/modeling/objectives/{objective['id']}/checks", json={
     "operator": "<=",
     "threshold": 10,
 }), "create check")
+# Trained metrics are placeholders: the automatic gate waits for an evaluation on data (D5).
+pending = ok(client.post(f"/modeling/submissions/{submission['id']}/evaluate-checks"), "evaluate checks before evaluation")
+assert pending and pending[0]["status"] == "pending", pending
+eval_dataset = ok(client.post(f"/modeling/objectives/{objective['id']}/eval-datasets", json={
+    "id": "asset_risk_eval", "asset_id": "model_baseline", "display_name": "Baseline evaluation",
+}), "register evaluation dataset")
+measured = ok(client.post(f"/modeling/objectives/{objective['id']}/evaluate", json={
+    "submission_id": submission["id"], "eval_dataset_id": eval_dataset["id"],
+}), "evaluate on data")
+assert measured["metrics_source"] == "measured" and measured["metrics"]["mae"] <= 10, measured
 results = ok(client.post(f"/modeling/submissions/{submission['id']}/evaluate-checks"), "evaluate checks")
 assert results and results[0]["check_id"] == check["id"] and results[0]["status"] == "approved", results
 eligibility = ok(client.get(f"/modeling/submissions/{submission['id']}/release-eligibility"), "release eligibility")
