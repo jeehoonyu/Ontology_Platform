@@ -4,9 +4,11 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import threading
 import time
 import uuid
-from typing import Any, Dict, List, Literal, Optional
+from collections import OrderedDict
+from typing import Any, Dict, List, Literal, Optional, Tuple
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
@@ -1327,6 +1329,33 @@ def import_package_version_rdf(package_id: str, body: PackageRdfImport, principa
     return created
 
 
+_RECORDS_MODELS: "OrderedDict[str, Tuple[Any, Any, Any]]" = OrderedDict()
+_RECORDS_MODELS_LOCK = threading.Lock()
+_RECORDS_MODELS_KEPT = 2
+
+
+def _records_model(files: List[Tuple[str, str]]) -> Tuple[Any, Any, Any]:
+    """A model set's triples, manifest and class ids, kept for the last two model sets by
+    content: reading schema.org's model takes about a second, and its data comes a page at a
+    time. The answer is a function of the files alone, so it is the same for every caller."""
+    digest = hashlib.sha256()
+    for content, fmt in files:
+        for part in (fmt, content):
+            raw = part.encode("utf-8")
+            digest.update(len(raw).to_bytes(8, "big") + raw)
+    key = digest.hexdigest()
+    with _RECORDS_MODELS_LOCK:
+        if key in _RECORDS_MODELS:
+            _RECORDS_MODELS.move_to_end(key)
+            return _RECORDS_MODELS[key]
+    entry = ontology_interchange.read_records_model(ontology_interchange.parse_files(files))
+    with _RECORDS_MODELS_LOCK:
+        _RECORDS_MODELS[key] = entry
+        while len(_RECORDS_MODELS) > _RECORDS_MODELS_KEPT:
+            _RECORDS_MODELS.popitem(last=False)
+    return entry
+
+
 class RdfRecordsRequest(BaseModel):
     format: Literal["turtle", "jsonld", "rdfxml"] = "turtle"
     content: str = Field(default="", max_length=ontology_interchange.MAX_INPUT_BYTES)
@@ -1378,13 +1407,15 @@ def rdf_records(body: RdfRecordsRequest, principal: Principal = Depends(require_
     if sum(len(item.content) for item in body.model) > ontology_interchange.MAX_SET_BYTES:
         raise HTTPException(status_code=413, detail="The model files together are larger than the input limit")
     try:
-        model = None
+        model = manifest = class_ids = None
         if body.model:
-            model = []
-            for item in body.model:
-                model.extend(ontology_interchange.parse(item.content, item.format))
+            # One graph, each file's blank nodes kept apart (they were run together, so two
+            # files' anonymous restrictions could merge), and the model read once per content:
+            # a caller sends the same model with each page of data (I69).
+            model, manifest, class_ids = _records_model([(item.content, item.format) for item in body.model])
         data = (ontology_interchange.parse_files([(item.content, item.format) for item in body.files]) if body.files
                 else ontology_interchange.parse(body.content, body.format))
-        return ontology_interchange.triples_to_records(data, id_prefix=body.id_prefix, model=model)
+        return ontology_interchange.triples_to_records(data, id_prefix=body.id_prefix, model=model,
+                                                       manifest=manifest, class_ids=class_ids)
     except (ontology_interchange.InterchangeError, ValueError, RecursionError) as exc:
         raise HTTPException(status_code=422, detail={"message": "The file could not be read as " + body.format, "error": str(exc)[:500]})

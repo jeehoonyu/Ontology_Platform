@@ -76,6 +76,59 @@ Those objects go back out with the installation's export (2.4 MB of Turtle, 1.3 
 against the package's own Turtle export, they give the same 11,237 records, each with the same
 type and values, and the same 799 links (I65).
 
+## SOSA's examples as data
+
+The SOSA/SSN repository's examples (`ssn/integrated/examples/*-sosa.ttl` and
+`sample-relations.ttl`), loaded one after another with `add-data --model sosa.ttl ssn.ttl` into a
+project with SOSA and SSN installed (76 types):
+
+| Example | Objects | Links | Set aside | Note |
+| --- | --- | --- | --- | --- |
+| apartment-134 | 8 | 5 | OWL-Time instants and intervals, QUDT values; one observation without a result time | `true` for a text result, loaded as text (I68) |
+| dht22-deployment | 11 | 8 | none | |
+| dht22 | 3 | 1 | one observation without a result time | |
+| ice-core | 2 | 1 | one observation without a result time | the well drilling `…/WellDrilling/4578` fails: the sensor platform `…/DHT22/4578` already has the id `ssn:4578` (D8) |
+| iphone_barometer | 5 | 5 | an OWL-Time instant, a QUDT value | |
+| spinning-cups | 3 | 2 | none | |
+| sample-relations | 3 | 0 | two classes the model does not define | |
+| seismograph, tree-height | not read | | | the files use the prefix `ssn:` without declaring it |
+
+## schema.org's own examples
+
+schema.org's examples (`data/examples.txt` and the extension example files) hold 274 examples, of
+which 138 have JSON-LD (the others say "This example is in microdata only"). Each was read and
+turned into records against schema.org 29.2: 137 give 622 records and 411 links between them,
+and one is refused because it names a remote context, which is never fetched. None fails
+otherwise. The notes they raise: references through a property with no link in the model (52),
+a boolean or number for a text property (24), several values of a one-value property (20) and
+an individual of several types (5). Each example takes about 0.3 s, most of it reading the
+model.
+
+## SchemaStore's JSON Schemas
+
+SchemaStore (`src/schemas/json`, 1,077 schemas for configuration files of every kind) is the
+largest public set of JSON Schemas. Each was imported with the JSON Schema reader and its Turtle
+export read back: 1,072 import (five are over the 5 MB input limit), as 13,371 types, 111,077
+properties and 14,814 links, and none fails otherwise. 107 did not read back the same, because a
+type and a link shared an id; since I70 all 1,072 do.
+
+Its test files (`src/test`, 1,702 documents, each one configuration file of one schema) were
+turned into records with their schema: 12 converted, because one document was taken for a map of
+types; since I71, 1,463 of the 1,693 that are JSON do, as 13,598 records and 18,278 links. The
+others have a root of `allOf`, `anyOf` or `oneOf`, or use only keys the root does not declare.
+
+Since I72 an `allOf` composition is one type: the schemas give 14,269 types and 168,274
+properties, 1,069 of the 1,072 read back from their export unchanged (Renovate's three export as
+15 MB of Turtle each, over the 5 MB a file may be), and 1,544 of the test files convert.
+
+## The platform's own Pydantic models
+
+Every Pydantic model in the platform's own `oms/app` package (751 of them), as Pydantic 2 writes
+its JSON Schema (`model_json_schema()`), imports with the JSON Schema reader, and each one's
+Turtle export reads back to the same manifest. The platform's whole OpenAPI description
+(`app.openapi()`, OpenAPI 3.1, 744 schemas, 1.9 MB) imports in 0.1 s as 744 types and 61 links
+(I73) and reads back from its 2.5 MB export unchanged.
+
 ## How to repeat it
 
 Each repository is public. Clone only the paths named above, for example

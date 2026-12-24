@@ -286,6 +286,15 @@ def _term(base: str, *parts: str) -> str:
     return base + "-".join(parts)
 
 
+def _link_term(base: str, link_id: str, type_ids: Any) -> str:
+    """A link type's IRI: the package base and its id, unless an object type has the same id
+    (JSON Schema's `env` property of type `env`, as 107 of SchemaStore's schemas have), when
+    one IRI would be both a class and a property and the class would be lost on reading it back
+    (I70). Then it is `_link.<id>`. No type or property id starts with `_`, and a reference
+    row's IRI is `<type id>.<key>`, so it meets nothing."""
+    return base + ("_link." + link_id if link_id in type_ids else link_id)
+
+
 def _owl_data_range(spec: Dict[str, Any], datatype: str) -> Optional[Node]:
     """A property's enumeration or facets as an OWL 2 data range, or None when it has neither.
 
@@ -352,6 +361,7 @@ def manifest_to_nodes(manifest: Dict[str, Any], *, package_id: str, version: str
                 return package_base(dependency, dependency_versions[dependency]) + type_id
         return _term(base, text)
 
+    type_ids = {str(item.get("id", "")) for item in object_types}
     links_from: Dict[str, List[Dict[str, Any]]] = {}
     for link in link_types:
         links_from.setdefault(str(link.get("source_object_type_id")), []).append(link)
@@ -460,7 +470,7 @@ def manifest_to_nodes(manifest: Dict[str, Any], *, package_id: str, version: str
         for link in links_from.get(type_id, []):
             cardinality = str(link.get("cardinality") or "MANY_TO_MANY")
             link_shape: List[Tuple[str, Any]] = [
-                (SH + "path", IRI(_term(base, str(link.get("id", ""))))),
+                (SH + "path", IRI(_link_term(base, str(link.get("id", "")), type_ids))),
                 (SH + "class", IRI(type_iri(link.get("target_object_type_id", "")))),
             ]
             if cardinality in {"MANY_TO_ONE", "ONE_TO_ONE"}:
@@ -471,7 +481,7 @@ def manifest_to_nodes(manifest: Dict[str, Any], *, package_id: str, version: str
         nodes[class_iri] = Node(class_pairs)
 
     for position, link in enumerate(link_types):
-        link_iri = _term(base, str(link.get("id", "")))
+        link_iri = _link_term(base, str(link.get("id", "")), type_ids)
         cardinality = str(link.get("cardinality") or "MANY_TO_MANY")
         pairs: List[Tuple[str, Any]] = [
             (RDF_TYPE, IRI(OWL + "ObjectProperty")),
@@ -746,6 +756,7 @@ def export_objects(manifest: Dict[str, Any], *, package_id: str, version: str, n
     """
     base = package_base(package_id, version)
     object_types = [item for item in manifest.get("object_types") or [] if isinstance(item, dict)]
+    object_type_ids = {str(item.get("id", "")) for item in object_types}
     by_type = {str(item.get("id")): item for item in object_types}
     hierarchy = _Hierarchy(object_types)
     prefix = f"{namespace}__"
@@ -789,7 +800,7 @@ def export_objects(manifest: Dict[str, Any], *, package_id: str, version: str, n
         link_id = link_type[len(prefix):] if link_type.startswith(prefix) else link_type
         subject = object_iri(package_id, version, source)
         if subject in nodes:
-            nodes[subject].pairs.append((_term(base, link_id), IRI(object_iri(package_id, version, target))))
+            nodes[subject].pairs.append((_link_term(base, link_id, object_type_ids), IRI(object_iri(package_id, version, target))))
     if fmt == "turtle":
         return to_turtle(nodes, base=base)
     if fmt == "jsonld":
@@ -2215,6 +2226,7 @@ def triples_to_manifest(triples: List[Triple], *, package_id: str) -> ImportResu
                 _apply_property_shape(graph, target, property_shape, new_types, class_ids, property_specs,
                                       property_names, links, link_ids, link_by_prop, note, names_by_owner, pair_rules)
 
+    _settle_fixed_values(property_specs, note)
     # A property the OWL reading left without ends may have one from a shape or a restriction;
     # it is then not reported as having none.
     shaped = {key[0].value for key in link_by_prop if isinstance(key, tuple)}
@@ -2513,6 +2525,8 @@ def _stored_keys(graph: _Graph) -> List[str]:
 
 def _property_local(iri: str, type_id: str) -> str:
     name = local_name(iri)
+    if iri.startswith("urn:ontology-platform:package:") and name.startswith("_link."):
+        return name[len("_link."):]  # a link written under its own IRI (I70) holds its id
     prefix = f"{type_id}-"
     if type_id and name.startswith(prefix):
         return name[len(prefix):]
@@ -2577,17 +2591,32 @@ def _apply_property_shape(graph: _Graph, target: IRI, property_shape: Term, new_
             if head is None:
                 continue
             alternatives = graph.items(head)
+
+            def only(item: Term, keyword_iri: str) -> bool:
+                # An alternative that says anything else (a bound, a pattern, a nested shape)
+                # is not this simple union, and is reported rather than half read.
+                return set((graph.by_subject.get(item) or {})) <= {keyword_iri, RDF_TYPE}
+
             classes = [graph.one(item, SH + "class") for item in alternatives]
             datatypes = [graph.one(item, SH + "datatype") for item in alternatives]
-            if alternatives and all(isinstance(item, IRI) for item in classes) and not any(datatypes):
+            if alternatives and all(isinstance(item, IRI) for item in classes) \
+                    and all(only(item, SH + "class") for item in alternatives):
                 union_classes, union_carried = [item for item in classes if isinstance(item, IRI)], keyword
-            elif alternatives and all(isinstance(item, IRI) for item in datatypes) and not any(classes):
+            elif alternatives and all(isinstance(item, IRI) for item in datatypes) \
+                    and all(only(item, SH + "datatype") for item in alternatives):
+                for item in datatypes:
+                    if isinstance(item, IRI) and base_type_for(item.value) is None:
+                        # As for a datatype stated alone: read as text, and said so.
+                        note("UNKNOWN_DATATYPE", path, f"sh:datatype {item.value} in a union has no base type here; read as string")
                 bases = [base_type_for(item.value) or "string" for item in datatypes if isinstance(item, IRI)]
                 runtime = {_runtime_type(base) for base in bases}
+                widths = ("byte", "short", "integer", "long")
                 if len(set(bases)) == 1:
                     union_type = bases[0]
                 elif runtime == {"string"}:
                     union_type = "string"
+                elif runtime == {"integer"} and set(bases) <= set(widths):
+                    union_type = max(bases, key=widths.index)  # every value is a whole number
                 elif runtime <= {"integer", "number"}:
                     union_type = "decimal" if "decimal" in bases or not ({"float", "double"} & set(bases)) else "double"
                 if union_type is not None:
@@ -2599,6 +2628,10 @@ def _apply_property_shape(graph: _Graph, target: IRI, property_shape: Term, new_
                 note("CLASS_NOT_IMPORTED", path, f"sh:class {alternative.value} is not a class in this file")
                 continue
             _link_for_class(graph, target, path, alternative, max_count, class_ids, links, link_ids, link_by_prop)
+        if max_count == 1 and len(union_classes) > 1:
+            note("CONSTRAINT_NOT_CARRIED", path, "sh:maxCount 1 across the union's classes: each link here allows one, "
+                                                 "so together they allow one of each")
+        _note_unread_on_link(graph, property_shape, path, note, union_carried)
         return
     if isinstance(target_class, IRI):
         if target_class not in new_types:
@@ -2608,6 +2641,34 @@ def _apply_property_shape(graph: _Graph, target: IRI, property_shape: Term, new_
         return
     _apply_value_shape(graph, target, path, property_shape, status, max_count, union_type, union_carried, new_types,
                        class_ids, property_specs, property_names, note, names_by_owner, pair_rules)
+
+
+def _settle_fixed_values(property_specs: Dict[Tuple[IRI, str], Dict[str, Any]], note) -> None:
+    """sh:hasValue with a literal (I67). On a property that holds one value here, of the
+    property's own kind (QUDT gives each of its datatypes a fixed text abbreviation,
+    `sh:hasValue "SI32"`), that value is required and the only one allowed. Of a list it says
+    only that one of the values is this, and a value of another kind than the property's could
+    never be met here; both are reported instead."""
+    for spec in property_specs.values():
+        fixed_values = spec.pop("_fixed_values", None)
+        if not fixed_values:
+            continue
+        for fixed, path in fixed_values:
+            kind = base_type_for(fixed.datatype) or "string"
+            fits = _runtime_type(kind) == _runtime_type(property_base_type(spec)) and property_base_type(spec) not in ("array", "json")
+            if fits and len(fixed_values) == 1 and "enum" not in spec:
+                spec["enum"] = [_literal_value(fixed)]
+                spec["required"] = True
+            else:
+                note("CONSTRAINT_NOT_CARRIED", path, "sh:hasValue on a list, of another kind than the property's, "
+                                                     "or beside another fixed value; not imported")
+
+
+def _note_unread_on_link(graph: "_Graph", property_shape: Term, path: IRI, note, carried: Optional[str]) -> None:
+    """What a property shape that became links says beyond its class, which a link cannot hold."""
+    for predicate in ("node", "or", "and", "xone", "not", "qualifiedValueShape", "hasValue", "in", "nodeKind"):
+        if predicate != carried and graph.one(property_shape, SH + predicate) is not None:
+            note("CONSTRAINT_NOT_CARRIED", path, f"sh:{predicate} has no form on a link; not imported")
 
 
 def _link_for_class(graph: "_Graph", target: IRI, path: IRI, target_class: IRI, max_count: Any, class_ids: Dict[IRI, str],
@@ -2709,13 +2770,10 @@ def _apply_value_shape(graph: "_Graph", target: IRI, path: IRI, property_shape: 
         spec["enum"] = [_literal_value(item) for item in graph.items(members)]
     fixed = graph.one(property_shape, SH + "hasValue")
     has_value_carried = False
-    if isinstance(fixed, Literal) and spec.get("base_type") != "array" and members is None:
-        # A property that holds one value here (no sh:maxCount above 1) and must hold this one
-        # (QUDT gives each of its datatypes a fixed abbreviation, `sh:hasValue "SI32"`): that
-        # value is required and is the only one allowed (I67). Of a list it says only that one
-        # of the values is this, which nothing here states, so it is still reported.
-        spec["enum"] = [_literal_value(fixed)]
-        spec["required"] = True
+    if isinstance(fixed, Literal) and members is None:
+        # Decided once every shape has been read (`_settle_fixed_values`), since a later shape
+        # may make the property a list.
+        spec.setdefault("_fixed_values", []).append((fixed, path))
         has_value_carried = True
     for key, predicate in _PAIR_PREDICATES.items():
         # Read once every property is named (I33): the other property may come later.
@@ -2774,7 +2832,8 @@ def _model_link_index(triples: List[Triple], graph: "_Graph",
     by_name: Dict[str, List[IRI]] = {}
     for subject in graph.subjects_of_type(OWL + "ObjectProperty", RDF + "Property"):
         if isinstance(subject, IRI):
-            by_name.setdefault(local_name(subject.value), []).append(subject)
+            # A link this platform wrote under `_link.<id>` (I70) is found by its id.
+            by_name.setdefault(re.sub(r"^_link\.", "", local_name(subject.value)), []).append(subject)
     declared_inverse_of: Dict[Any, List[IRI]] = {}
     for other, predicates in graph.by_subject.items():
         if isinstance(other, IRI):
@@ -2868,6 +2927,34 @@ def _name_nested_nodes(triples: List[Triple]) -> List[Triple]:
     return [(swap(subject), predicate, swap(obj)) for subject, predicate, obj in triples]
 
 
+_SCHEMA_KINDS = {OWL + "Class", RDFS + "Class", OWL + "ObjectProperty", OWL + "DatatypeProperty", RDF + "Property",
+                 OWL + "Restriction", OWL + "Ontology", SH + "NodeShape", SH + "PropertyShape"}
+_SCHEMA_PREDICATES = {RDFS + "subClassOf", RDFS + "domain", RDFS + "range", RDFS + "subPropertyOf", OWL + "inverseOf",
+                      SH + "property", SH + "targetClass"}
+
+
+def _declares_schema(triples: List[Triple]) -> bool:
+    """Whether data also says something about the model: a class, a property, a shape."""
+    return any(predicate.value in _SCHEMA_PREDICATES
+               or (predicate.value == RDF_TYPE and isinstance(obj, IRI) and obj.value in _SCHEMA_KINDS)
+               for _, predicate, obj in triples)
+
+
+def read_records_model(model: List[Triple]) -> Tuple[List[Triple], Optional[Dict[str, Any]], Optional[Dict[str, str]]]:
+    """A model for `triples_to_records`, read ahead so a caller can keep it (I69): its
+    statements with schema.org's two namespaces as one, as `triples_to_records` reads them,
+    and the manifest and class ids they give, or None where they give none. `triples_to_records`
+    reads the model again with the data when the data says something about the model itself."""
+    same = [tuple(IRI(_same_schema(term.value)) if isinstance(term, IRI) else term for term in triple) for triple in model]
+    if not same:
+        return same, None, None  # type: ignore[return-value]
+    try:
+        result = triples_to_manifest(same, package_id="records")  # type: ignore[arg-type]
+    except InterchangeError:
+        return same, None, None  # type: ignore[return-value]
+    return same, result.manifest, result.class_ids or {}  # type: ignore[return-value]
+
+
 def triples_to_records(triples: List[Triple], *, id_prefix: str = "", model: Optional[List[Triple]] = None,
                        manifest: Optional[Dict[str, Any]] = None, class_ids: Optional[Dict[str, str]] = None,
                        as_objects: bool = True, several_out: Optional[set] = None) -> Dict[str, Any]:
@@ -2894,7 +2981,9 @@ def triples_to_records(triples: List[Triple], *, id_prefix: str = "", model: Opt
     # The model, read once: its links name the link rows, and its type ids name the record
     # classes, so a record lands on the type the model gave its class even where two classes
     # share a local name (I64). A class the model has no type for is named as before.
-    if manifest is None or class_ids is None or model:
+    if manifest is None or class_ids is None or (model and _declares_schema(triples)):
+        # A manifest read ahead from the model alone (`read_records_model`) is the model's
+        # unless the data adds to it; then the two are read together, as without one.
         try:
             model_result: Optional[ImportResult] = triples_to_manifest(schema_triples, package_id="records")
         except InterchangeError:
@@ -2968,6 +3057,7 @@ def triples_to_records(triples: List[Triple], *, id_prefix: str = "", model: Opt
         return None
     several_types: List[str] = []
     several_values: set = several_out if several_out is not None else set()
+    lexical_forms: Dict[Tuple[str, str, str], str] = {}
 
     def _one_type(kinds: List[str], subject: IRI) -> List[str]:
         """An object here has one type, so an individual of several classes gives one record (I64):
@@ -3032,6 +3122,8 @@ def triples_to_records(triples: List[Triple], *, id_prefix: str = "", model: Opt
                     else:
                         untyped_values += 1
                 record[key] = converted[0] if len(converted) == 1 else converted
+                if len(converted) == 1 and isinstance(values[0], Literal):
+                    lexical_forms[(owner, record["id"], key)] = values[0].lexical  # the text as written (I68)
                 if len(converted) > 1:
                     # Several values, as opposed to one value that is itself a list (an rdf:JSON
                     # array): only these are cut to one below.
@@ -3046,6 +3138,7 @@ def triples_to_records(triples: List[Triple], *, id_prefix: str = "", model: Opt
             specs, key = declared.get(owner) or {}, next((item.get("primary_key") for item in manifest.get("object_types") or []
                                                          if item["id"] == owner), None)
             several: Dict[str, List[str]] = {}
+            as_text: Dict[str, List[str]] = {}
             for row in rows:
                 for name, value in list(row.items()):
                     if ((owner, row.get("id"), name) in several_values and name in specs and name != key
@@ -3055,6 +3148,20 @@ def triples_to_records(triples: List[Triple], *, id_prefix: str = "", model: Opt
                             continue
                         row[name] = sorted(value, key=str)[0]
                         several.setdefault(name, []).append(str(row.get("id")))
+                    value = row.get(name)
+                    if (name in specs and name != key and isinstance(value, (bool, int, float)) and "enum" not in specs[name]
+                            and property_base_type(specs[name]) not in ("array", "json")
+                            and _runtime_type(property_base_type(specs[name])) == "string"):
+                        # A boolean or a number where the model's property is text (SOSA's
+                        # hasSimpleResult has no range, and an example gives `true`): written as
+                        # its text, which loses nothing, rather than failing the file (I68).
+                        row[name] = lexical_forms.get((owner, row.get("id"), name)) or (
+                            ("true" if value else "false") if isinstance(value, bool) else str(value))
+                        as_text.setdefault(name, []).append(str(row.get("id")))
+            for name, holders in sorted(as_text.items()):
+                notes.append({"code": "VALUE_AS_TEXT", "subject": owner,
+                              "message": f"{len(holders)} individual(s) ({', '.join(holders[:5])}) give {name} a boolean or a "
+                                         "number, where the model gives it text; written as text"})
             for name, holders in sorted(several.items()):
                 notes.append({"code": "SEVERAL_VALUES", "subject": owner,
                               "message": f"{len(holders)} individual(s) ({', '.join(holders[:5])}) give several values of {name}, "
@@ -3096,15 +3203,68 @@ def _definitions(document: Dict[str, Any]) -> Dict[str, Any]:
     for key in ("$defs", "definitions"):
         if isinstance(document.get(key), dict):
             found.update(document[key])
+    # An OpenAPI document's schemas (I73), so a service's API description is a model too.
+    components = document.get("components")
+    if isinstance(components, dict) and isinstance(components.get("schemas"), dict):
+        found.update(components["schemas"])
     return found
 
 
 def _ref_name(ref: Any) -> Optional[str]:
     if isinstance(ref, str):
-        match = re.match(r"^#/(?:\$defs|definitions)/(.+)$", ref)
+        match = re.match(r"^#/(?:\$defs|definitions|components/schemas)/(.+)$", ref)
         if match:
             return match.group(1).replace("~1", "/").replace("~0", "~")
     return None
+
+
+def _flatten_all_of(schema: Any, definitions: Dict[str, Any], depth: int = 0, seen: Optional[set] = None,
+                    memo: Optional[Dict[str, Any]] = None) -> Any:
+    """An object schema composed with `allOf` (I72), as one object: the properties and required
+    keys of every part that is an object, the part's own or a definition's by `$ref` (through a
+    definition that only names another), the first part to declare a key giving its schema.
+    This is how JSON Schema writes one type extending another (`allOf: [{$ref: Base},
+    {properties: ...}]`), and how 81 of SchemaStore's schemas write their root. A part that is
+    not an object (a condition, a `not`) adds no property. Each definition is flattened once
+    (`memo`), so a schema whose parts share definitions costs what its definitions do."""
+    if not isinstance(schema, dict) or not isinstance(schema.get("allOf"), list) or depth > MAX_DEPTH:
+        return schema
+    seen = set() if seen is None else seen
+    memo = {} if memo is None else memo
+    merged: Dict[str, Any] = {key: value for key, value in schema.items() if key != "allOf"}
+    properties: Dict[str, Any] = dict(merged.get("properties") or {}) if isinstance(merged.get("properties"), dict) else {}
+    required: List[Any] = list(merged.get("required") or []) if isinstance(merged.get("required"), list) else []
+    composed = False
+    for part in schema["allOf"]:
+        name = _ref_name(part.get("$ref")) if isinstance(part, dict) else None
+        hops = 0
+        while name is not None and hops < MAX_DEPTH and name in definitions and isinstance(definitions[name], dict) \
+                and "properties" not in definitions[name] and "allOf" not in definitions[name] \
+                and _ref_name(definitions[name].get("$ref")) is not None:
+            name, hops = _ref_name(definitions[name].get("$ref")), hops + 1  # an alias of another definition
+        if name is not None:
+            if name in seen or name not in definitions:
+                continue
+            if name not in memo:
+                memo[name] = _flatten_all_of(definitions[name], definitions, depth + 1, seen | {name}, memo)
+            part = memo[name]
+        else:
+            part = _flatten_all_of(part, definitions, depth + 1, seen, memo)
+        if not isinstance(part, dict) or not isinstance(part.get("properties"), dict):
+            continue
+        composed = True
+        for key, value in part["properties"].items():
+            properties.setdefault(key, value)
+        part_required = part.get("required")
+        if isinstance(part_required, list):
+            required.extend(item for item in part_required if isinstance(item, (str, int)) and item not in required)
+    if not composed:
+        return schema
+    merged["properties"] = properties
+    if required:
+        merged["required"] = required
+    merged.setdefault("type", "object")
+    return merged
 
 
 def _is_object_schema(schema: Any) -> bool:
@@ -3121,7 +3281,12 @@ def jsonschema_to_manifest(document: Dict[str, Any], *, package_id: str,
     import did."""
     if not isinstance(document, dict):
         raise InterchangeError("A JSON Schema must be a JSON object")
-    definitions = _definitions(document)
+    raw_definitions = _definitions(document)
+    raw_root = document
+    memo: Dict[str, Any] = {}
+    definitions = {name: memo[name] if name in memo else memo.setdefault(name, _flatten_all_of(schema, raw_definitions, 0, {name}, memo))
+                   for name, schema in raw_definitions.items()}
+    document = _flatten_all_of(document, raw_definitions, 0, None, memo)
     notes: List[Dict[str, str]] = []
 
     def note(code: str, subject: str, message: str) -> None:
@@ -3149,6 +3314,12 @@ def jsonschema_to_manifest(document: Dict[str, Any], *, package_id: str,
                     schema = {**real[0], **{k: v for k, v in merged.items() if k in ("title", "description", "default")}}
                     continue
                 return schema, nullable
+            parts = schema.get("allOf")
+            if isinstance(parts, list) and len(parts) == 1 and isinstance(parts[0], dict) and "$ref" in parts[0] and "$ref" not in schema:
+                # `allOf: [{$ref: X}]`, how many generators write a reference that carries a
+                # description of its own: the reference itself (I72).
+                schema = {**{k: v for k, v in schema.items() if k != "allOf"}, "$ref": parts[0]["$ref"]}
+                continue
             name = _ref_name(schema.get("$ref"))
             if name is not None and name not in type_ids and name in definitions:
                 extra = {k: v for k, v in schema.items() if k != "$ref"}
@@ -3162,7 +3333,8 @@ def jsonschema_to_manifest(document: Dict[str, Any], *, package_id: str,
     link_ids: set = set()
     for name, schema in objects:
         type_id = type_ids[name]
-        required = {str(item) for item in schema.get("required") or [] if isinstance(item, (str, int))}
+        required = {str(item) for item in (schema.get("required") if isinstance(schema.get("required"), list) else [])
+                    if isinstance(item, (str, int))}
         properties: Dict[str, Any] = {}
         prop_names: set = set()
         entry_layout: Dict[str, Any] = {"type_id": type_id, "properties": {}, "links": {}, "primary_key": None}
@@ -3170,10 +3342,15 @@ def jsonschema_to_manifest(document: Dict[str, Any], *, package_id: str,
             layout[name] = entry_layout
         for raw_name, raw in (schema.get("properties") or {}).items():
             prop, nullable = resolve(raw)
+            # OpenAPI 3.0 writes "may be null" as `nullable: true` beside the type (I73).
+            nullable = nullable or (isinstance(prop, dict) and prop.get("nullable") is True)
             if not isinstance(prop, dict):
                 prop = {}
             target = _ref_name(prop.get("$ref"))
             items = prop.get("items") if isinstance(prop.get("items"), dict) else None
+            if items is not None and "$ref" not in items and isinstance(items.get("allOf"), list) and len(items["allOf"]) == 1 \
+                    and isinstance(items["allOf"][0], dict) and "$ref" in items["allOf"][0]:
+                items = {**{k: v for k, v in items.items() if k != "allOf"}, "$ref": items["allOf"][0]["$ref"]}  # as for a value (I72)
             items_target = _ref_name(items.get("$ref")) if items else None
             if target in type_ids or (prop.get("type") == "array" and items_target in type_ids):
                 many = target not in type_ids
@@ -3262,9 +3439,16 @@ def jsonschema_to_manifest(document: Dict[str, Any], *, package_id: str,
         title_key, guessed = choose_title_key(properties, primary_key)
         if guessed:
             note("TITLE_KEY_GUESSED", name, f"`{title_key}` was taken as the property lists show for an object")
+        # The definitions an `allOf` extends are its parents (I52), so the export writes what
+        # it inherits once, on the parent.
+        raw = raw_root if schema is document else raw_definitions.get(name)
+        parents = [type_ids[ref] for ref in (_ref_name(part.get("$ref")) for part in (raw or {}).get("allOf") or []
+                                              if isinstance(part, dict)) if ref in type_ids and type_ids[ref] != type_id] \
+            if isinstance(raw, dict) and isinstance(raw.get("allOf"), list) else []
         object_types.append({"id": type_id, "display_name": str(schema.get("title") or name),
                              "description": schema.get("description"), "properties": properties, "primary_key": primary_key,
-                             **({"title_key": title_key} if title_key else {})})
+                             **({"title_key": title_key} if title_key else {}),
+                             **({"parents": list(dict.fromkeys(parents))} if parents else {})})
     skipped = [name for name, schema in definitions.items() if name not in type_ids]
     if skipped:
         note("DEFINITIONS_INLINED", ", ".join(sorted(skipped))[:200], "Definitions that are not objects (enums, scalars) were read into the properties that use them")
@@ -3286,17 +3470,54 @@ def jsonschema_to_manifest(document: Dict[str, Any], *, package_id: str,
 # nested object becomes a link row alone.
 
 
+def _reads_as_document(instances: Dict[str, Any], root: Dict[str, Any], layout: Dict[str, Dict[str, Any]],
+                       by_type: Dict[str, str]) -> bool:
+    """Whether an object is one document of the root rather than instances by type (I71).
+
+    It is a document when it has a key the root declares, as a value or a nested object, and a
+    key the root declares that holds what the root says it holds (a value, or an object where
+    the root has a link) is not read as a type, though a definition has its name. An object
+    whose keys are all types holding lists, and none of them the root's, is instances by type."""
+    declared = set(root["properties"]) | set(root["links"])
+    own = [key for key in instances if key in declared]
+    if not own:
+        return False
+    def as_type(key: str) -> bool:
+        return (key in layout or key in by_type) and isinstance(instances[key], list) and key not in root["properties"] \
+            and not (key in root["links"] and root["links"][key][2])
+    return not all(as_type(key) for key in instances)
+
+
+def _document_root(document: Dict[str, Any], layout: Dict[str, Dict[str, Any]]) -> Optional[str]:
+    """The definition a whole document is an instance of: the schema's root object, or the
+    definition its root names with `$ref` (`{"$ref": "#/definitions/config"}`)."""
+    if _is_object_schema(document) and str(document.get("title") or "records") in layout:
+        return str(document.get("title") or "records")
+    name = _ref_name(document.get("$ref"))
+    if name is not None and name in layout:
+        return name
+    return None
+
+
 def jsonschema_instances_to_records(document: Dict[str, Any], instances: Any, *, id_prefix: str = "") -> Dict[str, Any]:
     if not ID_PREFIX_PATTERN.match(id_prefix or ""):
         raise InterchangeError("id_prefix may hold up to 64 letters, digits, '_', '.', ':' or '-'")
     layout: Dict[str, Dict[str, Any]] = {}
     jsonschema_to_manifest(document, package_id="records", layout=layout)
+    document = _flatten_all_of(document, _definitions(document))  # its root as the manifest read it (I72)
     by_type = {entry["type_id"]: name for name, entry in layout.items()}
     if isinstance(instances, list):
         root = str(document.get("title") or "records") if _is_object_schema(document) else None
         if root is None or root not in layout:
             raise InterchangeError("A list of instances needs a schema whose root is an object; otherwise send {type: [instances]}")
         batches = [(root, instances)]
+    elif isinstance(instances, dict) and _document_root(document, layout) and _reads_as_document(
+            instances, layout[str(_document_root(document, layout))], layout, by_type):
+        # One document of the schema itself, as a configuration file is (SchemaStore's 1,702
+        # test files are each one): its root object is the one instance (I71). It is taken for
+        # one when it has a key the root declares; an object whose every key names a type and
+        # holds a list, or that names no root property, is read as instances by type as before.
+        batches = [(str(_document_root(document, layout)), [instances])]
     elif isinstance(instances, dict):
         batches = []
         for key, rows in instances.items():

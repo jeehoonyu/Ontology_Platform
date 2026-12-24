@@ -47,15 +47,17 @@ terms, so either kind of tool reads it.
 
 A Python project with Pydantic models has its schema already:
 `json.dumps(Signal.model_json_schema())` writes it, and FastAPI and most API tools emit the
-same format. Import it with `--format jsonschema`, or name the file `*.schema.json`:
+same format; so does a service's OpenAPI description (`app.openapi()` in FastAPI). Import it
+with `--format jsonschema`, or name the file `*.schema.json`:
 
 | In the schema | Becomes |
 | --- | --- |
-| the root object, and each object in `$defs` (or `definitions`) | an object type; `title` is its display name |
+| the root object, and each object in `$defs` (or `definitions`, or an OpenAPI document's `components.schemas`) | an object type; `title` is its display name |
+| an object composed with `allOf` of other definitions and its own properties | one object type with all their properties; the definitions it extends are its parents |
 | a property whose `$ref` is another object definition | a many-to-one link; an `array` whose `items` refer to one is many-to-many |
 | a property whose `$ref` is an enum or scalar definition | that definition, read into the property |
 | `type` with `format: date` / `date-time` | the `date` / `timestamp` base type; `number` is `double` |
-| `required`; `anyOf` with `{"type": "null"}` (Pydantic's `Optional`) | required, unless nullable |
+| `required`; `anyOf` with `{"type": "null"}` (Pydantic's `Optional`), or OpenAPI 3.0's `nullable: true` | required, unless nullable |
 | `enum`, `const`, `minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum`, `minLength`, `maxLength`, `pattern`, `minItems`, `maxItems` | the property's value rules |
 
 JSON Schema has no notion of a key, so a required `id`, `<type>Id`, `<type>_id`, `key`,

@@ -139,6 +139,67 @@ linked = oi.triples_to_records(oi.parse_turtle(
 check(not linked["links"] and [row["id"] for row in linked["records"]["Bank"]] == ["Q"]
       and any(n["code"] == "LINK_NOT_IN_MODEL" for n in linked["notes"]), "no link row for a type the record does not have", linked)
 
+# I68: a boolean or a number where the model's property is text (SOSA's hasSimpleResult has no
+# range, and its apartment example gives `true`) is written as text, not left to fail the file.
+texty = oi.triples_to_records(oi.parse_turtle('@prefix a: <https://z.example/> .\na:P2 a a:Party ; a:label true .\n'
+                                             'a:P3 a a:Party ; a:label 12.5 .\n'), model=oi.parse_turtle(MODEL_A))
+labels = {row["id"]: row["label"] for row in texty["records"]["Party"]}
+check(labels == {"P2": "true", "P3": "12.5"} and any(n["code"] == "VALUE_AS_TEXT" for n in texty["notes"]),
+      "a boolean or number for a text property is its text, and reported", (labels, texty["notes"]))
+
+exact = oi.triples_to_records(oi.parse_turtle('@prefix a: <https://z.example/> .\n@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .\n'
+                                             'a:P4 a a:Party ; a:label "12345678901234567890.123456789"^^xsd:decimal .\n'
+                                             'a:P5 a a:Party ; a:label "007"^^xsd:integer .\n'), model=oi.parse_turtle(MODEL_A))
+check({row["id"]: row["label"] for row in exact["records"]["Party"]} == {"P4": "12345678901234567890.123456789", "P5": "007"},
+      "the text is the value as written, not as a float would print it", exact["records"])
+
+# I69: the route read its model files one by one and ran them together, so the first blank
+# node of each file had one name and two files' anonymous restrictions merged into one: C's
+# restriction on q became a link from C to B through p. The model is now one graph with each
+# file's blank nodes apart, and is read once for the same files.
+R_A = """@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix e: <https://e.example/> .
+e:A a owl:Class ; rdfs:subClassOf [ a owl:Restriction ; owl:onProperty e:p ; owl:someValuesFrom e:B ] .
+e:B a owl:Class . e:p a owl:ObjectProperty .
+"""
+R_B = R_A.replace("e:A ", "e:C ").replace("e:p ;", "e:q ;").replace("e:B ]", "e:D ]").replace("e:B a", "e:D a").replace("e:p a", "e:q a")
+two = [{"format": "turtle", "content": R_A}, {"format": "turtle", "content": R_B}]
+restricted = {"format": "turtle", "id_prefix": "", "model": two,
+              "content": "@prefix e: <https://e.example/> .\ne:c1 a e:C ; e:q e:d1 .\ne:d1 a e:D .\n"}
+first = client.post("/ontology-packages/rdf/records", json=restricted)
+check(first.status_code == 200 and first.json()["links"] == {"q": [{"source_id": "c1", "target_id": "d1"}]},
+      "two model files' anonymous restrictions stay apart", first.text[:400])
+from unittest.mock import patch as mock_patch  # noqa: E402
+with mock_patch.object(oi, "read_records_model", wraps=oi.read_records_model) as reads:
+    second = client.post("/ontology-packages/rdf/records", json=restricted)
+check(second.json() == first.json() and reads.call_count == 0,
+      "the same model files are read once and give the same records", reads.call_count)
+# Review of P52: a manifest read ahead from the model is the model's only; data that declares
+# a link of its own, or a model whose extension names schema.org by http, still gets its links.
+declared = dict(restricted, content="@prefix e: <https://e.example/> .\n@prefix owl: <http://www.w3.org/2002/07/owl#> .\n"
+                "@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n"
+                "e:likes a owl:ObjectProperty ; rdfs:domain e:A ; rdfs:range e:B .\ne:a1 a e:A ; e:likes e:b1 .\ne:b1 a e:B .\n")
+check(client.post("/ontology-packages/rdf/records", json=declared).json()["links"].get("likes") == [{"source_id": "a1", "target_id": "b1"}],
+      "a link the data declares is read with the model", None)
+SDO = """@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+<https://schema.org/Person> a rdfs:Class . <https://schema.org/Organization> a rdfs:Class .
+"""
+EXT = """@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+<https://x.example/worksAt> a <http://www.w3.org/1999/02/22-rdf-syntax-ns#Property> ;
+  rdfs:domain <http://schema.org/Person> ; rdfs:range <http://schema.org/Organization> .
+"""
+mixed = client.post("/ontology-packages/rdf/records", json={
+    "format": "turtle", "model": [{"format": "turtle", "content": SDO}, {"format": "turtle", "content": EXT}],
+    "content": "<https://x.example/a> a <http://schema.org/Person> ; <https://x.example/worksAt> <https://x.example/o> .\n"
+               "<https://x.example/o> a <http://schema.org/Organization> .\n"}).json()
+check(mixed["links"] == {"worksAt": [{"source_id": "a", "target_id": "o"}]}, "schema.org's http and https are one in a model read ahead",
+      mixed["links"])
+own_schema = declared["content"] + "e:A a owl:Class .\ne:B a owl:Class .\n"
+empty_model = client.post("/ontology-packages/rdf/records", json=dict(declared, content=own_schema,
+                                                                      model=[{"format": "turtle", "content": "# nothing\n"}])).json()
+check(empty_model["links"].get("likes") == [{"source_id": "a1", "target_id": "b1"}], "an empty model leaves the data's own", empty_model["links"])
+
 # The route takes several data files, or one, not both.
 files = [{"format": "turtle", "content": DATA_1}, {"format": "turtle", "content": DATA_2}]
 model_files = [{"format": "turtle", "content": MODEL_A}, {"format": "turtle", "content": MODEL_B}]
