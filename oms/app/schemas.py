@@ -84,6 +84,9 @@ class ObjectSetQuery(BaseModel):
     cursor: Optional[str] = None
     with_total: bool = True
     include_lineage: bool = True
+    # Opt-in (D7): also the objects of every type that has this type as an ancestor, by the
+    # parents a package install recorded. Off, only the named type is read, as before.
+    include_subtypes: bool = False
 
 class ObjectSetResponse(BaseModel):
     object_type_id: str

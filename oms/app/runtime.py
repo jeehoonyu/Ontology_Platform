@@ -7,7 +7,7 @@ import math
 import re
 import time
 import uuid
-from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 from sqlalchemy import (Float, and_, case, cast, func, literal, null, or_, type_coerce,
                         not_ as sqlalchemy_not, or_ as sqlalchemy_or)
@@ -1135,15 +1135,21 @@ def _stream_object_rows(
             yield row
 
 
-def _object_base_query(db: Session, *, object_type_id: str, project_id: Optional[str] = None):
-    """The type-scoped query, after confirming the object type exists."""
+def _object_base_query(db: Session, *, object_type_id: str, project_id: Optional[str] = None,
+                       object_type_ids: Optional[Sequence[str]] = None):
+    """The type-scoped query, after confirming the object type exists.
+
+    `object_type_ids`, when given, is the set the query covers in place of the named type alone:
+    the type and its subtypes (`type_hierarchy.with_subtypes`, D7).
+    """
     type_query = db.query(models.ObjectType).filter(models.ObjectType.id == object_type_id)
     if project_id is not None:
         type_query = type_query.filter(models.ObjectType.project_id == project_id)
     if not type_query.first():
         raise ValueError(f"ObjectType '{object_type_id}' not found")
     query = db.query(models.ObjectInstance).filter(
-        models.ObjectInstance.object_type_id == object_type_id
+        models.ObjectInstance.object_type_id.in_(list(object_type_ids)) if object_type_ids
+        else models.ObjectInstance.object_type_id == object_type_id
     )
     if project_id is not None:
         query = query.filter(models.ObjectInstance.project_id == project_id)
@@ -1156,6 +1162,7 @@ def _prepared_object_query(
     object_type_id: str,
     project_id: Optional[str] = None,
     filters: Optional[Any] = None,
+    object_type_ids: Optional[Sequence[str]] = None,
 ):
     """The type-scoped query with pushdown applied, plus the residual predicates.
 
@@ -1165,7 +1172,8 @@ def _prepared_object_query(
     residual must be applied in Python over a stream.
     """
     normalized = _normalize_filters(filters)
-    query = _object_base_query(db, object_type_id=object_type_id, project_id=project_id)
+    query = _object_base_query(db, object_type_id=object_type_id, project_id=project_id,
+                               object_type_ids=object_type_ids)
     conditions, exact = _pushdown_conditions(db, normalized)
     for condition in conditions:
         query = query.filter(condition)
@@ -1220,6 +1228,7 @@ def query_object_set(
     with_total: bool = True,
     max_total: Optional[int] = None,
     include_lineage: bool = True,
+    object_type_ids: Optional[Sequence[str]] = None,
 ) -> Dict[str, Any]:
     """Read a page of an object set.
 
@@ -1233,11 +1242,15 @@ def query_object_set(
 
     Left at None the behaviour is unchanged, so no existing caller silently
     starts receiving a different number.
+
+    `object_type_ids` widens the read to the named type and its subtypes (D7); the page, the
+    total and the cursor then count that whole set. Left at None, only the named type is read.
     """
     start = _decode_cursor(cursor) if cursor else max(0, int(offset or 0))
     bounded_limit = max(0, min(int(limit), 10000))
     query, residual, exact = _prepared_object_query(
-        db, object_type_id=object_type_id, project_id=project_id, filters=filters)
+        db, object_type_id=object_type_id, project_id=project_id, filters=filters,
+        object_type_ids=object_type_ids)
 
     total_is_capped = False
     if not residual:
