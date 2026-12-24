@@ -77,4 +77,15 @@ check(all(again[name].get(key) == properties[name].get(key) for name in ("side",
           for key in ("enum", "minimum", "maximum", "exclusive_minimum", "pattern", "min_length", "max_length")),
       "and survive the platform's own export and a standard reader", {name: again[name] for name in ("quantity", "fee")})
 
+# I39: the export states the same rules as OWL data ranges, so a reader of OWL alone, with every
+# SHACL and platform triple removed, still gets them.
+owl_only = [triple for triple in oi.parse_turtle(turtle)
+            if not triple[1].value.startswith((oi.OP, oi.SH))
+            and not (isinstance(triple[2], oi.IRI) and triple[2].value.startswith(oi.SH))]
+owl_read = oi.triples_to_manifest(owl_only, package_id="trading").manifest["object_types"][0]["properties"]
+check(all(owl_read[name].get(key) == properties[name].get(key) for name in ("side", "lots", "quantity", "currency", "fee")
+          for key in ("enum", "minimum", "maximum", "exclusive_minimum", "pattern", "min_length", "max_length")),
+      "I39: the OWL triples alone carry the rules", {name: owl_read[name] for name in ("quantity", "currency")})
+check("owl:withRestrictions" in turtle and "owl:oneOf" in turtle, "as owl:withRestrictions and owl:oneOf")
+
 print(f"owl datatype ranges: {passed} checks passed")

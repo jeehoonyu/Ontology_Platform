@@ -56,6 +56,7 @@ the order below; the rest stays in this document with its state.
 | P20 | **OWL keys (I36).** Added 24 December. owl:hasKey was ignored both ways. | A model's identifying property arrives as the type's key. | `test_owl_keys.py`. | No |
 | P21 | **Honest import reports (I37).** Added 24 December. Equivalent classes and property characteristics were dropped silently, and two property kinds were miscounted as data. | An import report lists everything the file said that did not arrive. | `test_import_reports.py`. | No |
 | P22 | **Unique properties (I38).** Added 24 December. An LEI or ISIN could be held by two objects. | Identifiers stay identifiers on every write path. | `test_unique_properties.py`, including a batch in one transaction. | No |
+| P23 | **Value rules in OWL terms (I39).** Added 24 December. The export stated rules in SHACL only. | Protégé and OWL reasoners see the same rules as SHACL tools. | `test_owl_datatype_ranges.py`, on the OWL triples alone. | No |
 
 Order and why: P1 and P2 come first because they finish what the 22 December goal started:
 projects that depend on each other, and upgrades that say what they change. P3 is already
@@ -106,3 +107,4 @@ exception only if a comparison test shows a difference the design does not descr
 | P20 | Done: I36 | `test_owl_keys.py` (7 checks) |
 | P21 | Done: I37 | `test_import_reports.py` (7 checks) |
 | P22 | Done: I38, also read and written as SHACL's inverse-path idiom | `test_unique_properties.py` (23 checks) |
+| P23 | Done: I39 | `test_owl_datatype_ranges.py` (12 checks) |

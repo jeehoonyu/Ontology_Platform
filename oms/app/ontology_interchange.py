@@ -193,6 +193,24 @@ def _term(base: str, *parts: str) -> str:
     return base + "-".join(parts)
 
 
+def _owl_data_range(spec: Dict[str, Any], datatype: str) -> Optional[Node]:
+    """A property's enumeration or facets as an OWL 2 data range, or None when it has neither."""
+    if isinstance(spec.get("enum"), list) and spec["enum"] and all(not isinstance(value, (dict, list)) for value in spec["enum"]):
+        return Node([(RDF_TYPE, IRI(RDFS + "Datatype")), (OWL + "oneOf", Collection([_lit(value) for value in spec["enum"]]))])
+    facets = []
+    for key, facet in (("minimum", "minInclusive"), ("maximum", "maxInclusive"), ("exclusive_minimum", "minExclusive"),
+                       ("exclusive_maximum", "maxExclusive"), ("min_length", "minLength"), ("max_length", "maxLength")):
+        value = spec.get(key)
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            facets.append(Node([(XSD + facet, _lit(value))]))
+    if isinstance(spec.get("pattern"), str) and spec["pattern"] and not spec.get("pattern_flags"):
+        facets.append(Node([(XSD + "pattern", Literal(spec["pattern"]))]))
+    if not facets:
+        return None
+    return Node([(RDF_TYPE, IRI(RDFS + "Datatype")), (OWL + "onDatatype", IRI(datatype)),
+                 (OWL + "withRestrictions", Collection(facets))])
+
+
 _PAIR_PREDICATES = {"less_than": "lessThan", "less_than_or_equals": "lessThanOrEquals", "equals": "equals", "disjoint": "disjoint"}
 
 
@@ -264,6 +282,11 @@ def manifest_to_nodes(manifest: Dict[str, Any], *, package_id: str, version: str
             ]
             if spec.get("description"):
                 prop_pairs.append((RDFS + "comment", Literal(str(spec["description"]))))
+            restricted = _owl_data_range(spec, datatype)
+            if restricted is not None:
+                # The value rules as an OWL 2 data range too (I39), for a reader of OWL alone.
+                # A second rdfs:range intersects with the first, so the plain datatype stays.
+                prop_pairs.append((RDFS + "range", restricted))
             if base_type != "array":
                 # The same facts the shape below states, in OWL's own terms, for tools that read
                 # OWL and not SHACL (I30): one value at most, and at least one if required.
@@ -1483,6 +1506,14 @@ def triples_to_manifest(triples: List[Triple], *, package_id: str) -> ImportResu
         ranges = graph.values(prop, RDFS + "range")
         range_term = next((rng for rng in ranges if isinstance(rng, IRI)), None) or next(iter(ranges), None)
         datatype, range_rules, not_carried = _data_range(graph, range_term)
+        for other in ranges:
+            # OWL reads several ranges as their intersection: a plain datatype and a restricted
+            # one together mean the restricted one (I39).
+            if other is not range_term:
+                other_type, other_rules, other_lost = _data_range(graph, other)
+                datatype = datatype or other_type
+                range_rules = {**range_rules, **other_rules}
+                not_carried = not_carried + other_lost
         for item in not_carried:
             note("CONSTRAINT_NOT_CARRIED", prop, f"The range states {item}, which has no form here; not imported")
         range_iri = datatype or (range_term.value if isinstance(range_term, IRI) else XSD + "string")
