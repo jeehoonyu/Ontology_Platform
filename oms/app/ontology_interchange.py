@@ -49,6 +49,7 @@ import json
 import re
 from dataclasses import dataclass
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple, Union
+from urllib.parse import quote
 
 RDF = "http://www.w3.org/1999/02/22-rdf-syntax-ns#"
 RDFS = "http://www.w3.org/2000/01/rdf-schema#"
@@ -314,6 +315,30 @@ def manifest_to_nodes(manifest: Dict[str, Any], *, package_id: str, version: str
         pairs.append((OP + "position", _lit(position)))
         pairs.append((OP + "item", _json_lit(action)))
         nodes[action_iri] = Node(pairs)
+
+    # Reference data (I24) as OWL 2 named individuals with data property assertions, so another
+    # tool sees the rows, not only this platform's `op:manifest` annotation, which still carries
+    # them for an exact round trip.
+    keys = {str(item.get("id")): item.get("primary_key") or (item.get("profile") or {}).get("primary_key")
+            for item in object_types}
+    declared = {str(item.get("id")): set((item.get("properties") or {}) if isinstance(item.get("properties"), dict) else {})
+                for item in object_types}
+    for block in manifest.get("reference_data") or []:
+        if not isinstance(block, dict):
+            continue
+        type_id = str(block.get("object_type_id") or "")
+        key = keys.get(type_id)
+        if not key or type_id not in declared:
+            continue
+        for row in block.get("rows") or []:
+            if not isinstance(row, dict) or row.get(key) in (None, ""):
+                continue
+            pairs = [(RDF_TYPE, IRI(OWL + "NamedIndividual")), (RDF_TYPE, IRI(_term(base, type_id)))]
+            for name in sorted(row):
+                value = row[name]
+                if name in declared[type_id] and value is not None:
+                    pairs.append((_term(base, type_id, name), _json_lit(value) if isinstance(value, (dict, list)) else _lit(value)))
+            nodes[base + type_id + "." + quote(str(row[key]), safe="")] = Node(pairs)
     return base, nodes
 
 

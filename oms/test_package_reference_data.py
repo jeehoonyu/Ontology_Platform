@@ -162,7 +162,23 @@ check("live objects" in again["detail"]["message"],
       "a type that holds objects is still not removed, reference rows included", again["detail"])
 check(rows()["mkt__Exchange.XNYS"][1] is True, "and a refused rollback changes no row")
 
-# --- 5. Refusals at install ---------------------------------------------------------------------------
+# --- 5. Export and import ---------------------------------------------------------------------------
+
+from app import ontology_interchange as oi  # noqa: E402
+
+exported = ok(client.get("/ontology-packages/markets/versions/2.0.0/export/rdf?format=turtle"), "export 2.0.0 as Turtle")
+check("owl:NamedIndividual" in exported["content"] and "Exchange.XLON" in exported["content"],
+      "I24: each reference row is an OWL named individual of its class", exported["content"][-600:])
+ok(client.post("/ontology-packages", json={"id": "markets_copy", "organization_id": "acme", "owning_project_id": "models",
+                                           "display_name": "Markets copy"}), "create a package for the copy", 201)
+copied = ok(client.post("/ontology-packages/markets_copy/versions/import-rdf",
+                        json={"version": "2.0.0", "format": "turtle", "content": exported["content"]}), "import the export", 201)
+check(copied["manifest"]["reference_data"] == upgrade["reference_data"], "and the import reads the rows back", copied["manifest"])
+records = oi.triples_to_records(oi.parse_turtle(exported["content"]))
+check(sorted(row["code"] for row in records["records"]["Exchange"]) == ["XLON", "XNYS"],
+      "another reader that only knows OWL sees the two rows as instances", records["records"])
+
+# --- 6. Refusals at install ---------------------------------------------------------------------------
 
 with SessionLocal() as db:
     db.add(models.ObjectInstance(id="mkt__Exchange.XTKS", project_id="desk", object_type_id="mkt__Exchange",
