@@ -129,6 +129,14 @@ def _json_property(spec: Any) -> Dict[str, Any]:
                                ("exclusive_minimum", "exclusiveMinimum"), ("exclusive_maximum", "exclusiveMaximum"), ("unit", "x-unit")):
             if spec.get(source) is not None:
                 result[target] = spec[source]
+        # Lengths and patterns (I41): a list's length is its number of items. JSON Schema's
+        # pattern takes no flags, so a flagged pattern is left out rather than stated wrongly.
+        words = ("minItems", "maxItems") if result["type"] == "array" else ("minLength", "maxLength")
+        for source, target in zip(("min_length", "max_length"), words):
+            if isinstance(spec.get(source), int) and not isinstance(spec.get(source), bool) and result["type"] in ("array", "string"):
+                result[target] = spec[source]
+        if result["type"] == "string" and isinstance(spec.get("pattern"), str) and spec["pattern"] and not spec.get("pattern_flags"):
+            result["pattern"] = spec["pattern"]
     return result
 
 

@@ -10,26 +10,38 @@ installed into whichever project needs it. I6 of
 
 | In the file | Becomes |
 | --- | --- |
-| `owl:Class` or `rdfs:Class` | an object type; `rdfs:label` (English or untagged first) is its display name, `rdfs:comment` its description |
+| `owl:Class` or `rdfs:Class` | an object type; `rdfs:label` (English or untagged first, else `skos:prefLabel`) is its display name, `rdfs:comment` its description (else `skos:definition` or Dublin Core's description) |
 | `owl:DatatypeProperty`, or any property whose `rdfs:range` is a datatype | a property of each class in its `rdfs:domain` (an `owl:unionOf` domain gives it to each member); the XML Schema range picks the base type |
-| `rdfs:subClassOf` | the subclass also receives its superclasses' properties |
+| a range such as `xsd:integer[> 0]` (`owl:onDatatype` with `owl:withRestrictions`), `owl:oneOf` over literals, or a named `rdfs:Datatype` defined by either | the property's bounds, lengths, pattern or allowed values (I35) |
+| `rdfs:subClassOf` | the subclass also receives its superclasses' properties, and its key |
+| `rdfs:subPropertyOf` | a sub-property with no domain or range of its own takes its super-property's |
+| `schema:domainIncludes`, `schema:rangeIncludes` | read where `rdfs:domain` or `rdfs:range` is absent; each class named receives the property or the link |
+| `owl:Restriction` on a class (`owl:minCardinality`, `owl:cardinality`, `owl:someValuesFrom`, `owl:maxCardinality 1`), also inside an `owl:equivalentClass` intersection | required and single-valued properties, read as the SHACL shapes below would be (I29) |
+| `owl:hasKey` with one property | the type's primary key (I36) |
+| `owl:InverseFunctionalProperty` on a data property | the property is unique across the type's objects (I38) |
 | `owl:ObjectProperty` with a domain and range among the classes | a link type; `owl:FunctionalProperty` makes it many-to-one, `owl:InverseFunctionalProperty` one-to-many, both one-to-one; an `owl:inverseOf` pair becomes one link |
-| `sh:NodeShape` with `sh:targetClass` | value rules on that class's properties: `sh:minCount 1` (required), `sh:minInclusive` / `sh:maxInclusive`, `sh:minLength` / `sh:maxLength`, `sh:pattern`, `sh:in`; a shape may declare a property OWL never mentioned; `sh:class` declares a link |
+| `sh:NodeShape` with `sh:targetClass` | value rules on that class's properties: `sh:minCount` / `sh:maxCount`, `sh:minInclusive` / `sh:maxInclusive`, `sh:minExclusive` / `sh:maxExclusive`, `sh:minLength` / `sh:maxLength`, `sh:pattern` with `sh:flags`, `sh:in`, and `sh:lessThan`, `sh:lessThanOrEquals`, `sh:equals`, `sh:disjoint` against another property; on a list, the counts are its length. A shape may declare a property OWL never mentioned; `sh:class` declares a link |
+| `sh:NodeShape` with `sh:targetObjectsOf` and `sh:maxCount 1` on the inverse path | the property is unique (I38) |
+| `skos:ConceptScheme` and its `skos:Concept`s | an object type per scheme, keyed by the concept's local name, with `prefLabel`, `notation`, `altLabels`, `definition` and `broader` (I34) |
+| typed individuals, including SKOS concepts | with `--individuals` (or the package panel's checkbox), the type's reference data, installed with it (I27) |
 
 Whatever has no place in a package is listed in the import report instead of dropped
-silently: a property with no domain, an unknown datatype, an exclusive bound (rules here
-are inclusive), `sh:flags`, a sequence or inverse path, `owl:imports` of a file outside
-this platform (import that file as its own package), and individuals, which are data and
-belong in a pipeline after the package is installed (step 6 below).
+silently: a property with no domain, an unknown datatype, a sequence or complex path, a
+compound `owl:hasKey`, two classes declared equivalent (both arrive as types), a property's
+transitivity or symmetry, an XML Schema facet such as `totalDigits`, `owl:imports` of a file
+outside this platform (import that file as its own package), and individuals not brought as
+reference data, which are data for a pipeline after the package is installed (step 6 below).
 
-OWL has no notion of a key: an individual is named by its IRI. A class that declares no key
-(no `op:primaryKey`) is given a required `id` property as its key, which the records in step 6
-fill with each individual's local name; the report says `KEY_ADDED`. Each class also gets a
-title key, the property lists show for an object: one named like a name (`name`, `title`,
-`label`, `prefLabel` and so on) if it has one, else the key.
+A class with no key (no `owl:hasKey`, no `op:primaryKey`) is given a required `id` property as
+its key, which the records in step 6 fill with each individual's local name; the report says
+`KEY_ADDED`. Each class also gets a title key, the property lists show for an object: one named
+like a name (`name`, `title`, `label`, `prefLabel` and so on) if it has one, else the key.
 
-Turtle and JSON-LD are both read. A JSON-LD file must carry its context inline; a remote
-context is never fetched.
+Turtle, RDF/XML (`.owl`, `.rdf`, as Protégé saves) and JSON-LD are read. A JSON-LD file must
+carry its context inline, except schema.org's, which is known (I53); a remote context is never fetched, and an RDF/XML file's document type
+is read only when it holds plain namespace abbreviations (`<!ENTITY owl "...">`, as Protégé and
+FIBO write); any other declaration is refused. The export writes Turtle, JSON-LD or RDF/XML and states each rule in both SHACL and OWL
+terms, so either kind of tool reads it.
 
 ## A project that has JSON Schema instead
 
@@ -44,12 +56,14 @@ same format. Import it with `--format jsonschema`, or name the file `*.schema.js
 | a property whose `$ref` is an enum or scalar definition | that definition, read into the property |
 | `type` with `format: date` / `date-time` | the `date` / `timestamp` base type; `number` is `double` |
 | `required`; `anyOf` with `{"type": "null"}` (Pydantic's `Optional`) | required, unless nullable |
-| `enum`, `const`, `minimum`, `maximum`, `minLength`, `maxLength`, `pattern` | the property's value rules |
+| `enum`, `const`, `minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum`, `minLength`, `maxLength`, `pattern`, `minItems`, `maxItems` | the property's value rules |
 
 JSON Schema has no notion of a key, so a required `id`, `<type>Id`, `<type>_id`, `key`,
 `code` or `symbol` is taken as the primary key and the report says so; change it before
-publishing if it is wrong. A type with none of these is given a required `id` as its key. `exclusiveMinimum`, `exclusiveMaximum`, `multipleOf` and array
-sizes have no manifest form and are reported.
+publishing if it is wrong. A type with none of these is given a required `id` as its key.
+`exclusiveMinimum` and `exclusiveMaximum` (draft 4's boolean form too) are carried, and an
+array's `minItems` and `maxItems` are its length. `multipleOf`, `uniqueItems` and a `format`
+other than a date or a date-time have no form here and are reported.
 
 The data comes the same way. `python oms/ontology_cli.py json-records --schema signal.schema.json --input signals.json --output-dir records/`
 (or `POST /ontology-packages/json/records {"schema": ..., "instances": [...]}`) reads JSON as
@@ -62,13 +76,51 @@ type, `{"Ticker": [...], "Signal": [...]}`. From there, steps 7 to 10 below are 
 
 ## The short way
 
-Once the package is installed (steps 1 to 5 below), three commands bring a file's data in:
+One command does steps 1 to 5 below: it creates the package if it is new, imports the file,
+stops if the version does not validate, publishes it, previews the install and installs it,
+and prints what each step did.
+
+```
+python oms/ontology_cli.py add-model --input logistics.ttl --package logistics --version 1.0.0 --project depot --namespace lg
+```
+
+Without a terminal, the ontology manager's Governed Packages panel does the same: pick or
+create the package, choose the file and **Import file as** the version, read what the import
+reported, then **Publish** and **Install package** (I40).
+
+A model split over several files, such as FIBO, whose modules import one another, comes in as
+one version: give `--input` every file, or the folder that holds them (each `.ttl`, `.rdf`,
+`.owl`, `.xml` and `.jsonld` under it is read), or choose all the files at once in the panel.
+An `owl:imports` of a file in the set is followed; one outside it is reported (I50).
+
+```
+python oms/ontology_cli.py add-model --input fibo/FND --package fibo-fnd --version 1.0.0 --project markets --namespace fnd
+```
+
+Run it again with a new version to upgrade. A breaking change under the same major version is
+refused at publish (`--allow-breaking` to publish it anyway), and an install that would break
+stored objects is refused at the preview (`--allow-invalid-objects`). `--individuals` brings a
+code list's individuals as reference data, and a SKOS concept scheme's concepts likewise.
+
+Once the package is installed, one command brings a file's data in (I60):
+
+```
+python oms/ontology_cli.py add-data --input logistics.ttl --project depot --namespace lg
+```
+
+It writes the records (ids prefixed with the namespace, or `--id-prefix`) and loads them; give
+`--model` when the data file holds no model. The same two steps, one at a time:
 
 ```
 python oms/ontology_cli.py rdf-records --input logistics.ttl --output-dir records/ --id-prefix depot:
 python oms/ontology_cli.py load-records --records-dir records/ --project depot --namespace lg
 ```
 
+The objects a project holds under an installed package go back out as RDF with
+`GET /ontology-package-installations/{id}/export/rdf?format=turtle` (I59), a page at a time.
+
+When the data file holds no model, as a web page's schema.org data does not, give the model's
+files with `--model` so that references between objects become links (I57).
 (`json-records --schema ... --input ...` in place of `rdf-records` for JSON data.) `load-records`
 does steps 8 and 9 for every file in the folder, types before links, through the same routes,
 and prints what each pipeline created. Each object gets only the properties its type declares;

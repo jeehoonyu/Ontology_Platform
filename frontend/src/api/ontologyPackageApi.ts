@@ -43,6 +43,25 @@ export interface OntologyPackageInstallation {
   installed_resources: Array<{ resource_type: string; resource_id: string }>;
 }
 
+export function listPackageInstallations(projectId: string): Promise<OntologyPackageInstallation[]> {
+  return api<OntologyPackageInstallation[]>(`/ontology-package-installations?project_id=${encodeURIComponent(projectId)}`);
+}
+
+export interface InstallationExport {
+  content: string;
+  objects: number;
+  links: number;
+  next_after?: string | null;
+  links_cut?: boolean;
+}
+
+/** One page of an installation's objects and links as RDF in the package's vocabulary (I59). */
+export function exportInstallationObjects(installationId: string, after = ""): Promise<InstallationExport> {
+  const query = new URLSearchParams({ format: "turtle", limit: "50000" });
+  if (after) query.set("after", after);
+  return api<InstallationExport>(`/ontology-package-installations/${encodeURIComponent(installationId)}/export/rdf?${query}`);
+}
+
 export function listTenancyProjects(): Promise<TenancyProject[]> {
   return api<TenancyProject[]>("/tenancy/projects");
 }
@@ -88,5 +107,52 @@ export function installOntologyPackageVersion(packageId: string, version: string
   return postJson<OntologyPackageInstallation>(`/ontology-packages/${encodeURIComponent(packageId)}/versions/${encodeURIComponent(version)}/install`, {
     target_project_id: targetProjectId,
     namespace
+  });
+}
+
+export type ModelFileFormat = "turtle" | "jsonld" | "rdfxml" | "jsonschema";
+
+export interface ImportNote {
+  code: string;
+  subject?: string;
+  message: string;
+}
+
+export interface ImportedVersion extends OntologyPackageVersionSummary {
+  import_report?: { notes?: ImportNote[]; object_types?: number; link_types?: number; reference_rows?: number };
+}
+
+/** The format a model file's name suggests, as the CLI reads it (I25). */
+export function modelFileFormat(fileName: string): ModelFileFormat {
+  const lower = fileName.toLowerCase();
+  if (lower.endsWith(".rdf") || lower.endsWith(".owl") || lower.endsWith(".xml")) return "rdfxml";
+  if (lower.endsWith(".schema.json")) return "jsonschema";
+  if (lower.endsWith(".jsonld") || lower.endsWith(".json")) return "jsonld";
+  return "turtle";
+}
+
+/** One module of a modular ontology, imported with the others as one version (I50). */
+export interface ModelFile {
+  name: string;
+  format: Exclude<ModelFileFormat, "jsonschema">;
+  content: string;
+}
+
+export function importOntologyPackageFiles(packageId: string, version: string, files: ModelFile[],
+                                           individuals: boolean): Promise<ImportedVersion> {
+  return postJson<ImportedVersion>(`/ontology-packages/${encodeURIComponent(packageId)}/versions/import-rdf`, {
+    version,
+    files: files.map(({ format, content }) => ({ format, content })),
+    individuals_as_reference_data: individuals
+  });
+}
+
+export function importOntologyPackageVersion(packageId: string, version: string, format: ModelFileFormat, content: string,
+                                             individuals: boolean): Promise<ImportedVersion> {
+  return postJson<ImportedVersion>(`/ontology-packages/${encodeURIComponent(packageId)}/versions/import-rdf`, {
+    version,
+    format,
+    content,
+    individuals_as_reference_data: individuals
   });
 }

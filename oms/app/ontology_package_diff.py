@@ -84,6 +84,25 @@ def _rule_changes(type_id: str, name: str, old: Dict[str, Any], new: Dict[str, A
             # Whether one regular expression accepts everything another does is not decidable
             # in general, so a changed pattern counts as breaking.
             change("rule_added" if not old.get("pattern") else "rule_changed", True, f"pattern {old.get('pattern')!r} -> {new.get('pattern')!r}")
+    elif new.get("pattern") and (old.get("pattern_flags") or "") != (new.get("pattern_flags") or ""):
+        # Flags change what the same pattern matches (I28); a flag only ever added loosens it.
+        removed = set(old.get("pattern_flags") or "") - set(new.get("pattern_flags") or "")
+        added_q = "q" in set(new.get("pattern_flags") or "") - set(old.get("pattern_flags") or "")
+        change("rule_changed", bool(removed) or added_q,
+               f"pattern flags {old.get('pattern_flags') or ''!r} -> {new.get('pattern_flags') or ''!r}")
+    for key in ("less_than", "less_than_or_equals", "equals", "disjoint"):
+        # A rule against another property (I33): any new or changed one can refuse a stored object.
+        before, after = old.get(key), new.get(key)
+        if before == after:
+            continue
+        if not after:
+            change("rule_removed", False, f"{key} {before} removed")
+        else:
+            change("rule_added" if not before else "rule_changed", True, f"{key} {before} -> {after}" if before else f"{key} {after} added")
+    if bool(old.get("unique")) != bool(new.get("unique")):
+        # A value two objects already share refuses the next write of either (I38).
+        change("rule_added" if new.get("unique") else "rule_removed", bool(new.get("unique")),
+               "now unique" if new.get("unique") else "no longer unique")
     old_enum, new_enum = old.get("enum"), new.get("enum")
     if old_enum != new_enum:
         if not isinstance(new_enum, list):
@@ -142,6 +161,11 @@ def diff_manifests(old: Dict[str, Any], new: Dict[str, Any]) -> Dict[str, Any]:
         for key in ("display_name", "description", "title_key"):
             if before.get(key) != after.get(key):
                 add(f"{key}_changed", f"object_types.{type_id}.{key}", False)
+        # The parents a type names (I52) change no stored object, since `properties` is already
+        # the full, inherited list; a reader of the hierarchy still wants to know.
+        if (before.get("parents") or []) != (after.get("parents") or []):
+            add("parents_changed", f"object_types.{type_id}.parents", False,
+                f"{before.get('parents') or []} -> {after.get('parents') or []}")
 
     old_links, new_links = _by_id(old.get("link_types")), _by_id(new.get("link_types"))
     for link_id in sorted(set(old_links) - set(new_links)):

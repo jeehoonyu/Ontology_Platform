@@ -22,7 +22,7 @@ read-only from app.modeling.
 """
 
 from .database import Base, get_db
-from . import models, models_action, production_auth, tenancy
+from . import models, models_action, production_auth, semantic_scope, tenancy
 from .modeling import ModelingObjective, ModelSubmission, ModelDeployment
 from .production_auth import Principal, require_permission
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -381,7 +381,7 @@ def _assert_asset_project(db: Session, asset_id: Optional[str], project_id: str)
     if not asset_id:
         return
     asset = db.get(models.DataAsset, asset_id)
-    if asset and str((asset.asset_schema or {}).get("project_id") or "default") != project_id:
+    if asset and semantic_scope.asset_project(asset) != project_id:
         raise HTTPException(status_code=409, detail="Dataset belongs to a different project")
 
 

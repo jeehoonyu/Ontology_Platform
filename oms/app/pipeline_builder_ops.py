@@ -20,7 +20,7 @@ from sqlalchemy import JSON, Integer, String, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
-from . import models, models_action, object_writes, platform_runtime, tenancy
+from . import models, models_action, object_writes, platform_runtime, semantic_scope, tenancy
 from .database import Base, get_db
 from .datasets_ext import DatasetTransaction, _fold, _next_seq, _txns_for
 from .production_auth import Principal, require_permission
@@ -1905,7 +1905,7 @@ def _commit_snapshot_transaction(db: Session, asset: models.DataAsset, rows: Lis
     )
     db.add(txn)
     asset.records = _fold(_txns_for(db, asset.id, "master") + [txn])
-    project_id = str((asset.asset_schema or {}).get("project_id") or "default")
+    project_id = semantic_scope.asset_project(asset)
     asset.asset_schema = {**_schema(asset.records or []), "project_id": project_id}
     asset.updated_at = _now()
     return txn

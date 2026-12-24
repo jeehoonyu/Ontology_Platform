@@ -46,6 +46,39 @@ the order below; the rest stays in this document with its state.
 | P10 | **Read RDF/XML (I25).** Added 24 December. OWL 2 requires a conformant tool to read RDF/XML, and Protégé saves it by default; the reader took only Turtle and JSON-LD. | An ontology published as `.owl` or `.rdf` imports without converting it first. | `test_rdfxml_reader.py`: the same model in Turtle and RDF/XML gives the same graph and manifest. | No |
 | P11 | **Strict bounds (I26).** Added 24 December. An import dropped SHACL's and JSON Schema's exclusive bounds, so "a price above zero" admitted zero. | A shared model's rules survive the import exactly. | `test_exclusive_bounds.py` across writes, health, exports, imports and diff. | No |
 | P12 | **A code list in OWL arrives with its rows (I27).** Added 24 December. An import skipped every individual, so a currency list needed a second load. | Opting in turns the file's individuals into the package's reference data. | `test_package_reference_data.py`. | No |
+| P13 | **Pattern flags (I28).** Added 24 December. An import dropped `sh:flags`, so a case-insensitive rule became case-sensitive. | A shared model's text rules survive the import exactly. | `test_pattern_flags.py`. | No |
+| P14 | **OWL restrictions (I29).** Added 24 December. Protégé states cardinality with `owl:Restriction`; the importer read only SHACL, so such a model arrived with nothing required. | Ontologies written in Protégé keep their required properties and one-to-one links. | `test_owl_restrictions.py`, in Turtle and RDF/XML. | No |
+| P15 | **Add a model with one command (I31).** Added 24 December. Bringing another project's model in took five calls. | The second and third projects come in with `add-model`. | `test_add_model.py`, through the app. | No |
+| P16 | **Large models (I32).** Added 24 December. A 1,500-class model took 14 seconds to read. | Industry ontologies of thousands of classes can be imported. | `test_interchange_scaling.py` counts comparisons. | No |
+| P17 | **Rules between two properties (I33).** Added 24 December. SHACL's sh:lessThan and its three siblings were dropped, and nothing here could say that an end follows a start. | Date ranges, valid-from and valid-to, and similar rules hold on every write and are counted on stored data. | `test_property_pairs.py`. | No |
+| P18 | **SKOS code lists (I34).** Added 24 December. A code list in SKOS imported as nothing. | Currency, country and sector lists published in SKOS arrive as types with their rows. | `test_skos_schemes.py`, through `add-model`. | No |
+| P19 | **OWL datatype restrictions (I35).** Added 24 December. Protégé's `xsd:integer[> 0]` and enumerated ranges arrived as plain text, silently. | A model's value rules arrive with it whichever of OWL or SHACL states them. | `test_owl_datatype_ranges.py`. | No |
+| P20 | **OWL keys (I36).** Added 24 December. owl:hasKey was ignored both ways. | A model's identifying property arrives as the type's key. | `test_owl_keys.py`. | No |
+| P21 | **Honest import reports (I37).** Added 24 December. Equivalent classes and property characteristics were dropped silently, and two property kinds were miscounted as data. | An import report lists everything the file said that did not arrive. | `test_import_reports.py`. | No |
+| P22 | **Unique properties (I38).** Added 24 December. An LEI or ISIN could be held by two objects. | Identifiers stay identifiers on every write path. | `test_unique_properties.py`, including a batch in one transaction. | No |
+| P23 | **Value rules in OWL terms (I39).** Added 24 December. The export stated rules in SHACL only. | Protégé and OWL reasoners see the same rules as SHACL tools. | `test_owl_datatype_ranges.py`, on the OWL triples alone. | No |
+| P24 | **Import a model file from the screen (I40).** Added 24 December. Only the CLI could bring a file in. | Someone without a terminal adds another project's model. | Typecheck, build and the UI audits; no browser run here. | No |
+| P25 | **List lengths and the registry's JSON Schema (I41).** Added 24 December. A list's length was exported with the wrong SHACL meaning and dropped by two imports. | Item counts on lists survive every format. | `test_list_lengths.py`. | No |
+| P26 | **Write RDF/XML (I42).** Added 24 December. The export wrote Turtle and JSON-LD only. | Tools that read only RDF/XML take the platform's models. | `test_rdfxml_writer.py`, statement for statement against Turtle. | No |
+| P27 | **Compact JSON-LD (I43).** Added 24 December. The JSON-LD export of a few hundred classes could not be imported back. | Exports in either text format round-trip at the same model sizes. | `test_jsonld_export.py`. | No |
+| P28 | **One place for a dataset's project (T11, DataAsset side).** Added 24 December. Four modules read only the legacy marker, so a column-only dataset was "default" to them. | A project's models and monitors take its own datasets, and no other project's. | `test_asset_project_reads.py` scans every module. | No |
+| P29 | **Licences (I44).** Added 24 December. A licensed model was flagged as unlicensed after import. | Reuse terms travel with a shared model. | `test_ontology_licence.py`. | No |
+| P30 | **Deprecated terms (I45).** Added 24 December. A deprecated OWL property arrived active. | Old terms stay readable without being enforced. | `test_owl_deprecated.py`. | No |
+| P31 | **Sub-properties (I46).** Added 24 December. A sub-property with no domain of its own was dropped. | FIBO-style models keep their specialised properties. | `test_sub_properties.py`. | No |
+| P32 | **schema.org's loose domains (I48).** Added 24 December after importing SOSA. Its links arrived as nothing. | Sensor and IoT models (SOSA/SSN) arrive with their links. | `test_schema_includes.py`. | No |
+| P33 | **FIBO's RDF/XML (I49).** Added 24 December after importing FIBO. Its entity abbreviations were refused. | FIBO modules can be read at all. | `test_rdfxml_entities.py`, with the refused shapes. | No |
+| P34 | **Modular ontologies (I50).** Added 24 December after importing FIBO. Each module arrived without the classes of the others. | FIBO, and any model split over files, arrives whole in one version. | `test_model_file_sets.py`, through the route and the CLI. | No |
+| P35 | **schema.org (I51).** Added 24 December after importing schema.org. Its data types became object types. | schema.org's vocabulary arrives with plain properties typed. | `test_schema_datatypes.py`. | No |
+| P36 | **Class hierarchy in the export (I52).** Added 24 December after exporting schema.org. Every inherited property was written again on every subclass. | Large models round-trip at a seventh of the size. | `test_export_hierarchy.py`, three formats and a standard-only reader. | No |
+| P37 | **schema.org's context (I53).** Added 24 December. Structured data from web pages was refused for naming schema.org's context. | Product, organisation and event data from pages comes in. | `test_jsonld_known_context.py`, with the network closed. | No |
+| P38 | **Nested objects as records (I54).** Added 24 December. Only the top object of a page's data arrived. | Offers, sellers and addresses arrive with what holds them. | `test_nested_records.py`. | No |
+| P39 | **A link per restricted subclass (I55).** Added 24 December after importing FIBO. Subclass restrictions were folded into the first class's link. | FIBO's roles and relations can be held between the right types. | `test_restriction_links.py`. | No |
+| P40 | **Inverse restrictions (I56).** Added 24 December after importing SSN. Restrictions on an inverse property were dropped, and links that were made were reported as missing. | Import reports list only what was really left out. | `test_inverse_restrictions.py`. | No |
+| P41 | **Data against a separate model (I57).** Added 24 December. Web data carries no model, so its references never became links. | Product, offer and seller data from pages arrives linked. | `test_records_with_model.py`, through the CLI. | No |
+| P42 | **Reference rows checked before install (I58).** Added 24 December after installing FIBO with its individuals. A version passed validation and then failed at install. | FIBO's currencies and other code lists install with the model. | `test_reference_several_values.py`, `test_package_reference_data.py`. | No |
+| P43 | **Objects out as RDF (I59).** Added 24 December. Data could come in from RDF but not go out. | A project's data under a shared model can be handed to another tool or platform. | `test_object_export.py`, a round trip through the records reader and masking. | No |
+| P44 | **Health score with a large vocabulary (I61).** Added 24 December after loading schema.org data. A sound project scored 0. | The health score reflects the types a project uses. | `test_health_package_types.py`. | No |
+| P45 | **A class's own `id` (I62).** Added 24 December after importing QUDT. 52 classes arrived with no key. | QUDT's units and quantity kinds can be installed and loaded. | `test_ontology_own_id.py`. | No |
 
 Order and why: P1 and P2 come first because they finish what the 22 December goal started:
 projects that depend on each other, and upgrades that say what they change. P3 is already
@@ -63,6 +96,7 @@ is a larger feature that only makes sense after P1 and P2.
 | D4 | What a required property's empty string means | Count `""` as present in the health run, as writes do, SHACL `sh:minCount` and JSON Schema `required` do. A type that wants non-empty text declares `min_length: 1`. | The two disagree today. Changing writes would refuse data that is stored now. Changing the health run removes false findings. |
 | D5 | How a model release gets measured metrics (P7) | Store the metrics that `POST /modeling/objectives/{id}/evaluate` computes on the submission, mark trained metrics as placeholders, and have an automatic check on a submission with only placeholders stay pending rather than pass or fail. Add an "Evaluate on data" step to the ModelOps screen in the same change. | Until then a release can pass on numbers derived from the objective's name. The cost is one more step before release. |
 | D6 | What a schedule's manual trigger should do (P8) | Record the build as `TRIGGERED`, not `success`, until a schedule target is actually executed, and keep `success` for builds that ran. | Today the schedule metrics count every manual trigger as a successful build. Changing the status changes those counts and one existing test. |
+| D7 | Whether a query for a type should also return its subtypes | Yes, as an opt-in `include_subtypes` on object search and the object list, reading the `parents` a package version now records (I52); install would copy them onto the installed types. | Since I52 a package keeps its class hierarchy, but the runtime treats every type alone: a FIBO `Party` list shows no `Person`. Returning subtypes by default would change what every existing query returns, so it should be asked for. |
 
 ## How each round is delivered
 
@@ -86,3 +120,39 @@ exception only if a comparison test shows a difference the design does not descr
 | P10 | Done: I25 | `test_rdfxml_reader.py` (23 checks) |
 | P11 | Done: I26 | `test_exclusive_bounds.py` (21 checks) |
 | P12 | Done: I27 | `test_package_reference_data.py` (76 checks) |
+| P13 | Done: I28 | `test_pattern_flags.py` (27 checks) |
+| P14 | Done: I29, and I30 for the export | `test_owl_restrictions.py` (14 checks) |
+| P15 | Done: I31 | `test_add_model.py` (10 checks) |
+| P16 | Done: I32; the export of a large model is still over the 5 MB import limit (noted under Limits) | `test_interchange_scaling.py` (7 checks) |
+| P17 | Done: I33. The property editor's constraint panel now sets strict bounds, pattern flags and the four pair rules (typechecked and built; not opened in a browser here) | `test_property_pairs.py` (46 checks) |
+| P18 | Done: I34 | `test_skos_schemes.py` (9 checks) |
+| P19 | Done: I35 | `test_owl_datatype_ranges.py` (10 checks) |
+| P20 | Done: I36 | `test_owl_keys.py` (7 checks) |
+| P21 | Done: I37 | `test_import_reports.py` (7 checks) |
+| P22 | Done: I38, also read and written as SHACL's inverse-path idiom | `test_unique_properties.py` (23 checks) |
+| P23 | Done: I39 | `test_owl_datatype_ranges.py` (12 checks) |
+| P24 | Done: I40; not opened in a browser here | typecheck, build, inert-controls and truncation audits |
+| P25 | Done: I41 | `test_list_lengths.py` (9 checks) |
+| P26 | Done: I42 | `test_rdfxml_writer.py` (9 checks) |
+| P27 | Done: I43 | `test_jsonld_export.py` (5 checks) |
+| P28 | Done: T11 note | `test_asset_project_reads.py` (12 checks) |
+| P29 | Done: I44 | `test_ontology_licence.py` (7 checks) |
+| P30 | Done: I45 | `test_owl_deprecated.py` (5 checks) |
+| P31 | Done: I46 | `test_sub_properties.py` (5 checks) |
+| P32 | Done: I48 | `test_schema_includes.py` (6 checks) |
+| P33 | Done: I49 | `test_rdfxml_entities.py` (11 checks) |
+| P34 | Done: I50 | `test_model_file_sets.py` (13 checks); FIBO FND, 59 files: 453 types, 182 links |
+| P35 | Done: I51 | `test_schema_datatypes.py` (7 checks); schema.org 29.2: 907 types, 1,952 links |
+| P36 | Done: I52 | `test_export_hierarchy.py` (13 checks); schema.org export 20 MB to 2.9 MB |
+| P37 | Done: I53 | `test_jsonld_known_context.py` (8 checks) |
+| P38 | Done: I54 | `test_nested_records.py` (6 checks) |
+| P39 | Done: I55 | `test_restriction_links.py` (7 checks); FIBO FND+BE 240 to 533 links |
+| P40 | Done: I56 | `test_inverse_restrictions.py` (4 checks); FIBO false NO_ENDPOINTS notes 161 to 96 |
+| P41 | Done: I57 | `test_records_with_model.py` (5 checks); 2,000 pages against schema.org in 0.6 s |
+| P42 | Done: I58 | `test_reference_several_values.py` (3 checks); FIBO 1,149 reference rows install |
+| P43 | Done: I59 | `test_object_export.py` (13 checks) |
+| P44 | Done: I61 | `test_health_package_types.py` (3 checks); 15,000-object schema.org project 0 to 76 |
+| P45 | Done: I62 | `test_ontology_own_id.py` (5 checks); QUDT schema: 228 types, all keyed |
+| Review | A separate reviewer read P13 to P26 and found six defects; all six are fixed with tests: duplicates set by an earlier update in the same transaction (I38), control characters in RDF/XML (I42), list lengths in OWL data ranges and optional lists turned required (I41), SKOS and unique-shape lookups that grew with the square of the file (I34, I38), and the panel guessing `.json` differently from the CLI (I40) | the tests named in each item |
+| Review 2 | A separate reviewer read P27 to P38 and found six defects; all are fixed with tests: a run of comments before an RDF/XML root that made the DOCTYPE pattern take exponential time (I49), a CDATA marker in a comment that stopped entity expansion (I49), nested objects of two parents with the same local name merged into one record (I54), a licence that is not a writable IRI breaking the Turtle and RDF/XML export (I44), a key inherited down more than 64 levels naming an undeclared property and a type with no properties key gaining one (I52). Also from the review: list items named by position, schema.org's `id` and `type` aliases, plain-text `owl:deprecated \"true\"`, a body ceiling on the import routes (`app/body_limits.py`), and the panel no longer keeping a stale file | the tests named in each item; `test_model_file_sets.py` for the ceiling |
+| Review 3 | A separate reviewer read P40 to P43 and found five defects; all are fixed with tests: https schema.org data lost its links and class names (I57), exported object ids came back percent-encoded (I59), a value RDF/XML cannot carry gave a server error instead of 422 (I59), reference-row validation refused null values that install accepts (I58), and a list of one came back as a single value (I59). Also: values a type does not allow are exported as text, decimals without exponents, a link cut-off is reported (`links_cut`), an inverse restriction needs a declared class and an object property, and `add-data` refuses a too-long default prefix or a non-empty records folder | `test_records_with_model.py`, `test_object_export.py`, `test_package_reference_data.py` |

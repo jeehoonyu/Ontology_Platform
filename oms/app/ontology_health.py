@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import Integer, JSON, String, and_, distinct, exists, func, or_
 from sqlalchemy.orm import Mapped, Session, aliased, mapped_column
 
-from . import models, models_action, object_views_ops, ontology_core, ontology_pitfalls, ops_control, platform_core, property_masking, runtime, tenancy, workspace_routes
+from . import models, models_action, object_views_ops, ontology_core, ontology_pitfalls, ops_control, pattern_rules, platform_core, property_masking, property_pairs, runtime, tenancy, workspace_routes
 from .database import Base, get_db
 from .production_auth import Principal, require_permission
 
@@ -119,7 +119,10 @@ SAMPLE_LIMIT = 20
 _RULE_NAMES = {"InConstraintComponent": "enum", "PatternConstraintComponent": "pattern",
                "MinInclusiveConstraintComponent": "minimum", "MaxInclusiveConstraintComponent": "maximum",
                "MinExclusiveConstraintComponent": "exclusive_minimum", "MaxExclusiveConstraintComponent": "exclusive_maximum",
-               "MinLengthConstraintComponent": "min_length", "MaxLengthConstraintComponent": "max_length"}
+               "MinLengthConstraintComponent": "min_length", "MaxLengthConstraintComponent": "max_length",
+               "LessThanConstraintComponent": "less_than", "LessThanOrEqualsConstraintComponent": "less_than_or_equals",
+               "EqualsConstraintComponent": "equals", "DisjointConstraintComponent": "disjoint",
+               "MaxCountConstraintComponent": "unique"}
 
 
 def _value_rules(properties: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
@@ -138,8 +141,8 @@ def _value_rules(properties: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
             rule["enum"] = list(spec["enum"])
         if spec.get("pattern"):
             try:
-                rule["pattern"] = re.compile(str(spec["pattern"]))
-            except re.error:
+                rule["pattern"] = pattern_rules.compile_pattern(spec["pattern"], spec.get("pattern_flags"))
+            except (re.error, ValueError):
                 pass
         for key in ("minimum", "maximum", "exclusive_minimum", "exclusive_maximum", "min_length", "max_length"):
             if isinstance(spec.get(key), (int, float)) and not isinstance(spec.get(key), bool):
@@ -223,6 +226,18 @@ def _evaluate_health(db: Session, body: OntologyHealthRequest) -> tuple[List[Dic
     typed_schemas = 0
     now = _now()
     profiles, viewed, governed = _type_facts(db, sorted(type_ids))
+    # Types a package installed (I61). A shared vocabulary such as schema.org installs hundreds
+    # of types a project never fills; each one had three warnings of its own, so a project of
+    # 15,000 sound objects scored 0. An empty type from a package is counted in one note instead.
+    from .ontology_packages import OntologyPackageResource
+
+    from_package: set = set()
+    ordered_ids = sorted(type_ids)
+    for start in range(0, len(ordered_ids), 500):
+        from_package.update(value for (value,) in db.query(OntologyPackageResource.resource_id).filter(
+            OntologyPackageResource.target_project_id == body.project_id, OntologyPackageResource.resource_type == "object_type",
+            OntologyPackageResource.resource_id.in_(ordered_ids[start:start + 500])))
+    unused_package_types: List[str] = []
 
     type_findings: Dict[str, List[Dict[str, Any]]] = {}
 
@@ -278,6 +293,10 @@ def _evaluate_health(db: Session, body: OntologyHealthRequest) -> tuple[List[Dic
         # sensitive property's value is kept masked whoever ran it (R16 of GOAL_REPAIR).
         sensitive = {name for name, spec in properties.items() if property_masking._spec_flags_sensitive(spec)}
         primary_values: Counter[str] = Counter()
+        # A unique property's values, and the objects holding each (I38).
+        unique_names = [name for name, spec in properties.items() if isinstance(spec, dict) and spec.get("unique")
+                        and str(spec.get("status", "active")).lower() == "active" and name != primary_key]
+        unique_holders: Dict[tuple, List[str]] = {}
         stale_count = 0
         for item in objects:
             object_count += 1
@@ -288,6 +307,9 @@ def _evaluate_health(db: Session, body: OntologyHealthRequest) -> tuple[List[Dic
                 stale_count += 1
             if primary_key and values.get(primary_key) not in (None, ""):
                 primary_values[str(values.get(primary_key))] += 1
+            for name in unique_names:
+                if values.get(name) is not None:
+                    unique_holders.setdefault((name, json.dumps(values[name], sort_keys=True, default=str)), []).append(item.id)
             for name, spec in properties.items():
                 value = values.get(name)
                 if name in required and value in (None, ""):
@@ -308,6 +330,19 @@ def _evaluate_health(db: Session, body: OntologyHealthRequest) -> tuple[List[Dic
                     else:
                         invalid_types[name] += 1
                         _sample(samples, item.id, name, value if name not in sensitive else property_masking.MASK_VALUE, "DatatypeConstraintComponent", f"'{name}' is not a {base_type}")
+            # Rules between two properties of the object (I33), as the write path applies them.
+            for name, component, message in property_pairs.object_failures(properties, values):
+                broken_rules[(name, component)] += 1
+                value = values.get(name)
+                _sample(samples, item.id, name, value if name not in sensitive else property_masking.MASK_VALUE, component, message)
+        for (name, _), holders in sorted(unique_holders.items()):
+            if len(holders) > 1:
+                # SHACL states uniqueness as at most one focus node on the inverse path, so a
+                # duplicate is reported as that path's MaxCount failure.
+                broken_rules[(name, "MaxCountConstraintComponent")] += len(holders) - 1
+                for holder in sorted(holders)[1:]:
+                    _sample(samples, holder, name, None, "MaxCountConstraintComponent",
+                            f"'{name}' must be unique and {len(holders) - 1} other object(s) hold the same value")
         if missing_required:
             _finding(findings, code="REQUIRED_VALUE_MISSING", severity="ERROR", category="data_quality", resource_type="object_type",
                      resource_id=object_type.id, object_type_id=object_type.id, title="Required object values are missing",
@@ -342,6 +377,9 @@ def _evaluate_health(db: Session, body: OntologyHealthRequest) -> tuple[List[Dic
                      resource_id=object_type.id, object_type_id=object_type.id, title="Objects have not been refreshed",
                      detail=f"{stale_count} of {object_count} objects exceed the freshness threshold.",
                      recommendation="Inspect the producing pipeline, connector, or schedule.", count=stale_count)
+        if not object_count and object_type.id in from_package:
+            unused_package_types.append(object_type.id)
+            return
         if not object_count:
             _finding(findings, code="NO_RUNTIME_OBJECTS", severity="WARN", category="materialization", resource_type="object_type",
                      resource_id=object_type.id, object_type_id=object_type.id, title="Object type has no hydrated objects",
@@ -380,6 +418,13 @@ def _evaluate_health(db: Session, body: OntologyHealthRequest) -> tuple[List[Dic
         if object_type.id not in type_findings:
             evaluate_type(object_type, iter(()))
         findings.extend(type_findings[object_type.id])
+    if unused_package_types:
+        _finding(findings, code="PACKAGE_TYPES_UNUSED", severity="INFO", category="materialization", resource_type="project",
+                 resource_id=body.project_id, title="Installed types with no objects yet",
+                 detail=f"{len(unused_package_types)} type(s) a package installed hold no objects: "
+                        + ", ".join(unused_package_types[:10]) + (" and more" if len(unused_package_types) > 10 else ""),
+                 recommendation="Nothing to do unless the project means to use them; load data into the ones it needs.",
+                 count=len(unused_package_types))
 
     link_types = db.query(models.LinkType).filter(models.LinkType.project_id == body.project_id).all()
     scoped_links = [link for link in link_types if not body.object_type_id or link.source_object_type_id in type_ids or link.target_object_type_id in type_ids]

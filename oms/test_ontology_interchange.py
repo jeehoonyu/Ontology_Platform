@@ -202,7 +202,8 @@ check(links["issuedBy"]["cardinality"] == "MANY_TO_ONE", "owl:FunctionalProperty
 check(links["primaryIssuer"]["cardinality"] == "MANY_TO_ONE" and links["primaryIssuer"]["target_object_type_id"] == "Issuer",
       "sh:class with sh:maxCount 1 becomes a many-to-one link", links["primaryIssuer"])
 codes = {note["code"] for note in foreign.report["notes"]}
-for code in ("NO_DOMAIN", "UNKNOWN_DATATYPE", "PATTERN_FLAGS", "COMPLEX_PATH", "INVERSE_MERGED",
+check(equity["ticker"].get("pattern_flags") == "i", "sh:flags \"i\" is carried with the pattern (I28)", equity["ticker"])
+for code in ("NO_DOMAIN", "UNKNOWN_DATATYPE", "COMPLEX_PATH", "INVERSE_MERGED",
              "IMPORT_NOT_FOLLOWED", "INDIVIDUALS_SKIPPED"):
     check(code in codes, f"what has no manifest form is reported: {code}", sorted(codes))
 
@@ -230,7 +231,7 @@ for bad, fmt, label in (
     ("ex:a ex:b ex:c .", "turtle", "an undeclared prefix"),
     ("@prefix ex: <https://e/> . ex:a ex:b", "turtle", "a statement with no object"),
     ("@prefix ex: <https://e/> . ex:a ex:b " + "[ ex:c " * 80 + "1" + " ]" * 80 + " .", "turtle", "nesting past the depth limit"),
-    ('{"@context": "https://schema.org/", "@id": "x"}', "jsonld", "a remote context, which is never fetched"),
+    ('{"@context": "https://example.org/context.jsonld", "@id": "x"}', "jsonld", "a remote context, which is never fetched"),
     ("not json", "jsonld", "text that is not JSON"),
 ):
     try:
@@ -284,7 +285,7 @@ captured = ok(client.post("/ontology-packages/equities/versions/capture", json={
 exported = ok(client.get("/ontology-packages/equities/versions/1.0.0/export/rdf?format=turtle"), "export it as Turtle")
 check(exported["checksum"] == captured["checksum"] and exported["media_type"] == "text/turtle" and "sh:NodeShape" in exported["content"],
       "the export names the version's checksum and carries shapes", {k: v for k, v in exported.items() if k != "content"})
-ok(client.get("/ontology-packages/equities/versions/1.0.0/export/rdf?format=rdfxml"), "an unknown format is refused", 422)
+ok(client.get("/ontology-packages/equities/versions/1.0.0/export/rdf?format=ntriples"), "an unknown format is refused", 422)
 
 ok(client.post("/ontology-packages", json={"id": "equities_copy", "organization_id": "acme", "owning_project_id": "research",
                                            "display_name": "Equities (from Turtle)"}), "create target package", 201)
@@ -310,8 +311,10 @@ check({row["resource_id"] for row in install["installed_resources"]} >= {"pf__Eq
 with SessionLocal() as db:
     equity_type = db.get(models.ObjectType, "pf__Equity")
     check(equity_type is not None and equity_type.project_id == "trading", "the installed type belongs to the target project")
-    errors = validate_object_properties(equity_type, {"ticker": "aapl", "name": "Apple"})
+    errors = validate_object_properties(equity_type, {"ticker": "aapl1", "name": "Apple"})
     check(any("pattern" in error for error in errors), "an imported sh:pattern is enforced on write", errors)
+    errors = validate_object_properties(equity_type, {"ticker": "aapl", "name": "Apple"})
+    check(not any("pattern" in error for error in errors), "with its sh:flags \"i\" (I28)", errors)
     conforming = {"id": "aapl", "ticker": "AAPL", "name": "Apple", "board": "NYSE"}
     check(validate_object_properties(equity_type, conforming) == [], "a conforming object is accepted",
           validate_object_properties(equity_type, conforming))
@@ -425,6 +428,6 @@ check(ontology_cli._rdf_format(Path("model.ttl"), None) == "turtle" and ontology
       and ontology_cli._rdf_format(Path("signal.schema.json"), None) == "jsonschema",
       "the CLI picks the syntax from the file extension")
 args = ontology_cli.build_parser().parse_args(["import-rdf", "--package", "p", "--version", "1.0.0", "--input", "x.ttl"])
-check(args.command == "import-rdf" and args.input == Path("x.ttl"), "import-rdf is a CLI command")
+check(args.command == "import-rdf" and args.input == [Path("x.ttl")], "import-rdf is a CLI command")
 
 print(f"ontology interchange: {passed} checks passed")

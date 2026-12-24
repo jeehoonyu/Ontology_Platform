@@ -238,7 +238,8 @@ triples = oi.parse_rdfxml('<ex:Thing xmlns:ex="http://ex.org/" xmlns:rdf="http:/
 check(triples == [(oi.IRI("http://ex.org/t"), oi.IRI(oi.RDF_TYPE), oi.IRI("http://ex.org/Thing"))], "a document may be a single node element")
 
 for label, text, phrase in (
-        ("a DOCTYPE", '<?xml version="1.0"?><!DOCTYPE r [<!ENTITY a "aaaa">]><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"/>', "DOCTYPE"),
+        # Plain abbreviations are read since I49 (test_rdfxml_entities.py); one that nests another is not.
+        ("a DOCTYPE", '<?xml version="1.0"?><!DOCTYPE r [<!ENTITY a "aaaa"><!ENTITY b "&a;&a;">]><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"/>', "DOCTYPE"),
         ("an entity", '<!ENTITY x SYSTEM "file:///etc/passwd">', "DOCTYPE"),
         ("broken XML", HEAD + "<rdf:Description>", "well-formed"),
         ("an element with no namespace", HEAD + "<thing/></rdf:RDF>", "no namespace"),
@@ -267,7 +268,7 @@ check(records.status_code == 200 and records.json()["records"]["Equity"][0]["tic
       "and the record conversion reads its individuals", records.text[:400])
 check(ontology_cli._rdf_format(Path("model.owl"), None, reading=True) == "rdfxml"
       and ontology_cli._rdf_format(Path("model.rdf"), None, reading=True) == "rdfxml"
-      and ontology_cli._rdf_format(Path("model.owl"), None) == "turtle",
-      "the CLI reads .owl and .rdf as RDF/XML, and never writes it")
+      and ontology_cli._rdf_format(Path("model.owl"), None) == "rdfxml",
+      "the CLI reads .owl and .rdf as RDF/XML, and since I42 writes it too")
 
 print(f"rdfxml reader: {passed} checks passed")

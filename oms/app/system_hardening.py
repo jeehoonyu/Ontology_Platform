@@ -1601,7 +1601,7 @@ def _refuse_foreign_row(db: Session, model_cls: Any, existing: Any, row_id: str)
     # connectors survive -- see the `legacy_assets` block in `_scope_snapshot_to_project`.
     # Refusing them would block the migration that path exists to perform, so ownership is
     # read the same way here as it is written there.
-    legacy_marker = str((getattr(existing, "asset_schema", None) or {}).get("project_id") or "")
+    legacy_marker = semantic_scope.recorded_asset_project(getattr(existing, "asset_schema", None))
     if legacy_marker == scope:
         return
     raise HTTPException(status_code=409, detail={

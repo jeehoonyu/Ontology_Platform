@@ -18,7 +18,7 @@ import re
 import sys
 import tempfile
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Dict, List
 from urllib import error, parse, request
 
 
@@ -157,10 +157,10 @@ def build_parser() -> argparse.ArgumentParser:
     sdk.add_argument("--language", required=True, choices=["typescript", "python"])
     sdk.add_argument("--output-dir", required=True, type=Path)
 
-    export_rdf = commands.add_parser("export-rdf", help="Write a package version as OWL 2 + SHACL (Turtle or JSON-LD)")
+    export_rdf = commands.add_parser("export-rdf", help="Write a package version as OWL 2 + SHACL (Turtle, JSON-LD or RDF/XML)")
     export_rdf.add_argument("--package", required=True)
     export_rdf.add_argument("--version", required=True)
-    export_rdf.add_argument("--format", choices=["turtle", "jsonld"])
+    export_rdf.add_argument("--format", choices=["turtle", "jsonld", "rdfxml"])
     export_rdf.add_argument("--output", required=True, type=Path)
 
     import_rdf = commands.add_parser("import-rdf", help="Create a package version from an OWL/RDFS/SHACL file or a JSON Schema")
@@ -169,13 +169,16 @@ def build_parser() -> argparse.ArgumentParser:
     import_rdf.add_argument("--format", choices=["turtle", "jsonld", "rdfxml", "jsonschema"])
     import_rdf.add_argument("--individuals", action="store_true",
                             help="carry the file's typed individuals as reference data of their types")
-    import_rdf.add_argument("--input", required=True, type=Path)
+    import_rdf.add_argument("--input", required=True, type=Path, nargs="+",
+                            help="a file, or several files or folders read as one model (a modular ontology such as FIBO)")
 
     rdf_records = commands.add_parser("rdf-records", help="Write the individuals in an RDF file as import-job records, one JSON file per class")
     rdf_records.add_argument("--input", required=True, type=Path)
     rdf_records.add_argument("--format", choices=["turtle", "jsonld", "rdfxml"])
     rdf_records.add_argument("--output-dir", required=True, type=Path)
     rdf_records.add_argument("--id-prefix", default="", help="Prefix for every object id, e.g. the install namespace")
+    rdf_records.add_argument("--model", type=Path, nargs="+", default=[],
+                             help="the model's files or folder, when the data file holds no model, so references become links")
     load_records = commands.add_parser(
         "load-records",
         help="Load what rdf-records or json-records wrote into the types a package installed: an import job, "
@@ -183,6 +186,34 @@ def build_parser() -> argparse.ArgumentParser:
     load_records.add_argument("--records-dir", required=True, type=Path)
     load_records.add_argument("--project", required=True)
     load_records.add_argument("--namespace", required=True, help="The namespace the package was installed under")
+    add_data = commands.add_parser(
+        "add-data",
+        help="Bring an RDF data file into a project in one step: its records and links, then the load (I60)")
+    add_data.add_argument("--input", required=True, type=Path)
+    add_data.add_argument("--format", choices=["turtle", "jsonld", "rdfxml"])
+    add_data.add_argument("--model", type=Path, nargs="+", default=[],
+                          help="the model's files or folder, when the data file holds no model")
+    add_data.add_argument("--project", required=True)
+    add_data.add_argument("--namespace", required=True, help="The namespace the package was installed under")
+    add_data.add_argument("--id-prefix", default="", help="Prefix for every object id (default: the namespace and a colon)")
+    add_data.add_argument("--keep-records", type=Path, help="a folder to keep the record files in")
+    add_model = commands.add_parser(
+        "add-model",
+        help="Steps 1 to 5 of docs/ADDING_A_PROJECT.md in one: create the package if it is new, import the file "
+             "as a version, stop if it does not validate, publish it, preview the install and install it")
+    add_model.add_argument("--input", required=True, type=Path, nargs="+",
+                           help="a file, or several files or folders read as one model (a modular ontology such as FIBO)")
+    add_model.add_argument("--format", choices=["turtle", "jsonld", "rdfxml", "jsonschema"])
+    add_model.add_argument("--package", required=True)
+    add_model.add_argument("--version", required=True)
+    add_model.add_argument("--project", required=True, help="The project to install the model into")
+    add_model.add_argument("--namespace", required=True)
+    add_model.add_argument("--owning-project", help="The project that owns a new package (default: --project)")
+    add_model.add_argument("--organization", default="default", help="The organization of a new package")
+    add_model.add_argument("--individuals", action="store_true", help="carry the file's individuals as reference data")
+    add_model.add_argument("--allow-breaking", action="store_true", help="publish a breaking change under the same major version")
+    add_model.add_argument("--allow-invalid-objects", action="store_true",
+                           help="install even if objects already stored would break the new rules")
     json_records = commands.add_parser("json-records", help="Write JSON data, read against a JSON Schema, as import-job records and link rows")
     json_records.add_argument("--schema", required=True, type=Path)
     json_records.add_argument("--input", required=True, type=Path)
@@ -197,10 +228,110 @@ def _rdf_format(path: Path, explicit: str | None, reading: bool = False) -> str:
     name = path.name.lower()
     if name.endswith(".schema.json"):
         return "jsonschema"
-    if reading and path.suffix.lower() in (".rdf", ".owl", ".xml"):
-        # RDF/XML is read, not written: an export is Turtle or JSON-LD.
+    if path.suffix.lower() in (".rdf", ".owl", ".xml"):
+        # RDF/XML, read since I25 and written since I42.
         return "rdfxml"
     return "jsonld" if path.suffix.lower() in (".jsonld", ".json") else "turtle"
+
+
+MODEL_SUFFIXES = (".ttl", ".rdf", ".owl", ".xml", ".jsonld")
+
+
+def _is_rdfxml(path: Path) -> bool:
+    """Whether an .xml file in a folder is RDF: Protégé keeps an XML catalog (catalog-v001.xml)
+    beside the ontology, which is not a model."""
+    with path.open("r", encoding="utf-8", errors="replace") as handle:
+        head = handle.read(4096)
+    return "http://www.w3.org/1999/02/22-rdf-syntax-ns#" in head
+
+
+def _model_files(inputs: List[Path]) -> List[Path]:
+    """The files named, with a folder standing for every model file under it (I50)."""
+    found: List[Path] = []
+    for item in inputs:
+        if item.is_dir():
+            found.extend(sorted(path for path in item.rglob("*") if path.is_file() and path.suffix.lower() in MODEL_SUFFIXES
+                                and (path.suffix.lower() != ".xml" or _is_rdfxml(path))))
+        else:
+            found.append(item)
+    if not found:
+        raise RuntimeError("No model file was found in " + ", ".join(str(item) for item in inputs))
+    return found
+
+
+def _import_body(args: argparse.Namespace) -> Dict[str, Any]:
+    paths = _model_files(list(args.input))
+    body: Dict[str, Any] = {"version": args.version, "individuals_as_reference_data": bool(getattr(args, "individuals", False))}
+    if len(paths) == 1:
+        body.update(format=_rdf_format(paths[0], args.format, reading=True), content=paths[0].read_text(encoding="utf-8"))
+    else:
+        body["files"] = [{"format": _rdf_format(path, args.format, reading=True), "content": path.read_text(encoding="utf-8")} for path in paths]
+    return body
+
+
+def _add_data(args: argparse.Namespace) -> Dict[str, Any]:
+    """rdf-records, then load-records, through the same routes (I60). The records are written to
+    a temporary folder unless `--keep-records` names one."""
+    prefix = args.id_prefix if args.id_prefix else f"{args.namespace}:"
+    if len(prefix) > 64:
+        raise RuntimeError("The namespace is too long to be the id prefix; give --id-prefix (64 characters at most)")
+    if args.keep_records and args.keep_records.exists() and any(args.keep_records.glob("*.json")):
+        raise RuntimeError(f"{args.keep_records} already holds record files, which would be loaded too; give an empty folder")
+    with tempfile.TemporaryDirectory() as scratch:
+        folder = args.keep_records or Path(scratch)
+        records = execute(argparse.Namespace(command="rdf-records", base_url=args.base_url, token=args.token, input=args.input,
+                                             format=args.format, output_dir=folder, id_prefix=prefix, model=args.model))
+        if not records["files"]:
+            return {"records": records, "loaded": [], "failed": 0}
+        loaded = _load_records(argparse.Namespace(base_url=args.base_url, token=args.token, records_dir=folder,
+                                                  project=args.project, namespace=args.namespace))
+    return {"counts": records["counts"], "link_counts": records["link_counts"], "notes": records["notes"], **loaded}
+
+
+def _add_model(args: argparse.Namespace) -> Dict[str, Any]:
+    """Import, validate, publish and install one model file, stopping at the first refusal (I31)."""
+    package = parse.quote(args.package, safe="")
+    version = parse.quote(args.version, safe="")
+    steps: List[Dict[str, Any]] = []
+    try:
+        _call(args.base_url, f"/ontology-packages/{package}", args.token)
+        steps.append({"step": "package", "created": False})
+    except RuntimeError as exc:
+        if "returned 404" not in str(exc):
+            raise
+        _call(args.base_url, "/ontology-packages", args.token,
+              {"id": args.package, "organization_id": args.organization,
+               "owning_project_id": args.owning_project or args.project, "display_name": args.package})
+        steps.append({"step": "package", "created": True})
+    body = _import_body(args)
+    fmt = body.get("format") or sorted({item["format"] for item in body["files"]})
+    imported = _call(args.base_url, f"/ontology-packages/{package}/versions/import-rdf", args.token, body)
+    notes = (imported.get("import_report") or {}).get("notes") or []
+    steps.append({"step": "import", "format": fmt, "files": len(body.get("files") or [1]), "checksum": imported["checksum"],
+                  "notes": sorted({note.get("code") for note in notes if note.get("code")})})
+    validation = _call(args.base_url, f"/ontology-packages/{package}/versions/{version}/validate", args.token, {})
+    if validation.get("status") != "PASS":
+        steps.append({"step": "validate", "status": validation.get("status"),
+                      "errors": [issue for issue in validation.get("issues") or [] if issue.get("severity") == "ERROR"][:20]})
+        return {"package_id": args.package, "version": args.version, "steps": steps, "failed": "validate"}
+    steps.append({"step": "validate", "status": "PASS"})
+    published = _call(args.base_url, f"/ontology-packages/{package}/versions/{version}/publish", args.token,
+                      {"expected_checksum": imported["checksum"], "allow_breaking": bool(args.allow_breaking)})
+    steps.append({"step": "publish", "status": published.get("status"),
+                  "compared_with": (published.get("validation") or {}).get("compared_with")})
+    install_body = {"target_project_id": args.project, "namespace": args.namespace, "expected_checksum": imported["checksum"],
+                    "allow_invalid_objects": bool(args.allow_invalid_objects)}
+    preview = _call(args.base_url, f"/ontology-packages/{package}/versions/{version}/install/preview", args.token, install_body)
+    impact = preview.get("impact") or {}
+    if preview.get("would_be_refused"):
+        steps.append({"step": "install", "refused": True, "newly_invalid_objects": impact.get("newly_invalid_objects"),
+                      "newly_invalid_links": impact.get("newly_invalid_links")})
+        return {"package_id": args.package, "version": args.version, "steps": steps, "failed": "install"}
+    installed = _call(args.base_url, f"/ontology-packages/{package}/versions/{version}/install", args.token, install_body)
+    steps.append({"step": "install", "installation_id": installed.get("id"), "namespace": args.namespace,
+                  "resources": len(installed.get("installed_resources") or []),
+                  "reference_data": (installed.get("impact") or {}).get("reference_data")})
+    return {"package_id": args.package, "version": args.version, "project": args.project, "steps": steps}
 
 
 def execute(args: argparse.Namespace) -> Dict[str, Any]:
@@ -231,17 +362,19 @@ def execute(args: argparse.Namespace) -> Dict[str, Any]:
         return {"package_id": result["package_id"], "version": result["version"], "checksum": result["checksum"],
                 "format": fmt, "output": str(args.output.resolve())}
     if args.command == "import-rdf":
-        fmt = _rdf_format(args.input, args.format, reading=True)
-        content = args.input.read_text(encoding="utf-8")
         result = _call(args.base_url, f"/ontology-packages/{parse.quote(args.package, safe='')}/versions/import-rdf",
-                       args.token, {"version": args.version, "format": fmt, "content": content,
-                                    "individuals_as_reference_data": bool(getattr(args, "individuals", False))})
+                       args.token, _import_body(args))
         return {"package_id": result["package_id"], "version": result["version"], "checksum": result["checksum"],
                 "validation": result["validation"]["status"], "import_report": result["import_report"]}
+    if args.command == "add-model":
+        return _add_model(args)
     if args.command == "rdf-records":
         fmt = _rdf_format(args.input, args.format, reading=True)
-        result = _call(args.base_url, "/ontology-packages/rdf/records", args.token,
-                       {"format": fmt, "content": args.input.read_text(encoding="utf-8"), "id_prefix": args.id_prefix})
+        body = {"format": fmt, "content": args.input.read_text(encoding="utf-8"), "id_prefix": args.id_prefix}
+        if args.model:
+            body["model"] = [{"format": _rdf_format(path, None, reading=True), "content": path.read_text(encoding="utf-8")}
+                             for path in _model_files(list(args.model))]
+        result = _call(args.base_url, "/ontology-packages/rdf/records", args.token, body)
         written = []
         for class_name, rows in sorted(result["records"].items()):
             target = args.output_dir / _safe_file_name(f"{class_name}.json")
@@ -254,6 +387,8 @@ def execute(args: argparse.Namespace) -> Dict[str, Any]:
         return {"counts": result["counts"], "link_counts": result.get("link_counts", {}), "files": written, "notes": result["notes"]}
     if args.command == "load-records":
         return _load_records(args)
+    if args.command == "add-data":
+        return _add_data(args)
     if args.command == "json-records":
         result = _call(args.base_url, "/ontology-packages/json/records", args.token,
                        {"schema": json.loads(args.schema.read_text(encoding="utf-8")),

@@ -976,23 +976,43 @@ function rowEditState(row: TableRow): JsonObject {
     required: Boolean(row.required),
     indexed: Boolean(row.indexed),
     sensitive: Boolean(row.sensitive),
+    unique: Boolean(row.unique),
     description: asString(row.description, ""),
     minimum: row.minimum ?? "",
     maximum: row.maximum ?? "",
+    exclusive_minimum: row.exclusive_minimum ?? "",
+    exclusive_maximum: row.exclusive_maximum ?? "",
     unit: asString(row.unit, ""),
     pattern: asString(row.pattern, ""),
+    pattern_flags: asString(row.pattern_flags, ""),
+    less_than: asString(row.less_than, ""),
+    less_than_or_equals: asString(row.less_than_or_equals, ""),
+    equals: asString(row.equals, ""),
+    disjoint: asString(row.disjoint, ""),
     enum_text: Array.isArray(row.enum) ? row.enum.join(", ") : ""
   };
 }
+
+/** Rules against another property of the same object, as SHACL's property pair constraints (I33). */
+const PAIR_RULES = [
+  ["less_than", "Must be less than"],
+  ["less_than_or_equals", "Must be at most"],
+  ["equals", "Must equal"],
+  ["disjoint", "Must share no value with"]
+] as const;
 
 function propertyPayload(draft: JsonObject): JsonObject {
   const payload = { ...draft };
   const enumText = asString(payload.enum_text).trim();
   payload.enum = enumText ? enumText.split(",").map((value) => value.trim()).filter(Boolean) : [];
   delete payload.enum_text;
-  for (const field of ["minimum", "maximum"] as const) {
+  for (const field of ["minimum", "maximum", "exclusive_minimum", "exclusive_maximum"] as const) {
     if (payload[field] === "" || payload[field] === null || payload[field] === undefined) payload[field] = null;
     else payload[field] = Number(payload[field]);
+  }
+  // Text rules the editor shows empty are sent as cleared, so what it shows is what is saved.
+  for (const field of ["pattern_flags", ...PAIR_RULES.map(([key]) => key)] as const) {
+    if (payload[field] === "" || payload[field] === undefined) payload[field] = null;
   }
   return payload;
 }
@@ -1137,9 +1157,21 @@ function PropertyEditor({
                       <label><span>Minimum</span><input type="number" value={asString(draft.minimum)} onChange={(event) => updateDraft(name, { minimum: event.target.value })} /></label>
                       <label><span>Maximum</span><input type="number" value={asString(draft.maximum)} onChange={(event) => updateDraft(name, { maximum: event.target.value })} /></label>
                       <label><span>Enum values</span><input value={asString(draft.enum_text)} onChange={(event) => updateDraft(name, { enum_text: event.target.value })} placeholder="Comma-separated" /></label>
+                      <label><span>Strict minimum</span><input type="number" value={asString(draft.exclusive_minimum)} onChange={(event) => updateDraft(name, { exclusive_minimum: event.target.value })} placeholder="Greater than" /></label>
+                      <label><span>Strict maximum</span><input type="number" value={asString(draft.exclusive_maximum)} onChange={(event) => updateDraft(name, { exclusive_maximum: event.target.value })} placeholder="Less than" /></label>
                       <label><span>Pattern</span><input value={asString(draft.pattern)} onChange={(event) => updateDraft(name, { pattern: event.target.value })} placeholder="Optional regex" /></label>
+                      <label><span>Pattern flags</span><input value={asString(draft.pattern_flags)} onChange={(event) => updateDraft(name, { pattern_flags: event.target.value })} placeholder="i, m, s or q" /></label>
+                      {PAIR_RULES.map(([key, label]) => (
+                        <label key={key}><span>{label}</span>
+                          <select value={asString(draft[key])} onChange={(event) => updateDraft(name, { [key]: event.target.value })}>
+                            <option value="">No rule</option>
+                            {rows.map(rowName).filter((other) => other && other !== name).map((other) => <option key={other} value={other}>{other}</option>)}
+                          </select>
+                        </label>
+                      ))}
                       <label className="checkbox-field"><input type="checkbox" checked={Boolean(draft.indexed)} onChange={(event) => updateDraft(name, { indexed: event.target.checked })} />Indexed</label>
                       <label className="checkbox-field"><input type="checkbox" checked={Boolean(draft.sensitive)} onChange={(event) => updateDraft(name, { sensitive: event.target.checked })} />Sensitive / masked</label>
+                      <label className="checkbox-field"><input type="checkbox" checked={Boolean(draft.unique)} onChange={(event) => updateDraft(name, { unique: event.target.checked })} />Unique across objects</label>
                     </div>
                   </details>
                 </SortablePropertyRow>
