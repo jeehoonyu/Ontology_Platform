@@ -3046,6 +3046,7 @@ def triples_to_records(triples: List[Triple], *, id_prefix: str = "", model: Opt
             specs, key = declared.get(owner) or {}, next((item.get("primary_key") for item in manifest.get("object_types") or []
                                                          if item["id"] == owner), None)
             several: Dict[str, List[str]] = {}
+            as_text: Dict[str, List[str]] = {}
             for row in rows:
                 for name, value in list(row.items()):
                     if ((owner, row.get("id"), name) in several_values and name in specs and name != key
@@ -3055,6 +3056,19 @@ def triples_to_records(triples: List[Triple], *, id_prefix: str = "", model: Opt
                             continue
                         row[name] = sorted(value, key=str)[0]
                         several.setdefault(name, []).append(str(row.get("id")))
+                    value = row.get(name)
+                    if (name in specs and name != key and isinstance(value, (bool, int, float))
+                            and property_base_type(specs[name]) not in ("array", "json")
+                            and _runtime_type(property_base_type(specs[name])) == "string"):
+                        # A boolean or a number where the model's property is text (SOSA's
+                        # hasSimpleResult has no range, and an example gives `true`): written as
+                        # its text, which loses nothing, rather than failing the file (I68).
+                        row[name] = ("true" if value else "false") if isinstance(value, bool) else str(value)
+                        as_text.setdefault(name, []).append(str(row.get("id")))
+            for name, holders in sorted(as_text.items()):
+                notes.append({"code": "VALUE_AS_TEXT", "subject": owner,
+                              "message": f"{len(holders)} individual(s) ({', '.join(holders[:5])}) give {name} a boolean or a "
+                                         "number, where the model gives it text; written as text"})
             for name, holders in sorted(several.items()):
                 notes.append({"code": "SEVERAL_VALUES", "subject": owner,
                               "message": f"{len(holders)} individual(s) ({', '.join(holders[:5])}) give several values of {name}, "

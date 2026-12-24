@@ -139,6 +139,14 @@ linked = oi.triples_to_records(oi.parse_turtle(
 check(not linked["links"] and [row["id"] for row in linked["records"]["Bank"]] == ["Q"]
       and any(n["code"] == "LINK_NOT_IN_MODEL" for n in linked["notes"]), "no link row for a type the record does not have", linked)
 
+# I68: a boolean or a number where the model's property is text (SOSA's hasSimpleResult has no
+# range, and its apartment example gives `true`) is written as text, not left to fail the file.
+texty = oi.triples_to_records(oi.parse_turtle('@prefix a: <https://z.example/> .\na:P2 a a:Party ; a:label true .\n'
+                                             'a:P3 a a:Party ; a:label 12.5 .\n'), model=oi.parse_turtle(MODEL_A))
+labels = {row["id"]: row["label"] for row in texty["records"]["Party"]}
+check(labels == {"P2": "true", "P3": "12.5"} and any(n["code"] == "VALUE_AS_TEXT" for n in texty["notes"]),
+      "a boolean or number for a text property is its text, and reported", (labels, texty["notes"]))
+
 # The route takes several data files, or one, not both.
 files = [{"format": "turtle", "content": DATA_1}, {"format": "turtle", "content": DATA_2}]
 model_files = [{"format": "turtle", "content": MODEL_A}, {"format": "turtle", "content": MODEL_B}]

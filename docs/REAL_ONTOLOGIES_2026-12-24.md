@@ -76,6 +76,23 @@ Those objects go back out with the installation's export (2.4 MB of Turtle, 1.3 
 against the package's own Turtle export, they give the same 11,237 records, each with the same
 type and values, and the same 799 links (I65).
 
+## SOSA's examples as data
+
+The SOSA/SSN repository's examples (`ssn/integrated/examples/*-sosa.ttl` and
+`sample-relations.ttl`), loaded one after another with `add-data --model sosa.ttl ssn.ttl` into a
+project with SOSA and SSN installed (76 types):
+
+| Example | Objects | Links | Set aside | Note |
+| --- | --- | --- | --- | --- |
+| apartment-134 | 8 | 5 | OWL-Time instants and intervals, QUDT values; one observation without a result time | `true` for a text result, loaded as text (I68) |
+| dht22-deployment | 11 | 8 | none | |
+| dht22 | 3 | 1 | one observation without a result time | |
+| ice-core | 2 | 1 | one observation without a result time | the well drilling `…/WellDrilling/4578` fails: the sensor platform `…/DHT22/4578` already has the id `ssn:4578` (D8) |
+| iphone_barometer | 5 | 5 | an OWL-Time instant, a QUDT value | |
+| spinning-cups | 3 | 2 | none | |
+| sample-relations | 3 | 0 | two classes the model does not define | |
+| seismograph, tree-height | not read | | | the files use the prefix `ssn:` without declaring it |
+
 ## How to repeat it
 
 Each repository is public. Clone only the paths named above, for example
