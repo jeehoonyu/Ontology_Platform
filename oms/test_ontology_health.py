@@ -47,6 +47,7 @@ initial = ok(client.post("/ontology/health/run", json={"project_id": "default", 
 assert initial["status"] == "WARN" and initial["score"] < 100
 assert {item["code"] for item in initial["findings"]} == {"MISSING_OBJECT_VIEW", "MISSING_POLICY_COVERAGE"}
 assert initial["metrics"]["type_conformance"] == 1.0 and initial["metrics"]["lineage_coverage"] == 1.0
+assert 0 <= initial["metrics"]["sound_share"] < 1.0, initial["metrics"]  # a type with warnings is not sound (D9)
 
 generated = ok(client.post("/ontology/object-types/health_asset/generate-standard-view", json={"publish": True}), "generate standard view")
 assert generated["created"] is True and generated["published_version_id"]
@@ -60,6 +61,7 @@ ok(client.post("/policies", json={
 }), "create object policy", 201)
 healthy = ok(client.post("/ontology/health/run", json={"project_id": "default", "object_type_id": "health_asset"}), "run healthy evaluation")
 assert healthy["status"] == "PASS" and healthy["score"] == 100 and not healthy["findings"]
+assert healthy["metrics"]["sound_share"] == 1.0, healthy["metrics"]
 
 simulation = ok(client.post("/ontology/object-types/health_asset/policies/simulate", json={
     "principal": "contractor", "action": "view", "purpose": "external_review",

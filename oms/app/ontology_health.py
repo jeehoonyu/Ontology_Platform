@@ -505,6 +505,19 @@ def _evaluate_health(db: Session, body: OntologyHealthRequest) -> tuple[List[Dic
         "type_conformance": round(valid_values / checked_values, 4) if checked_values else 1.0,
         "lineage_coverage": round(sourced_objects / total_objects, 4) if total_objects else 0,
     }
+    # The share of types and link types with no error or warning, beside the score (decision D9):
+    # the score falls 4 a warning, so 25 warnings make any model 0 whatever its size; this says
+    # how much of the model is sound, and leaves the score as it is until D9 is decided.
+    flagged = set()
+    for item in findings:
+        if item.get("severity") not in ("ERROR", "WARN"):
+            continue
+        if item.get("resource_type") in ("object_type", "link_type"):
+            flagged.add((item["resource_type"], str(item.get("resource_id"))))
+        if item.get("object_type_id"):
+            flagged.add(("object_type", str(item["object_type_id"])))
+    subjects = {("object_type", str(item.id)) for item in object_types} | {("link_type", str(link.id)) for link in scoped_links}
+    metrics["sound_share"] = round(len(subjects - flagged) / len(subjects), 4) if subjects else 1.0
     # Each type's findings were numbered within that type; number them across the run, as a
     # single list always was, so ids are unchanged.
     for position, finding in enumerate(findings, 1):
