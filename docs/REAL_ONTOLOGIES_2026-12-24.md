@@ -129,6 +129,15 @@ Turtle export reads back to the same manifest. The platform's whole OpenAPI desc
 (`app.openapi()`, OpenAPI 3.1, 744 schemas, 1.9 MB) imports in 0.1 s as 744 types and 61 links
 (I73) and reads back from its 2.5 MB export unchanged.
 
+## Public OpenAPI descriptions
+
+The APIs.guru directory (`APIs/**/openapi.yaml`), one OpenAPI 3 description per provider, 487
+files, each read as YAML with the safe loader and imported as a JSON Schema (I73, I74): 14 are
+not YAML the safe loader reads, three are over the 5 MB input limit, and the other 470 import,
+as 23,058 types, 144,478 properties and 18,784 links, none failing otherwise. All 470 read back
+from their Turtle export unchanged. 103 of them give no types, because they describe their
+request and response bodies inline in each operation and have no `components.schemas`.
+
 ## How to repeat it
 
 Each repository is public. Clone only the paths named above, for example
