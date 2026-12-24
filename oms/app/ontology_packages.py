@@ -234,6 +234,11 @@ def _validate_manifest(db: Session, manifest: Dict[str, Any]) -> Dict[str, Any]:
                                    "message": str(exc)})
             for message in property_pairs.declaration_errors(name, spec, properties):
                 issues.append({"severity": "ERROR", "path": f"object_types[{index}].properties.{name}", "message": message})
+        parents = row.get("parents")
+        if parents is not None and (not isinstance(parents, list) or any(not isinstance(parent, str) or parent not in object_ids
+                                                                          or parent == row.get("id") for parent in parents)):
+            issues.append({"severity": "ERROR", "path": f"object_types[{index}].parents",
+                           "message": "Parents must be a list of other object types in the package (I52)"})
         title_key = row.get("title_key")
         if title_key is not None and (not isinstance(title_key, str) or title_key not in properties):
             issues.append({"severity": "ERROR", "path": f"object_types[{index}].title_key", "message": "Title key must reference a declared property"})

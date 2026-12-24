@@ -195,6 +195,88 @@ def package_base(package_id: str, version: str) -> str:
     return f"urn:ontology-platform:package:{package_id}:{version}:"
 
 
+class _Hierarchy:
+    """The parents a manifest's object types name (I52), and what each type adds to them.
+
+    A type's `properties` is its full list, inherited ones included. A property is the type's
+    own when no parent has it with the same definition; a parent named later wins over an
+    earlier one. A type is written compactly only when it keeps every property its parents
+    have, and no parent is unknown or part of a cycle; otherwise it is written in full, as
+    before, and names no parent.
+    """
+
+    def __init__(self, object_types: List[Dict[str, Any]]):
+        self.by_id = {str(item.get("id", "")): item for item in object_types if isinstance(item, dict)}
+        self._own: Dict[str, Dict[str, Any]] = {}
+        self._parents: Dict[str, List[str]] = {}
+        for type_id in self.by_id:
+            self._settle(type_id, ())
+
+    @staticmethod
+    def _properties(item: Dict[str, Any]) -> Dict[str, Any]:
+        return item.get("properties") if isinstance(item.get("properties"), dict) else {}
+
+    def _settle(self, type_id: str, path: Tuple[str, ...]) -> bool:
+        """Whether the type is written compactly; settles its parents first."""
+        if type_id in self._own:
+            return bool(self._parents.get(type_id))
+        item = self.by_id[type_id]
+        properties = self._properties(item)
+        named = item.get("parents") if isinstance(item.get("parents"), list) else []
+        named = [str(parent) for parent in named]
+        compact = bool(named) and len(path) < MAX_DEPTH and all(
+            parent in self.by_id and parent != type_id and parent not in path for parent in named)
+        if compact:
+            for parent in named:
+                self._settle(parent, path + (type_id,))
+            inherited: Dict[str, Any] = {}
+            for parent in named:
+                inherited.update(self._properties(self.by_id[parent]))
+            compact = set(inherited) <= set(properties)
+        if not compact:
+            self._own[type_id], self._parents[type_id] = properties, []
+            return False
+        self._own[type_id] = {name: spec for name, spec in properties.items() if inherited.get(name) != spec}
+        self._parents[type_id] = named
+        return True
+
+    def own(self, type_id: str) -> Dict[str, Any]:
+        return self._own.get(type_id, self._properties(self.by_id.get(type_id, {})))
+
+    def parents(self, type_id: str) -> List[str]:
+        return self._parents.get(type_id, [])
+
+    def owner(self, type_id: str, name: str, depth: int = 0) -> str:
+        """The type whose class declares the property in the export."""
+        if name in self.own(type_id) or depth > MAX_DEPTH:
+            return type_id
+        for parent in reversed(self.parents(type_id)):
+            if name in self._properties(self.by_id[parent]):
+                return self.owner(parent, name, depth + 1)
+        return type_id
+
+
+def inherit_properties(object_types: List[Dict[str, Any]], compact: set) -> None:
+    """Rebuild the full property list of each type the export wrote compactly (I52)."""
+    by_id = {str(item.get("id", "")): item for item in object_types}
+    done: set = set()
+
+    def settle(type_id: str, path: Tuple[str, ...]) -> None:
+        if type_id in done or type_id not in compact or type_id in path or len(path) > MAX_DEPTH:
+            return
+        item = by_id[type_id]
+        inherited: Dict[str, Any] = {}
+        for parent in item.get("parents") or []:
+            if parent in by_id and parent not in path:
+                settle(parent, path + (type_id,))
+                inherited.update(by_id[parent].get("properties") or {})
+        item["properties"] = {**inherited, **(item.get("properties") or {})}
+        done.add(type_id)
+
+    for type_id in list(by_id):
+        settle(type_id, ())
+
+
 def _term(base: str, *parts: str) -> str:
     return base + "-".join(parts)
 
@@ -267,6 +349,7 @@ def manifest_to_nodes(manifest: Dict[str, Any], *, package_id: str, version: str
     links_from: Dict[str, List[Dict[str, Any]]] = {}
     for link in link_types:
         links_from.setdefault(str(link.get("source_object_type_id")), []).append(link)
+    hierarchy = _Hierarchy(object_types)
     for position, item in enumerate(object_types):
         type_id = str(item.get("id", ""))
         class_iri = _term(base, type_id)
@@ -280,10 +363,20 @@ def manifest_to_nodes(manifest: Dict[str, Any], *, package_id: str, version: str
         if item.get("primary_key"):
             class_pairs.append((OP + "primaryKey", Literal(str(item["primary_key"]))))
         properties = item.get("properties") if isinstance(item.get("properties"), dict) else {}
+        own_properties = hierarchy.own(type_id)
+        if own_properties is not properties:
+            # Stated once, on the class that declares it (I52): the class names its parents and
+            # writes only what it adds or changes, and a reader inherits the rest.
+            for parent in hierarchy.parents(type_id):
+                class_pairs.append((RDFS + "subClassOf", IRI(_term(base, parent))))
+            class_pairs.append((OP + "inheritsProperties", _lit(True)))
+
+        def declared(name: str) -> str:
+            return _term(base, hierarchy.owner(type_id, name), name)
         if item.get("primary_key") in properties:
             # The same key in OWL 2's own terms (I36), for a reader that does not know op:.
-            class_pairs.append((OWL + "hasKey", Collection([IRI(_term(base, type_id, str(item["primary_key"])))])))
-        for name in sorted(properties):
+            class_pairs.append((OWL + "hasKey", Collection([IRI(declared(str(item["primary_key"])))])))
+        for name in sorted(own_properties):
             spec = properties[name] if isinstance(properties[name], dict) else {}
             prop_iri = _term(base, type_id, name)
             base_type = property_base_type(spec)
@@ -353,7 +446,7 @@ def manifest_to_nodes(manifest: Dict[str, Any], *, package_id: str, version: str
                 # constraints: the object is that property's IRI.
                 other = spec.get(key)
                 if isinstance(other, str) and other in properties:
-                    shape.append((SH + _PAIR_PREDICATES[key], IRI(_term(base, type_id, other))))
+                    shape.append((SH + _PAIR_PREDICATES[key], IRI(declared(other))))
             if archived:
                 shape.append((SH + "deactivated", _lit(True)))
             class_pairs.append((SH + "property", Node(shape)))
@@ -367,7 +460,7 @@ def manifest_to_nodes(manifest: Dict[str, Any], *, package_id: str, version: str
                 link_shape.append((SH + "maxCount", _lit(1)))
             class_pairs.append((SH + "property", Node(link_shape)))
         class_pairs.append((OP + "position", _lit(position)))
-        class_pairs.append((OP + "item", _json_lit(item)))
+        class_pairs.append((OP + "item", _json_lit(item if own_properties is properties else {**item, "properties": own_properties})))
         nodes[class_iri] = Node(class_pairs)
 
     for position, link in enumerate(link_types):
@@ -1606,6 +1699,7 @@ def triples_to_manifest(triples: List[Triple], *, package_id: str) -> ImportResu
     # -- items this platform wrote: taken whole, in their recorded order.
     own: Dict[str, List[Tuple[int, Dict[str, Any]]]] = {"object_types": [], "link_types": [], "action_types": []}
     own_subjects: set = set()
+    compact_ids: set = set()
     for subject, predicates in graph.by_subject.items():
         item = predicates.get(OP + "item")
         if not item or not isinstance(item[0], Literal) or item[0].datatype != RDF_JSON:
@@ -1617,8 +1711,11 @@ def triples_to_manifest(triples: List[Triple], *, package_id: str) -> ImportResu
         if bucket is None:
             continue
         position = _number(graph.one(subject, OP + "position"))
-        own[bucket].append((int(position) if isinstance(position, (int, float)) else 1 << 30, json.loads(item[0].lexical)))
+        stored_item = json.loads(item[0].lexical)
+        own[bucket].append((int(position) if isinstance(position, (int, float)) else 1 << 30, stored_item))
         own_subjects.add(subject)
+        if bucket == "object_types" and _literal_value(graph.one(subject, OP + "inheritsProperties") or Literal("false", XSD + "boolean")) is True:
+            compact_ids.add(str(stored_item.get("id", "")))
     for subject in graph.subjects_of_type(OWL + "Ontology"):
         extra = graph.one(subject, OP + "manifest")
         if isinstance(extra, Literal) and extra.datatype == RDF_JSON:
@@ -1630,6 +1727,8 @@ def triples_to_manifest(triples: List[Triple], *, package_id: str) -> ImportResu
         manifest["package_id"] = package_id
     for bucket, entries in own.items():
         manifest[bucket] = [entry for _, entry in sorted(entries, key=lambda pair: pair[0])]
+    if compact_ids:
+        inherit_properties(manifest["object_types"], compact_ids)
 
     # -- everything described only in standard terms.
     class_iris = [subject for subject in graph.subjects_of_type(OWL + "Class", RDFS + "Class")
@@ -1853,6 +1952,11 @@ def triples_to_manifest(triples: List[Triple], *, package_id: str) -> ImportResu
     # Subclasses inherit their superclasses' properties (RDFS: a domain applies to every subclass).
     parents: Dict[IRI, List[IRI]] = {iri: [parent for parent in graph.values(iri, RDFS + "subClassOf") if isinstance(parent, IRI) and parent in new_types]
                                      for iri in new_types}
+    for iri, named in parents.items():
+        if named:
+            # The hierarchy, kept so that the export can state each property once, on the class
+            # that declares it (I52). The type's own properties stay the full, inherited list.
+            new_types[iri]["parents"] = list(dict.fromkeys(new_types[parent]["id"] for parent in named if parent != iri))
 
     cycles_noted: set = set()
 
