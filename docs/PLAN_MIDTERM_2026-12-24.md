@@ -51,6 +51,7 @@ the order below; the rest stays in this document with its state.
 | P15 | **Add a model with one command (I31).** Added 24 December. Bringing another project's model in took five calls. | The second and third projects come in with `add-model`. | `test_add_model.py`, through the app. | No |
 | P16 | **Large models (I32).** Added 24 December. A 1,500-class model took 14 seconds to read. | Industry ontologies of thousands of classes can be imported. | `test_interchange_scaling.py` counts comparisons. | No |
 | P17 | **Rules between two properties (I33).** Added 24 December. SHACL's sh:lessThan and its three siblings were dropped, and nothing here could say that an end follows a start. | Date ranges, valid-from and valid-to, and similar rules hold on every write and are counted on stored data. | `test_property_pairs.py`. | No |
+| P18 | **SKOS code lists (I34).** Added 24 December. A code list in SKOS imported as nothing. | Currency, country and sector lists published in SKOS arrive as types with their rows. | `test_skos_schemes.py`, through `add-model`. | No |
 
 Order and why: P1 and P2 come first because they finish what the 22 December goal started:
 projects that depend on each other, and upgrades that say what they change. P3 is already
@@ -96,3 +97,4 @@ exception only if a comparison test shows a difference the design does not descr
 | P15 | Done: I31 | `test_add_model.py` (10 checks) |
 | P16 | Done: I32; the export of a large model is still over the 5 MB import limit (noted under Limits) | `test_interchange_scaling.py` (7 checks) |
 | P17 | Done: I33. The property editor's constraint panel now sets strict bounds, pattern flags and the four pair rules (typechecked and built; not opened in a browser here) | `test_property_pairs.py` (46 checks) |
+| P18 | Done: I34 | `test_skos_schemes.py` (9 checks) |

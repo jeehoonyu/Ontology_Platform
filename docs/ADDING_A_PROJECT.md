@@ -73,7 +73,7 @@ python oms/ontology_cli.py add-model --input logistics.ttl --package logistics -
 Run it again with a new version to upgrade. A breaking change under the same major version is
 refused at publish (`--allow-breaking` to publish it anyway), and an install that would break
 stored objects is refused at the preview (`--allow-invalid-objects`). `--individuals` brings a
-code list's individuals as reference data.
+code list's individuals as reference data, and a SKOS concept scheme's concepts likewise.
 
 Once the package is installed, these commands bring a file's data in:
 

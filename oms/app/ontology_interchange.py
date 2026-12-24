@@ -58,6 +58,7 @@ RDFS = "http://www.w3.org/2000/01/rdf-schema#"
 OWL = "http://www.w3.org/2002/07/owl#"
 XSD = "http://www.w3.org/2001/XMLSchema#"
 SH = "http://www.w3.org/ns/shacl#"
+SKOS = "http://www.w3.org/2004/02/skos/core#"
 OP = "urn:ontology-platform:vocab:"
 
 PREFIXES: Dict[str, str] = {"rdf": RDF, "rdfs": RDFS, "owl": OWL, "xsd": XSD, "sh": SH, "op": OP}
@@ -1161,6 +1162,8 @@ def _api_name(raw: str, taken: set, fallback: str) -> str:
 class ImportResult:
     manifest: Dict[str, Any]
     report: Dict[str, Any]
+    # The SKOS concept schemes read as object types (I34): type id -> (scheme, its concepts).
+    skos: Optional[Dict[str, Tuple[IRI, List[IRI]]]] = None
 
 
 TITLE_CANDIDATES = ("name", "title", "label", "displayName", "display_name", "prefLabel", "fullName", "full_name")
@@ -1567,10 +1570,13 @@ def triples_to_manifest(triples: List[Triple], *, package_id: str) -> ImportResu
                 else:
                     note("IMPORT_NOT_FOLLOWED", imported, "owl:imports of an ontology outside this platform is not fetched; import that file as its own package")
 
+    skos = _skos_schemes(graph, manifest, own_subjects, notes)
     known = {OWL + "Class", RDFS + "Class", OWL + "DatatypeProperty", OWL + "ObjectProperty", OWL + "Ontology",
              SH + "NodeShape", OWL + "FunctionalProperty", OWL + "InverseFunctionalProperty", RDF + "Property",
              OP + "ActionType", OWL + "AnnotationProperty"}
-    individuals = [subject for subject in graph.by_subject if isinstance(subject, IRI) and graph.types(subject) - known]
+    read_as_skos = {iri for scheme, concepts in skos.values() for iri in [scheme, *concepts]}
+    individuals = [subject for subject in graph.by_subject if isinstance(subject, IRI) and graph.types(subject) - known
+                   and subject not in read_as_skos]
     if individuals:
         notes.append({"code": "INDIVIDUALS_SKIPPED", "subject": "", "message": f"{len(individuals)} typed individual(s) are data, not schema; load them through a pipeline after installing"})
 
@@ -1587,7 +1593,91 @@ def triples_to_manifest(triples: List[Triple], *, package_id: str) -> ImportResu
         manifest.pop("dependencies")
         if any(key == "dependencies" for key in _stored_keys(graph)):
             manifest["dependencies"] = []
-    return ImportResult(manifest, report)
+    return ImportResult(manifest, report, skos or None)
+
+
+# ---------------------------------------------------------------------------
+# SKOS concept schemes -> object types (I34)
+# ---------------------------------------------------------------------------
+#
+# A code list is as often published in SKOS as in OWL: a skos:ConceptScheme of skos:Concepts,
+# each with a preferred label and perhaps a notation. Nothing in such a file is an owl:Class,
+# so the schema import made nothing of it. Each scheme becomes an object type keyed by the
+# concept's local name, with the SKOS facts its concepts use as properties; the concepts
+# themselves become that type's reference data when the import asks for individuals.
+
+_SKOS_PROPERTIES = (
+    ("prefLabel", SKOS + "prefLabel", "string"),
+    ("notation", SKOS + "notation", "string"),
+    ("altLabels", SKOS + "altLabel", "array"),
+    ("definition", SKOS + "definition", "string"),
+    ("broader", SKOS + "broader", "array"),
+)
+
+
+def _skos_schemes(graph: "_Graph", manifest: Dict[str, Any], own_subjects: set,
+                  notes: List[Dict[str, Any]]) -> Dict[str, Tuple[IRI, List[IRI]]]:
+    schemes = sorted((scheme for scheme in graph.subjects_of_type(SKOS + "ConceptScheme")
+                      if isinstance(scheme, IRI) and scheme not in own_subjects), key=lambda term: term.value)
+    if not schemes:
+        return {}
+    members: Dict[IRI, List[IRI]] = {scheme: [] for scheme in schemes}
+    homeless = 0
+    for concept in sorted(graph.subjects_of_type(SKOS + "Concept"), key=lambda term: str(getattr(term, "value", term))):
+        if not isinstance(concept, IRI) or concept in own_subjects:
+            continue
+        owners = {scheme for predicate in ("inScheme", "topConceptOf") for scheme in graph.values(concept, SKOS + predicate)
+                  if scheme in members}
+        owners.update(scheme for scheme in schemes if concept in graph.values(scheme, SKOS + "hasTopConcept"))
+        if not owners:
+            homeless += 1
+        for scheme in owners:
+            members[scheme].append(concept)
+    if homeless:
+        notes.append({"code": "CONCEPTS_WITHOUT_SCHEME", "subject": "",
+                      "message": f"{homeless} skos:Concept(s) name no scheme in this file; they were left out"})
+    taken = {str(item.get("id")) for item in manifest["object_types"]}
+    read: Dict[str, Tuple[IRI, List[IRI]]] = {}
+    for scheme in schemes:
+        concepts = members[scheme]
+        if not concepts:
+            continue
+        type_id = _api_name(local_name(scheme.value), taken, "Scheme")
+        properties: Dict[str, Any] = {"id": {"type": "string", "base_type": "string", "required": True,
+                                             "description": "The concept's local name"}}
+        for name, predicate, base_type in _SKOS_PROPERTIES:
+            if any(graph.values(concept, predicate) for concept in concepts):
+                properties[name] = {"type": _runtime_type(base_type), "base_type": base_type, "required": False}
+        manifest["object_types"].append({
+            "id": type_id,
+            "display_name": _label(graph, scheme, SKOS + "prefLabel") or _label(graph, scheme, RDFS + "label") or local_name(scheme.value),
+            "description": _label(graph, scheme, SKOS + "definition") or _label(graph, scheme, RDFS + "comment"),
+            "primary_key": "id",
+            "title_key": "prefLabel" if "prefLabel" in properties else "id",
+            "properties": properties,
+        })
+        read[type_id] = (scheme, concepts)
+        notes.append({"code": "SKOS_SCHEME_READ", "subject": scheme.value,
+                      "message": f"concept scheme read as object type {type_id} with {len(concepts)} concept(s), "
+                                 "which become its reference data when the import carries individuals"})
+    return read
+
+
+def _skos_rows(graph: "_Graph", concepts: List[IRI]) -> List[Dict[str, Any]]:
+    rows: List[Dict[str, Any]] = []
+    for concept in concepts:
+        row: Dict[str, Any] = {"id": local_name(concept.value)}
+        for name, predicate, base_type in _SKOS_PROPERTIES:
+            if name == "broader":
+                values = sorted(local_name(term.value) for term in graph.values(concept, predicate) if isinstance(term, IRI))
+            elif base_type == "array":
+                values = sorted({term.lexical for term in graph.values(concept, predicate) if isinstance(term, Literal)})
+            else:
+                values = _label(graph, concept, predicate)
+            if values:
+                row[name] = values
+        rows.append(row)
+    return rows
 
 
 def _stored_keys(graph: _Graph) -> List[str]:
@@ -2183,6 +2273,12 @@ def jsonschema_instances_to_records(document: Dict[str, Any], instances: Any, *,
 REFERENCE_ROW_LIMIT = 10_000
 
 
+def _not_skos_link(link: Any) -> bool:
+    """A reference between individuals that is not one SKOS's rows already carry (broader)."""
+    text = json.dumps(link, default=str)
+    return not any(word in text for word in ("broader", "narrower", "inScheme", "topConceptOf", "hasTopConcept"))
+
+
 def individuals_as_reference_data(triples: List[Triple], result: ImportResult) -> ImportResult:
     """Carry a model file's typed individuals into the manifest as reference data (I27).
 
@@ -2200,7 +2296,10 @@ def individuals_as_reference_data(triples: List[Triple], result: ImportResult) -
     notes = [note for note in result.report.get("notes") or [] if note.get("code") != "INDIVIDUALS_SKIPPED"]
     blocks: List[Dict[str, Any]] = []
     total = 0
+    skos = result.skos or {}
     for class_name, rows in sorted(records["records"].items()):
+        if skos and class_name in ("Concept", "ConceptScheme") and class_name not in types:
+            continue  # read below, scheme by scheme (I34)
         item = types.get(class_name)
         key = (item or {}).get("primary_key")
         if not item or not key:
@@ -2222,7 +2321,21 @@ def individuals_as_reference_data(triples: List[Triple], result: ImportResult) -
         if kept:
             blocks.append({"object_type_id": class_name, "rows": kept})
             total += len(kept)
-    if records.get("links"):
+    if skos:
+        graph = _Graph(triples)
+        for type_id, (_, concepts) in sorted(skos.items()):
+            kept, seen = [], set()
+            for row in _skos_rows(graph, concepts):
+                if row["id"] in seen:
+                    notes.append({"code": "DUPLICATE_DIFFERS", "subject": type_id,
+                                  "message": f"two concepts share the local name {row['id']}; the first was kept"})
+                    continue
+                seen.add(row["id"])
+                kept.append(row)
+            blocks.append({"object_type_id": type_id, "rows": kept})
+            total += len(kept)
+    links = [link for link in records.get("links") or [] if not skos or _not_skos_link(link)]
+    if links:
         notes.append({"code": "INDIVIDUAL_LINKS_NOT_CARRIED", "subject": "",
                       "message": "references between individuals are not reference data; load them with rdf-records after installing"})
     if total > REFERENCE_ROW_LIMIT:
