@@ -313,6 +313,7 @@ def _type_primary_key(item: Dict[str, Any]) -> Optional[str]:
 
 
 def _reference_data_issues(manifest: Dict[str, Any], object_types: List[Any]) -> List[Dict[str, str]]:
+    from .runtime import validate_object_properties
     """Reference data (I24): rows of this package's own types that install with them.
 
     `reference_data` is a list of `{"object_type_id": <a type of this package>, "rows": [...]}`.
@@ -363,6 +364,11 @@ def _reference_data_issues(manifest: Dict[str, Any], object_types: List[Any]) ->
             unknown = sorted(set(row) - properties)
             if unknown:
                 issues.append({"severity": "ERROR", "path": row_path, "message": f"Properties not on '{type_id}': {', '.join(unknown)}"})
+                continue
+            # The checks install makes on each row, made here, so that a row install would
+            # refuse is found when the version is validated, with its place (I58).
+            for message in validate_object_properties(None, row, schema=item.get("properties") or {})[:5]:
+                issues.append({"severity": "ERROR", "path": row_path, "message": f"Primary key '{value}': {message}"})
     if total > REFERENCE_ROW_LIMIT:
         issues.append({"severity": "ERROR", "path": "reference_data",
                        "message": f"{total} rows; a package carries at most {REFERENCE_ROW_LIMIT}. Load larger data with a pipeline"})

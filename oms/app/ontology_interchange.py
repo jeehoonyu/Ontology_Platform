@@ -3032,13 +3032,29 @@ def individuals_as_reference_data(triples: List[Triple], result: ImportResult) -
             continue
         declared = set(item.get("properties") or {})
         kept, seen, dropped = [], set(), set()
+        several: Dict[str, List[str]] = {}
         for row in rows:
             values = {name: value for name, value in row.items() if name in declared}
             dropped.update(name for name in row if name not in declared and not name.startswith("_") and name != "id")
+            for name, value in list(values.items()):
+                spec = item["properties"].get(name) or {}
+                if isinstance(value, list) and property_base_type(spec) != "array" and name != key:
+                    # A property that holds one value, given several (FIBO gives a currency two
+                    # numeric codes): the first in order is kept and the rest reported (I58).
+                    if not value:
+                        values.pop(name)
+                        continue
+                    values[name] = sorted(value, key=str)[0]
+                    if len(value) > 1:
+                        several.setdefault(name, []).append(str(row.get("id")))
             if values.get(key) in (None, "") or str(values[key]) in seen:
                 continue
             seen.add(str(values[key]))
             kept.append(values)
+        for name, holders in sorted(several.items()):
+            notes.append({"code": "SEVERAL_VALUES", "subject": class_name,
+                          "message": f"{len(holders)} individual(s) ({', '.join(holders[:5])}) give several values of {name}, "
+                                     "which holds one; the first in order was kept"})
         if dropped:
             notes.append({"code": "VALUES_NOT_CARRIED", "subject": class_name,
                           "message": f"values of {', '.join(sorted(dropped))}, which {class_name} does not declare, were left out"})
