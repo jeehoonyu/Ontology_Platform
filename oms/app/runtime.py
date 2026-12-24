@@ -2307,6 +2307,12 @@ def hydrate_objects(
     object_id_expr = step.get("object_id")
     property_map = step.get("property_map") or {}
     upsert = bool(step.get("upsert", True))
+    # The field holding the IRI a record was read from (`_iri` in what `rdf-records` writes).
+    # An object's id is its IRI's last segment, so two IRIs can give one id: the IRI is kept
+    # in the object's lineage, and a record from another IRI is refused rather than written
+    # over it (decision D8).
+    iri_field = step.get("iri_field")
+    batch_iris: Dict[str, str] = {}
     hydrated_records: List[Dict[str, Any]] = []
     materialized = 0
     updated = 0
@@ -2377,6 +2383,18 @@ def hydrate_objects(
                 "pipeline_run_id": run_id,
                 "operation": "map_to_ontology",
             }
+            iri = record.get(iri_field) if iri_field else None
+            if isinstance(iri, str) and iri:
+                earlier = batch_iris.get(str(object_id))
+                if earlier is None and existing is not None and existing.object_type_id == object_type_id:
+                    recorded = (existing.lineage or {}).get("iri") if isinstance(existing.lineage, dict) else None
+                    earlier = recorded if isinstance(recorded, str) and recorded else None
+                if earlier and earlier != iri:
+                    raise ValueError(f"ObjectInstance '{object_id}' came from <{earlier}>, and this record is <{iri}>: "
+                                     "two IRIs with one last segment give one id, so load one of them under another "
+                                     "id prefix")
+                batch_iris[str(object_id)] = iri
+                lineage["iri"] = iri
             if existing:
                 if existing.project_id != object_type.project_id:
                     raise ValueError(f"ObjectInstance '{object_id}' belongs to another project; object ids are unique "
@@ -2386,7 +2404,10 @@ def hydrate_objects(
                 # properties, validated against this type's schema, and kept its own type.
                 # Pipeline Builder rejects the same row as OBJECT_ID_CONFLICT.
                 if existing.object_type_id != object_type_id:
-                    raise ValueError(f"ObjectInstance '{object_id}' belongs to another object type")
+                    recorded = (existing.lineage or {}).get("iri") if isinstance(existing.lineage, dict) else None
+                    detail = (f" (it came from <{recorded}>, and this record is <{iri}>)"
+                              if isinstance(recorded, str) and recorded and isinstance(iri, str) and iri and recorded != iri else "")
+                    raise ValueError(f"ObjectInstance '{object_id}' belongs to another object type{detail}")
                 if not upsert:
                     raise ValueError(f"ObjectInstance '{object_id}' already exists")
                 existing.source_asset_id = source_asset_id
