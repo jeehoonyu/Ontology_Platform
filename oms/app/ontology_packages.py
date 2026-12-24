@@ -273,6 +273,7 @@ def _validate_manifest(db: Session, manifest: Dict[str, Any]) -> Dict[str, Any]:
         ).first()
         if not dependency_version:
             issues.append({"severity": "ERROR", "path": f"dependencies[{index}]", "message": "Dependency is not published"})
+    issues.extend(_reference_data_issues(manifest, object_types))
     errors = sum(1 for issue in issues if issue["severity"] == "ERROR")
     return {
         "status": "PASS" if errors == 0 else "FAIL",
@@ -282,6 +283,75 @@ def _validate_manifest(db: Session, manifest: Dict[str, Any]) -> Dict[str, Any]:
         "pitfalls": ontology_pitfalls.scan(manifest) if not errors else None,
         "validated_at": _now(),
     }
+
+
+REFERENCE_ROW_LIMIT = 10_000
+
+
+def _type_primary_key(item: Dict[str, Any]) -> Optional[str]:
+    profile = item.get("profile") if isinstance(item.get("profile"), dict) else {}
+    return item.get("primary_key") or profile.get("primary_key")
+
+
+def _reference_data_issues(manifest: Dict[str, Any], object_types: List[Any]) -> List[Dict[str, str]]:
+    """Reference data (I24): rows of this package's own types that install with them.
+
+    `reference_data` is a list of `{"object_type_id": <a type of this package>, "rows": [...]}`.
+    Each row is the object's properties; its primary key value names it, so a type with
+    reference data must declare a primary key, and no two rows of a type may share one."""
+    reference = manifest.get("reference_data")
+    if reference is None:
+        return []
+    if not isinstance(reference, list):
+        return [{"severity": "ERROR", "path": "reference_data", "message": "reference_data must be an array"}]
+    issues: List[Dict[str, str]] = []
+    types = {str(item.get("id")): item for item in object_types if isinstance(item, dict)}
+    seen_types: set = set()
+    total = 0
+    for index, block in enumerate(reference):
+        path = f"reference_data[{index}]"
+        if not isinstance(block, dict) or not isinstance(block.get("rows"), list):
+            issues.append({"severity": "ERROR", "path": path, "message": "Each entry needs object_type_id and a rows array"})
+            continue
+        type_id = str(block.get("object_type_id") or "")
+        item = types.get(type_id)
+        if item is None:
+            issues.append({"severity": "ERROR", "path": path, "message": f"'{type_id}' is not an object type of this package"})
+            continue
+        if type_id in seen_types:
+            issues.append({"severity": "ERROR", "path": path, "message": f"'{type_id}' has more than one reference_data entry"})
+            continue
+        seen_types.add(type_id)
+        key = _type_primary_key(item)
+        if not key:
+            issues.append({"severity": "ERROR", "path": path, "message": f"'{type_id}' needs a primary_key to carry reference data"})
+            continue
+        properties = {name for name in (item.get("properties") or {}) if not str(name).startswith("__")}
+        values: set = set()
+        for row_index, row in enumerate(block["rows"]):
+            total += 1
+            row_path = f"{path}.rows[{row_index}]"
+            if not isinstance(row, dict):
+                issues.append({"severity": "ERROR", "path": row_path, "message": "A row is an object of property values"})
+                continue
+            value = row.get(key)
+            if value in (None, "") or isinstance(value, (dict, list)):
+                issues.append({"severity": "ERROR", "path": row_path, "message": f"The row has no value for the primary key '{key}'"})
+                continue
+            if str(value) in values:
+                issues.append({"severity": "ERROR", "path": row_path, "message": f"Primary key '{value}' appears twice"})
+            values.add(str(value))
+            unknown = sorted(set(row) - properties)
+            if unknown:
+                issues.append({"severity": "ERROR", "path": row_path, "message": f"Properties not on '{type_id}': {', '.join(unknown)}"})
+    if total > REFERENCE_ROW_LIMIT:
+        issues.append({"severity": "ERROR", "path": "reference_data",
+                       "message": f"{total} rows; a package carries at most {REFERENCE_ROW_LIMIT}. Load larger data with a pipeline"})
+    return issues
+
+
+def _reference_object_id(namespace: str, type_id: str, key_value: Any) -> str:
+    return _resource_id(namespace, f"{type_id}.{key_value}")
 
 
 def _package_dict(db: Session, row: OntologyPackage, principal: Principal,
@@ -880,6 +950,9 @@ def _install(package_id: str, version: str, body: PackageInstallRequest, princip
         return {"dry_run": True, "package_id": package_id, "version": version, "target_project_id": body.target_project_id,
                 "namespace": body.namespace, "installed_resources": installed_resources,
                 "previous_version": previous.version if previous else None, "impact": impact,
+                # Reference rows are written only by the install itself (I24); the preview counts them.
+                "reference_rows": sum(len(block.get("rows") or []) for block in manifest.get("reference_data") or []
+                                      if isinstance(block, dict)),
                 "would_be_refused": bool(impact["newly_invalid_objects"] or impact["newly_invalid_links"]) and not body.allow_invalid_objects}
     if (impact["newly_invalid_objects"] or impact["newly_invalid_links"]) and not body.allow_invalid_objects:
         db.rollback()
@@ -887,6 +960,11 @@ def _install(package_id: str, version: str, body: PackageInstallRequest, princip
             "message": "This version would make objects or links already stored break its rules; fix them, or "
                        "install with allow_invalid_objects",
             "impact": impact})
+    reference = _install_reference_data(db, manifest, object_id_map, previous, package_id=package_id, version=version,
+                                        installation_id=installation_id, namespace=body.namespace,
+                                        project_id=body.target_project_id, actor=principal.id)
+    prior_state.extend(reference.pop("prior_state"))
+    impact["reference_data"] = reference
     installation = OntologyPackageInstallation(id=installation_id, package_id=package_id, package_version_id=row.id, version=version, target_project_id=body.target_project_id, namespace=body.namespace, status="ACTIVE", installed_resources=installed_resources, prior_state=prior_state, previous_installation_id=previous.id if previous else None, installed_by=principal.id, installed_at=now, rolled_back_at=None)
     db.add(installation)
     if previous:
@@ -895,6 +973,114 @@ def _install(package_id: str, version: str, body: PackageInstallRequest, princip
                                                                         "newly_invalid_objects": impact["newly_invalid_objects"], "newly_invalid_links": impact["newly_invalid_links"]})
     db.commit()
     return {"id": installation.id, "package_id": package_id, "version": version, "target_project_id": body.target_project_id, "namespace": body.namespace, "status": installation.status, "installed_resources": installed_resources, "previous_installation_id": installation.previous_installation_id, "installed_at": now, "impact": impact}
+
+
+def _install_reference_data(db: Session, manifest: Dict[str, Any], object_id_map: Dict[str, str],
+                            previous: Optional["OntologyPackageInstallation"], *, package_id: str, version: str,
+                            installation_id: str, namespace: str, project_id: str, actor: str) -> Dict[str, Any]:
+    """Write a version's reference data into the installed types (I24).
+
+    Each row becomes the object `<namespace>__<type>.<key>`, written through the object write
+    path, so it is validated and its history recorded. A row that exists already must have
+    been written by this package in this namespace. Rows the previous version carried and this
+    one does not are retired, not deleted, as a materialization retires rows it no longer
+    produces. `prior_state` lets a rollback restore each row."""
+    from . import object_writes, ontology_runtime_v1
+
+    wanted: Dict[str, Dict[str, Any]] = {}
+    type_of: Dict[str, str] = {}
+    for block in manifest.get("reference_data") or []:
+        item = next((entry for entry in manifest.get("object_types") or [] if entry.get("id") == block["object_type_id"]), {})
+        key = _type_primary_key(item)
+        for row in block["rows"]:
+            object_id = _reference_object_id(namespace, block["object_type_id"], row[key])
+            wanted[object_id] = json.loads(json.dumps(row))
+            type_of[object_id] = object_id_map[block["object_type_id"]]
+    carried: List[str] = []
+    if previous:
+        previous_version = db.query(OntologyPackageVersion).filter(OntologyPackageVersion.id == previous.package_version_id).first()
+        for block in ((previous_version.manifest or {}).get("reference_data") or []) if previous_version else []:
+            item = next((entry for entry in (previous_version.manifest or {}).get("object_types") or []
+                         if entry.get("id") == block.get("object_type_id")), {})
+            key = _type_primary_key(item)
+            carried.extend(_reference_object_id(namespace, block["object_type_id"], row[key]) for row in block.get("rows") or [])
+    existing = _rows_by_key(db, models.ObjectInstance.id, sorted(set(wanted) | set(carried)))
+    result = {"created": 0, "updated": 0, "unchanged": 0, "retired": 0, "prior_state": []}
+    if not wanted and not carried:
+        return result
+    lineage = {"package_id": package_id, "version": version, "namespace": namespace, "installation_id": installation_id}
+    schemas: Dict[str, Dict[str, Any]] = {}
+    resolve = object_writes.schema_resolver(db)
+    types = _rows_by_key(db, models.ObjectType.id, sorted(set(type_of.values())))
+    ontology_runtime_v1.prime_change_versions(db, project_id, list(existing))
+    with ontology_runtime_v1.batched_interval_closes(db):
+        for object_id, properties in wanted.items():
+            current = existing.get(object_id)
+            object_type = types[type_of[object_id]]
+            if object_type.id not in schemas:
+                schemas[object_type.id] = resolve(object_type)
+            if current is not None:
+                owner = (current.lineage or {}).get("package_id"), (current.lineage or {}).get("namespace")
+                if owner != (package_id, namespace) or current.project_id != project_id or current.object_type_id != object_type.id:
+                    raise HTTPException(status_code=409, detail={"message": "A reference data row's object id is taken by an object this "
+                                                                            "package did not write", "object_id": object_id})
+                if dict(current.properties or {}) == properties and current.is_active:
+                    result["unchanged"] += 1
+                    continue
+                result["prior_state"].append({"resource_type": "reference_object", "resource_id": object_id,
+                                              "state": {"properties": dict(current.properties or {}), "is_active": current.is_active}})
+                current.is_active, current.retired_at = True, None
+                current.lineage = {**(current.lineage or {}), **lineage}
+                object_writes.update_object(db, current, properties=properties, merge=False, schema=schemas[object_type.id],
+                                            actor=actor, event_type="ontology.package.reference_updated",
+                                            source_type="ontology_package_installation", source_id=installation_id, lineage=current.lineage)
+                result["updated"] += 1
+            else:
+                result["prior_state"].append({"resource_type": "reference_object", "resource_id": object_id, "state": None})
+                object_writes.create_object(db, object_id=object_id, object_type_id=object_type.id, project_id=project_id,
+                                            properties=properties, schema=schemas[object_type.id], object_type=object_type,
+                                            lineage=lineage, actor=actor, event_type="ontology.package.reference_created",
+                                            source_type="ontology_package_installation", source_id=installation_id)
+                result["created"] += 1
+        for object_id in carried:
+            current = existing.get(object_id)
+            if object_id in wanted or current is None or not current.is_active \
+                    or (current.lineage or {}).get("package_id") != package_id:
+                continue
+            result["prior_state"].append({"resource_type": "reference_object", "resource_id": object_id,
+                                          "state": {"properties": dict(current.properties or {}), "is_active": True}})
+            current.is_active, current.retired_at = False, _now()
+            ontology_runtime_v1.record_object_change(db, current, before_state=dict(current.properties or {}),
+                                                     event_type="ontology.package.reference_retired", actor=actor,
+                                                     source_type="ontology_package_installation", source_id=installation_id)
+            result["retired"] += 1
+    return result
+
+
+def _rollback_reference_data(db: Session, prior_items: List[Dict[str, Any]], installation: "OntologyPackageInstallation",
+                             actor: str) -> None:
+    """Put each reference row back as it was before the install (I24). A row the install
+    created is retired; deleting it would also delete its history."""
+    from . import object_writes, ontology_runtime_v1
+
+    items = [item for item in prior_items if item.get("resource_type") == "reference_object"]
+    rows = _rows_by_key(db, models.ObjectInstance.id, [item["resource_id"] for item in items])
+    for item in reversed(items):
+        current = rows.get(item["resource_id"])
+        if current is None:
+            continue
+        state = item.get("state")
+        if state is None:
+            if current.is_active:
+                current.is_active, current.retired_at = False, _now()
+                ontology_runtime_v1.record_object_change(db, current, before_state=dict(current.properties or {}),
+                                                         event_type="ontology.package.reference_retired", actor=actor,
+                                                         source_type="ontology_package_rollback", source_id=installation.id)
+            continue
+        current.is_active, current.retired_at = bool(state.get("is_active", True)), None if state.get("is_active", True) else _now()
+        object_writes.update_object(db, current, properties=state.get("properties") or {}, merge=False, actor=actor,
+                                    event_type="ontology.package.reference_restored",
+                                    source_type="ontology_package_rollback", source_id=installation.id)
 
 
 @router.get("/ontology-package-installations")
@@ -929,6 +1115,8 @@ def rollback_package_installation(installation_id: str, principal: Principal = D
                     "message": "Another installed package depends on this version; roll that one back first",
                     "dependent_package_id": other.package_id, "dependent_installation_id": other.id})
     prior_items = installation.prior_state or []
+    _rollback_reference_data(db, prior_items, installation, principal.id)
+    db.flush()
     # The live objects of every type the install created, counted in one grouped read per 500
     # types in place of a count per type; the first such type in install order is named.
     created_types = [item["resource_id"] for item in prior_items
@@ -949,6 +1137,7 @@ def rollback_package_installation(installation_id: str, principal: Principal = D
     # two or three reads per resource.
     models_by_type = {"object_type": models.ObjectType, "link_type": models.LinkType, "action_type": models.ActionType}
     ids_by_type: Dict[str, List[str]] = {name: [] for name in models_by_type}
+    prior_items = [item for item in prior_items if item["resource_type"] in models_by_type]
     for item in prior_items:
         ids_by_type[item["resource_type"]].append(item["resource_id"])
     current_rows = {name: _rows_by_key(db, model.id, ids_by_type[name]) for name, model in models_by_type.items()}

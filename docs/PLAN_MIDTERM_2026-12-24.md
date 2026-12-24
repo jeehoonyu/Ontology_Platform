@@ -75,6 +75,6 @@ exception only if a comparison test shows a difference the design does not descr
 | P3 | Done | `test_stream_join_batched.py` (1,074 checks), `test_object_interval_batched.py` (10 checks); suite-cost-regressions doc |
 | P4 | Done (ObjectType) | `test_object_type_project_reads.py` (14 checks); GOAL_TENANCY T11 |
 | P5 | Done | 31 Open conditions rechecked: T7 and G4 to G6 marked Met; counts corrected in T2 and R16; R9 and R13 notes corrected. The rest stay Open, and their next steps feed P7 and P8 |
-| P6 | Planned | |
+| P6 | Done: I24 | `test_package_reference_data.py` (59 checks) |
 | P7 | Waits for D5 | |
 | P8 | Waits for D6 | |

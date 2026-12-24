@@ -132,6 +132,13 @@ shared package first; the link then joins `sig__Signal` to `eq__Ticker` in the s
 A model written in OWL does the same by naming the other package's type by its IRI,
 `urn:ontology-platform:package:equities:1.0.0:Ticker`, which this platform's own export writes.
 
+A shared model can also bring the few rows every project needs, such as the exchanges a
+market model knows. Put them in the version as
+`"reference_data": [{"object_type_id": "Exchange", "rows": [{"code": "XNYS", "name": "NYSE"}]}]`;
+the type must declare a primary key. They install with the types, as `<namespace>__Exchange.XNYS`,
+and follow the version on upgrade and rollback. Larger data still goes through a pipeline or
+`load-records`.
+
 ## Upgrading
 
 Publish the new model as a new version and install it under the same namespace. Give it a
