@@ -3328,6 +3328,23 @@ def _is_object_schema(schema: Any) -> bool:
         and isinstance(schema.get("properties"), dict)
 
 
+def _list_root(document: Any) -> Optional[Dict[str, Any]]:
+    """The object each entry of a document is, when the schema's root is a list of objects
+    declared in place (`{"type": "array", "items": {"properties": ...}}`, as pre-commit's
+    hooks file and S3's CORS rules are): it is the root type, named as a root object is (I77)."""
+    if isinstance(document, dict) and document.get("type") == "array" and not _is_object_schema(document) \
+            and _is_object_schema(document.get("items")):
+        return document["items"]
+    return None
+
+
+def _list_root_ref(document: Any) -> Optional[str]:
+    """The definition each entry is, when the root is a list of references (`items: {$ref}`)."""
+    if isinstance(document, dict) and document.get("type") == "array" and isinstance(document.get("items"), dict):
+        return _ref_name(document["items"].get("$ref"))
+    return None
+
+
 def jsonschema_to_manifest(document: Dict[str, Any], *, package_id: str,
                            layout: Optional[Dict[str, Dict[str, Any]]] = None) -> ImportResult:
     """`layout`, when given, is filled with how each definition's JSON keys map onto the
@@ -3352,6 +3369,14 @@ def jsonschema_to_manifest(document: Dict[str, Any], *, package_id: str,
     objects: List[Tuple[str, Dict[str, Any]]] = [(name, schema) for name, schema in definitions.items() if _is_object_schema(schema)]
     if _is_object_schema(document):
         objects.insert(0, (str(document.get("title") or package_id), document))
+    elif _list_root(document) is not None:
+        entry = dict(_list_root(document) or {})
+        for key in ("title", "description"):
+            if document.get(key) and not entry.get(key):
+                entry[key] = document[key]
+        objects.insert(0, (str(document.get("title") or package_id), entry))
+        note("LIST_ROOT_READ", str(document.get("title") or package_id),
+             "The schema's root is a list of objects: each entry is an object of this type")
     taken: set = set()
     type_ids: Dict[str, str] = {}
     for name, _schema in objects:
@@ -3579,7 +3604,8 @@ def jsonschema_instances_to_records(document: Dict[str, Any], instances: Any, *,
     document = _flatten_all_of(document, _definitions(document))  # its root as the manifest read it (I72)
     by_type = {entry["type_id"]: name for name, entry in layout.items()}
     if isinstance(instances, list):
-        root = str(document.get("title") or package_id) if _is_object_schema(document) else None
+        root = str(document.get("title") or package_id) if _is_object_schema(document) or _list_root(document) is not None \
+            else _list_root_ref(document)
         if root is None or root not in layout:
             raise InterchangeError("A list of instances needs a schema whose root is an object; otherwise send {type: [instances]}")
         batches = [(root, instances)]

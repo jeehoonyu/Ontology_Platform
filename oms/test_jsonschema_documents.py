@@ -9,7 +9,8 @@ now convert (13,598 records, 18,278 links); the rest name no property the root d
 where no one definition is the document's.
 
 A schema with no `title` names its root after the package; `json-records --package` (the
-route's `package_id`) names the records' root the same way (I76).
+route's `package_id`) names the records' root the same way (I76). A root that is a list of
+objects is its entries' type (I77).
 
   python oms/test_jsonschema_documents.py
 """
@@ -96,6 +97,18 @@ MIXED = {"title": "lint", "type": "object", "properties": {"rule": {"enum": [2, 
 mixed_props = oi.import_text(json.dumps(MIXED), "jsonschema", package_id="lint").manifest["object_types"][0]["properties"]
 check((mixed_props["rule"]["base_type"], mixed_props["level"]["base_type"], mixed_props["name"]["base_type"]) == ("json", "double", "string"),
       "an enum's kind is its values' one kind, or json", mixed_props)
+
+# I77: a schema whose root is a list of objects declared in place (pre-commit's hooks file,
+# S3's CORS rules) declared no type at all; each entry is now an object of the root type.
+LISTED = {"title": "hooks", "type": "array", "items": {"type": "object", "required": ["id"],
+                                                       "properties": {"id": {"type": "string"}, "name": {"type": "string"}}}}
+listed = oi.import_text(json.dumps(LISTED), "jsonschema", package_id="hooks")
+check([item["id"] for item in listed.manifest["object_types"]] == ["hooks"], "a list root is its entries' type", listed.manifest["object_types"])
+check(any(note["code"] == "LIST_ROOT_READ" for note in listed.report["notes"]), "and the report says so", listed.report["notes"])
+listed_rows = oi.jsonschema_instances_to_records(LISTED, [{"id": "a", "name": "A"}, {"id": "b"}], id_prefix="h:")
+check(listed_rows["counts"] == {"hooks": 2}, "a list document gives one record an entry", listed_rows["counts"])
+BY_REF = {"type": "array", "items": {"$ref": "#/definitions/hook"}, "definitions": {"hook": LISTED["items"]}}
+check(oi.jsonschema_instances_to_records(BY_REF, [{"id": "a"}])["counts"] == {"hook": 1}, "and a list of references names their definition")
 
 response = client.post("/ontology-packages/json/records", json={"schema": SCHEMA, "instances": DOCUMENT, "id_prefix": "d:"})
 check(response.status_code == 200 and response.json()["counts"] == one["counts"], "the route takes one document", response.text[:300])
