@@ -93,6 +93,17 @@ project with SOSA and SSN installed (76 types):
 | sample-relations | 3 | 0 | two classes the model does not define | |
 | seismograph, tree-height | not read | | | the files use the prefix `ssn:` without declaring it |
 
+## schema.org's own examples
+
+schema.org's examples (`data/examples.txt` and the extension example files) hold 274 examples, of
+which 138 have JSON-LD (the others say "This example is in microdata only"). Each was read and
+turned into records against schema.org 29.2: 137 give 622 records and 411 links between them,
+and one is refused because it names a remote context, which is never fetched. None fails
+otherwise. The notes they raise: references through a property with no link in the model (52),
+a boolean or number for a text property (24), several values of a one-value property (20) and
+an individual of several types (5). Each example takes about 0.3 s, most of it reading the
+model.
+
 ## How to repeat it
 
 Each repository is public. Clone only the paths named above, for example
