@@ -139,7 +139,7 @@ A view that leaves out what someone hid, read by the name of the set it drops. I
 | `workspaces/HistoryQuality.tsx` | 26 | `Report` | `data.version` | text |
 | `workspaces/OntologyManager.tsx` | 661 | `ActionTypeEditor` | ``${objectTypeId}_${displayName}`.toLowerCase().replace(/[^a-z0-9_]+/g, "_").replace(/^_+|_+$/g, "")` | text |
 | `workspaces/OntologyManager.tsx` | 909 | `OntologyRelationshipDesigner` | ``${connection.source}_${connection.target}_link`.replace(/[^a-zA-Z0-9_]/g, "_")` | text |
-| `workspaces/OntologyPackagePanel.tsx` | 156 | `PackageVersionRow` | `version.checksum` | text |
+| `workspaces/OntologyPackagePanel.tsx` | 205 | `PackageVersionRow` | `version.checksum` | text |
 | `workspaces/OntologyRegistryPanel.tsx` | 152 | `OntologyRegistryPanel` | `selected.checksum?` | text |
 | `workspaces/OntologyRegistryPanel.tsx` | 177 | `OntologyRegistryPanel` | `packageInfo.sha256` | text |
 | `workspaces/OpsWorkspace.tsx` | 142 | `IncidentsTab` | `alerts` | request payload |
