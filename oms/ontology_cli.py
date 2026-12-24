@@ -273,6 +273,10 @@ def _add_data(args: argparse.Namespace) -> Dict[str, Any]:
     """rdf-records, then load-records, through the same routes (I60). The records are written to
     a temporary folder unless `--keep-records` names one."""
     prefix = args.id_prefix if args.id_prefix else f"{args.namespace}:"
+    if len(prefix) > 64:
+        raise RuntimeError("The namespace is too long to be the id prefix; give --id-prefix (64 characters at most)")
+    if args.keep_records and args.keep_records.exists() and any(args.keep_records.glob("*.json")):
+        raise RuntimeError(f"{args.keep_records} already holds record files, which would be loaded too; give an empty folder")
     with tempfile.TemporaryDirectory() as scratch:
         folder = args.keep_records or Path(scratch)
         records = execute(argparse.Namespace(command="rdf-records", base_url=args.base_url, token=args.token, input=args.input,

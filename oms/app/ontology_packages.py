@@ -367,7 +367,9 @@ def _reference_data_issues(manifest: Dict[str, Any], object_types: List[Any]) ->
                 continue
             # The checks install makes on each row, made here, so that a row install would
             # refuse is found when the version is validated, with its place (I58).
-            for message in validate_object_properties(None, row, schema=item.get("properties") or {})[:5]:
+            # A null value installs (it is left unset), so it is not held against the row here.
+            for message in [text for text in validate_object_properties(None, row, schema=item.get("properties") or {})
+                            if "got NoneType" not in text][:5]:
                 issues.append({"severity": "ERROR", "path": row_path, "message": f"Primary key '{value}': {message}"})
     if total > REFERENCE_ROW_LIMIT:
         issues.append({"severity": "ERROR", "path": "reference_data",
@@ -1277,22 +1279,29 @@ def export_installation_objects_rdf(installation_id: str, format: str = Query("t
     page = page[:limit]
     ids = [item.id for item in page]
     links: List[tuple] = []
+    links_cut = False
     for start in range(0, len(ids), 500):
-        links.extend(db.query(models.LinkInstance.link_type_id, models.LinkInstance.source_object_id, models.LinkInstance.target_object_id)
+        chunk = (db.query(models.LinkInstance.link_type_id, models.LinkInstance.source_object_id, models.LinkInstance.target_object_id)
                      .filter(models.LinkInstance.project_id == installation.target_project_id,
                              models.LinkInstance.link_type_id.in_(link_ids),
                              models.LinkInstance.source_object_id.in_(ids[start:start + 500]))
-                     .order_by(models.LinkInstance.id).limit(MAX_EXPORT_OBJECTS).all())
+                     .order_by(models.LinkInstance.id).limit(MAX_EXPORT_OBJECTS + 1).all())
+        links_cut = links_cut or len(chunk) > MAX_EXPORT_OBJECTS
+        links.extend(chunk[:MAX_EXPORT_OBJECTS])
     mask = property_masking.for_principal(db, principal, project_ids=[installation.target_project_id], object_type_ids=type_ids)
-    content = ontology_interchange.export_objects(
-        manifest, package_id=installation.package_id, version=installation.version, namespace=installation.namespace,
-        # A value the caller may not see is left out of the file (a masked placeholder would not
-        # be a value of the property's datatype).
-        objects=[(item.id, item.object_type_id, {name: value for name, value in (item.properties or {}).items()
-                                                 if not mask.is_masked(item.object_type_id, name)}) for item in page],
-        links=[tuple(link) for link in links], fmt=format)
+    try:
+        content = ontology_interchange.export_objects(
+            manifest, package_id=installation.package_id, version=installation.version, namespace=installation.namespace,
+            # A value the caller may not see is left out of the file (a masked placeholder would
+            # not be a value of the property's datatype).
+            objects=[(item.id, item.object_type_id, {name: value for name, value in (item.properties or {}).items()
+                                                     if not mask.is_masked(item.object_type_id, name)}) for item in page],
+            links=[tuple(link) for link in links], fmt=format)
+    except ontology_interchange.InterchangeError as exc:
+        raise HTTPException(status_code=422, detail={"message": f"These objects cannot be written as {format}; try another format",
+                                                     "error": str(exc)[:500]})
     return {"format": format, "installation_id": installation.id, "package_id": installation.package_id,
-            "version": installation.version, "objects": len(page), "links": len(links),
+            "version": installation.version, "objects": len(page), "links": len(links), "links_cut": links_cut,
             "next_after": page[-1].id if more and page else None, "content": content}
 
 

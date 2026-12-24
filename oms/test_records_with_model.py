@@ -89,4 +89,13 @@ check(written["link_counts"] == {"offers": 1, "seller": 1} and written["counts"]
 rows = json.loads((Path(tmpdir.name) / "out" / "seller.links.json").read_text())
 check(rows == [{"source_id": "web:42.offers", "target_id": "web:42.offers.seller"}], "with the id prefix on both ends", rows)
 
+# Review fixes: data and model written under https://schema.org/, in one file, still meet.
+HTTPS = MODEL + """<https://shop.example/p/7> a schema:Product ; schema:offers <https://shop.example/o/7> .
+<https://shop.example/o/7> a schema:Offer ; schema:seller <https://shop.example/c/1> .
+<https://shop.example/c/1> a schema:Corporation .
+"""
+in_file = oi.triples_to_records(oi.parse_turtle(HTTPS))
+check(sorted(in_file["records"]) == ["Corporation", "Offer", "Product"] and in_file["link_counts"] == {"offers": 1, "seller": 1},
+      "https data with its model in the same file keeps its class names and links", in_file)
+
 print(f"records with model: {passed} checks passed")

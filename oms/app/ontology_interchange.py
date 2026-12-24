@@ -699,6 +699,32 @@ def export_manifest(manifest: Dict[str, Any], *, package_id: str, version: str, 
     raise InterchangeError("format must be 'turtle', 'jsonld' or 'rdfxml'")
 
 
+def _record_id(iri: str) -> str:
+    """A record's id: the IRI's local name, and for an object this platform exported (I59)
+    the object id it was written from, percent-decoding undone."""
+    if iri.startswith("urn:ontology-platform:package:") and ":object#" in iri:
+        from urllib.parse import unquote
+
+        return unquote(iri.split(":object#", 1)[1])
+    return local_name(iri)
+
+
+def _fits_datatype(value: Any, base_type: str) -> bool:
+    import math
+
+    if base_type == "boolean":
+        return isinstance(value, bool)
+    if base_type in ("byte", "short", "integer", "long"):
+        return isinstance(value, int) and not isinstance(value, bool)
+    if base_type in ("float", "double", "decimal", "number"):
+        return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+    if base_type == "date":
+        return isinstance(value, str) and bool(re.match(r"^-?\d{4,}-\d{2}-\d{2}$", value))
+    if base_type == "timestamp":
+        return isinstance(value, str) and bool(re.match(r"^-?\d{4,}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})?$", value))
+    return True
+
+
 def object_iri(package_id: str, version: str, object_id: str) -> str:
     """An installed object's IRI in its package's data (I59). Its local name, after the `#`, is
     the object id, so the records reader gives the same id back."""
@@ -735,18 +761,28 @@ def export_objects(manifest: Dict[str, Any], *, package_id: str, version: str, n
                 continue
             base_type = property_base_type(declared[name])
             predicate = _term(base, hierarchy.owner(type_id, name), name)
-            values = properties[name] if isinstance(properties[name], list) and base_type == "array" else [properties[name]]
-            for value in values:
-                if value is None:
-                    continue
-                if base_type in ("json", "array") and isinstance(value, (dict, list)):
-                    pairs.append((predicate, _json_lit(value)))
-                elif isinstance(value, bool):
+            value = properties[name]
+            if value is None:
+                continue
+            if base_type in ("json", "array"):
+                # The model's export gives these rdf:JSON, and one JSON value keeps a list whole,
+                # a list of one and an empty list included.
+                pairs.append((predicate, _json_lit(value)))
+            elif _fits_datatype(value, base_type):
+                if isinstance(value, bool):
                     pairs.append((predicate, _lit(value)))
-                elif base_type in _BASE_TO_XSD and base_type != "string":
-                    pairs.append((predicate, Literal(str(value), datatype_for(base_type))))
-                else:
+                elif base_type == "decimal" and isinstance(value, float):
+                    from decimal import Decimal
+
+                    pairs.append((predicate, Literal(format(Decimal(repr(value)), "f"), datatype_for(base_type))))
+                elif base_type == "string":
                     pairs.append((predicate, Literal(str(value))))
+                else:
+                    pairs.append((predicate, Literal(str(value), datatype_for(base_type))))
+            else:
+                # A stored value its type does not allow is kept as text, not written as a
+                # literal of the datatype that other tools would reject.
+                pairs.append((predicate, Literal(str(value))))
         nodes[object_iri(package_id, version, object_id)] = Node(pairs)
     for link_type, source, target in links:
         link_id = link_type[len(prefix):] if link_type.startswith(prefix) else link_type
@@ -1723,7 +1759,8 @@ def _restrictions_as_shapes(triples: List[Triple]) -> Tuple[List[Triple], List[D
             inverse = graph.one(on_property, OWL + "inverseOf") if isinstance(on_property, BNode) else None
             filler = next((value for predicate in ("someValuesFrom", "allValuesFrom", "onClass")
                            if isinstance(value := graph.one(restriction, OWL + predicate), IRI)), None)
-            if isinstance(inverse, IRI) and filler is not None:
+            if isinstance(inverse, IRI) and filler is not None and OWL + "DatatypeProperty" not in graph.types(inverse) \
+                    and graph.types(filler) & {OWL + "Class", RDFS + "Class"}:
                 # `C ⊑ ∃ inverse(P).F`: some F has P to each C (I56). The link F to C is what this
                 # says that a link can hold; how many there are has no form on F, so none is set.
                 inverse_links.add((filler, inverse, subject))
@@ -2551,10 +2588,11 @@ def _model_link_index(triples: List[Triple], graph: "_Graph") -> Dict[Tuple[str,
     for link in manifest.get("link_types", []):
         link_id, source, target = link["id"], link["source_object_type_id"], link["target_object_type_id"]
         suffix = f"_{source}_{target}"
-        names = [link_id] + ([link_id[:link_id.index(suffix)]] if suffix in link_id else [])
+        core = re.sub(r"_\d+$", "", link_id)  # a number _api_name added to keep ids apart
+        names = list(dict.fromkeys([link_id, core] + ([core[:-len(suffix)]] if core.endswith(suffix) else [])))
         for name in names:
             for subject in by_name.get(name, []):
-                if name != link_id and not link_id.startswith(f"{name}{suffix}"):
+                if name not in (link_id, core) and not link_id.startswith(f"{name}{suffix}"):
                     continue
                 index.setdefault((_same_schema(subject.value), source, target), (link_id, False))
                 inverses = [value for value in graph.values(subject, OWL + "inverseOf") if isinstance(value, IRI)]
@@ -2643,13 +2681,15 @@ def triples_to_records(triples: List[Triple], *, id_prefix: str = "", model: Opt
     """
     if not ID_PREFIX_PATTERN.match(id_prefix or ""):
         raise InterchangeError("id_prefix may hold up to 64 letters, digits, '_', '.', ':' or '-'")
-    triples = _name_nested_nodes(triples)
+    # schema.org's two namespaces read as one (its context says http, its release https), in the
+    # data and the model alike, so classes, hierarchy and links meet whichever one each uses.
+    def same(term: Term) -> Term:
+        return IRI(_same_schema(term.value)) if isinstance(term, IRI) else term
+
+    triples = [(same(subject), same(predicate), same(obj)) for subject, predicate, obj in _name_nested_nodes(triples)]
     graph = _Graph(triples)
     if model:
-        # schema.org's two namespaces read as one, for the model's hierarchy and links.
-        def same(term: Term) -> Term:
-            return IRI(_same_schema(term.value)) if isinstance(term, IRI) else term
-        schema_triples = [(same(subject), same(predicate), same(obj)) for subject, predicate, obj in list(model) + triples]
+        schema_triples = [(same(subject), same(predicate), same(obj)) for subject, predicate, obj in list(model)] + triples
         schema_graph = _Graph(schema_triples)
     else:
         schema_triples, schema_graph = triples, graph
@@ -2675,7 +2715,7 @@ def triples_to_records(triples: List[Triple], *, id_prefix: str = "", model: Opt
     ids: Dict[IRI, str] = {}
     used_ids: set = set()
     for subject in sorted(individuals, key=lambda term: term.value):
-        base = f"{id_prefix}{local_name(subject.value)}"
+        base = f"{id_prefix}{_record_id(subject.value)}"
         candidate, suffix = base, 2
         while candidate in used_ids:
             candidate, suffix = f"{base}_{suffix}", suffix + 1

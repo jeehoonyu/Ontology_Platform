@@ -108,6 +108,21 @@ check(again["failed"] == 0 and again["counts"] == {"Desk": 1, "Trade": 2} and su
       and sum(item["links_created"] for item in again["loaded"]) == 0, "add-data loads in one step, and a reload creates nothing twice", again)
 check(client.get(f"/ontology-package-installations/{installation_id}/export/rdf").json()["objects"] == 3, "still three objects")
 
+# Review fixes: ids that need escaping come back as they were, a list of one stays a list, a value
+# its type does not allow is written as text, and a value RDF/XML cannot carry is a 422.
+records = oi.export_objects({"object_types": [{"id": "T", "properties": {"tags": {"base_type": "array"}, "n": {"base_type": "integer"},
+                                                                         "d": {"base_type": "decimal"}}}]},
+                            package_id="p", version="1", namespace="ns",
+                            objects=[("a b#c", "ns__T", {"tags": ["only"], "n": "seven", "d": 1e-07})], links=[], fmt="turtle")
+row = oi.triples_to_records(oi.parse_turtle(records))["records"]["T"][0]
+check(row["id"] == "a b#c" and row["tags"] == ["only"] and row["n"] == "seven" and row["d"] == 1e-07, "awkward values survive", row)
+try:
+    oi.export_objects({"object_types": [{"id": "T", "properties": {"s": {"base_type": "string"}}}]}, package_id="p", version="1",
+                      namespace="ns", objects=[("x", "ns__T", {"s": "a\x01b"})], links=[], fmt="rdfxml")
+    check(False, "a control character in RDF/XML is refused")
+except oi.InterchangeError:
+    check(True, "a control character in RDF/XML is refused")
+
 from app import production_auth  # noqa: E402
 
 viewer = production_auth.Principal("vic", "Vic", "vic@example.test", ["viewer"], ["view"], organization_id="default", project_ids=["default"])

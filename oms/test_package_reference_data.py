@@ -233,6 +233,10 @@ conflict = install("3.0.0", expect=409)
 check(conflict["detail"]["object_id"] == "mkt__Exchange.XTKS", "a row whose id another writer holds is refused", conflict["detail"])
 wrong = copy.deepcopy(BASE)
 wrong["reference_data"][0]["rows"].append({"code": "XHKG", "name": "Hong Kong", "opens": "half past nine"})
+nullable = copy.deepcopy(BASE)
+nullable["reference_data"][0]["rows"][1]["opens"] = None
+create("3.9.0", nullable)
+check(validate("3.9.0")["status"] == "PASS", "a null value, which install leaves unset, does not fail validation")
 create("4.0.0", wrong)
 # Since I58 the row is found when the version is validated, with its place, not at install.
 found = [issue for issue in validate("4.0.0")["issues"] if issue["severity"] == "ERROR"]
