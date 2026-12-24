@@ -138,6 +138,10 @@ as 23,058 types, 144,478 properties and 18,784 links, none failing otherwise. Al
 from their Turtle export unchanged. 103 of them give no types, because they describe their
 request and response bodies inline in each operation and have no `components.schemas`.
 
+The older Swagger 2.0 form keeps its schemas under `definitions`, which the reader already
+read: 150 of the directory's `swagger.yaml` files (one per provider) give 149 that import, as
+4,311 types and 4,322 links, all reading back unchanged; one is not YAML the safe loader reads.
+
 ## How to repeat it
 
 Each repository is public. Clone only the paths named above, for example
