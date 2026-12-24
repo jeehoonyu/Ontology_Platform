@@ -728,10 +728,18 @@ def _validate_property_constraints(name: str, spec: Dict[str, Any]) -> None:
         raise HTTPException(status_code=422, detail=errors)
 
 
-def _validate_property_pairs(name: str, spec: Dict[str, Any], names: set) -> None:
+def _validate_property_pairs(name: str, spec: Dict[str, Any], properties: Dict[str, Any],
+                             original_name: Optional[str] = None) -> None:
+    """The pair rules `spec` declares, and those other properties declare against it (I33),
+    checked against the type's properties as they will stand."""
     from . import property_pairs
 
-    errors = property_pairs.declaration_errors(name, spec, names)
+    errors = property_pairs.declaration_errors(name, spec, {**properties, name: spec})
+    for other, rule, named in property_pairs.declared(properties):
+        if other != name and named in (name, original_name):
+            problem = property_pairs.ordering_error(other, rule, properties[other], name, spec)
+            if problem:
+                errors.append(problem)
     if errors:
         raise HTTPException(status_code=422, detail=errors)
 
@@ -1299,7 +1307,7 @@ def add_object_type_property(object_type_id: str, body: ObjectTypePropertyCreate
     name = str(body.name).strip()
     _validate_property_spec(name, body.base_type, body.status, set(properties.keys()))
     _validate_property_constraints(name, body.model_dump())
-    _validate_property_pairs(name, body.model_dump(), set(properties) | {name})
+    _validate_property_pairs(name, body.model_dump(), properties)
     properties[name] = _stored_property_spec(
         base_type=body.base_type,
         status=body.status,
@@ -1373,7 +1381,9 @@ def update_object_type_property(object_type_id: str, property_name: str, body: O
     status = str(patch.get("status") or existing.get("status") or "active")
     _validate_property_spec(next_name, base_type, status, set(properties.keys()), original_name=property_name)
     _validate_property_constraints(next_name, {**existing, **patch})
-    _validate_property_pairs(next_name, {**existing, **patch}, (set(properties) - {property_name}) | {next_name})
+    _validate_property_pairs(next_name, {**existing, **patch, "base_type": base_type},
+                             {key: value for key, value in properties.items() if key != property_name},
+                             original_name=property_name)
     required = bool(patch["required"]) if "required" in patch else bool(existing.get("required"))
     display_name = patch["display_name"] if "display_name" in patch else existing.get("display_name")
     indexed = bool(patch["indexed"]) if "indexed" in patch else bool(existing.get("indexed"))

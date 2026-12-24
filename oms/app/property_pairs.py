@@ -120,9 +120,33 @@ def object_failures(schema: Dict[str, Any], properties: Dict[str, Any]) -> List[
     return broken
 
 
-def declaration_errors(name: str, spec: Dict[str, Any], names: Iterable[str]) -> List[str]:
-    """What is wrong with the pair rules `spec` declares, given the type's property names."""
-    known = set(names)
+_KINDS = {"integer": "number", "long": "number", "short": "number", "byte": "number", "float": "number",
+          "double": "number", "decimal": "number", "number": "number", "date": "date", "timestamp": "instant",
+          "datetime": "instant", "string": "text", "array": "list"}
+
+
+def _kind(spec: Any) -> Optional[str]:
+    if not isinstance(spec, dict):
+        return None
+    return _KINDS.get(str(spec.get("base_type") or spec.get("type") or "string"))
+
+
+def ordering_error(name: str, rule: str, spec: Any, other: str, other_spec: Any) -> Optional[str]:
+    """Why `name` cannot be ordered against `other`, or None. A list's values could be anything,
+    so a list is let through; two kinds that never compare would refuse every object that holds both."""
+    if rule not in ("less_than", "less_than_or_equals"):
+        return None
+    mine, theirs = _kind(spec), _kind(other_spec)
+    if "list" in (mine, theirs):
+        return None
+    if mine is None or theirs is None or mine != theirs:
+        return (f"Property '{name}' {rule} names '{other}', and a {spec.get('base_type') if isinstance(spec, dict) else spec} "
+                f"cannot be ordered against a {other_spec.get('base_type') if isinstance(other_spec, dict) else other_spec}")
+    return None
+
+
+def declaration_errors(name: str, spec: Dict[str, Any], properties: Dict[str, Any]) -> List[str]:
+    """What is wrong with the pair rules `spec` declares, given the type's properties by name."""
     errors: List[str] = []
     for rule in PAIR_KEYS:
         other = spec.get(rule)
@@ -132,6 +156,10 @@ def declaration_errors(name: str, spec: Dict[str, Any], names: Iterable[str]) ->
             errors.append(f"Property '{name}' {rule} must name a property")
         elif other == name:
             errors.append(f"Property '{name}' {rule} cannot name the property itself")
-        elif other not in known:
+        elif other not in properties:
             errors.append(f"Property '{name}' {rule} names '{other}', which the type does not have")
+        else:
+            problem = ordering_error(name, rule, spec, other, properties[other])
+            if problem:
+                errors.append(problem)
     return errors

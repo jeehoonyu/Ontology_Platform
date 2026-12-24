@@ -115,6 +115,15 @@ refused = ok(client.delete("/ontology/object-types/lease/properties/finish"), "a
 check("startDate" in json.dumps(refused), "is refused, naming the rule", refused)
 ok(client.patch("/ontology/object-types/lease/properties/startDate", json={"less_than_or_equals": "finish"}),
    "a second rule on the same property")
+ok(client.post("/ontology/object-types/lease/properties", json={"name": "rent", "base_type": "double"}), "add a number")
+refused = ok(client.post("/ontology/object-types/lease/properties", json={"name": "signed", "base_type": "date", "less_than": "rent"}),
+             "a date ordered against a number", 422)
+check("cannot be ordered" in json.dumps(refused), "is refused when declared, since every object holding both would be refused", refused)
+refused = ok(client.patch("/ontology/object-types/lease/properties/finish", json={"base_type": "double"}),
+             "changing the named property to a kind that cannot be ordered", 422)
+check("startDate" in json.dumps(refused), "is refused too, naming the rule that orders against it", refused)
+ok(client.post("/ontology/object-types/lease/properties", json={"name": "deposit", "base_type": "integer", "less_than_or_equals": "rent"}),
+   "an integer ordered against a double is fine")
 
 # --- 5. SHACL export and import ----------------------------------------------------------------------
 
