@@ -105,6 +105,43 @@ with SessionLocal() as db:
         check(exc.status_code == 422, "and so is a create after such an update")
     db.rollback()
 
+# A long batch reads the property's values once, and stays exact.
+from sqlalchemy import event  # noqa: E402
+
+from app.database import engine  # noqa: E402
+
+with SessionLocal() as db:
+    statements = []
+    listener = lambda conn, cursor, statement, *rest: statements.append(statement)  # noqa: E731
+    event.listen(engine, "before_cursor_execute", listener)
+    try:
+        for index in range(60):
+            object_writes.create_object(db, object_id=f"batch{index}", object_type_id="company", project_id="default",
+                                        properties={"code": f"batch{index}", "lei": f"LEI{index}"}, actor="test",
+                                        event_type="created", source_type="test")
+    finally:
+        event.remove(engine, "before_cursor_execute", listener)
+    scans = [statement for statement in statements if "FROM object_instances" in statement and "SELECT" in statement]
+    check(len(scans) <= object_writes.UNIQUE_CACHE_AFTER + 2,
+          "a batch of 60 unique writes reads the type about 20 times, not 60", len(scans))
+    try:
+        object_writes.create_object(db, object_id="batch_dup", object_type_id="company", project_id="default",
+                                    properties={"code": "batch_dup", "lei": "LEI7"}, actor="test", event_type="created", source_type="test")
+        check(False, "a repeat late in a long batch is still refused")
+    except HTTPException as exc:
+        check(exc.status_code == 422, "a repeat late in a long batch is still refused")
+    db.delete(db.get(models.ObjectInstance, "batch8"))
+    object_writes.create_object(db, object_id="batch_reuse", object_type_id="company", project_id="default",
+                                properties={"code": "batch_reuse", "lei": "LEI8"}, actor="test", event_type="created", source_type="test")
+    check(True, "a value freed by a delete in the same transaction may be taken again")
+    b10 = db.get(models.ObjectInstance, "batch10")
+    object_writes.update_object(db, b10, properties={"lei": "LEI10b"}, actor="test", event_type="updated", source_type="test")
+    object_writes.create_object(db, object_id="batch_moved", object_type_id="company", project_id="default",
+                                properties={"code": "batch_moved", "lei": "LEI10"}, actor="test", event_type="created", source_type="test")
+    check(True, "and so may a value an update moved away")
+    db.rollback()
+check(SessionLocal().info.get("unique_values") is None, "the kept values do not outlive the transaction")
+
 # Stored duplicates, written before the rule, are counted.
 with SessionLocal() as db:
     for object_id in ("d1", "d2", "d3"):

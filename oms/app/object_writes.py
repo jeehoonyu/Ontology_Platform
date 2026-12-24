@@ -30,10 +30,17 @@ from __future__ import annotations
 from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import HTTPException
-from sqlalchemy import Text, cast
+from sqlalchemy import Text, cast, event
 from sqlalchemy.orm import Session
 
 from . import models
+
+
+def _rows_of_type(db: Session, object_type_id: str):
+    """Every object of a type, whichever project holds it. Only uniqueness reads this way: a value
+    is unique across the type, and narrowing to the caller's project would answer "free" for a
+    value another project's object holds. A caller names no object it was not allowed to see."""
+    return db.query(models.ObjectInstance).filter(models.ObjectInstance.object_type_id == object_type_id)
 
 
 def holding_value(db: Session, object_type_id: str, key: str, value: Any) -> List[models.ObjectInstance]:
@@ -45,7 +52,7 @@ def holding_value(db: Session, object_type_id: str, key: str, value: Any) -> Lis
     `5` and `"5"` stay distinct as they were. Any other value keeps the full scan, because
     its text form differs between databases and a narrowing must never drop a match.
     """
-    query = db.query(models.ObjectInstance).filter(models.ObjectInstance.object_type_id == object_type_id)
+    query = _rows_of_type(db, object_type_id)
     if isinstance(value, (str, int)) and not isinstance(value, bool):
         query = query.filter(cast(models.ObjectInstance.properties[key].as_string(), Text) == str(value))
     return [row for row in query.all() if (row.properties or {}).get(key) == value]
@@ -175,26 +182,86 @@ def _validate_against(object_type: models.ObjectType, properties: Dict[str, Any]
     return validate_object_properties(object_type, properties or {}, schema=schema)
 
 
+# After this many checks of one property in one transaction, its values are read once and kept
+# for the rest of the transaction: a batch of N writes then costs one read, not N scans.
+UNIQUE_CACHE_AFTER = 20
+_UNIQUE_KEY = "unique_values"
+
+
+def _value_key(value: Any) -> Any:
+    import json
+
+    return json.dumps(value, sort_keys=True, default=str) if isinstance(value, (dict, list)) else (type(value).__name__, value)
+
+
+def _flush_pending(db: Session) -> None:
+    if any(isinstance(item, models.ObjectInstance) for item in (*db.new, *db.dirty, *db.deleted)):
+        db.flush()
+
+
+def _held(db: Session, object_type_id: str, name: str, value: Any, object_id: Optional[str]) -> bool:
+    """Whether another object of the type holds `value` in `name`, as the database says once pending writes are flushed."""
+    _flush_pending(db)
+    return any(row.id != object_id for row in holding_value(db, object_type_id, name, value))
+
+
 def unique_errors(db: Session, object_type_id: str, schema: Dict[str, Any], properties: Dict[str, Any],
-                  object_id: Optional[str]) -> List[str]:
+                  object_id: Optional[str], before: Optional[Dict[str, Any]] = None) -> List[str]:
     """A refusal for each `unique` property whose value another object of the type holds (I38).
 
     Only a type that declares a unique property pays for this check. Objects created or changed
     earlier in the same transaction are flushed first, because the session does not flush on its
     own and a batch that writes the same value twice must be refused like two separate writes.
-    A text or integer value is found through the database; another kind of value reads the type."""
+
+    A long batch would scan the type once per write. So once a property has been checked
+    UNIQUE_CACHE_AFTER times in a transaction, its values are read once into the session and
+    kept current by each write that passes; the cache is dropped at commit or rollback. A value
+    the cache says is taken is confirmed against the database before it is refused, so an object
+    deleted meanwhile never causes a false refusal."""
     names = [name for name, spec in (schema or {}).items()
              if isinstance(spec, dict) and spec.get("unique") and str(spec.get("status", "active")).lower() == "active"
              and (properties or {}).get(name) is not None]
     if not names:
         return []
-    if any(isinstance(item, models.ObjectInstance) for item in (*db.new, *db.dirty)):
-        db.flush()
+    store = db.info.setdefault(_UNIQUE_KEY, {})
     errors: List[str] = []
     for name in names:
-        if any(row.id != object_id for row in holding_value(db, object_type_id, name, properties[name])):
+        key = (object_type_id, name)
+        value = properties[name]
+        entry = store.setdefault(key, {"checks": 0, "values": None})
+        entry["checks"] += 1
+        if entry["values"] is None and entry["checks"] > UNIQUE_CACHE_AFTER:
+            _flush_pending(db)
+            values: Dict[Any, set] = {}
+            for row in _rows_of_type(db, object_type_id):
+                held = (row.properties or {}).get(name)
+                if held is not None:
+                    values.setdefault(_value_key(held), set()).add(row.id)
+            entry["values"] = values
+        if entry["values"] is None:
+            taken = _held(db, object_type_id, name, value, object_id)
+        else:
+            holders = entry["values"].get(_value_key(value), set()) - {object_id}
+            taken = bool(holders) and _held(db, object_type_id, name, value, object_id)
+        if taken:
             errors.append(f"Property '{name}' must be unique, and another object of this type already holds this value")
+    if not errors and object_id is not None:
+        # The write will go ahead: keep any cache of these properties current.
+        for name in names:
+            entry = store.get((object_type_id, name))
+            if entry and entry["values"] is not None:
+                if before and before.get(name) is not None:
+                    entry["values"].get(_value_key(before[name]), set()).discard(object_id)
+                entry["values"].setdefault(_value_key(properties[name]), set()).add(object_id)
     return errors
+
+
+def _drop_unique_cache(session: Session, *args: Any) -> None:
+    session.info.pop(_UNIQUE_KEY, None)
+
+
+for _event in ("after_commit", "after_rollback", "after_soft_rollback"):
+    event.listen(Session, _event, _drop_unique_cache)
 
 
 def _object_type(db: Session, object_type_id: str) -> Optional[models.ObjectType]:
@@ -305,7 +372,7 @@ def update_object(
         after = drop_unrepresentable_nulls(live, after)
         errors = _validate_against(declared, after, live)
         changed = {name: value for name, value in after.items() if before.get(name) != value}
-        errors = errors or unique_errors(db, instance.object_type_id, live, changed, instance.id)
+        errors = errors or unique_errors(db, instance.object_type_id, live, changed, instance.id, before)
         if errors:
             raise HTTPException(status_code=422, detail=errors)
 
