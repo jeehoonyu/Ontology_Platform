@@ -283,11 +283,16 @@ check([issue["code"] for issue in validation["issues"]] == ["pipeline_unknown_op
 
 # --- 4. Upgrading a package over stored objects (I14) ------------------------------------------
 
-def publish(version_id, content):
+def publish(version_id, content, allow_breaking=False):
     imported = ok(client.post("/ontology-packages/logistics/versions/import-rdf",
                               json={"version": version_id, "format": "turtle", "content": content}), f"import {version_id}", 201)
-    ok(client.post(f"/ontology-packages/logistics/versions/{version_id}/publish", json={"expected_checksum": imported["checksum"]}),
-       f"publish {version_id}")
+    if allow_breaking:
+        # 1.x to 1.y with a breaking change is refused unless the publisher says so (I23).
+        refused = ok(client.post(f"/ontology-packages/logistics/versions/{version_id}/publish",
+                                 json={"expected_checksum": imported["checksum"]}), f"publish {version_id} as it is", 409)
+        check(refused["detail"]["breaking_changes"], "is refused, naming the breaking changes", refused["detail"])
+    ok(client.post(f"/ontology-packages/logistics/versions/{version_id}/publish",
+                   json={"expected_checksum": imported["checksum"], "allow_breaking": allow_breaking}), f"publish {version_id}")
     return imported
 
 
@@ -486,7 +491,7 @@ with SessionLocal() as db:
                                source_object_id="depot2:s2", target_object_id="depot2:yvr", properties={}, created_at=1))
     db.commit()
 ONE_SHIPMENT_PER_SITE = MODEL.replace("lg:storedAt a owl:ObjectProperty ;", "lg:storedAt a owl:ObjectProperty, owl:InverseFunctionalProperty ;")
-publish("1.2.0", ONE_SHIPMENT_PER_SITE)
+publish("1.2.0", ONE_SHIPMENT_PER_SITE, allow_breaking=True)
 preview = ok(client.post("/ontology-packages/logistics/versions/1.2.0/install/preview",
                          json={"target_project_id": "depot2", "namespace": "lg2"}), "preview a tighter link type")
 links_impact = preview["impact"]["by_link_type"]["lg2__storedAt"]

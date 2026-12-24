@@ -576,6 +576,139 @@ def _emit_join_pairs(
     return emitted
 
 
+# The batched join below replaced the per-event one on 24 December 2026
+# (docs/DESIGN_BATCHED_JOIN_AND_INTERVAL_CLOSE_2026-12-23.md, section 1). The per-event
+# functions above stay, unchanged, as the reference `test_stream_join_batched.py` compares
+# against; setting this to False runs them.
+JOIN_BATCHING = True
+
+
+class _JoinBatch:
+    """One batch's join state, read once, so each event matches in memory.
+
+    Today's per-event path flushes each new input before the next event's match query, so
+    event k sees every input stored before the run plus those of events 1..k-1. This keeps the
+    same two sets: `prior` (read before the loop, for the batch's keys and time range) and the
+    inputs the loop creates, appended in event order. Receipts and opposite records are read
+    for the whole batch, and receipts the loop adds are remembered, which is what the flushed
+    per-event receipt query saw.
+    """
+
+    def __init__(self, db: Session, processor: StreamProcessor, records: List[streaming.StreamRecord]):
+        self.db, self.processor = db, processor
+        self.tolerance = float(processor.join_time_tolerance_seconds or 0)
+        keys: set = set()
+        times: List[float] = []
+        record_ids = [record.id for record in records]
+        self.existing: Dict[str, StreamJoinInput] = {}
+        for start in range(0, len(record_ids), 500):
+            for row in db.query(StreamJoinInput).filter(
+                    StreamJoinInput.project_id == processor.project_id,
+                    StreamJoinInput.processor_id == processor.id,
+                    StreamJoinInput.record_id.in_(record_ids[start:start + 500])).all():
+                self.existing[row.record_id] = row
+                # A stored input is matched with its own key and time, so they bound the read too.
+                keys.add(row.join_key)
+                times.append(row.event_time)
+        for record in records:
+            side = "right" if record.stream_id == processor.join_stream_id else "left"
+            key_field = processor.join_right_key if side == "right" else processor.join_left_key
+            join_key = _join_key(dict(record.payload or {}), str(key_field))
+            event_time = _event_time(record, processor.timestamp_field)
+            if join_key is not None and event_time is not None:
+                keys.add(join_key)
+                times.append(event_time)
+        # (side, join_key) -> inputs: those stored before the run, then the run's own.
+        self.inputs: Dict[tuple, List[StreamJoinInput]] = {}
+        ordered_keys = sorted(keys)
+        if times:
+            low, high = min(times) - self.tolerance, max(times) + self.tolerance
+            for start in range(0, len(ordered_keys), 500):
+                for row in db.query(StreamJoinInput).filter(
+                        StreamJoinInput.project_id == processor.project_id,
+                        StreamJoinInput.processor_id == processor.id,
+                        StreamJoinInput.join_key.in_(ordered_keys[start:start + 500]),
+                        StreamJoinInput.event_time >= low,
+                        StreamJoinInput.event_time <= high).all():
+                    self.inputs.setdefault((row.side, row.join_key), []).append(row)
+        involved = set(record_ids) | {row.record_id for rows in self.inputs.values() for row in rows}
+        self.receipts: set = set()
+        batch_ids = sorted(set(record_ids))
+        for start in range(0, len(batch_ids), 500):
+            chunk = batch_ids[start:start + 500]
+            for column in (StreamJoinReceipt.left_record_id, StreamJoinReceipt.right_record_id):
+                self.receipts.update((left, right) for left, right in db.query(
+                    StreamJoinReceipt.left_record_id, StreamJoinReceipt.right_record_id).filter(
+                    StreamJoinReceipt.project_id == processor.project_id,
+                    StreamJoinReceipt.processor_id == processor.id, column.in_(chunk)))
+        self.records: Dict[str, streaming.StreamRecord] = {record.id: record for record in records}
+        self.records.update(_stream_records(db, involved - set(self.records)))
+
+    def input_for(self, record: streaming.StreamRecord, *, side: str, join_key: str, event_time: float) -> StreamJoinInput:
+        row = self.existing.get(record.id)
+        if row is not None:
+            return row
+        row = StreamJoinInput(
+            id=_id("joininput"), processor_id=self.processor.id, project_id=self.processor.project_id,
+            record_id=record.id, stream_id=record.stream_id, side=side,
+            join_key=join_key, event_time=event_time, created_at=_now(),
+        )
+        self.db.add(row)
+        self.existing[record.id] = row
+        self.inputs.setdefault((side, join_key), []).append(row)
+        return row
+
+    def emit(self, current: StreamJoinInput, run: StreamProcessingRun, outputs: List[Dict[str, Any]]) -> int:
+        processor = self.processor
+        current_record = self.records.get(current.record_id)
+        if current_record is None:
+            raise HTTPException(status_code=409, detail="Join input record is missing")
+        opposite_side = "right" if current.side == "left" else "left"
+        low, high = current.event_time - self.tolerance, current.event_time + self.tolerance
+        matches = sorted((row for row in self.inputs.get((opposite_side, current.join_key), [])
+                          if low <= row.event_time <= high),
+                         key=lambda row: (row.event_time, row.record_id))
+        emitted = 0
+        for opposite in matches:
+            left = current if current.side == "left" else opposite
+            right = opposite if current.side == "left" else current
+            if (left.record_id, right.record_id) in self.receipts:
+                continue
+            opposite_record = self.records.get(opposite.record_id)
+            if opposite_record is None:
+                raise HTTPException(status_code=409, detail="Opposite join input record is missing")
+            left_record = current_record if current.side == "left" else opposite_record
+            right_record = opposite_record if current.side == "left" else current_record
+            digest = hashlib.sha256(
+                f"{processor.id}\x1f{left.record_id}\x1f{right.record_id}".encode("utf-8")
+            ).hexdigest()
+            output_id = f"stream_join_{digest}"
+            outputs.append({
+                "_stream_join_id": output_id,
+                "processor_id": processor.id,
+                "join_type": processor.join_type,
+                "match_status": "MATCHED",
+                "join_key": current.join_key,
+                "left_record_id": left.record_id,
+                "right_record_id": right.record_id,
+                "left_event_time": left.event_time,
+                "right_event_time": right.event_time,
+                "event_time_delta_seconds": abs(left.event_time - right.event_time),
+                "left": dict(left_record.payload or {}),
+                "right": dict(right_record.payload or {}),
+            })
+            self.db.add(StreamJoinReceipt(
+                id=f"joinreceipt_{digest}", processor_id=processor.id,
+                project_id=processor.project_id, left_record_id=left.record_id,
+                right_record_id=right.record_id, output_record_id=output_id,
+                join_key=current.join_key, left_event_time=left.event_time,
+                right_event_time=right.event_time, run_id=run.id, created_at=_now(),
+            ))
+            self.receipts.add((left.record_id, right.record_id))
+            emitted += 1
+        return emitted
+
+
 def _outer_sides(processor: StreamProcessor) -> tuple[str, ...]:
     if processor.join_type == "left":
         return ("left",)
@@ -908,6 +1041,7 @@ def execute_batch(
     states: Dict[str, StreamPartitionState] = {}
     join_outputs: List[Dict[str, Any]] = []
     touched_join_keys: set[str] = set()
+    join_batch = _JoinBatch(db, processor, records) if processor.join_stream_id and JOIN_BATCHING else None
     for index, record in enumerate(records, start=1):
         payload = dict(record.payload or {})
         side = "right" if processor.join_stream_id and record.stream_id == processor.join_stream_id else "left"
@@ -941,7 +1075,10 @@ def execute_batch(
             calculated_watermark = state.max_event_time - processor.allowed_lateness_seconds
             state.watermark = max(state.watermark, calculated_watermark) if state.watermark is not None else calculated_watermark
             state.processed_count += 1
-            if processor.join_stream_id and join_key is not None:
+            if processor.join_stream_id and join_key is not None and join_batch is not None:
+                join_input = join_batch.input_for(record, side=side, join_key=join_key, event_time=event_time)
+                run.joins_emitted += join_batch.emit(join_input, run, join_outputs)
+            elif processor.join_stream_id and join_key is not None:
                 join_input = _join_input(
                     db, processor, record, side=side, join_key=join_key, event_time=event_time,
                 )
@@ -981,6 +1118,10 @@ def execute_batch(
         run.records_processed += 1
         if inject_failure_after_records and index >= inject_failure_after_records:
             raise RuntimeError("Injected stream processor failure")
+    if join_batch is not None:
+        # The outer-join and compaction queries below read the inputs and receipts this run
+        # added, which the per-event path had flushed one at a time.
+        db.flush()
     run.windows_emitted = _emit_closed_windows(db, processor, states)
     run.outer_joins_emitted = _emit_outer_unmatched(
         db, processor, run, join_outputs,

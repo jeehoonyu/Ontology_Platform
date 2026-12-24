@@ -1,6 +1,28 @@
 # Design · Batched stream joins and batched interval closes
 
-23 December 2026 · Status: **proposed, waiting for approval** · Nothing here is implemented
+23 December 2026 · Status: **implemented 24 December 2026**, after approval ("Merge them if tests pass")
+
+Both fixes landed as described, with three refinements found while building them:
+
+- **Interval closes.** Events added in the batch are closed when each write arrives, from an
+  index built once, rather than at exit; the result is the same as the per-write walk and the
+  code needs no second pass. Stored rows keep every boundary an object's writes recorded, in
+  order, not only the first, because a stored open interval can start between two of the
+  batch's boundaries and today's second `UPDATE` closes it. Events the batch indexed are kept
+  out of the stored `UPDATE`. If the block raises, the closes recorded so far are still
+  applied before the error propagates, because a backfill records the failure and commits
+  what was written. The bulk `UPDATE` takes 250 objects a statement.
+- **Stream joins.** The candidate read is also bounded by the keys and times of inputs that
+  already existed for the batch's records, since those are matched with their own stored
+  values. The per-event functions stay as the reference behind
+  `stream_processing.JOIN_BATCHING`, which the comparison test switches off.
+- **Order of equal event times.** Matches are sorted by (`event_time`, `record_id`) in Python,
+  where the per-event query sorted in SQL. For record ids, which are lower-case hex, the two
+  orders agree on SQLite and on PostgreSQL collations; for other ids a non-C PostgreSQL
+  collation could order ties differently.
+
+Measured: 1,000 join events, 7,621 statements before and 189 after; 1,000 updated objects,
+1,000 interval `UPDATE`s before and at most 4 after.
 
 Two routes of condition K10 in `GOAL_CONTINUOUS.md` still run one statement shape about
 once per record. [suite-cost-regressions-2026-12-14.md](suite-cost-regressions-2026-12-14.md)

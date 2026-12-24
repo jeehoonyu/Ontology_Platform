@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import Integer, JSON, String, UniqueConstraint, func
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
-from . import models, models_action, ontology_core, ontology_interchange, ontology_pitfalls, semantic_scope, tenancy
+from . import models, models_action, ontology_core, ontology_interchange, ontology_package_diff, ontology_pitfalls, semantic_scope, tenancy
 from .database import Base, get_db
 from .production_auth import Principal, require_permission
 
@@ -123,6 +123,9 @@ class PackageRdfImport(BaseModel):
 
 class PackagePublishRequest(BaseModel):
     expected_checksum: Optional[str] = None
+    # A breaking change published under the same major version (1.x to 1.y) is refused unless
+    # the publisher says so (I23).
+    allow_breaking: bool = False
 
 
 class PackageInstallRequest(BaseModel):
@@ -170,6 +173,25 @@ def _validate_manifest(db: Session, manifest: Dict[str, Any]) -> Dict[str, Any]:
     object_ids = [str(row.get("id", "")) for row in object_types if isinstance(row, dict)]
     if len(object_ids) != len(set(object_ids)):
         issues.append({"severity": "ERROR", "path": "object_types", "message": "Object type IDs must be unique"})
+    # The object types of each declared, published dependency, which links and mutations may
+    # name as `<package_id>:<type_id>` (I22).
+    dependency_types: Dict[str, set] = {}
+    for dependency in manifest.get("dependencies") or []:
+        if isinstance(dependency, dict) and dependency.get("package_id") and dependency.get("version"):
+            published = db.query(OntologyPackageVersion).filter(
+                OntologyPackageVersion.package_id == dependency["package_id"],
+                OntologyPackageVersion.version == dependency["version"],
+                OntologyPackageVersion.status == "PUBLISHED",
+            ).first()
+            if published:
+                dependency_types[str(dependency["package_id"])] = {
+                    str(item.get("id")) for item in (published.manifest or {}).get("object_types") or [] if isinstance(item, dict)}
+
+    def known_type(reference: Any) -> bool:
+        package_id, type_id = split_type_reference(reference)
+        if package_id is None:
+            return type_id in object_ids
+        return type_id in dependency_types.get(package_id, set())
     # I4 of GOAL_ONTOLOGY_INTERCHANGE_2026-12-22: what install and the runtime would otherwise
     # take on trust. A base type the platform does not know validates every value as a
     # string or not at all; a primary key on a base type that cannot be a key cannot
@@ -220,15 +242,17 @@ def _validate_manifest(db: Session, manifest: Dict[str, Any]) -> Dict[str, Any]:
             continue
         for position, mutation in enumerate((row.get("rules") or {}).get("object_mutations") or [] if isinstance(row.get("rules"), dict) else []):
             target = mutation.get("object_type_id") if isinstance(mutation, dict) else None
-            if target and str(target) not in object_ids:
+            if target and not known_type(target):
                 issues.append({"severity": "ERROR", "path": f"action_types[{index}].rules.object_mutations[{position}]",
-                               "message": f"Mutation targets object type '{target}', which this package does not contain; once installed it would write nowhere"})
+                               "message": f"Mutation targets object type '{target}', which this package does not contain and no declared dependency holds; once installed it would write nowhere"})
     for index, row in enumerate(link_types):
         if not isinstance(row, dict) or not API_NAME.match(str(row.get("id", ""))):
             issues.append({"severity": "ERROR", "path": f"link_types[{index}].id", "message": "A valid API name is required"})
             continue
-        if row.get("source_object_type_id") not in object_ids or row.get("target_object_type_id") not in object_ids:
-            issues.append({"severity": "ERROR", "path": f"link_types[{index}]", "message": "Link endpoints must be object types in this package"})
+        if not known_type(row.get("source_object_type_id")) or not known_type(row.get("target_object_type_id")):
+            issues.append({"severity": "ERROR", "path": f"link_types[{index}]",
+                           "message": "Link endpoints must be object types in this package, or `<package_id>:<type_id>` of a declared dependency"})
+
         if row.get("cardinality", "MANY_TO_MANY") not in {"ONE_TO_ONE", "ONE_TO_MANY", "MANY_TO_ONE", "MANY_TO_MANY"}:
             issues.append({"severity": "ERROR", "path": f"link_types[{index}].cardinality", "message": "Unsupported cardinality"})
     dependencies = manifest.get("dependencies") or []
@@ -432,8 +456,21 @@ def publish_package_version(package_id: str, version: str, body: PackagePublishR
     validation = _validate_manifest(db, row.manifest or {})
     if validation["status"] != "PASS":
         raise HTTPException(status_code=422, detail={"message": "Package validation failed", "validation": validation})
+    # The newest published version below this one, by semantic version, is what an installer
+    # upgrades from; the change from it decides whether this number is honest (I23).
+    compared = _previous_published(db, package_id, version)
+    change = None
+    if compared is not None:
+        change = ontology_package_diff.diff_manifests(compared.manifest or {}, row.manifest or {})
+        problem = ontology_package_diff.required_bump(compared.version, version, change["breaking"])
+        if problem and not body.allow_breaking:
+            raise HTTPException(status_code=409, detail={"message": problem + ", or publish with allow_breaking",
+                                                         "compared_with": compared.version,
+                                                         "breaking_changes": [item for item in change["changes"] if item["breaking"]]})
     now = _now()
-    row.validation = validation
+    row.validation = {**validation, "compared_with": compared.version if compared is not None else None,
+                      "change_summary": change["summary"] if change else None,
+                      "breaking": change["breaking"] if change else None}
     row.status = "PUBLISHED"
     row.published_at = now
     package.current_version = version
@@ -444,8 +481,44 @@ def publish_package_version(package_id: str, version: str, body: PackagePublishR
     return _version_dict(row)
 
 
+def _previous_published(db: Session, package_id: str, version: str) -> Optional["OntologyPackageVersion"]:
+    """The highest published semantic version below `version`, or None (I23)."""
+    target = ontology_package_diff.parse_version(version)
+    if target is None:
+        return None
+    best = None
+    for row in db.query(OntologyPackageVersion).filter(OntologyPackageVersion.package_id == package_id,
+                                                       OntologyPackageVersion.status == "PUBLISHED").all():
+        parsed = ontology_package_diff.parse_version(row.version)
+        if parsed is not None and parsed < target and (best is None or parsed > best[0]):
+            best = (parsed, row)
+    return best[1] if best else None
+
+
+@router.get("/ontology-packages/{package_id}/versions/{version}/diff/{other_version}")
+def diff_package_versions(package_id: str, version: str, other_version: str, principal: Principal = Depends(require_permission("view")),
+                          db: Session = Depends(get_db)):
+    """What changed from `version` to `other_version`, each change marked breaking or not (I23)."""
+    package = _package(db, package_id)
+    tenancy.assert_project_permission(db, principal, package.owning_project_id, "view")
+    older, newer = _version(db, package_id, version), _version(db, package_id, other_version)
+    change = ontology_package_diff.diff_manifests(older.manifest or {}, newer.manifest or {})
+    return {"package_id": package_id, "from": version, "to": other_version, **change,
+            "version_problem": ontology_package_diff.required_bump(version, other_version, change["breaking"])}
+
+
 def _resource_id(namespace: str, source_id: str) -> str:
     return f"{namespace}__{source_id}"
+
+
+def split_type_reference(reference: Any) -> tuple:
+    """`(package_id, type_id)` for `<package_id>:<type_id>`, a type of a declared dependency
+    (I22); `(None, type_id)` for a type of the package itself. A package id cannot hold ':'."""
+    text = str(reference or "")
+    if ":" in text:
+        package_id, type_id = text.rsplit(":", 1)
+        return package_id, type_id
+    return None, text
 
 
 def _rows_by_key(db: Session, column: Any, keys: List[str]) -> Dict[str, Any]:
@@ -591,6 +664,7 @@ def _install(package_id: str, version: str, body: PackageInstallRequest, princip
     if body.expected_checksum and body.expected_checksum != row.checksum:
         raise HTTPException(status_code=409, detail="Package checksum does not match")
     manifest = row.manifest or {}
+    dependency_namespaces: Dict[str, str] = {}
     for dependency in manifest.get("dependencies") or []:
         installed = db.query(OntologyPackageInstallation).filter(
             OntologyPackageInstallation.package_id == dependency.get("package_id"),
@@ -600,6 +674,7 @@ def _install(package_id: str, version: str, body: PackageInstallRequest, princip
         ).first()
         if not installed:
             raise HTTPException(status_code=409, detail={"message": "Package dependency is not installed", "dependency": dependency})
+        dependency_namespaces[str(dependency.get("package_id"))] = installed.namespace
     previous = db.query(OntologyPackageInstallation).filter(
         OntologyPackageInstallation.package_id == package_id,
         OntologyPackageInstallation.target_project_id == body.target_project_id,
@@ -660,6 +735,16 @@ def _install(package_id: str, version: str, body: PackageInstallRequest, princip
     old_link_counts = ontology_health.link_rule_counts(db, body.target_project_id, list(existing_rows["link_type"]))
     old_link_rules = {link_id: existing_rows["link_type"][link_id].cardinality for link_id in old_link_counts}
     object_id_map = {item["id"]: _resource_id(body.namespace, item["id"]) for item in manifest.get("object_types") or []}
+
+    def installed_type(reference: Any) -> str:
+        """The target project's id for a type the manifest names: its own, or a dependency's (I22)."""
+        package_id, type_id = split_type_reference(reference)
+        if package_id is None:
+            return object_id_map[type_id]
+        if package_id not in dependency_namespaces:
+            raise HTTPException(status_code=409, detail={"message": "A link or action names a package that is not a declared dependency",
+                                                         "reference": str(reference)})
+        return _resource_id(dependency_namespaces[package_id], type_id)
     for item in object_items:
         resource_id = object_id_map[item["id"]]
         existing = existing_rows["object_type"].get(resource_id)
@@ -725,7 +810,7 @@ def _install(package_id: str, version: str, body: PackageInstallRequest, princip
         existing = existing_rows["link_type"].get(resource_id)
         ownership = assert_ownership("link_type", resource_id, existing)
         prior_state.append({"resource_type": "link_type", "resource_id": resource_id, "state": {"display_name": existing.display_name, "description": existing.description, "source_object_type_id": existing.source_object_type_id, "target_object_type_id": existing.target_object_type_id, "cardinality": existing.cardinality} if existing else None})
-        values = {"display_name": item["display_name"], "description": item.get("description"), "source_object_type_id": object_id_map[item["source_object_type_id"]], "target_object_type_id": object_id_map[item["target_object_type_id"]], "cardinality": item.get("cardinality", "MANY_TO_MANY")}
+        values = {"display_name": item["display_name"], "description": item.get("description"), "source_object_type_id": installed_type(item["source_object_type_id"]), "target_object_type_id": installed_type(item["target_object_type_id"]), "cardinality": item.get("cardinality", "MANY_TO_MANY")}
         if existing:
             existing.project_id = body.target_project_id
             for key, value in values.items(): setattr(existing, key, value)
@@ -750,8 +835,9 @@ def _install(package_id: str, version: str, body: PackageInstallRequest, princip
         # another project". I4 of GOAL_ONTOLOGY_INTERCHANGE_2026-12-22.
         rules = json.loads(json.dumps(item.get("rules") or {}))
         for mutation in rules.get("object_mutations") or [] if isinstance(rules, dict) else []:
-            if isinstance(mutation, dict) and mutation.get("object_type_id") in object_id_map:
-                mutation["object_type_id"] = object_id_map[mutation["object_type_id"]]
+            if isinstance(mutation, dict) and mutation.get("object_type_id") and (
+                    mutation["object_type_id"] in object_id_map or split_type_reference(mutation["object_type_id"])[0]):
+                mutation["object_type_id"] = installed_type(mutation["object_type_id"])
         values = {"project_id": body.target_project_id, "display_name": item["display_name"], "description": item.get("description"), "parameters": item.get("parameters") or {}, "rules": {**rules, "__package": {"package_id": package_id, "version": version, "target_project_id": body.target_project_id}}}
         if existing:
             for key, value in values.items(): setattr(existing, key, value)
@@ -775,6 +861,20 @@ def _install(package_id: str, version: str, body: PackageInstallRequest, princip
     impact = _install_impact(db, body.target_project_id, existing_rows["object_type"], existing_profiles,
                              old_schemas, left_in_place)
     impact.update(_link_impact(db, body.target_project_id, existing_rows["link_type"], old_link_counts, old_link_rules))
+    # Packages installed here that declared the version this install replaces (I22): they keep
+    # working, since the namespace and type ids stay, but they name a version no longer active.
+    impact["dependents_on_previous_version"] = []
+    if previous:
+        others = db.query(OntologyPackageInstallation).filter(
+            OntologyPackageInstallation.target_project_id == body.target_project_id,
+            OntologyPackageInstallation.status == "ACTIVE", OntologyPackageInstallation.package_id != package_id).all()
+        other_versions = _rows_by_key(db, OntologyPackageVersion.id, [other.package_version_id for other in others])
+        impact["dependents_on_previous_version"] = sorted(
+            other.package_id for other in others
+            if any(isinstance(dependency, dict) and dependency.get("package_id") == package_id
+                   and dependency.get("version") == previous.version
+                   for dependency in ((other_versions[other.package_version_id].manifest or {}).get("dependencies") or []
+                                      if other.package_version_id in other_versions else [])))
     if dry_run:
         db.rollback()
         return {"dry_run": True, "package_id": package_id, "version": version, "target_project_id": body.target_project_id,
@@ -812,6 +912,22 @@ def rollback_package_installation(installation_id: str, principal: Principal = D
     tenancy.assert_project_permission(db, principal, installation.target_project_id, "restore")
     if installation.status != "ACTIVE":
         raise HTTPException(status_code=409, detail="Only an active installation can be rolled back")
+    # Another package installed in this project that depends on this version, and may link to
+    # its types (I22), would be left depending on a version no longer installed.
+    others = db.query(OntologyPackageInstallation).filter(
+        OntologyPackageInstallation.target_project_id == installation.target_project_id,
+        OntologyPackageInstallation.status == "ACTIVE",
+        OntologyPackageInstallation.id != installation.id,
+    ).all()
+    versions = _rows_by_key(db, OntologyPackageVersion.id, [other.package_version_id for other in others])
+    for other in others:
+        for dependency in ((versions.get(other.package_version_id).manifest or {}).get("dependencies") or []
+                           if versions.get(other.package_version_id) else []):
+            if isinstance(dependency, dict) and dependency.get("package_id") == installation.package_id \
+                    and dependency.get("version") == installation.version:
+                raise HTTPException(status_code=409, detail={
+                    "message": "Another installed package depends on this version; roll that one back first",
+                    "dependent_package_id": other.package_id, "dependent_installation_id": other.id})
     prior_items = installation.prior_state or []
     # The live objects of every type the install created, counted in one grouped read per 500
     # types in place of a count per type; the first such type in install order is named.
