@@ -2215,6 +2215,7 @@ def triples_to_manifest(triples: List[Triple], *, package_id: str) -> ImportResu
                 _apply_property_shape(graph, target, property_shape, new_types, class_ids, property_specs,
                                       property_names, links, link_ids, link_by_prop, note, names_by_owner, pair_rules)
 
+    _settle_fixed_values(property_specs, note)
     # A property the OWL reading left without ends may have one from a shape or a restriction;
     # it is then not reported as having none.
     shaped = {key[0].value for key in link_by_prop if isinstance(key, tuple)}
@@ -2577,17 +2578,32 @@ def _apply_property_shape(graph: _Graph, target: IRI, property_shape: Term, new_
             if head is None:
                 continue
             alternatives = graph.items(head)
+
+            def only(item: Term, keyword_iri: str) -> bool:
+                # An alternative that says anything else (a bound, a pattern, a nested shape)
+                # is not this simple union, and is reported rather than half read.
+                return set((graph.by_subject.get(item) or {})) <= {keyword_iri, RDF_TYPE}
+
             classes = [graph.one(item, SH + "class") for item in alternatives]
             datatypes = [graph.one(item, SH + "datatype") for item in alternatives]
-            if alternatives and all(isinstance(item, IRI) for item in classes) and not any(datatypes):
+            if alternatives and all(isinstance(item, IRI) for item in classes) \
+                    and all(only(item, SH + "class") for item in alternatives):
                 union_classes, union_carried = [item for item in classes if isinstance(item, IRI)], keyword
-            elif alternatives and all(isinstance(item, IRI) for item in datatypes) and not any(classes):
+            elif alternatives and all(isinstance(item, IRI) for item in datatypes) \
+                    and all(only(item, SH + "datatype") for item in alternatives):
+                for item in datatypes:
+                    if isinstance(item, IRI) and base_type_for(item.value) is None:
+                        # As for a datatype stated alone: read as text, and said so.
+                        note("UNKNOWN_DATATYPE", path, f"sh:datatype {item.value} in a union has no base type here; read as string")
                 bases = [base_type_for(item.value) or "string" for item in datatypes if isinstance(item, IRI)]
                 runtime = {_runtime_type(base) for base in bases}
+                widths = ("byte", "short", "integer", "long")
                 if len(set(bases)) == 1:
                     union_type = bases[0]
                 elif runtime == {"string"}:
                     union_type = "string"
+                elif runtime == {"integer"} and set(bases) <= set(widths):
+                    union_type = max(bases, key=widths.index)  # every value is a whole number
                 elif runtime <= {"integer", "number"}:
                     union_type = "decimal" if "decimal" in bases or not ({"float", "double"} & set(bases)) else "double"
                 if union_type is not None:
@@ -2599,6 +2615,10 @@ def _apply_property_shape(graph: _Graph, target: IRI, property_shape: Term, new_
                 note("CLASS_NOT_IMPORTED", path, f"sh:class {alternative.value} is not a class in this file")
                 continue
             _link_for_class(graph, target, path, alternative, max_count, class_ids, links, link_ids, link_by_prop)
+        if max_count == 1 and len(union_classes) > 1:
+            note("CONSTRAINT_NOT_CARRIED", path, "sh:maxCount 1 across the union's classes: each link here allows one, "
+                                                 "so together they allow one of each")
+        _note_unread_on_link(graph, property_shape, path, note, union_carried)
         return
     if isinstance(target_class, IRI):
         if target_class not in new_types:
@@ -2608,6 +2628,34 @@ def _apply_property_shape(graph: _Graph, target: IRI, property_shape: Term, new_
         return
     _apply_value_shape(graph, target, path, property_shape, status, max_count, union_type, union_carried, new_types,
                        class_ids, property_specs, property_names, note, names_by_owner, pair_rules)
+
+
+def _settle_fixed_values(property_specs: Dict[Tuple[IRI, str], Dict[str, Any]], note) -> None:
+    """sh:hasValue with a literal (I67). On a property that holds one value here, of the
+    property's own kind (QUDT gives each of its datatypes a fixed text abbreviation,
+    `sh:hasValue "SI32"`), that value is required and the only one allowed. Of a list it says
+    only that one of the values is this, and a value of another kind than the property's could
+    never be met here; both are reported instead."""
+    for spec in property_specs.values():
+        fixed_values = spec.pop("_fixed_values", None)
+        if not fixed_values:
+            continue
+        for fixed, path in fixed_values:
+            kind = base_type_for(fixed.datatype) or "string"
+            fits = _runtime_type(kind) == _runtime_type(property_base_type(spec)) and property_base_type(spec) not in ("array", "json")
+            if fits and len(fixed_values) == 1 and "enum" not in spec:
+                spec["enum"] = [_literal_value(fixed)]
+                spec["required"] = True
+            else:
+                note("CONSTRAINT_NOT_CARRIED", path, "sh:hasValue on a list, of another kind than the property's, "
+                                                     "or beside another fixed value; not imported")
+
+
+def _note_unread_on_link(graph: "_Graph", property_shape: Term, path: IRI, note, carried: Optional[str]) -> None:
+    """What a property shape that became links says beyond its class, which a link cannot hold."""
+    for predicate in ("node", "or", "and", "xone", "not", "qualifiedValueShape", "hasValue", "in", "nodeKind"):
+        if predicate != carried and graph.one(property_shape, SH + predicate) is not None:
+            note("CONSTRAINT_NOT_CARRIED", path, f"sh:{predicate} has no form on a link; not imported")
 
 
 def _link_for_class(graph: "_Graph", target: IRI, path: IRI, target_class: IRI, max_count: Any, class_ids: Dict[IRI, str],
@@ -2709,13 +2757,10 @@ def _apply_value_shape(graph: "_Graph", target: IRI, path: IRI, property_shape: 
         spec["enum"] = [_literal_value(item) for item in graph.items(members)]
     fixed = graph.one(property_shape, SH + "hasValue")
     has_value_carried = False
-    if isinstance(fixed, Literal) and spec.get("base_type") != "array" and members is None:
-        # A property that holds one value here (no sh:maxCount above 1) and must hold this one
-        # (QUDT gives each of its datatypes a fixed abbreviation, `sh:hasValue "SI32"`): that
-        # value is required and is the only one allowed (I67). Of a list it says only that one
-        # of the values is this, which nothing here states, so it is still reported.
-        spec["enum"] = [_literal_value(fixed)]
-        spec["required"] = True
+    if isinstance(fixed, Literal) and members is None:
+        # Decided once every shape has been read (`_settle_fixed_values`), since a later shape
+        # may make the property a list.
+        spec.setdefault("_fixed_values", []).append((fixed, path))
         has_value_carried = True
     for key, predicate in _PAIR_PREDICATES.items():
         # Read once every property is named (I33): the other property may come later.
@@ -2968,6 +3013,7 @@ def triples_to_records(triples: List[Triple], *, id_prefix: str = "", model: Opt
         return None
     several_types: List[str] = []
     several_values: set = several_out if several_out is not None else set()
+    lexical_forms: Dict[Tuple[str, str, str], str] = {}
 
     def _one_type(kinds: List[str], subject: IRI) -> List[str]:
         """An object here has one type, so an individual of several classes gives one record (I64):
@@ -3032,6 +3078,8 @@ def triples_to_records(triples: List[Triple], *, id_prefix: str = "", model: Opt
                     else:
                         untyped_values += 1
                 record[key] = converted[0] if len(converted) == 1 else converted
+                if len(converted) == 1 and isinstance(values[0], Literal):
+                    lexical_forms[(owner, record["id"], key)] = values[0].lexical  # the text as written (I68)
                 if len(converted) > 1:
                     # Several values, as opposed to one value that is itself a list (an rdf:JSON
                     # array): only these are cut to one below.
@@ -3057,13 +3105,14 @@ def triples_to_records(triples: List[Triple], *, id_prefix: str = "", model: Opt
                         row[name] = sorted(value, key=str)[0]
                         several.setdefault(name, []).append(str(row.get("id")))
                     value = row.get(name)
-                    if (name in specs and name != key and isinstance(value, (bool, int, float))
+                    if (name in specs and name != key and isinstance(value, (bool, int, float)) and "enum" not in specs[name]
                             and property_base_type(specs[name]) not in ("array", "json")
                             and _runtime_type(property_base_type(specs[name])) == "string"):
                         # A boolean or a number where the model's property is text (SOSA's
                         # hasSimpleResult has no range, and an example gives `true`): written as
                         # its text, which loses nothing, rather than failing the file (I68).
-                        row[name] = ("true" if value else "false") if isinstance(value, bool) else str(value)
+                        row[name] = lexical_forms.get((owner, row.get("id"), name)) or (
+                            ("true" if value else "false") if isinstance(value, bool) else str(value))
                         as_text.setdefault(name, []).append(str(row.get("id")))
             for name, holders in sorted(as_text.items()):
                 notes.append({"code": "VALUE_AS_TEXT", "subject": owner,

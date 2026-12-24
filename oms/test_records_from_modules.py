@@ -147,6 +147,12 @@ labels = {row["id"]: row["label"] for row in texty["records"]["Party"]}
 check(labels == {"P2": "true", "P3": "12.5"} and any(n["code"] == "VALUE_AS_TEXT" for n in texty["notes"]),
       "a boolean or number for a text property is its text, and reported", (labels, texty["notes"]))
 
+exact = oi.triples_to_records(oi.parse_turtle('@prefix a: <https://z.example/> .\n@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .\n'
+                                             'a:P4 a a:Party ; a:label "12345678901234567890.123456789"^^xsd:decimal .\n'
+                                             'a:P5 a a:Party ; a:label "007"^^xsd:integer .\n'), model=oi.parse_turtle(MODEL_A))
+check({row["id"]: row["label"] for row in exact["records"]["Party"]} == {"P4": "12345678901234567890.123456789", "P5": "007"},
+      "the text is the value as written, not as a float would print it", exact["records"])
+
 # The route takes several data files, or one, not both.
 files = [{"format": "turtle", "content": DATA_1}, {"format": "turtle", "content": DATA_2}]
 model_files = [{"format": "turtle", "content": MODEL_A}, {"format": "turtle", "content": MODEL_B}]
