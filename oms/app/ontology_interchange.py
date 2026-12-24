@@ -1289,6 +1289,11 @@ _DOCTYPE = re.compile(r"\A(\ufeff?\s*(?:<\?xml[^>]*\?>)?\s*(?:" + _COMMENT + r"\
 _ENTITY = re.compile(r"<!ENTITY\s+([A-Za-z_][\w.-]*)\s+(?:\"([^\"]*)\"|'([^']*)')\s*>")
 _XML_PREDEFINED = {"amp", "lt", "gt", "quot", "apos"}
 MAX_ENTITIES = 1000
+# The file itself is held to MAX_INPUT_BYTES; its namespace abbreviations may lengthen it to four
+# times that, the size a set of files may reach (I63). FIBO's list of the world's markets, 4.75 MB
+# as published, is about 6 MB expanded. Each value is plain text of 2,000 characters at most and
+# refers to nothing, so the growth stays linear in the file.
+MAX_EXPANDED_BYTES = 4 * 5 * 1024 * 1024
 
 
 def _expand_prefix_entities(text: str) -> str:
@@ -1326,8 +1331,8 @@ def _expand_prefix_entities(text: str) -> str:
         size += len(parts[index].encode("utf-8")) + sum(len(entities[found.group(1)].encode("utf-8")) - len(found.group(0))
                                                         for found in references.finditer(parts[index]))
     size += sum(len(parts[index].encode("utf-8")) for index in range(1, len(parts), 2))
-    if size > MAX_INPUT_BYTES:
-        raise InterchangeError(f"Input is larger than {MAX_INPUT_BYTES} bytes once its entities are expanded")
+    if size > MAX_EXPANDED_BYTES:
+        raise InterchangeError(f"Input is larger than {MAX_EXPANDED_BYTES} bytes once its entities are expanded")
     for index in range(0, len(parts), 2):
         parts[index] = references.sub(lambda found: entities[found.group(1)], parts[index])
     return match.group(1) + "".join(parts)
@@ -2572,17 +2577,19 @@ def _same_schema(iri: str) -> str:
     return "http://schema.org/" + iri[len("https://schema.org/"):] if iri.startswith("https://schema.org/") else iri
 
 
-def _model_link_index(triples: List[Triple], graph: "_Graph") -> Dict[Tuple[str, str, str], Tuple[str, bool]]:
+def _model_link_index(triples: List[Triple], graph: "_Graph",
+                      manifest: Optional[Dict[str, Any]] = None) -> Dict[Tuple[str, str, str], Tuple[str, bool]]:
     """(property IRI, source class name, target class name) -> (link type id, reversed).
 
     Read from the model given with the data, so a link record names the link type the schema
     import made: the inverse of an imported property maps onto that link type with its ends
     swapped. A file with no model in it gives an empty index.
     """
-    try:
-        manifest = triples_to_manifest(triples, package_id="records").manifest
-    except InterchangeError:
-        return {}
+    if manifest is None:
+        try:
+            manifest = triples_to_manifest(triples, package_id="records").manifest
+        except InterchangeError:
+            return {}
     # Each property by its local name, read once (a link's id is the name, or the name followed
     # by its two ends when the property gives several links).
     by_name: Dict[str, List[IRI]] = {}
@@ -2682,7 +2689,8 @@ def _name_nested_nodes(triples: List[Triple]) -> List[Triple]:
     return [(swap(subject), predicate, swap(obj)) for subject, predicate, obj in triples]
 
 
-def triples_to_records(triples: List[Triple], *, id_prefix: str = "", model: Optional[List[Triple]] = None) -> Dict[str, Any]:
+def triples_to_records(triples: List[Triple], *, id_prefix: str = "", model: Optional[List[Triple]] = None,
+                       manifest: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """The individuals of `triples` as records, and the references between them as link rows.
 
     `model`, when given, is the model the data was written against, read from its own files
@@ -2734,9 +2742,17 @@ def triples_to_records(triples: List[Triple], *, id_prefix: str = "", model: Opt
                           "message": f"Another individual already has the id {base!r}; this one is {candidate!r}"})
         used_ids.add(candidate)
         ids[subject] = candidate
-    link_index = _model_link_index(schema_triples, schema_graph)
+    # `manifest`, when the caller has just read the same triples as a model, saves reading them twice.
+    link_index = _model_link_index(schema_triples, schema_graph, manifest if not model else None)
+
+    ancestry: Dict[str, List[str]] = {}
 
     def with_ancestors(type_iri: str) -> List[str]:
+        if type_iri not in ancestry:
+            ancestry[type_iri] = _ancestors(type_iri)
+        return ancestry[type_iri]
+
+    def _ancestors(type_iri: str) -> List[str]:
         # An individual typed with a subclass takes part in its superclasses' links.
         names, seen, stack = [], set(), [_same_schema(type_iri)]
         while stack:
@@ -3134,7 +3150,7 @@ def individuals_as_reference_data(triples: List[Triple], result: ImportResult) -
     manifest = result.manifest
     if manifest.get("reference_data"):
         return result
-    records = triples_to_records(triples)
+    records = triples_to_records(triples, manifest=manifest)
     types = {item["id"]: item for item in manifest.get("object_types") or []}
     notes = [note for note in result.report.get("notes") or [] if note.get("code") != "INDIVIDUALS_SKIPPED"]
     blocks: List[Dict[str, Any]] = []

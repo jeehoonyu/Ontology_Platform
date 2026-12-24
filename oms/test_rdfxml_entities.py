@@ -71,10 +71,15 @@ check(refused(document(SUBSET + '<!ENTITY amp "x">')), "an XML entity redefined 
 check(refused(document(SUBSET + '<!ENTITY tag "<b>">')), "an entity that would add markup is refused")
 check(refused(document(body=BODY.replace("&ex;LegalPerson", "&undeclared;LegalPerson", 1))), "an undeclared entity is refused")
 big = '<!ENTITY big "' + "x" * 2000 + '">'
-many = "".join(f'<rdfs:comment>&big;</rdfs:comment>' for _ in range(3000))
+many = "".join(f'<rdfs:comment>&big;</rdfs:comment>' for _ in range(11000))
 flood = document(SUBSET + big, BODY.replace("<rdfs:label>legal person</rdfs:label>", many))
 message = refused(flood)
-check(message and "expanded" in message and len(flood) < oi.MAX_INPUT_BYTES, "an expansion past the input limit is refused", message)
+check(message and "expanded" in message and len(flood) < oi.MAX_INPUT_BYTES, "an expansion past four times the input limit is refused", message)
+# I63: a file under the input limit that its abbreviations lengthen past it, as FIBO's list of
+# markets is, is read.
+long_doc = document(SUBSET + '<!ENTITY long "' + "https://example.org/" + "x" * 1900 + '/">',
+                    BODY.replace("<rdfs:label>legal person</rdfs:label>", "".join("<rdfs:seeAlso rdf:resource=\"&long;\"/>" for _ in range(3000))))
+check(len(long_doc.encode()) < oi.MAX_INPUT_BYTES and not refused(long_doc), "a file its abbreviations lengthen past 5 MB is read")
 check(refused('<!DOCTYPE rdf:RDF SYSTEM "http://example.org/x.dtd">\n' + BODY), "a document type with no internal subset is refused")
 
 # Review fixes: a run of comments with no DOCTYPE does not slow the reader (each part of the

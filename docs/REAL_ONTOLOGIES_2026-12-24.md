@@ -16,6 +16,7 @@ data included.
 | W3C/OGC SOSA | w3c/sdw, `ssn/rdf/sosa.ttl` | 1 | 0.03 MB | 0.01 s | 15 | 28 | 20 | 1 | 0.04 MB | exact |
 | W3C/OGC SSN with SOSA | w3c/sdw, `ssn/integrated/s*.ttl` | 5 | 0.14 MB | 0.06 s | 86 | 97 | 92 | 8 | 0.17 MB | exact |
 | EDM Council FIBO, FND and BE | edmcouncil/fibo, `FND/` and `BE/` (RDF/XML) | 107 | 2.46 MB | 0.72 s | 658 | 533 | 1,006 | 1,149 | 1.24 MB | exact |
+| EDM Council FIBO, all domains | edmcouncil/fibo, every module (191 RDF/XML files, `Metadata*`, `All*` and `About*` left out) | 191 | 12.12 MB | 6.0 s | 3,061 | 2,179 | 12,242 | none (12,706 individuals, over the 10,000 a package carries) | 4.36 MB | exact |
 | schema.org 29.2 | schemaorg/schemaorg, `data/releases/29.2/schemaorg-current-https.ttl` | 1 | 1.07 MB | 0.59 s | 907 | 1,952 | 22,057 | 518 | 3.05 MB | exact |
 | QUDT schema and units | qudt/qudt-public-repo, `src/main/rdf/schema/SCHEMA_QUDT.ttl`, `SCHEMA_QUDT-DATATYPE.ttl`, `vocab/unit/VOCAB_QUDT-UNITS-ALL.ttl` | 3 | 3.42 MB | 1.77 s | 228 | 100 | 3,214 | 3,673 | 2.24 MB | exact |
 
@@ -35,6 +36,9 @@ Through the routes, in a SQLite test database, with `ontology_cli.py`:
   run scores 76 of 100, its warnings being the three types in use with no object view or policy (I61).
 - FIBO FND and BE: `add-model --individuals` with the two folders installs 658 types and 1,149
   reference rows in 3.7 s.
+- FIBO in full has 12,706 individuals, more than the 10,000 rows a package version carries, so
+  the import reports TOO_MANY_INDIVIDUALS and carries none; `add-data` loads them as records into
+  the installed types instead.
 - QUDT schema and units: `add-model --individuals` installs 228 types and 3,673 units in 8 s.
 
 ## What the reports still say, and why
