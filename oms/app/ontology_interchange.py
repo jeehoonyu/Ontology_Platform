@@ -1165,6 +1165,92 @@ def choose_title_key(properties: Dict[str, Any], primary_key: Optional[str]) -> 
     return None, False
 
 
+_CARDINALITY_PREDICATES = {
+    # predicate: (sets sh:minCount, sets sh:maxCount)
+    "cardinality": (True, True), "qualifiedCardinality": (True, True),
+    "minCardinality": (True, False), "minQualifiedCardinality": (True, False),
+    "maxCardinality": (False, True), "maxQualifiedCardinality": (False, True),
+}
+
+
+def _restrictions_as_shapes(triples: List[Triple]) -> Tuple[List[Triple], List[Dict[str, str]]]:
+    """OWL restrictions on a class, read as the SHACL property shapes they correspond to (I29).
+
+    Protégé and most hand-written OWL say "every equity has exactly one ticker" as
+    `:Equity rdfs:subClassOf [ a owl:Restriction ; owl:onProperty :ticker ; owl:cardinality 1 ]`,
+    not with SHACL. The restrictions a class places on one property become one property shape
+    on that class: `owl:onProperty` the path; a minimum cardinality of one or more, or
+    `owl:someValuesFrom`, `sh:minCount`; a maximum `sh:maxCount`; and a datatype or class from
+    `owl:someValuesFrom`, `owl:allValuesFrom`, `owl:onDataRange` or `owl:onClass` (else the
+    object property's `rdfs:range`) its `sh:datatype` or `sh:class`. So a restriction makes a
+    property required, or a link many-to-one, exactly as the equivalent shape would. This is
+    the closed-world reading SHACL makes of the same words; OWL's own open-world semantics would
+    infer instead of refuse. Restrictions of another kind (`owl:hasValue`, an inverse or a
+    property chain) are reported."""
+    graph = _Graph(triples)
+    notes: List[Dict[str, str]] = []
+    gathered: Dict[Tuple[IRI, IRI], Dict[str, Any]] = {}
+    read = 0
+    for subject, predicates in list(graph.by_subject.items()):
+        if not isinstance(subject, IRI):
+            continue
+        for restriction in predicates.get(RDFS + "subClassOf", []):
+            if not isinstance(restriction, BNode) or OWL + "Restriction" not in graph.types(restriction):
+                continue
+            on_property = graph.one(restriction, OWL + "onProperty")
+            if not isinstance(on_property, IRI):
+                notes.append({"code": "RESTRICTION_NOT_CARRIED", "subject": subject.value,
+                              "message": "an owl:Restriction on an inverse or anonymous property has no property here"})
+                continue
+            if graph.one(restriction, OWL + "hasValue") is not None:
+                notes.append({"code": "RESTRICTION_NOT_CARRIED", "subject": subject.value,
+                              "message": f"owl:hasValue on {on_property.value} fixes a value, which has no form here"})
+                continue
+            read += 1
+            entry = gathered.setdefault((subject, on_property), {"min": None, "max": None, "filler": None})
+            for predicate, (sets_min, sets_max) in _CARDINALITY_PREDICATES.items():
+                value = _number(graph.one(restriction, OWL + predicate))
+                if isinstance(value, (int, float)):
+                    if sets_min and value >= 1:
+                        entry["min"] = max(entry["min"] or 0, int(value))
+                    if sets_max:
+                        entry["max"] = int(value) if entry["max"] is None else min(entry["max"], int(value))
+            for predicate in ("someValuesFrom", "allValuesFrom", "onDataRange", "onClass"):
+                value = graph.one(restriction, OWL + predicate)
+                if isinstance(value, IRI):
+                    entry["filler"] = entry["filler"] or value
+                    if predicate == "someValuesFrom":
+                        entry["min"] = max(entry["min"] or 0, 1)
+                    break
+    extra: List[Triple] = []
+    for counter, ((subject, on_property), entry) in enumerate(sorted(gathered.items(), key=lambda item: (item[0][0].value, item[0][1].value)), 1):
+        filler = entry["filler"]
+        if filler is None and OWL + "ObjectProperty" in graph.types(on_property):
+            ranged = graph.one(on_property, RDFS + "range")
+            filler = ranged if isinstance(ranged, IRI) else None
+            if filler is None:
+                notes.append({"code": "RESTRICTION_NOT_CARRIED", "subject": subject.value,
+                              "message": f"a restriction on the object property {on_property.value} names no class, and the property has no range"})
+                continue
+        shape, path = BNode(f"restriction_shape_{counter}"), BNode(f"restriction_{counter}")
+        extra.append((shape, IRI(RDF_TYPE), IRI(SH + "NodeShape")))
+        extra.append((shape, IRI(SH + "targetClass"), subject))
+        extra.append((shape, IRI(SH + "property"), path))
+        extra.append((path, IRI(SH + "path"), on_property))
+        if entry["min"]:
+            extra.append((path, IRI(SH + "minCount"), Literal(str(entry["min"]), XSD + "integer")))
+        if entry["max"] is not None:
+            extra.append((path, IRI(SH + "maxCount"), Literal(str(entry["max"]), XSD + "integer")))
+        if filler is not None:
+            is_datatype = (filler.value.startswith(XSD) or filler.value in (RDFS + "Literal", RDF_LANG_STRING)
+                           or RDFS + "Datatype" in graph.types(filler))
+            extra.append((path, IRI(SH + ("datatype" if is_datatype else "class")), filler))
+    if read:
+        notes.append({"code": "RESTRICTIONS_READ_AS_SHAPES", "subject": "",
+                      "message": f"{read} owl:Restriction(s) were read as the SHACL property shapes they correspond to"})
+    return extra, notes
+
+
 def triples_to_manifest(triples: List[Triple], *, package_id: str) -> ImportResult:
     """Read OWL classes and properties and SHACL shapes into a package manifest.
 
@@ -1173,8 +1259,9 @@ def triples_to_manifest(triples: List[Triple], *, package_id: str) -> ImportResu
     from the standard terms; whatever has no place in a manifest is listed in the
     report rather than dropped silently.
     """
-    graph = _Graph(triples)
-    notes: List[Dict[str, str]] = []
+    restriction_triples, restriction_notes = _restrictions_as_shapes(triples)
+    graph = _Graph(list(triples) + restriction_triples)
+    notes: List[Dict[str, str]] = list(restriction_notes)
 
     def note(code: str, subject: Any, message: str) -> None:
         notes.append({"code": code, "subject": subject.value if isinstance(subject, IRI) else str(subject), "message": message})
