@@ -26,7 +26,8 @@ class ObjectType(Base):
 @event.listens_for(ObjectType, "before_insert")
 @event.listens_for(ObjectType, "before_update")
 def _settle_object_type_project(mapper, connection, target) -> None:
-    """Every write settles the type's second record of its project (decision D3)."""
+    """Every write drops the type's second record of its project where it agrees with the
+    column (decision D3); a write never moves a type by it."""
     from . import semantic_scope  # it imports this module
     project_id, properties, _conflict = semantic_scope.settle_manager_project(target.project_id, target.properties)
     if properties is not target.properties:

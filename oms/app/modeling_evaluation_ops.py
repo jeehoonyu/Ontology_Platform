@@ -868,6 +868,12 @@ def evaluate(objective_id: str, body: MevEvaluateRequest,
         predictions, actuals, rows = _score_eval_dataset(db, objective, ds)
         probability, predictions_source = None, "server"
     else:
+        # Predictions the caller sends are measured by no one but the caller, and the gate judges
+        # what is stored here: sending them takes the right to approve a check (review of D5),
+        # where scoring the evaluation dataset takes only the right to run one.
+        if not principal.allows("approve"):
+            raise HTTPException(status_code=403, detail="Permission 'approve' is required to evaluate on predictions you send")
+        tenancy.assert_project_permission(db, principal, objective.project_id, "approve")
         predictions, actuals, rows = list(body.predictions), list(body.actuals or []), body.rows or []
         probability, predictions_source = body.probability, "request"
     if len(predictions) != len(actuals):

@@ -89,13 +89,18 @@ def recorded_manager_project(properties) -> str:
     return str(manager.get("project_id") or "") if isinstance(manager, dict) else ""
 
 
-def settle_manager_project(project_id, properties):
+def settle_manager_project(project_id, properties, *, legacy: bool = False):
     """The column and properties an object type is stored with once its second record of the
-    project, `properties["__manager"]["project_id"]`, is settled (decision D3): the column
-    takes it where the column still says "default", and the record is dropped where it now
-    agrees. Where the two name different projects, both are kept as they are, for an operator
-    to settle: dropping either would lose what one record says. Returns (project_id,
-    properties, conflict). Migration 0072 applies the same rule to stored rows."""
+    project, `properties["__manager"]["project_id"]`, is settled (decision D3).
+
+    The record is dropped where it agrees with the column or names no project. Where the two
+    name different projects and the column is a real project, both are kept, for an operator to
+    settle: dropping either would lose what one record says. Where the column still says
+    "default" and the record names a project, the row is one from before D3, which every read
+    gives to that project (`object_type_project`): migration 0072 settles it with
+    `legacy=True`, moving the column to the record's project; a write (`legacy=False`) leaves
+    it as it is, because a write must never move a type past the checks made on its column.
+    Returns (project_id, properties, conflict)."""
     manager = properties.get("__manager") if isinstance(properties, dict) else None
     if not isinstance(manager, dict) or "project_id" not in manager:
         return project_id, properties, False
@@ -104,6 +109,8 @@ def settle_manager_project(project_id, properties):
     if label and label != column and column not in ("", "default"):
         return project_id, properties, True
     if label and label != "default" and column in ("", "default"):
+        if not legacy:
+            return project_id, properties, False
         project_id = label
     rest = {key: value for key, value in manager.items() if key != "project_id"}
     settled = {key: value for key, value in properties.items() if key != "__manager"}

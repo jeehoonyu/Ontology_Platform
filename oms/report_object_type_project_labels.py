@@ -24,7 +24,7 @@ from app.database import SessionLocal  # noqa: E402
 def conflicts(db):
     found = []
     for row in db.query(models.ObjectType).order_by(models.ObjectType.id):
-        _project, _properties, conflict = semantic_scope.settle_manager_project(row.project_id, row.properties)
+        _project, _properties, conflict = semantic_scope.settle_manager_project(row.project_id, row.properties, legacy=True)
         if conflict:
             found.append({"id": row.id, "column": row.project_id,
                           "second_record": semantic_scope.recorded_manager_project(row.properties)})

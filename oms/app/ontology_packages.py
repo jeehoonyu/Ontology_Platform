@@ -871,6 +871,9 @@ def _install(package_id: str, version: str, body: PackageInstallRequest, princip
         # kept: an upgrade that drops a parent drops it here.
         if isinstance(properties.get("__manager"), dict):
             properties["__manager"].pop("parents", None)
+            # The installed type's project is the install's target, in its column (D3): a
+            # manifest naming another project here would otherwise be read as the owner.
+            properties["__manager"].pop("project_id", None)
         parents = list(dict.fromkeys(object_id_map[parent] for parent in item.get("parents") or []
                                      if isinstance(parent, str) and parent in object_id_map and parent != item["id"]))
         if parents:

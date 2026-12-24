@@ -95,6 +95,15 @@ ok(client.post(f"/modeling/objectives/{oid}/eval-datasets", json={
     "id": "noisy_eval", "asset_id": "measured_noisy", "display_name": "Noisy eval"}), "noisy eval dataset")
 ok(client.post(f"/modeling/objectives/{oid}/evaluate", json={
     "submission_id": sid, "eval_dataset_id": "noisy_eval", "predictions": [1, 2]}), "predictions without actuals", 422)
+# Sending predictions takes the right to approve: a caller who may only run checks could
+# otherwise pass every automatic gate with predictions equal to the actuals.
+from app import production_auth  # noqa: E402
+runner = production_auth.Principal("runner", "Runner", None, ["operator"], ["view", "execute"], project_ids=["*"])
+app.dependency_overrides[production_auth.current_principal] = lambda: runner
+ok(client.post(f"/modeling/objectives/{oid}/evaluate", json={
+    "submission_id": sid, "eval_dataset_id": "noisy_eval", "predictions": [20, 22], "actuals": [20, 22]}),
+   "predictions sent by a caller who may not approve", 403)
+app.dependency_overrides.clear()
 bad = ok(client.post(f"/modeling/objectives/{oid}/evaluate", json={
     "submission_id": sid, "eval_dataset_id": "noisy_eval", "predictions": [15, 17], "actuals": [20, 22]}), "evaluate (bad)")
 check(bad["metrics_source"] == "measured" and bad["stored"] is True, f"the evaluation is marked measured and stored: {bad}")
