@@ -117,7 +117,7 @@ class PackageCaptureRequest(BaseModel):
 
 class PackageRdfImport(BaseModel):
     version: str
-    format: Literal["turtle", "jsonld", "jsonschema"]
+    format: Literal["turtle", "jsonld", "rdfxml", "jsonschema"]
     content: str = Field(min_length=1, max_length=ontology_interchange.MAX_INPUT_BYTES)
 
 
@@ -1229,7 +1229,7 @@ def import_package_version_rdf(package_id: str, body: PackageRdfImport, principa
 
 
 class RdfRecordsRequest(BaseModel):
-    format: Literal["turtle", "jsonld"]
+    format: Literal["turtle", "jsonld", "rdfxml"]
     content: str = Field(min_length=1, max_length=ontology_interchange.MAX_INPUT_BYTES)
     # Object ids are unique across the whole platform, so a second project loading the
     # same individuals gives its records a prefix (its install namespace, say).

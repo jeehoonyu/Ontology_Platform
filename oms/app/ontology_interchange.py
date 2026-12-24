@@ -880,12 +880,160 @@ def parse_jsonld(text: str) -> List[Triple]:
     return triples
 
 
+XML_NS = "{http://www.w3.org/XML/1998/namespace}"
+_RDFXML_SYNTAX_ATTRS = {RDF + name for name in ("about", "ID", "nodeID", "resource", "datatype", "parseType", "aboutEach",
+                                                 "aboutEachPrefix", "bagID")}
+_RDFXML_NO_NODE = {RDF + name for name in ("RDF", "ID", "about", "parseType", "resource", "nodeID", "datatype", "li",
+                                            "aboutEach", "aboutEachPrefix", "bagID")}
+
+
+def parse_rdfxml(text: str) -> List[Triple]:
+    """Read RDF/XML (W3C RDF 1.1 XML Syntax), the one syntax OWL 2 requires a tool to read.
+
+    Covers node elements (typed or `rdf:Description`), `rdf:about`, `rdf:ID`, `rdf:nodeID`,
+    property attributes, `rdf:resource`, `rdf:datatype`, `xml:lang`, `xml:base`, `rdf:li`, and
+    `rdf:parseType` "Resource", "Collection" and "Literal". It does not reify a statement whose
+    property element carries `rdf:ID`; the statement itself is kept. A document type or entity
+    declaration is refused rather than expanded, because the caller chooses the file.
+    """
+    import xml.etree.ElementTree as ElementTree
+    from urllib.parse import urljoin
+
+    if len(text.encode("utf-8")) > MAX_INPUT_BYTES:
+        raise InterchangeError(f"Input is larger than {MAX_INPUT_BYTES} bytes")
+    if re.search(r"<!\s*(DOCTYPE|ENTITY)", text, re.IGNORECASE):
+        raise InterchangeError("RDF/XML with a DOCTYPE or entity declarations is not read")
+    try:
+        root = ElementTree.fromstring(text)
+    except ElementTree.ParseError as exc:
+        raise InterchangeError(f"Not well-formed XML: {exc}") from None
+    triples: List[Triple] = []
+    counter = [0]
+
+    def name_of(tag: str) -> str:
+        if not tag.startswith("{"):
+            raise InterchangeError(f"Element or attribute '{tag}' has no namespace")
+        namespace, local = tag[1:].split("}", 1)
+        return namespace + local
+
+    def attributes(element: Any) -> Dict[str, str]:
+        # ElementTree spells a namespaced attribute `{namespace}local`; here it is the IRI.
+        return {name_of(key): value for key, value in element.attrib.items()
+                if key.startswith("{") and not key.startswith(XML_NS)}
+
+    def fresh() -> BNode:
+        counter[0] += 1
+        return BNode(f"x{counter[0]}")
+
+    def resolve(base: Optional[str], reference: str) -> IRI:
+        return IRI(urljoin(base, reference) if base else reference)
+
+    def scope(element: Any, base: Optional[str], lang: Optional[str]) -> Tuple[Optional[str], Optional[str]]:
+        if XML_NS + "base" in element.attrib:
+            base = urljoin(base, element.attrib[XML_NS + "base"]) if base else element.attrib[XML_NS + "base"]
+        if XML_NS + "lang" in element.attrib:
+            lang = element.attrib[XML_NS + "lang"].lower() or None
+        return base, lang
+
+    def plain(value: str, lang: Optional[str]) -> Literal:
+        return Literal(value, RDF_LANG_STRING, lang) if lang else Literal(value)
+
+    def property_attributes(element: Any, subject: Union[IRI, BNode], base: Optional[str], lang: Optional[str]) -> None:
+        for predicate, value in attributes(element).items():
+            if predicate in _RDFXML_SYNTAX_ATTRS:
+                continue
+            if predicate == RDF_TYPE:
+                triples.append((subject, IRI(RDF_TYPE), resolve(base, value)))
+            else:
+                triples.append((subject, IRI(predicate), plain(value, lang)))
+
+    def node_element(element: Any, base: Optional[str], lang: Optional[str], depth: int) -> Union[IRI, BNode]:
+        if depth > MAX_DEPTH:
+            raise InterchangeError(f"Nesting deeper than {MAX_DEPTH} levels")
+        base, lang = scope(element, base, lang)
+        tag = name_of(element.tag)
+        if tag in _RDFXML_NO_NODE:
+            raise InterchangeError(f"<{tag}> cannot describe a node")
+        attrs = attributes(element)
+        if RDF + "about" in attrs:
+            subject: Union[IRI, BNode] = resolve(base, attrs[RDF + "about"])
+        elif RDF + "ID" in attrs:
+            subject = resolve(base, "#" + attrs[RDF + "ID"])
+        elif RDF + "nodeID" in attrs:
+            subject = BNode("n" + attrs[RDF + "nodeID"])
+        else:
+            subject = fresh()
+        if tag != RDF + "Description":
+            triples.append((subject, IRI(RDF_TYPE), IRI(tag)))
+        property_attributes(element, subject, base, lang)
+        property_elements(element, subject, base, lang, depth)
+        return subject
+
+    def property_elements(element: Any, subject: Union[IRI, BNode], base: Optional[str], lang: Optional[str], depth: int) -> None:
+        item = 0
+        for child in element:
+            child_base, child_lang = scope(child, base, lang)
+            predicate = name_of(child.tag)
+            if predicate == RDF + "li":
+                item += 1
+                predicate = f"{RDF}_{item}"
+            elif predicate in _RDFXML_NO_NODE or predicate == RDF + "Description":
+                raise InterchangeError(f"<{predicate}> cannot be a property")
+            attrs = attributes(child)
+            parse_type = attrs.get(RDF + "parseType")
+            nested = list(child)
+            if parse_type == "Resource":
+                obj: Term = fresh()
+                triples.append((subject, IRI(predicate), obj))
+                property_elements(child, obj, child_base, child_lang, depth + 1)
+            elif parse_type == "Collection":
+                items = [node_element(node, child_base, child_lang, depth + 1) for node in nested]
+                head: Term = IRI(RDF_NIL)
+                for node in reversed(items):
+                    cell = fresh()
+                    triples.append((cell, IRI(RDF_FIRST), node))
+                    triples.append((cell, IRI(RDF_REST), head))
+                    head = cell
+                triples.append((subject, IRI(predicate), head))
+            elif parse_type is not None:
+                # "Literal" and any other value: the content, as XML, is the literal (7.2.17).
+                content = (child.text or "") + "".join(ElementTree.tostring(node, encoding="unicode") for node in nested)
+                triples.append((subject, IRI(predicate), Literal(content, RDF + "XMLLiteral")))
+            elif nested:
+                if len(nested) != 1:
+                    raise InterchangeError(f"<{predicate}> holds more than one node")
+                triples.append((subject, IRI(predicate), node_element(nested[0], child_base, child_lang, depth + 1)))
+            elif RDF + "resource" in attrs or RDF + "nodeID" in attrs or any(key not in _RDFXML_SYNTAX_ATTRS for key in attrs):
+                if RDF + "resource" in attrs:
+                    obj = resolve(child_base, attrs[RDF + "resource"])
+                elif RDF + "nodeID" in attrs:
+                    obj = BNode("n" + attrs[RDF + "nodeID"])
+                else:
+                    obj = fresh()
+                triples.append((subject, IRI(predicate), obj))
+                property_attributes(child, obj, child_base, child_lang)
+            elif RDF + "datatype" in attrs:
+                triples.append((subject, IRI(predicate), Literal(child.text or "", resolve(child_base, attrs[RDF + "datatype"]).value)))
+            else:
+                triples.append((subject, IRI(predicate), plain(child.text or "", child_lang)))
+
+    base, lang = scope(root, None, None)
+    if name_of(root.tag) == RDF + "RDF":
+        for element in root:
+            node_element(element, base, lang, 1)
+    else:
+        node_element(root, base, lang, 1)
+    return triples
+
+
 def parse(text: str, fmt: str) -> List[Triple]:
     if fmt == "turtle":
         return parse_turtle(text)
     if fmt == "jsonld":
         return parse_jsonld(text)
-    raise InterchangeError("format must be 'turtle' or 'jsonld'")
+    if fmt == "rdfxml":
+        return parse_rdfxml(text)
+    raise InterchangeError("format must be 'turtle', 'jsonld' or 'rdfxml'")
 
 
 # ---------------------------------------------------------------------------

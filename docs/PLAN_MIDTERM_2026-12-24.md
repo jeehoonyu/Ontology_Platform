@@ -43,6 +43,7 @@ the order below; the rest stays in this document with its state.
 | P7 | **A model release is gated on measured metrics (R9).** Added 24 December after P5. Training stores placeholder metrics made from a hash; evaluating a submission on data computes real metrics and does not store them; release checks the placeholders. | A model cannot be released on numbers that were never measured. | A test that trains, is refused release, evaluates, and is released or refused by the measured value. | **Yes, decision D5.** The ModelOps screen has no step that evaluates a submission on data, so gating on measured metrics alone would stop every release that has an automatic check until that step exists |
 | P8 | **A schedule trigger runs what it says it ran (R8, part d).** Added 24 December after P5. `POST /schedules/{id}/trigger` records a build with status `success` and runs nothing; `POST /schedules/{id}/run` evaluates the trigger condition and also runs nothing. | The schedule history stops showing builds that never happened. | A test that triggers a schedule and checks the run it records. | **Yes, decision D6.** What a build of a schedule's target should execute is a product choice the code does not make anywhere yet |
 | P9 | **No stored copy of an object hands its values back (R16).** Added 24 December from P5. Of the 18 handlers the masking audit flags, two returned property values that another path had stored: an incident's linked objects and a decision checkpoint in a job. | A sensitive property stays hidden from a caller without `view_sensitive`, also through incidents and job reads. | `test_stored_object_values.py`. | No |
+| P10 | **Read RDF/XML (I25).** Added 24 December. OWL 2 requires a conformant tool to read RDF/XML, and Protégé saves it by default; the reader took only Turtle and JSON-LD. | An ontology published as `.owl` or `.rdf` imports without converting it first. | `test_rdfxml_reader.py`: the same model in Turtle and RDF/XML gives the same graph and manifest. | No |
 
 Order and why: P1 and P2 come first because they finish what the 22 December goal started:
 projects that depend on each other, and upgrades that say what they change. P3 is already
@@ -80,3 +81,4 @@ exception only if a comparison test shows a difference the design does not descr
 | P7 | Waits for D5 | |
 | P8 | Waits for D6 | |
 | P9 | Done | `test_stored_object_values.py` (14 checks); GOAL_REPAIR R16 note |
+| P10 | Done: I25 | `test_rdfxml_reader.py` (23 checks) |

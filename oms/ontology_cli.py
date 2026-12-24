@@ -166,12 +166,12 @@ def build_parser() -> argparse.ArgumentParser:
     import_rdf = commands.add_parser("import-rdf", help="Create a package version from an OWL/RDFS/SHACL file or a JSON Schema")
     import_rdf.add_argument("--package", required=True)
     import_rdf.add_argument("--version", required=True)
-    import_rdf.add_argument("--format", choices=["turtle", "jsonld", "jsonschema"])
+    import_rdf.add_argument("--format", choices=["turtle", "jsonld", "rdfxml", "jsonschema"])
     import_rdf.add_argument("--input", required=True, type=Path)
 
     rdf_records = commands.add_parser("rdf-records", help="Write the individuals in an RDF file as import-job records, one JSON file per class")
     rdf_records.add_argument("--input", required=True, type=Path)
-    rdf_records.add_argument("--format", choices=["turtle", "jsonld"])
+    rdf_records.add_argument("--format", choices=["turtle", "jsonld", "rdfxml"])
     rdf_records.add_argument("--output-dir", required=True, type=Path)
     rdf_records.add_argument("--id-prefix", default="", help="Prefix for every object id, e.g. the install namespace")
     load_records = commands.add_parser(
@@ -189,12 +189,15 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _rdf_format(path: Path, explicit: str | None) -> str:
+def _rdf_format(path: Path, explicit: str | None, reading: bool = False) -> str:
     if explicit:
         return explicit
     name = path.name.lower()
     if name.endswith(".schema.json"):
         return "jsonschema"
+    if reading and path.suffix.lower() in (".rdf", ".owl", ".xml"):
+        # RDF/XML is read, not written: an export is Turtle or JSON-LD.
+        return "rdfxml"
     return "jsonld" if path.suffix.lower() in (".jsonld", ".json") else "turtle"
 
 
@@ -226,14 +229,14 @@ def execute(args: argparse.Namespace) -> Dict[str, Any]:
         return {"package_id": result["package_id"], "version": result["version"], "checksum": result["checksum"],
                 "format": fmt, "output": str(args.output.resolve())}
     if args.command == "import-rdf":
-        fmt = _rdf_format(args.input, args.format)
+        fmt = _rdf_format(args.input, args.format, reading=True)
         content = args.input.read_text(encoding="utf-8")
         result = _call(args.base_url, f"/ontology-packages/{parse.quote(args.package, safe='')}/versions/import-rdf",
                        args.token, {"version": args.version, "format": fmt, "content": content})
         return {"package_id": result["package_id"], "version": result["version"], "checksum": result["checksum"],
                 "validation": result["validation"]["status"], "import_report": result["import_report"]}
     if args.command == "rdf-records":
-        fmt = _rdf_format(args.input, args.format)
+        fmt = _rdf_format(args.input, args.format, reading=True)
         result = _call(args.base_url, "/ontology-packages/rdf/records", args.token,
                        {"format": fmt, "content": args.input.read_text(encoding="utf-8"), "id_prefix": args.id_prefix})
         written = []
