@@ -110,6 +110,19 @@ check(listed_rows["counts"] == {"hooks": 2}, "a list document gives one record a
 BY_REF = {"type": "array", "items": {"$ref": "#/definitions/hook"}, "definitions": {"hook": LISTED["items"]}}
 check(oi.jsonschema_instances_to_records(BY_REF, [{"id": "a"}])["counts"] == {"hook": 1}, "and a list of references names their definition")
 
+# Review 9: a root named like a definition stays a type of its own, and its records find it.
+CLASH = {"title": "hook", "type": "array", "items": {"type": "object", "properties": {"id": {"type": "string"}, "n": {"type": "string"}}},
+         "definitions": {"hook": {"type": "object", "properties": {"x": {"type": "string"}}}}}
+clash_ids = sorted(item["id"] for item in oi.import_text(json.dumps(CLASH), "jsonschema", package_id="c").manifest["object_types"])
+check(len(set(clash_ids)) == 2, "the root and a same-named definition are two types", clash_ids)
+clash_rows = oi.jsonschema_instances_to_records(CLASH, [{"id": "a", "n": "b"}])
+check(clash_rows["counts"] == {"hook_root": 1} and clash_rows["records"]["hook_root"][0].get("n") == "b", "and the records land on the root", clash_rows)
+from app import runtime as runtime_rules
+check(runtime_rules._constraint_errors("rule", 1, {"enum": [2, True, False]}) and not runtime_rules._constraint_errors("rule", True, {"enum": [2, True, False]}),
+      "1 is not true in an enum", runtime_rules._constraint_errors("rule", 1, {"enum": [2, True, False]}))
+from app import ontology_registry as registry
+check("type" not in registry._json_property({"base_type": "json", "enum": [2, True, False]}), "a json enum exports without a type")
+
 response = client.post("/ontology-packages/json/records", json={"schema": SCHEMA, "instances": DOCUMENT, "id_prefix": "d:"})
 check(response.status_code == 200 and response.json()["counts"] == one["counts"], "the route takes one document", response.text[:300])
 

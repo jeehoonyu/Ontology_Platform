@@ -124,6 +124,10 @@ def _json_property(spec: Any) -> Dict[str, Any]:
     values = _enum_values(spec)
     if values:
         result["enum"] = values
+        if base_type in {"json", "object", "struct"}:
+            # A json property with an enum holds values of several kinds (`[2, true, false]`):
+            # the enum alone says what it takes, and `type: object` would let none (review 9).
+            result.pop("type", None)
     if isinstance(spec, dict):
         for source, target in (("description", "description"), ("minimum", "minimum"), ("maximum", "maximum"),
                                ("exclusive_minimum", "exclusiveMinimum"), ("exclusive_maximum", "exclusiveMaximum"), ("unit", "x-unit")):
@@ -131,11 +135,11 @@ def _json_property(spec: Any) -> Dict[str, Any]:
                 result[target] = spec[source]
         # Lengths and patterns (I41): a list's length is its number of items. JSON Schema's
         # pattern takes no flags, so a flagged pattern is left out rather than stated wrongly.
-        words = ("minItems", "maxItems") if result["type"] == "array" else ("minLength", "maxLength")
+        words = ("minItems", "maxItems") if result.get("type") == "array" else ("minLength", "maxLength")
         for source, target in zip(("min_length", "max_length"), words):
-            if isinstance(spec.get(source), int) and not isinstance(spec.get(source), bool) and result["type"] in ("array", "string"):
+            if isinstance(spec.get(source), int) and not isinstance(spec.get(source), bool) and result.get("type") in ("array", "string"):
                 result[target] = spec[source]
-        if result["type"] == "string" and isinstance(spec.get("pattern"), str) and spec["pattern"] and not spec.get("pattern_flags"):
+        if result.get("type") == "string" and isinstance(spec.get("pattern"), str) and spec["pattern"] and not spec.get("pattern_flags"):
             result["pattern"] = spec["pattern"]
     return result
 

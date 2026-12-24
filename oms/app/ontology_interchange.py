@@ -3338,6 +3338,14 @@ def _list_root(document: Any) -> Optional[Dict[str, Any]]:
     return None
 
 
+def _root_key(document: Any, package_id: str) -> str:
+    """The name the schema's root object goes by in the layout: its `title`, else the package
+    id, and `<name>_root` when a definition already has that name, so the two stay two types
+    and the records converter finds the root by the same name (review 9)."""
+    name = str((document.get("title") if isinstance(document, dict) else None) or package_id)
+    return f"{name}_root" if name in _definitions(document if isinstance(document, dict) else {}) else name
+
+
 def _list_root_ref(document: Any) -> Optional[str]:
     """The definition each entry is, when the root is a list of references (`items: {$ref}`)."""
     if isinstance(document, dict) and document.get("type") == "array" and isinstance(document.get("items"), dict):
@@ -3356,6 +3364,7 @@ def jsonschema_to_manifest(document: Dict[str, Any], *, package_id: str,
         raise InterchangeError("A JSON Schema must be a JSON object")
     raw_definitions = _definitions(document)
     raw_root = document
+    root_key = _root_key(document, package_id)
     from_operations = sorted(name for name, body in _operation_schemas(document).items() if raw_definitions.get(name) is body)
     memo: Dict[str, Any] = {}
     definitions = {name: memo[name] if name in memo else memo.setdefault(name, _flatten_all_of(schema, raw_definitions, 0, {name}, memo))
@@ -3368,14 +3377,14 @@ def jsonschema_to_manifest(document: Dict[str, Any], *, package_id: str,
 
     objects: List[Tuple[str, Dict[str, Any]]] = [(name, schema) for name, schema in definitions.items() if _is_object_schema(schema)]
     if _is_object_schema(document):
-        objects.insert(0, (str(document.get("title") or package_id), document))
+        objects.insert(0, (root_key, document))
     elif _list_root(document) is not None:
         entry = dict(_list_root(document) or {})
         for key in ("title", "description"):
             if document.get(key) and not entry.get(key):
                 entry[key] = document[key]
-        objects.insert(0, (str(document.get("title") or package_id), entry))
-        note("LIST_ROOT_READ", str(document.get("title") or package_id),
+        objects.insert(0, (root_key, entry))
+        note("LIST_ROOT_READ", root_key,
              "The schema's root is a list of objects: each entry is an object of this type")
     taken: set = set()
     type_ids: Dict[str, str] = {}
@@ -3582,11 +3591,13 @@ def _reads_as_document(instances: Dict[str, Any], root: Dict[str, Any], layout: 
     return not all(as_type(key) for key in instances)
 
 
-def _document_root(document: Dict[str, Any], layout: Dict[str, Dict[str, Any]], root_name: str = "records") -> Optional[str]:
+def _document_root(document: Dict[str, Any], layout: Dict[str, Dict[str, Any]], root_name: str = "records",
+                   root_key: Optional[str] = None) -> Optional[str]:
     """The definition a whole document is an instance of: the schema's root object, or the
     definition its root names with `$ref` (`{"$ref": "#/definitions/config"}`)."""
-    if _is_object_schema(document) and str(document.get("title") or root_name) in layout:
-        return str(document.get("title") or root_name)
+    key = root_key or str(document.get("title") or root_name)
+    if _is_object_schema(document) and key in layout:
+        return key
     name = _ref_name(document.get("$ref"))
     if name is not None and name in layout:
         return name
@@ -3601,21 +3612,22 @@ def jsonschema_instances_to_records(document: Dict[str, Any], instances: Any, *,
         raise InterchangeError("id_prefix may hold up to 64 letters, digits, '_', '.', ':' or '-'")
     layout: Dict[str, Dict[str, Any]] = {}
     jsonschema_to_manifest(document, package_id=package_id, layout=layout)
+    root_key = _root_key(document, package_id)
     document = _flatten_all_of(document, _definitions(document))  # its root as the manifest read it (I72)
     by_type = {entry["type_id"]: name for name, entry in layout.items()}
     if isinstance(instances, list):
-        root = str(document.get("title") or package_id) if _is_object_schema(document) or _list_root(document) is not None \
+        root = root_key if _is_object_schema(document) or _list_root(document) is not None \
             else _list_root_ref(document)
         if root is None or root not in layout:
             raise InterchangeError("A list of instances needs a schema whose root is an object; otherwise send {type: [instances]}")
         batches = [(root, instances)]
-    elif isinstance(instances, dict) and _document_root(document, layout, package_id) and _reads_as_document(
-            instances, layout[str(_document_root(document, layout, package_id))], layout, by_type):
+    elif isinstance(instances, dict) and _document_root(document, layout, package_id, root_key) and _reads_as_document(
+            instances, layout[str(_document_root(document, layout, package_id, root_key))], layout, by_type):
         # One document of the schema itself, as a configuration file is (SchemaStore's 1,702
         # test files are each one): its root object is the one instance (I71). It is taken for
         # one when it has a key the root declares; an object whose every key names a type and
         # holds a list, or that names no root property, is read as instances by type as before.
-        batches = [(str(_document_root(document, layout, package_id)), [instances])]
+        batches = [(str(_document_root(document, layout, package_id, root_key)), [instances])]
     elif isinstance(instances, dict):
         batches = []
         for key, rows in instances.items():

@@ -1374,7 +1374,7 @@ class JsonRecordsRequest(BaseModel):
     instances: Any
     id_prefix: str = Field(default="", max_length=64)
     # The package the schema was imported as, which names a root object with no `title` (I76).
-    package_id: str = Field(default="records", min_length=1, max_length=100, pattern=r"^[A-Za-z0-9_.:-]+$")
+    package_id: str = Field(default="records", min_length=1, max_length=120, pattern=r"^[A-Za-z0-9_.:-]+$")
 
     model_config = {"populate_by_name": True}
 

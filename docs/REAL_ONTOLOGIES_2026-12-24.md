@@ -122,9 +122,9 @@ properties, 1,069 of the 1,072 read back from their export unchanged (Renovate's
 15 MB of Turtle each, over the 5 MB a file may be), and 1,544 of the test files convert.
 
 SchemaStore end to end: every schema that has test files was installed into one project as a
-package, and up to three of its test files were turned into records and loaded. 21 schemas
-are refused at import (their root is a choice, `anyOf`, and declares no type), and 42 test
-files do not convert (see above). Of the rest, 801 files load and two fail, both SpecIF
+package, and up to three of its test files were turned into records and loaded. 15 schemas
+are refused at import (their root is a choice, `anyOf`, or a map of names, and declares no
+type), and 35 test files do not convert (see above). Of the rest, 816 files load and two fail, both SpecIF
 documents that give objects of two types one id (decision D8). Before I76, a schema with no
 `title` gave records for a root type named `records`, which nothing had installed.
 
