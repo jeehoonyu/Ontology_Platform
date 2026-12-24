@@ -21,6 +21,7 @@ import json
 import re
 import time
 import uuid
+from types import SimpleNamespace
 from typing import Optional, List, Any, Dict
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -1989,11 +1990,10 @@ def undo_action_log(log_id: str, actor: str = "system", db: Session = Depends(ge
 # ---------------------------------------------------------------------------
 # Object-type EDIT / DELETE
 # ---------------------------------------------------------------------------
-def _owning_project(properties) -> str:
-    """The project a `__manager` blob names, read the way its consumers read it."""
-    manager = (properties or {}).get("__manager")
-    manager = manager if isinstance(manager, dict) else {}
-    return str(manager.get("project_id") or "default")
+def _owning_project(column: Optional[str], properties) -> str:
+    """The project a type with this column and these properties belongs to, by the one rule
+    every reader uses (`semantic_scope.object_type_project`, T11)."""
+    return semantic_scope.object_type_project(SimpleNamespace(project_id=column, properties=properties or {}))
 
 
 @router.put("/ontology/object-types/{object_type_id}")
@@ -2015,13 +2015,21 @@ def update_object_type(object_type_id: str, body: ObjectTypeUpdate, db: Session 
         # main uses it to refuse cross-project automation references. Replacing
         # `properties` wholesale could therefore re-home a type and defeat a check
         # in another module, which scoping the read alone does not prevent.
-        before = _owning_project(obj_type.properties)
-        after = _owning_project(body.properties)
+        before = _owning_project(obj_type.project_id, obj_type.properties)
+        after = _owning_project(obj_type.project_id, body.properties)
         if after != before:
             raise HTTPException(
                 status_code=403,
                 detail=(f"an object type's owning project is not editable here "
                         f"('{before}' -> '{after}'); it decides who may reference it"))
+        # Nor may new properties make the second record name another project than the one
+        # the type belongs to: that disagreement is what T11 removes on the read side.
+        named = semantic_scope.recorded_manager_project(body.properties)
+        if named and named != before:
+            raise HTTPException(
+                status_code=403,
+                detail=(f"properties.__manager.project_id names '{named}', but the type belongs to "
+                        f"'{before}'; leave it out or name '{before}'"))
         obj_type.properties = body.properties
     obj_type.updated_at = _now()
     _audit(db, principal.id, "ontology.object_type.updated", "object_type", object_type_id,

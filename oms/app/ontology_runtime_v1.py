@@ -527,8 +527,10 @@ def _contract_enforcement_strict() -> bool:
 
 
 def _object_type_project_id(object_type: models.ObjectType) -> str:
-    manager = ((object_type.properties or {}).get("__manager") or {}) if isinstance(object_type.properties, dict) else {}
-    return str(manager.get("project_id") or object_type.project_id or "default")
+    # The one rule for a type's project (T11): the column, unless it was never set. This read
+    # used to let `__manager.project_id` win over the column, so a consumer contract could call
+    # a type cross-project that authorization placed in the consumer's own project.
+    return semantic_scope.object_type_project(object_type)
 
 
 def _extract_contract_references(payload: Any) -> Dict[str, Any]:

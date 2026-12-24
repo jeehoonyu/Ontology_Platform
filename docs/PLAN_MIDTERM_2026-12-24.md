@@ -52,7 +52,7 @@ is a larger feature that only makes sense after P1 and P2.
 | --- | --- | --- | --- |
 | D1 | Merge the two K10 speed fixes (P3) | Yes, once the comparison tests pass. **Answered 24 December: "Merge them if tests pass".** | The design keeps every emitted pair and every interval the same. The gain is on large batches. |
 | D2 | Make interfaces per project | Yes, as an optional `project_id` on interfaces, where empty means shared by all projects as today | Interfaces are the one ontology resource every project shares, so a package cannot carry its own. Doing it needs a database migration. |
-| D3 | Remove the second spelling of an object type's project (`__manager.project_id`) from stored rows | Yes, after P4 has run for a while | Once nothing reads it, keeping it only risks disagreement. Removing it is a data migration. |
+| D3 | Remove the second spelling of an object type's project (`__manager.project_id`) from stored rows | Yes, after P4 has run for a while. First copy it into the column where the column still says "default", then drop it. | Once nothing reads it, keeping it only risks disagreement. Removing it is a data migration. P4 found that about 94 reads use the column directly; they agree with the rule except for those legacy rows, which the copy settles. |
 | D4 | What a required property's empty string means | Count `""` as present in the health run, as writes do, SHACL `sh:minCount` and JSON Schema `required` do. A type that wants non-empty text declares `min_length: 1`. | The two disagree today. Changing writes would refuse data that is stored now. Changing the health run removes false findings. |
 
 ## How each round is delivered
@@ -68,6 +68,6 @@ exception only if a comparison test shows a difference the design does not descr
 | P1 | Done: I22 | `test_package_dependencies.py` (37 checks) |
 | P2 | Done: I23 | `test_package_version_diff.py` (83 checks) |
 | P3 | Done | `test_stream_join_batched.py` (1,074 checks), `test_object_interval_batched.py` (10 checks); suite-cost-regressions doc |
-| P4 | Planned | |
+| P4 | Done (ObjectType) | `test_object_type_project_reads.py` (14 checks); GOAL_TENANCY T11 |
 | P5 | Planned | |
 | P6 | Planned | |
