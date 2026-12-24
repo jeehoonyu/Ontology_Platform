@@ -3360,6 +3360,19 @@ def jsonschema_to_manifest(document: Dict[str, Any], *, package_id: str,
 # nested object becomes a link row alone.
 
 
+def _document_root(document: Dict[str, Any], layout: Dict[str, Dict[str, Any]]) -> Optional[str]:
+    """The definition a whole document is an instance of: the schema's root object, or the
+    definition its root names with `$ref` (`{"$ref": "#/definitions/config"}`)."""
+    if _is_object_schema(document) and str(document.get("title") or "records") in layout:
+        return str(document.get("title") or "records")
+    reference = document.get("$ref")
+    if isinstance(reference, str):
+        match = re.match(r"^#/(?:definitions|\$defs)/([^/]+)$", reference)
+        if match and match.group(1) in layout:
+            return match.group(1)
+    return None
+
+
 def jsonschema_instances_to_records(document: Dict[str, Any], instances: Any, *, id_prefix: str = "") -> Dict[str, Any]:
     if not ID_PREFIX_PATTERN.match(id_prefix or ""):
         raise InterchangeError("id_prefix may hold up to 64 letters, digits, '_', '.', ':' or '-'")
@@ -3371,6 +3384,14 @@ def jsonschema_instances_to_records(document: Dict[str, Any], instances: Any, *,
         if root is None or root not in layout:
             raise InterchangeError("A list of instances needs a schema whose root is an object; otherwise send {type: [instances]}")
         batches = [(root, instances)]
+    elif isinstance(instances, dict) and _document_root(document, layout) \
+            and any(key in layout[str(_document_root(document, layout))]["properties"] for key in instances) \
+            and not all((key in layout or key in by_type) and isinstance(rows, list) for key, rows in instances.items()):
+        # One document of the schema itself, as a configuration file is (SchemaStore's 1,702
+        # test files are each one): its root object is the one instance (I71). It is taken for
+        # one when it has a key the root declares; an object whose every key names a type and
+        # holds a list, or that names no root property, is read as instances by type as before.
+        batches = [(str(_document_root(document, layout)), [instances])]
     elif isinstance(instances, dict):
         batches = []
         for key, rows in instances.items():

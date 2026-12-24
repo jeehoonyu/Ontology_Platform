@@ -112,6 +112,11 @@ export read back: 1,072 import (five are over the 5 MB input limit), as 13,371 t
 properties and 14,814 links, and none fails otherwise. 107 did not read back the same, because a
 type and a link shared an id; since I70 all 1,072 do.
 
+Its test files (`src/test`, 1,702 documents, each one configuration file of one schema) were
+turned into records with their schema: 12 converted, because one document was taken for a map of
+types; since I71, 1,420 of the 1,693 that are JSON do, as 13,386 records and 18,109 links. The
+others have a root of `allOf`, `anyOf` or `oneOf`, or use only keys the root does not declare.
+
 ## How to repeat it
 
 Each repository is public. Clone only the paths named above, for example
