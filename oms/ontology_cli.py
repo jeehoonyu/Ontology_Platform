@@ -173,7 +173,8 @@ def build_parser() -> argparse.ArgumentParser:
                             help="a file, or several files or folders read as one model (a modular ontology such as FIBO)")
 
     rdf_records = commands.add_parser("rdf-records", help="Write the individuals in an RDF file as import-job records, one JSON file per class")
-    rdf_records.add_argument("--input", required=True, type=Path)
+    rdf_records.add_argument("--input", required=True, type=Path, nargs="+",
+                             help="a data file, or several files or folders read as one (I64)")
     rdf_records.add_argument("--format", choices=["turtle", "jsonld", "rdfxml"])
     rdf_records.add_argument("--output-dir", required=True, type=Path)
     rdf_records.add_argument("--id-prefix", default="", help="Prefix for every object id, e.g. the install namespace")
@@ -189,7 +190,8 @@ def build_parser() -> argparse.ArgumentParser:
     add_data = commands.add_parser(
         "add-data",
         help="Bring an RDF data file into a project in one step: its records and links, then the load (I60)")
-    add_data.add_argument("--input", required=True, type=Path)
+    add_data.add_argument("--input", required=True, type=Path, nargs="+",
+                          help="a data file, or several files or folders read as one (I64)")
     add_data.add_argument("--format", choices=["turtle", "jsonld", "rdfxml"])
     add_data.add_argument("--model", type=Path, nargs="+", default=[],
                           help="the model's files or folder, when the data file holds no model")
@@ -219,6 +221,8 @@ def build_parser() -> argparse.ArgumentParser:
     json_records.add_argument("--input", required=True, type=Path)
     json_records.add_argument("--output-dir", required=True, type=Path)
     json_records.add_argument("--id-prefix", default="", help="Prefix for every object id, e.g. the install namespace")
+    json_records.add_argument("--package", default="records",
+                              help="the package the schema was imported as, which names a root object with no title (I76)")
     return parser
 
 
@@ -226,7 +230,8 @@ def _rdf_format(path: Path, explicit: str | None, reading: bool = False) -> str:
     if explicit:
         return explicit
     name = path.name.lower()
-    if name.endswith(".schema.json"):
+    if name.endswith(".schema.json") or (reading and path.suffix.lower() in (".yaml", ".yml")):
+        # A YAML file is a JSON Schema or an OpenAPI document written in YAML, as most are (I74).
         return "jsonschema"
     if path.suffix.lower() in (".rdf", ".owl", ".xml"):
         # RDF/XML, read since I25 and written since I42.
@@ -259,13 +264,78 @@ def _model_files(inputs: List[Path]) -> List[Path]:
     return found
 
 
+YAML_NODE_LIMIT = 2_000_000
+
+
+def _yaml_loader() -> Any:
+    """YAML's safe loader, reading scalars as YAML 1.2 does, as OpenAPI 3.1 says: only
+    true/false are booleans (YAML 1.1 also takes yes, no, on and off, so Ontario's `ON` in an
+    enum became true), and a date stays text, since JSON has none (I74)."""
+    import yaml
+
+    class Loader(yaml.SafeLoader):
+        pass
+
+    Loader.yaml_implicit_resolvers = {
+        first: [(tag, pattern) for tag, pattern in resolvers if tag not in ("tag:yaml.org,2002:bool", "tag:yaml.org,2002:timestamp")]
+        for first, resolvers in yaml.SafeLoader.yaml_implicit_resolvers.items()}
+    Loader.add_implicit_resolver("tag:yaml.org,2002:bool", re.compile(r"^(?:true|True|TRUE|false|False|FALSE)$"), list("tTfF"))
+    return Loader
+
+
+def _json_size(value: Any, sizes: Dict[int, int], path: set) -> int:
+    """How many values `value` holds once its YAML aliases are written out, each shared value
+    counted once per place it appears, without writing them; a value that holds itself is
+    refused (I74)."""
+    if not isinstance(value, (dict, list)):
+        return 1
+    key = id(value)
+    if key in path:
+        raise RuntimeError("The YAML file refers to itself through an alias")
+    if key in sizes:
+        return sizes[key]
+    path.add(key)
+    children = value.values() if isinstance(value, dict) else value
+    total = 1
+    for child in children:
+        total += _json_size(child, sizes, path)
+        if total > YAML_NODE_LIMIT:
+            break
+    path.discard(key)
+    sizes[key] = total
+    return total
+
+
+def _read_text(path: Path) -> str:
+    """A file's text; a YAML file as the JSON it holds (I74), read with YAML's safe loader,
+    which builds plain data only, since the file may come from anyone. Aliases that would
+    write out to more than two million values are refused before they are written."""
+    text = path.read_text(encoding="utf-8")
+    if path.suffix.lower() not in (".yaml", ".yml"):
+        return text
+    try:
+        import yaml
+    except ImportError as exc:  # PyYAML is in oms/requirements.txt
+        raise RuntimeError("Reading a YAML file needs PyYAML (pip install -r oms/requirements.txt)") from exc
+    try:
+        data = yaml.load(text, Loader=_yaml_loader())  # noqa: S506 - a SafeLoader subclass
+    except (yaml.YAMLError, ValueError, TypeError) as exc:
+        raise RuntimeError(f"{path.name} is not valid YAML: {str(exc)[:300]}") from exc
+    if _json_size(data, {}, set()) > YAML_NODE_LIMIT:
+        raise RuntimeError(f"{path.name} holds more than {YAML_NODE_LIMIT} values once its aliases are written out")
+    try:
+        return json.dumps(data)
+    except (TypeError, ValueError) as exc:
+        raise RuntimeError(f"{path.name} holds values JSON cannot: {str(exc)[:300]}") from exc
+
+
 def _import_body(args: argparse.Namespace) -> Dict[str, Any]:
     paths = _model_files(list(args.input))
     body: Dict[str, Any] = {"version": args.version, "individuals_as_reference_data": bool(getattr(args, "individuals", False))}
     if len(paths) == 1:
-        body.update(format=_rdf_format(paths[0], args.format, reading=True), content=paths[0].read_text(encoding="utf-8"))
+        body.update(format=_rdf_format(paths[0], args.format, reading=True), content=_read_text(paths[0]))
     else:
-        body["files"] = [{"format": _rdf_format(path, args.format, reading=True), "content": path.read_text(encoding="utf-8")} for path in paths]
+        body["files"] = [{"format": _rdf_format(path, args.format, reading=True), "content": _read_text(path)} for path in paths]
     return body
 
 
@@ -275,17 +345,65 @@ def _add_data(args: argparse.Namespace) -> Dict[str, Any]:
     prefix = args.id_prefix if args.id_prefix else f"{args.namespace}:"
     if len(prefix) > 64:
         raise RuntimeError("The namespace is too long to be the id prefix; give --id-prefix (64 characters at most)")
-    if args.keep_records and args.keep_records.exists() and any(args.keep_records.glob("*.json")):
+    if args.keep_records and args.keep_records.exists() and (any(args.keep_records.glob("*.json"))
+                                                             or any(args.keep_records.glob("set_aside/*.json"))):
         raise RuntimeError(f"{args.keep_records} already holds record files, which would be loaded too; give an empty folder")
     with tempfile.TemporaryDirectory() as scratch:
         folder = args.keep_records or Path(scratch)
         records = execute(argparse.Namespace(command="rdf-records", base_url=args.base_url, token=args.token, input=args.input,
                                              format=args.format, output_dir=folder, id_prefix=prefix, model=args.model))
-        if not records["files"]:
-            return {"records": records, "loaded": [], "failed": 0}
+        # Individuals of a class the package did not install (one of another ontology's, say)
+        # have nowhere to land; their files, and links of link types not installed, are set
+        # aside and reported, so the rest loads (I64). load-records alone still refuses them.
+        query = parse.urlencode({"project_id": args.project})
+        object_types = {row.get("id"): row for row in _call(args.base_url, "/object-types?" + query, args.token) if isinstance(row, dict)}
+        link_types = {row.get("id") for row in _call(args.base_url, "/link-types?" + query, args.token) if isinstance(row, dict)}
+        # What is set aside is moved, not deleted, into set_aside/ beside the records, so it can
+        # be loaded once its type is installed or its data fixed (kept with --keep-records).
+        aside = folder / "set_aside"
+        skipped, incomplete = [], []
+        for path in sorted(folder.glob("*.json")):
+            is_links = path.name.endswith(".links.json")
+            name = path.name[:-len(".links.json")] if is_links else path.name[:-len(".json")]
+            target = f"{args.namespace}__{name}"
+            if target not in (link_types if is_links else object_types):
+                rows = json.loads(path.read_text(encoding="utf-8"))
+                aside.mkdir(exist_ok=True)
+                path.replace(aside / path.name)
+                skipped.append({"file": path.name, "records": len(rows) if isinstance(rows, list) else 0})
+                continue
+            if is_links:
+                continue
+            # A record without a value the type requires would fail its whole file; such
+            # records are set aside and named, and the rest of the file loads (I64).
+            required = sorted(prop for prop, spec in (object_types[target].get("properties") or {}).items()
+                              if isinstance(spec, dict) and spec.get("required") and str(spec.get("status", "active")).lower() == "active")
+            if not required:
+                continue
+            rows = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(rows, list):
+                continue
+            kept, lacking = [], []
+            for row in rows:
+                complete = not isinstance(row, dict) or all(row.get(prop) not in (None, "") for prop in required)
+                (kept if complete else lacking).append(row)
+            if lacking:
+                aside.mkdir(exist_ok=True)
+                _atomic_write(aside / path.name, json.dumps(lacking, indent=2, sort_keys=True) + "\n")
+                incomplete.append({"file": path.name, "records": len(lacking), "required": required,
+                                   "ids": [str(row.get("id")) for row in lacking[:10]]})
+                if kept:
+                    _atomic_write(path, json.dumps(kept, indent=2, sort_keys=True) + "\n")
+                else:
+                    path.unlink()
+        if not any(folder.glob("*.json")):
+            return {"counts": records["counts"], "link_counts": records["link_counts"], "notes": records["notes"],
+                    "skipped": skipped, "incomplete": incomplete,
+                    "set_aside": str(aside.resolve()) if args.keep_records and aside.exists() else None, "loaded": [], "failed": 0}
         loaded = _load_records(argparse.Namespace(base_url=args.base_url, token=args.token, records_dir=folder,
                                                   project=args.project, namespace=args.namespace))
-    return {"counts": records["counts"], "link_counts": records["link_counts"], "notes": records["notes"], **loaded}
+    return {"counts": records["counts"], "link_counts": records["link_counts"], "notes": records["notes"], "skipped": skipped,
+            "incomplete": incomplete, "set_aside": str(aside.resolve()) if args.keep_records and aside.exists() else None, **loaded}
 
 
 def _add_model(args: argparse.Namespace) -> Dict[str, Any]:
@@ -369,8 +487,14 @@ def execute(args: argparse.Namespace) -> Dict[str, Any]:
     if args.command == "add-model":
         return _add_model(args)
     if args.command == "rdf-records":
-        fmt = _rdf_format(args.input, args.format, reading=True)
-        body = {"format": fmt, "content": args.input.read_text(encoding="utf-8"), "id_prefix": args.id_prefix}
+        inputs = args.input if isinstance(args.input, list) else [args.input]
+        paths = _model_files(list(inputs))
+        body: Dict[str, Any] = {"id_prefix": args.id_prefix}
+        if len(paths) == 1:
+            body.update(format=_rdf_format(paths[0], args.format, reading=True), content=paths[0].read_text(encoding="utf-8"))
+        else:
+            body["files"] = [{"format": _rdf_format(path, args.format, reading=True), "content": path.read_text(encoding="utf-8")}
+                             for path in paths]
         if args.model:
             body["model"] = [{"format": _rdf_format(path, None, reading=True), "content": path.read_text(encoding="utf-8")}
                              for path in _model_files(list(args.model))]
@@ -391,8 +515,9 @@ def execute(args: argparse.Namespace) -> Dict[str, Any]:
         return _add_data(args)
     if args.command == "json-records":
         result = _call(args.base_url, "/ontology-packages/json/records", args.token,
-                       {"schema": json.loads(args.schema.read_text(encoding="utf-8")),
-                        "instances": json.loads(args.input.read_text(encoding="utf-8")), "id_prefix": args.id_prefix})
+                       {"schema": json.loads(_read_text(args.schema)),
+                        "instances": json.loads(_read_text(args.input)), "id_prefix": args.id_prefix,
+                        "package_id": getattr(args, "package", "records") or "records"})
         written = []
         for name, rows in sorted(result["records"].items()):
             target = args.output_dir / _safe_file_name(f"{name}.json")

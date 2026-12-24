@@ -71,10 +71,15 @@ check(refused(document(SUBSET + '<!ENTITY amp "x">')), "an XML entity redefined 
 check(refused(document(SUBSET + '<!ENTITY tag "<b>">')), "an entity that would add markup is refused")
 check(refused(document(body=BODY.replace("&ex;LegalPerson", "&undeclared;LegalPerson", 1))), "an undeclared entity is refused")
 big = '<!ENTITY big "' + "x" * 2000 + '">'
-many = "".join(f'<rdfs:comment>&big;</rdfs:comment>' for _ in range(3000))
+many = "".join(f'<rdfs:comment>&big;</rdfs:comment>' for _ in range(11000))
 flood = document(SUBSET + big, BODY.replace("<rdfs:label>legal person</rdfs:label>", many))
 message = refused(flood)
-check(message and "expanded" in message and len(flood) < oi.MAX_INPUT_BYTES, "an expansion past the input limit is refused", message)
+check(message and "expanded" in message and len(flood) < oi.MAX_INPUT_BYTES, "an expansion past four times the input limit is refused", message)
+# I63: a file under the input limit that its abbreviations lengthen past it, as FIBO's list of
+# markets is, is read.
+long_doc = document(SUBSET + '<!ENTITY long "' + "https://example.org/" + "x" * 1900 + '/">',
+                    BODY.replace("<rdfs:label>legal person</rdfs:label>", "".join("<rdfs:seeAlso rdf:resource=\"&long;\"/>" for _ in range(3000))))
+check(len(long_doc.encode()) < oi.MAX_INPUT_BYTES and not refused(long_doc), "a file its abbreviations lengthen past 5 MB is read")
 check(refused('<!DOCTYPE rdf:RDF SYSTEM "http://example.org/x.dtd">\n' + BODY), "a document type with no internal subset is refused")
 
 # Review fixes: a run of comments with no DOCTYPE does not slow the reader (each part of the
@@ -85,5 +90,19 @@ oi._expand_prefix_entities("<!-- a -- b -->" * 40 + "<rdf:RDF/>")
 check(time.monotonic() - started < 0.5, "forty comments and no DOCTYPE are read at once")
 hidden = document(body="<!-- <![CDATA[ -->\n" + BODY + "\n<!-- ]]> -->")
 check(oi.import_text(hidden, "rdfxml", package_id="fibo_like").manifest["object_types"], "a CDATA marker in a comment hides no reference")
+
+# Review of P46: the ceiling held each file, but a set of 500 files could each grow to it. The
+# files of one set now share one allowance: three files that grow by 9 MB each are refused
+# together, though each alone is read.
+nine = document(SUBSET + big, BODY.replace("<rdfs:label>legal person</rdfs:label>",
+                                           "".join("<rdfs:comment>&big;</rdfs:comment>" for _ in range(4500))))
+check(not refused(nine), "one file that grows by 9 MB is read")
+try:
+    oi.parse_files([(nine, "rdfxml")] * 3)
+    together = None
+except oi.InterchangeError as exc:
+    together = str(exc)
+check(together and "together" in together and "File 3" in together, "three of them in one set are refused", together)
+check(len(oi.parse_files([(nine, "rdfxml")] * 2)) > 0, "and two are read")
 
 print(f"rdfxml entities: {passed} checks passed")

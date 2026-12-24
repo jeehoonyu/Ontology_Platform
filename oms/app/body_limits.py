@@ -16,7 +16,8 @@ from . import ontology_interchange
 # JSON escaping can double a file's size; a little room is left for the other fields.
 _LIMITS: List[Tuple[re.Pattern, int]] = [
     (re.compile(r"^/ontology-packages/[^/]+/versions/import-rdf$"), 2 * ontology_interchange.MAX_SET_BYTES + 65536),
-    (re.compile(r"^/ontology-packages/rdf/records$"), 2 * (ontology_interchange.MAX_SET_BYTES + ontology_interchange.MAX_INPUT_BYTES) + 65536),
+    # A model set and, since I64, a data set of several files beside it.
+    (re.compile(r"^/ontology-packages/rdf/records$"), 2 * (2 * ontology_interchange.MAX_SET_BYTES) + 65536),
     (re.compile(r"^/ontology-packages/json/records$"), 2 * ontology_interchange.MAX_INPUT_BYTES + 65536),
 ]
 

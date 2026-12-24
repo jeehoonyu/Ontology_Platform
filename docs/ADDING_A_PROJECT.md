@@ -47,15 +47,18 @@ terms, so either kind of tool reads it.
 
 A Python project with Pydantic models has its schema already:
 `json.dumps(Signal.model_json_schema())` writes it, and FastAPI and most API tools emit the
-same format. Import it with `--format jsonschema`, or name the file `*.schema.json`:
+same format; so does a service's OpenAPI description (`app.openapi()` in FastAPI). Import it
+with `--format jsonschema`, or name the file `*.schema.json`; a `.yaml` or `.yml` file, as most
+OpenAPI documents are, is read as the JSON it holds:
 
 | In the schema | Becomes |
 | --- | --- |
-| the root object, and each object in `$defs` (or `definitions`) | an object type; `title` is its display name |
+| the root object, and each object in `$defs` (or `definitions`, or an OpenAPI document's `components.schemas`) | an object type; `title` is its display name |
+| an object composed with `allOf` of other definitions and its own properties | one object type with all their properties; the definitions it extends are its parents |
 | a property whose `$ref` is another object definition | a many-to-one link; an `array` whose `items` refer to one is many-to-many |
 | a property whose `$ref` is an enum or scalar definition | that definition, read into the property |
 | `type` with `format: date` / `date-time` | the `date` / `timestamp` base type; `number` is `double` |
-| `required`; `anyOf` with `{"type": "null"}` (Pydantic's `Optional`) | required, unless nullable |
+| `required`; `anyOf` with `{"type": "null"}` (Pydantic's `Optional`), or OpenAPI 3.0's `nullable: true` | required, unless nullable |
 | `enum`, `const`, `minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum`, `minLength`, `maxLength`, `pattern`, `minItems`, `maxItems` | the property's value rules |
 
 JSON Schema has no notion of a key, so a required `id`, `<type>Id`, `<type>_id`, `key`,
@@ -67,7 +70,9 @@ other than a date or a date-time have no form here and are reported.
 
 The data comes the same way. `python oms/ontology_cli.py json-records --schema signal.schema.json --input signals.json --output-dir records/`
 (or `POST /ontology-packages/json/records {"schema": ..., "instances": [...]}`) reads JSON as
-`[signal.model_dump() for signal in signals]` writes it. A nested object becomes a record of its
+`[signal.model_dump() for signal in signals]` writes it, or one document of the schema, as a
+configuration file is. When the schema's root has no `title`, give `--package` (`package_id`)
+the package it was imported as, which names the root type. A nested object becomes a record of its
 own type plus a link row; a bare key in its place becomes a link row alone, whose target must
 already exist. Every record carries its object id as `_object_id`: its key's value, or, for an
 object with no key value, a stable id made from its content. Instances may also be given per
@@ -109,7 +114,12 @@ python oms/ontology_cli.py add-data --input logistics.ttl --project depot --name
 ```
 
 It writes the records (ids prefixed with the namespace, or `--id-prefix`) and loads them; give
-`--model` when the data file holds no model. The same two steps, one at a time:
+`--model` when the data file holds no model. `--input` takes several files or folders, read as
+one (an ontology's individuals spread over its modules, as FIBO's are), and records that would
+fail their whole file are set aside and named rather than loaded: individuals of a class the
+package did not install (`skipped`) and records without a value their type requires
+(`incomplete`) (I64); with `--keep-records` they are kept in its `set_aside/` folder. The same
+two steps, one at a time:
 
 ```
 python oms/ontology_cli.py rdf-records --input logistics.ttl --output-dir records/ --id-prefix depot:
