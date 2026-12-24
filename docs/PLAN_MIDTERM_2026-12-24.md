@@ -25,9 +25,10 @@ the order below; the rest stays in this document with its state.
 - Two K10 routes still repeat one statement per record. The fix is designed in
   [DESIGN_BATCHED_JOIN_AND_INTERVAL_CLOSE_2026-12-23.md](DESIGN_BATCHED_JOIN_AND_INTERVAL_CLOSE_2026-12-23.md)
   and waits for approval.
-- Older goals list conditions as Open whose state has moved since they were written. For
-  example, R9 in GOAL_REPAIR says a release gate thresholds a hash. `_evaluate_submission_checks`
-  now compares the submission's stored metric, and `modeling_evaluation_ops` has no hashing left.
+- Older goals list conditions as Open whose state has moved since they were written.
+  (Correction after P5: this plan first gave R9 in GOAL_REPAIR as an example of a condition
+  already met. It is not. `modeling_evaluation_ops` hashes nothing itself, but the metrics it
+  thresholds are still made from a hash in `modeling._pseudo_metric`. R9 became item P7.)
 
 ## Items, in order
 
@@ -39,6 +40,8 @@ the order below; the rest stays in this document with its state.
 | P4 | **One place for an object type's project (T11), on the read side.** Every module reads a type's project through one helper. The second spelling (`__manager.project_id`) is no longer read as a source of truth anywhere. | A type cannot belong to two projects depending on which screen reaches it, which matters once several projects share a platform. | The tenancy audits, plus a test that makes the two spellings disagree and checks every reader. | No for the read side. Removing the stored second spelling is a data migration: decision D3 |
 | P5 | **Goal documents say what is true.** Re-check each Open condition in the goal documents against the code, mark the ones already met with their evidence, and name the next step of the rest. | The repo's own list of open work can be trusted when choosing the next round. | `audit_iteration_state.py` and `validate_docs_conformance.py`; each change names the code or test that shows it. | No |
 | P6 | **Package data along with the model (if time remains).** A package version may carry reference data, such as a list of exchanges or currencies, which installs with the types. | A shared model can arrive with the rows every project needs, without a separate load. | A test that installs reference data and upgrades it. | No |
+| P7 | **A model release is gated on measured metrics (R9).** Added 24 December after P5. Training records which metrics are placeholders; evaluating a submission on data stores the measured metrics on it; release checks only measured metrics and says when a submission has none. | A model cannot be released on numbers that were never measured. | A test that trains, is refused release, evaluates, and is released or refused by the measured value. | No: it is a correctness fix. A release that used to pass on a placeholder now needs an evaluation first |
+| P8 | **A schedule trigger runs what it says it ran (R8, part d).** Added 24 December after P5. `POST .../trigger` records a successful build without running anything. | The schedule history stops showing builds that never happened. | A test that triggers a schedule and checks the run it records. | No |
 
 Order and why: P1 and P2 come first because they finish what the 22 December goal started:
 projects that depend on each other, and upgrades that say what they change. P3 is already
@@ -69,5 +72,7 @@ exception only if a comparison test shows a difference the design does not descr
 | P2 | Done: I23 | `test_package_version_diff.py` (83 checks) |
 | P3 | Done | `test_stream_join_batched.py` (1,074 checks), `test_object_interval_batched.py` (10 checks); suite-cost-regressions doc |
 | P4 | Done (ObjectType) | `test_object_type_project_reads.py` (14 checks); GOAL_TENANCY T11 |
-| P5 | Planned | |
-| P6 | Planned | |
+| P5 | Done | 31 Open conditions rechecked: T7 and G4 to G6 marked Met; counts corrected in T2 and R16; R9 and R13 notes corrected. The rest stay Open, and their next steps feed P7 and P8 |
+| P6 | Planned, after P7 and P8 | |
+| P7 | Planned | |
+| P8 | Planned | |

@@ -108,12 +108,16 @@ panel that quietly acquires the wrong padding on a screen nobody opened during t
 
 Carried forward from the browser-evidence goal, unchanged and still owed:
 
-- **G4 (carried) — Decide what touch is owed, then enforce it.** **Open** — a touch user
+Rechecked 2026-12-24 (PLAN_MIDTERM P5): all three were closed in
+[GOAL_BROWSER_EVIDENCE_2026-08-17.md](GOAL_BROWSER_EVIDENCE_2026-08-17.md), which carries them; this
+list kept their old state.
+
+- **G4 (carried) — Decide what touch is owed, then enforce it.** **Met** (see the browser-evidence goal) — a touch user
   cannot add the first node to a pipeline; measured, and awaiting a product decision rather
   than more measurement.
-- **G5 (carried) — A payload budget per route.** **Open** — 1,101 KB ships with nothing
+- **G5 (carried) — A payload budget per route.** **Met** (`oms/audit_route_payload.py`) — 1,101 KB ships with nothing
   constraining it.
-- **G6 (carried) — Say what the legacy UI is for.** **Open** — Finding 1 above.
+- **G6 (carried) — Say what the legacy UI is for.** **Met** (see the browser-evidence goal) — Finding 1 above.
 
 New, from what is measured here:
 
