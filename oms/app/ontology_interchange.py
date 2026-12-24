@@ -304,13 +304,19 @@ def manifest_to_nodes(manifest: Dict[str, Any], *, package_id: str, version: str
                                                                (OWL + "minCardinality", Literal("1", XSD + "nonNegativeInteger"))])))
             shape: List[Tuple[str, Any]] = [(SH + "path", IRI(prop_iri)), (SH + "datatype", IRI(datatype))]
             archived = str(spec.get("status", "")).lower() == "archived"
-            if spec.get("required") and not archived:
-                shape.append((SH + "minCount", _lit(1)))
-            if base_type != "array":
+            is_list = base_type == "array"
+            # A list's length is how many values it holds, which SHACL counts with sh:minCount and
+            # sh:maxCount; sh:minLength would test each value's text instead (I41).
+            least = int(spec["min_length"]) if is_list and isinstance(spec.get("min_length"), int) and spec["min_length"] > 1 else 0
+            if (spec.get("required") and not archived) or least:
+                shape.append((SH + "minCount", _lit(max(least, 1 if spec.get("required") and not archived else 0))))
+            if not is_list:
                 shape.append((SH + "maxCount", _lit(1)))
+            elif isinstance(spec.get("max_length"), int) and spec["max_length"] > 1:
+                shape.append((SH + "maxCount", _lit(int(spec["max_length"]))))
             for key, predicate in (("minimum", "minInclusive"), ("maximum", "maxInclusive"),
                                    ("exclusive_minimum", "minExclusive"), ("exclusive_maximum", "maxExclusive"),
-                                   ("min_length", "minLength"), ("max_length", "maxLength")):
+                                   *(() if is_list else (("min_length", "minLength"), ("max_length", "maxLength")))):
                 value = spec.get(key)
                 if isinstance(value, (int, float)) and not isinstance(value, bool):
                     shape.append((SH + predicate, _lit(value)))
@@ -1924,6 +1930,12 @@ def _apply_property_shape(graph: _Graph, target: IRI, property_shape: Term, new_
     min_count = _number(graph.one(property_shape, SH + "minCount"))
     if isinstance(min_count, (int, float)) and min_count >= 1:
         spec["required"] = True
+    if spec.get("base_type") == "array":
+        # How many values a list holds is its length here (I41).
+        if isinstance(min_count, (int, float)) and min_count > 1:
+            spec["min_length"] = int(min_count)
+        if isinstance(max_count, (int, float)) and max_count > 1:
+            spec["max_length"] = int(max_count)
     if status:
         spec["status"] = status
     for predicate, key in (("minInclusive", "minimum"), ("maxInclusive", "maximum"), ("minExclusive", "exclusive_minimum"),
@@ -2271,9 +2283,17 @@ def jsonschema_to_manifest(document: Dict[str, Any], *, package_id: str,
                     spec["pattern"] = prop["pattern"]
                 except re.error:
                     note("BAD_PATTERN", f"{name}.{raw_name}", "The pattern is not a regular expression this platform can run; not imported")
+            if base_type == "array":
+                # A list's length is its number of items (I41).
+                for keyword, key in (("minItems", "min_length"), ("maxItems", "max_length")):
+                    if isinstance(prop.get(keyword), int) and not isinstance(prop.get(keyword), bool):
+                        spec[key] = prop[keyword]
             for keyword in ("multipleOf", "uniqueItems", "minItems", "maxItems"):
-                if keyword in prop:
+                if keyword in prop and not (base_type == "array" and keyword in ("minItems", "maxItems")):
                     note("CONSTRAINT_NOT_CARRIED", f"{name}.{raw_name}", f"{keyword} has no manifest form; not imported")
+            if isinstance(prop.get("format"), str) and prop["format"] not in ("date", "date-time", "datetime"):
+                note("FORMAT_NOT_CARRIED", f"{name}.{raw_name}",
+                     f"format {prop['format']} is not checked here; the property was imported as plain {base_type}")
             if _ref_name(prop.get("$ref")) and _ref_name(prop.get("$ref")) not in definitions:
                 note("UNRESOLVED_REF", f"{name}.{raw_name}", f"{prop['$ref']} is not defined in this file; read as json")
             properties[property_name] = spec
