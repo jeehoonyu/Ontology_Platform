@@ -536,10 +536,44 @@ def _jsonld_node(pairs: Sequence[Tuple[str, Any]], subject: Optional[str] = None
     return node
 
 
-def to_jsonld(nodes: Dict[str, Node]) -> str:
-    """Expanded JSON-LD: full IRIs, no context, so any JSON-LD processor reads it as is."""
-    graph = [_jsonld_node(nodes[subject].pairs, subject) for subject in sorted(nodes)]
-    return json.dumps({"@graph": graph}, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
+def to_jsonld(nodes: Dict[str, Node], base: Optional[str] = None) -> str:
+    """JSON-LD with an inline context of the standard prefixes, so any JSON-LD processor reads
+    it as is and IRIs are written as `owl:Class` rather than in full (I43): the expanded form
+    was four times the Turtle export, so a model of a few hundred classes passed the 5 MB
+    import limit as JSON-LD alone."""
+    prefixes = {**PREFIXES, "skos": SKOS, **({"pkg": base} if base else {})}
+    ordered = sorted(prefixes.items(), key=lambda item: -len(item[1]))
+
+    def compact(iri: str) -> str:
+        for prefix, namespace in ordered:
+            if iri.startswith(namespace) and len(iri) > len(namespace) and not iri[len(namespace):].startswith("//"):
+                return f"{prefix}:{iri[len(namespace):]}"
+        return iri
+
+    def walk(value: Any, in_value_object: bool = False) -> Any:
+        if isinstance(value, list):
+            return [walk(item) for item in value]
+        if not isinstance(value, dict):
+            return value
+        is_value = "@value" in value
+        out: Dict[str, Any] = {}
+        for key, item in value.items():
+            if key == "@id" and isinstance(item, str):
+                out[key] = compact(item)
+            elif key == "@type":
+                if is_value:
+                    out[key] = item if item == "@json" else compact(str(item))
+                else:
+                    out[key] = [compact(str(entry)) for entry in item] if isinstance(item, list) else compact(str(item))
+            elif key.startswith("@"):
+                out[key] = item if key in ("@value", "@language") else walk(item)
+            else:
+                out[compact(key)] = walk(item)
+        return out
+
+    graph = [walk(_jsonld_node(nodes[subject].pairs, subject)) for subject in sorted(nodes)]
+    return json.dumps({"@context": dict(sorted(prefixes.items())), "@graph": graph}, indent=1, sort_keys=True,
+                      ensure_ascii=False) + "\n"
 
 
 def export_manifest(manifest: Dict[str, Any], *, package_id: str, version: str, fmt: str) -> str:
@@ -547,7 +581,7 @@ def export_manifest(manifest: Dict[str, Any], *, package_id: str, version: str, 
     if fmt == "turtle":
         return to_turtle(nodes, base=base)
     if fmt == "jsonld":
-        return to_jsonld(nodes)
+        return to_jsonld(nodes, base=base)
     if fmt == "rdfxml":
         return to_rdfxml(_TurtleParser(to_turtle(nodes, base=base)).parse(), base=base)
     raise InterchangeError("format must be 'turtle', 'jsonld' or 'rdfxml'")
