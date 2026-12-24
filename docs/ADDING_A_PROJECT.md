@@ -137,7 +137,8 @@ A shared model can also bring the few rows every project needs, such as the exch
 market model knows. Put them in the version as
 `"reference_data": [{"object_type_id": "Exchange", "rows": [{"code": "XNYS", "name": "NYSE"}]}]`;
 the type must declare a primary key. They install with the types, as `<namespace>__Exchange.XNYS`,
-and follow the version on upgrade and rollback. Larger data still goes through a pipeline or
+and follow the version on upgrade and rollback. A code list published in OWL can bring its
+individuals as these rows: `import-rdf --individuals`. Larger data still goes through a pipeline or
 `load-records`.
 
 ## Upgrading

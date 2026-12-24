@@ -2011,7 +2011,63 @@ def jsonschema_instances_to_records(document: Dict[str, Any], instances: Any, *,
             "links": links, "link_counts": {name: len(rows) for name, rows in links.items()}, "notes": notes}
 
 
-def import_text(text: str, fmt: str, *, package_id: str) -> ImportResult:
+REFERENCE_ROW_LIMIT = 10_000
+
+
+def individuals_as_reference_data(triples: List[Triple], result: ImportResult) -> ImportResult:
+    """Carry a model file's typed individuals into the manifest as reference data (I27).
+
+    For a code list published in OWL (currencies, exchanges), the individuals are the point.
+    Each individual of a class that became an object type becomes a row of that type, keyed by
+    the type's primary key, with the values of the type's own properties. What has no place in
+    a row (an individual of a class not imported, a value of an undeclared property, a link
+    between individuals) is reported, not guessed at. A file this platform wrote already
+    carries its reference data, so it is left as it is."""
+    manifest = result.manifest
+    if manifest.get("reference_data"):
+        return result
+    records = triples_to_records(triples)
+    types = {item["id"]: item for item in manifest.get("object_types") or []}
+    notes = [note for note in result.report.get("notes") or [] if note.get("code") != "INDIVIDUALS_SKIPPED"]
+    blocks: List[Dict[str, Any]] = []
+    total = 0
+    for class_name, rows in sorted(records["records"].items()):
+        item = types.get(class_name)
+        key = (item or {}).get("primary_key")
+        if not item or not key:
+            notes.append({"code": "INDIVIDUALS_NOT_CARRIED", "subject": class_name,
+                          "message": f"{len(rows)} individual(s) of a class that is not an object type with a key; load them as records"})
+            continue
+        declared = set(item.get("properties") or {})
+        kept, seen, dropped = [], set(), set()
+        for row in rows:
+            values = {name: value for name, value in row.items() if name in declared}
+            dropped.update(name for name in row if name not in declared and not name.startswith("_") and name != "id")
+            if values.get(key) in (None, "") or str(values[key]) in seen:
+                continue
+            seen.add(str(values[key]))
+            kept.append(values)
+        if dropped:
+            notes.append({"code": "VALUES_NOT_CARRIED", "subject": class_name,
+                          "message": f"values of {', '.join(sorted(dropped))}, which {class_name} does not declare, were left out"})
+        if kept:
+            blocks.append({"object_type_id": class_name, "rows": kept})
+            total += len(kept)
+    if records.get("links"):
+        notes.append({"code": "INDIVIDUAL_LINKS_NOT_CARRIED", "subject": "",
+                      "message": "references between individuals are not reference data; load them with rdf-records after installing"})
+    if total > REFERENCE_ROW_LIMIT:
+        notes.append({"code": "TOO_MANY_INDIVIDUALS", "subject": "",
+                      "message": f"{total} individuals; a package carries at most {REFERENCE_ROW_LIMIT}. Load them with rdf-records instead"})
+        blocks = []
+    if blocks:
+        manifest["reference_data"] = blocks
+    result.report["notes"] = notes
+    result.report["reference_rows"] = total if blocks else 0
+    return result
+
+
+def import_text(text: str, fmt: str, *, package_id: str, individuals: bool = False) -> ImportResult:
     if fmt == "jsonschema":
         if len(text.encode("utf-8")) > MAX_INPUT_BYTES:
             raise InterchangeError("Input is larger than 5 MB")
@@ -2020,4 +2076,6 @@ def import_text(text: str, fmt: str, *, package_id: str) -> ImportResult:
         except json.JSONDecodeError as exc:
             raise InterchangeError(f"Not JSON: {exc.msg} on line {exc.lineno}") from exc
         return jsonschema_to_manifest(document, package_id=package_id)
-    return triples_to_manifest(parse(text, fmt), package_id=package_id)
+    triples = parse(text, fmt)
+    result = triples_to_manifest(triples, package_id=package_id)
+    return individuals_as_reference_data(triples, result) if individuals else result

@@ -167,6 +167,8 @@ def build_parser() -> argparse.ArgumentParser:
     import_rdf.add_argument("--package", required=True)
     import_rdf.add_argument("--version", required=True)
     import_rdf.add_argument("--format", choices=["turtle", "jsonld", "rdfxml", "jsonschema"])
+    import_rdf.add_argument("--individuals", action="store_true",
+                            help="carry the file's typed individuals as reference data of their types")
     import_rdf.add_argument("--input", required=True, type=Path)
 
     rdf_records = commands.add_parser("rdf-records", help="Write the individuals in an RDF file as import-job records, one JSON file per class")
@@ -232,7 +234,8 @@ def execute(args: argparse.Namespace) -> Dict[str, Any]:
         fmt = _rdf_format(args.input, args.format, reading=True)
         content = args.input.read_text(encoding="utf-8")
         result = _call(args.base_url, f"/ontology-packages/{parse.quote(args.package, safe='')}/versions/import-rdf",
-                       args.token, {"version": args.version, "format": fmt, "content": content})
+                       args.token, {"version": args.version, "format": fmt, "content": content,
+                                    "individuals_as_reference_data": bool(getattr(args, "individuals", False))})
         return {"package_id": result["package_id"], "version": result["version"], "checksum": result["checksum"],
                 "validation": result["validation"]["status"], "import_report": result["import_report"]}
     if args.command == "rdf-records":

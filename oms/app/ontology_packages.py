@@ -119,6 +119,8 @@ class PackageRdfImport(BaseModel):
     version: str
     format: Literal["turtle", "jsonld", "rdfxml", "jsonschema"]
     content: str = Field(min_length=1, max_length=ontology_interchange.MAX_INPUT_BYTES)
+    # Carry the file's typed individuals as reference data of their types (I27).
+    individuals_as_reference_data: bool = False
 
 
 class PackagePublishRequest(BaseModel):
@@ -285,7 +287,7 @@ def _validate_manifest(db: Session, manifest: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
-REFERENCE_ROW_LIMIT = 10_000
+REFERENCE_ROW_LIMIT = ontology_interchange.REFERENCE_ROW_LIMIT
 
 
 def _type_primary_key(item: Dict[str, Any]) -> Optional[str]:
@@ -1218,7 +1220,8 @@ def import_package_version_rdf(package_id: str, body: PackageRdfImport, principa
     package = _package(db, package_id)
     tenancy.assert_project_permission(db, principal, package.owning_project_id, "edit")
     try:
-        result = ontology_interchange.import_text(body.content, body.format, package_id=package_id)
+        result = ontology_interchange.import_text(body.content, body.format, package_id=package_id,
+                                                  individuals=body.individuals_as_reference_data and body.format != "jsonschema")
     except (ontology_interchange.InterchangeError, ValueError, RecursionError) as exc:
         raise HTTPException(status_code=422, detail={"message": "The file could not be read as " + body.format, "error": str(exc)[:500]})
     if not result.manifest.get("object_types"):

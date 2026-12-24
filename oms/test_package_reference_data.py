@@ -178,7 +178,49 @@ records = oi.triples_to_records(oi.parse_turtle(exported["content"]))
 check(sorted(row["code"] for row in records["records"]["Exchange"]) == ["XLON", "XNYS"],
       "another reader that only knows OWL sees the two rows as instances", records["records"])
 
-# --- 6. Refusals at install ---------------------------------------------------------------------------
+# --- 6. A code list published in OWL (I27) ----------------------------------------------------------
+
+CODE_LIST = """
+@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+@prefix fx: <https://example.org/fx#> .
+fx:Currency a owl:Class ; rdfs:label "Currency" .
+fx:Country a owl:Class .
+fx:symbol a owl:DatatypeProperty ; rdfs:domain fx:Currency ; rdfs:range xsd:string .
+fx:minorUnits a owl:DatatypeProperty ; rdfs:domain fx:Currency ; rdfs:range xsd:integer .
+fx:usedIn a owl:ObjectProperty ; rdfs:domain fx:Currency ; rdfs:range fx:Country .
+fx:USD a fx:Currency ; fx:symbol "$" ; fx:minorUnits 2 ; fx:usedIn fx:US ; fx:issuer "Federal Reserve" .
+fx:JPY a fx:Currency ; fx:symbol "¥" ; fx:minorUnits 0 .
+fx:US a fx:Country .
+fx:Coin a owl:Thing .
+"""
+ok(client.post("/ontology-packages", json={"id": "fx", "organization_id": "acme", "owning_project_id": "models",
+                                           "display_name": "FX"}), "create a package for the code list", 201)
+plain = ok(client.post("/ontology-packages/fx/versions/import-rdf", json={"version": "0.1.0", "format": "turtle", "content": CODE_LIST}),
+           "import the code list as a model only", 201)
+check("reference_data" not in plain["manifest"] and "INDIVIDUALS_SKIPPED" in {n["code"] for n in plain["import_report"]["notes"]},
+      "by default the individuals stay out, as before", plain["import_report"]["notes"])
+with_rows = ok(client.post("/ontology-packages/fx/versions/import-rdf", json={"version": "0.2.0", "format": "turtle", "content": CODE_LIST,
+                                                                            "individuals_as_reference_data": True}),
+               "import it with its individuals", 201)
+blocks = {block["object_type_id"]: block["rows"] for block in with_rows["manifest"]["reference_data"]}
+check(sorted(row["id"] for row in blocks["Currency"]) == ["JPY", "USD"]
+      and next(row for row in blocks["Currency"] if row["id"] == "USD") == {"id": "USD", "symbol": "$", "minorUnits": 2},
+      "I27: each individual of an imported class becomes a row, keyed and with its declared values", blocks)
+codes = {note["code"]: note["message"] for note in with_rows["import_report"]["notes"]}
+check("issuer" in codes.get("VALUES_NOT_CARRIED", "") and "INDIVIDUAL_LINKS_NOT_CARRIED" in codes
+      and "INDIVIDUALS_NOT_CARRIED" in codes
+      and "INDIVIDUALS_SKIPPED" not in codes, "what has no place in a row is reported", codes)
+check(ok(client.post("/ontology-packages/fx/versions/0.2.0/validate"), "validate it")["status"] == "PASS", "the rows validate")
+ok(client.post("/ontology-packages/fx/versions/0.2.0/publish", json={}), "publish it")
+installed = ok(client.post("/ontology-packages/fx/versions/0.2.0/install", json={"target_project_id": "desk", "namespace": "fx"}),
+               "install it", 201)
+check(blocks["Country"] == [{"id": "US"}] and installed["impact"]["reference_data"]["created"] == 3,
+      "and the rows, the country's too, install with the types", installed["impact"]["reference_data"])
+
+# --- 7. Refusals at install ---------------------------------------------------------------------------
 
 with SessionLocal() as db:
     db.add(models.ObjectInstance(id="mkt__Exchange.XTKS", project_id="desk", object_type_id="mkt__Exchange",
