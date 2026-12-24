@@ -312,7 +312,9 @@ def _evaluate_health(db: Session, body: OntologyHealthRequest) -> tuple[List[Dic
                     unique_holders.setdefault((name, json.dumps(values[name], sort_keys=True, default=str)), []).append(item.id)
             for name, spec in properties.items():
                 value = values.get(name)
-                if name in required and value in (None, ""):
+                # An empty string is a value (decision D4), as writes, SHACL `sh:minCount` and
+                # JSON Schema `required` take it; a type that wants text declares `min_length: 1`.
+                if name in required and value is None:
                     missing_required[name] += 1
                     _sample(samples, item.id, name, None, "MinCountConstraintComponent", f"'{name}' is required and has no value")
                 if value is not None:
@@ -508,16 +510,11 @@ def _evaluate_health(db: Session, body: OntologyHealthRequest) -> tuple[List[Dic
     # The share of types and link types with no error or warning, beside the score (decision D9):
     # the score falls 4 a warning, so 25 warnings make any model 0 whatever its size; this says
     # how much of the model is sound, and leaves the score as it is until D9 is decided.
-    flagged = set()
-    for item in findings:
-        if item.get("severity") not in ("ERROR", "WARN"):
-            continue
-        if item.get("resource_type") in ("object_type", "link_type"):
-            flagged.add((item["resource_type"], str(item.get("resource_id"))))
-        if item.get("object_type_id"):
-            flagged.add(("object_type", str(item["object_type_id"])))
     subjects = {("object_type", str(item.id)) for item in object_types} | {("link_type", str(link.id)) for link in scoped_links}
-    metrics["sound_share"] = round(len(subjects - flagged) / len(subjects), 4) if subjects else 1.0
+    worst = _worst_by_subject(findings, subjects)
+    metrics["sound_share"] = round(sum(1 for subject in subjects if subject not in worst) / len(subjects), 4) if subjects else 1.0
+    metrics["subjects"] = len(subjects)
+    metrics["_score"] = health_score(findings, metrics, subjects)
     # Each type's findings were numbered within that type; number them across the run, as a
     # single list always was, so ids are unchanged.
     for position, finding in enumerate(findings, 1):
@@ -619,12 +616,53 @@ def link_rule_counts(db: Session, project_id: str, link_type_ids: List[str]) -> 
     return out
 
 
+def _worst_by_subject(findings: List[Dict[str, Any]], subjects: set) -> Dict[Any, str]:
+    """The worst severity among each subject's errors and warnings. A finding names its type or
+    link type; one that names neither (orphan links, the project) counts against the project,
+    which is then one more subject."""
+    worst: Dict[Any, str] = {}
+    for item in findings:
+        severity = item.get("severity")
+        if severity not in ("ERROR", "WARN"):
+            continue
+        keys = []
+        if item.get("resource_type") in ("object_type", "link_type") and (item["resource_type"], str(item.get("resource_id"))) in subjects:
+            keys.append((item["resource_type"], str(item.get("resource_id"))))
+        if item.get("object_type_id") and ("object_type", str(item["object_type_id"])) in subjects:
+            keys.append(("object_type", str(item["object_type_id"])))
+        for key in keys or [("project", "")]:
+            if worst.get(key) != "ERROR":
+                worst[key] = severity
+    return worst
+
+
+# A subject with an error costs a whole share of the score, one with only warnings a quarter.
+_SUBJECT_WEIGHT = {"ERROR": 1.0, "WARN": 0.25}
+
+
+def health_score(findings: List[Dict[str, Any]], metrics: Dict[str, Any], subjects: set) -> int:
+    """The share of the model that is sound, weighted by severity (decision D9): 100 times one
+    less each flagged subject's weight over the subjects. It was 100 less 12 an error and 4 a
+    warning, so 25 warnings made any model 0 whatever its size: all of FIBO with its data, 721
+    warnings over 5,240 types and link types, scored 0. With no subjects, the old scale stands."""
+    if not subjects:
+        counts = Counter(item.get("severity") for item in findings)
+        return max(0, 100 - counts["ERROR"] * 12 - counts["WARN"] * 4)
+    worst = _worst_by_subject(findings, subjects)
+    total = len(subjects) + (1 if ("project", "") in worst else 0)
+    lost = sum(_SUBJECT_WEIGHT[severity] for severity in worst.values())
+    score = int(round(100 * (1 - lost / total)))
+    if worst and score == 100:
+        score = 99  # a flagged model never reads as perfect
+    return max(0, score)
+
+
 @router.post("/ontology/health/run")
 def run_ontology_health(body: OntologyHealthRequest, principal: Principal = Depends(require_permission("execute")), db: Session = Depends(get_db)):
     tenancy.assert_project_permission(db, principal, body.project_id, "execute")
     findings, metrics = _evaluate_health(db, body)
     severity_counts = Counter(item["severity"] for item in findings)
-    score = max(0, 100 - severity_counts["ERROR"] * 12 - severity_counts["WARN"] * 4)
+    score = int(metrics.pop("_score"))
     status = "FAIL" if severity_counts["ERROR"] else ("WARN" if severity_counts["WARN"] else "PASS")
     row = OntologyHealthRun(
         id=f"ontology_health_{uuid.uuid4().hex}", project_id=body.project_id, object_type_id=body.object_type_id,
