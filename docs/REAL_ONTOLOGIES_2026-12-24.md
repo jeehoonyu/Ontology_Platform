@@ -54,6 +54,15 @@ These notes remain, each for a reason in the file rather than a gap in the reade
   in order is kept.
 - `DATA_RANGE_DROPPED`: schema.org lets many properties hold text or an object; the link is kept.
 
+## QUDT's SHACL schema
+
+QUDT also publishes its schema as SHACL shapes with no OWL (`src/main/rdf/schema/shacl`, four
+files, 0.36 MB). It imports in 0.2 s as 256 types, 134 links and 6,167 properties, and its Turtle
+export reads back to the same manifest. Of its 53 `sh:or` unions, 23 are carried (I67): unions of
+classes as a link to each, and unions of kinds of text as text. The other 30 are reported; 25 of
+them are `qudt:NumericTypeUnion`, which allows text as well as numbers, so no one type here holds
+its values.
+
 ## FIBO's individuals as objects
 
 With all of FIBO installed (no `--individuals`), `add-data` with every module as input loads its

@@ -1622,7 +1622,10 @@ class _Graph:
     def items(self, head: Term) -> List[Term]:
         out: List[Term] = []
         seen = set()
-        while isinstance(head, BNode) and head not in seen:
+        # A list is usually a blank node, but may be named (QUDT names its unions, as
+        # `qudt:TextTypeUnion`, and refers to them from many shapes) (I67).
+        while (isinstance(head, BNode) or (isinstance(head, IRI) and head.value != RDF_NIL
+                                           and self.one(head, RDF_FIRST) is not None)) and head not in seen:
             seen.add(head)
             first = self.one(head, RDF_FIRST)
             if first is not None:
@@ -2203,7 +2206,9 @@ def triples_to_manifest(triples: List[Triple], *, package_id: str) -> ImportResu
         targets = [target for target in graph.values(shape, SH + "targetClass") if isinstance(target, IRI)]
         if isinstance(shape, IRI) and shape in new_types:
             targets.append(shape)
-        for target in targets:
+        # A shape that is also the class it targets (`q:Unit a sh:NodeShape ; sh:targetClass
+        # q:Unit`, as QUDT writes) is read once, not twice.
+        for target in dict.fromkeys(targets):
             if target not in new_types:
                 continue
             for property_shape in graph.values(shape, SH + "property"):
@@ -2558,33 +2563,84 @@ def _apply_property_shape(graph: _Graph, target: IRI, property_shape: Term, new_
         status = None
     target_class = graph.one(property_shape, SH + "class")
     max_count = _number(graph.one(property_shape, SH + "maxCount"))
+    # sh:or (or sh:xone) of alternatives that each name only a class, or only a datatype (I67):
+    # QUDT writes `sh:or ([sh:class qudt:Datatype] [sh:class qudt:EnumeratedValue])` and
+    # `sh:or ([sh:datatype xsd:integer] [sh:datatype xsd:decimal])`. Classes give a link to
+    # each; datatypes give the one base type that holds every alternative's values. Any other
+    # union is reported as before.
+    union_classes: List[IRI] = []
+    union_type: Optional[str] = None
+    union_carried = None
+    if target_class is None and graph.one(property_shape, SH + "datatype") is None:
+        for keyword in ("or", "xone"):
+            head = graph.one(property_shape, SH + keyword)
+            if head is None:
+                continue
+            alternatives = graph.items(head)
+            classes = [graph.one(item, SH + "class") for item in alternatives]
+            datatypes = [graph.one(item, SH + "datatype") for item in alternatives]
+            if alternatives and all(isinstance(item, IRI) for item in classes) and not any(datatypes):
+                union_classes, union_carried = [item for item in classes if isinstance(item, IRI)], keyword
+            elif alternatives and all(isinstance(item, IRI) for item in datatypes) and not any(classes):
+                bases = [base_type_for(item.value) or "string" for item in datatypes if isinstance(item, IRI)]
+                runtime = {_runtime_type(base) for base in bases}
+                if len(set(bases)) == 1:
+                    union_type = bases[0]
+                elif runtime == {"string"}:
+                    union_type = "string"
+                elif runtime <= {"integer", "number"}:
+                    union_type = "decimal" if "decimal" in bases or not ({"float", "double"} & set(bases)) else "double"
+                if union_type is not None:
+                    union_carried = keyword
+            break
+    if union_classes:
+        for alternative in union_classes:
+            if alternative not in new_types:
+                note("CLASS_NOT_IMPORTED", path, f"sh:class {alternative.value} is not a class in this file")
+                continue
+            _link_for_class(graph, target, path, alternative, max_count, class_ids, links, link_ids, link_by_prop)
+        return
     if isinstance(target_class, IRI):
         if target_class not in new_types:
             note("CLASS_NOT_IMPORTED", path, f"sh:class {target_class.value} is not a class in this file")
             return
-        source_id, target_id = class_ids[target], class_ids[target_class]
-        existing = link_by_prop.get((path, source_id, target_id))  # type: ignore[call-overload]
-        first = link_by_prop.get(path)
-        if existing is None and first is not None and first["source_object_type_id"] == source_id \
-                and _is_subclass(graph, target_class, first["target_object_type_id"], class_ids):
-            existing = first  # the same class narrowing the property's range: one link
-        if existing is None:
-            # A link for each class that a shape or a restriction gives the property (I55): a
-            # subclass's restriction is its own link, since a link here joins exact types.
-            plain = local_name(path.value)
-            link_id = _api_name(plain if first is None else f"{plain}_{source_id}_{target_id}", link_ids, "link")
-            existing = {"id": link_id, "display_name": _name_of(graph, path) or plain,
-                        "description": _description(graph, path),
-                        "source_object_type_id": source_id, "target_object_type_id": target_id,
-                        "cardinality": "MANY_TO_ONE" if max_count == 1 else "MANY_TO_MANY"}
-            links.append(existing)
-            link_by_prop.setdefault(path, existing)
-            link_by_prop[(path, source_id, target_id)] = existing  # type: ignore[index]
-        elif max_count == 1 and existing["cardinality"] == "MANY_TO_MANY":
-            existing["cardinality"] = "MANY_TO_ONE"
-        elif max_count == 1 and existing["cardinality"] == "ONE_TO_MANY":
-            existing["cardinality"] = "ONE_TO_ONE"
+        _link_for_class(graph, target, path, target_class, max_count, class_ids, links, link_ids, link_by_prop)
         return
+    _apply_value_shape(graph, target, path, property_shape, status, max_count, union_type, union_carried, new_types,
+                       class_ids, property_specs, property_names, note, names_by_owner, pair_rules)
+
+
+def _link_for_class(graph: "_Graph", target: IRI, path: IRI, target_class: IRI, max_count: Any, class_ids: Dict[IRI, str],
+                    links: List[Dict[str, Any]], link_ids: set, link_by_prop: Dict[Any, Dict[str, Any]]) -> None:
+    source_id, target_id = class_ids[target], class_ids[target_class]
+    existing = link_by_prop.get((path, source_id, target_id))  # type: ignore[call-overload]
+    first = link_by_prop.get(path)
+    if existing is None and first is not None and first["source_object_type_id"] == source_id \
+            and _is_subclass(graph, target_class, first["target_object_type_id"], class_ids):
+        existing = first  # the same class narrowing the property's range: one link
+    if existing is None:
+        # A link for each class that a shape or a restriction gives the property (I55): a
+        # subclass's restriction is its own link, since a link here joins exact types.
+        plain = local_name(path.value)
+        link_id = _api_name(plain if first is None else f"{plain}_{source_id}_{target_id}", link_ids, "link")
+        existing = {"id": link_id, "display_name": _name_of(graph, path) or plain,
+                    "description": _description(graph, path),
+                    "source_object_type_id": source_id, "target_object_type_id": target_id,
+                    "cardinality": "MANY_TO_ONE" if max_count == 1 else "MANY_TO_MANY"}
+        links.append(existing)
+        link_by_prop.setdefault(path, existing)
+        link_by_prop[(path, source_id, target_id)] = existing  # type: ignore[index]
+    elif max_count == 1 and existing["cardinality"] == "MANY_TO_MANY":
+        existing["cardinality"] = "MANY_TO_ONE"
+    elif max_count == 1 and existing["cardinality"] == "ONE_TO_MANY":
+        existing["cardinality"] = "ONE_TO_ONE"
+
+
+def _apply_value_shape(graph: "_Graph", target: IRI, path: IRI, property_shape: Term, status: Optional[str], max_count: Any,
+                       union_type: Optional[str], union_carried: Optional[str], new_types: Dict[IRI, Dict[str, Any]],
+                       class_ids: Dict[IRI, str], property_specs: Dict[Tuple[IRI, str], Dict[str, Any]],
+                       property_names: Dict[Tuple[IRI, IRI], str], note, names_by_owner: Optional[Dict[Any, set]],
+                       pair_rules: Optional[List[Tuple[IRI, IRI, str, IRI]]]) -> None:
     name = property_names.get((target, path))
     if name is None:
         if names_by_owner is None:
@@ -2607,6 +2663,9 @@ def _apply_property_shape(graph: _Graph, target: IRI, property_shape: Term, new_
             base_type = "string"
         spec["base_type"] = base_type
         spec["type"] = _runtime_type(base_type)
+    elif union_type is not None:
+        spec["base_type"] = union_type
+        spec["type"] = _runtime_type(union_type)
     many_json = max_count is None and isinstance(datatype, IRI) and datatype.value == RDF_JSON and spec.get("base_type") == "json"
     if (max_count is not None and max_count > 1) or many_json:
         spec["base_type"] = "array"
@@ -2656,7 +2715,7 @@ def _apply_property_shape(graph: _Graph, target: IRI, property_shape: Term, new_
             else:
                 note("CONSTRAINT_NOT_CARRIED", path, f"sh:{predicate} names no property here; not imported")
     for predicate in ("node", "or", "and", "xone", "not", "qualifiedValueShape", "hasValue", "languageIn", "uniqueLang", "nodeKind"):
-        if graph.one(property_shape, SH + predicate) is not None:
+        if predicate != union_carried and graph.one(property_shape, SH + predicate) is not None:
             note("CONSTRAINT_NOT_CARRIED", path, f"sh:{predicate} has no manifest form; not imported")
 
 

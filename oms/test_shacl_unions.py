@@ -1,0 +1,74 @@
+"""SHACL unions of classes or of datatypes are imported (I67).
+
+PLAN_MIDTERM_2026-12-24 P50. QUDT's SHACL schema (the shapes it publishes without OWL) gives 53
+property shapes an `sh:or`, and every one was reported as having no manifest form. Two kinds have
+one, and 23 of QUDT's are of them: a union of classes (`sh:or ([sh:class qudt:Datatype] [sh:class qudt:EnumeratedValue])`)
+is a link to each class, and a union of datatypes whose values one base type holds
+(`[sh:datatype xsd:integer] [sh:datatype xsd:decimal]`, or QUDT's named `qudt:TextTypeUnion` of
+plain, HTML and LaTeX strings) is a property of that type. `sh:xone` is read alike. A union
+mixing classes and datatypes, or text and numbers, is still reported (30 of QUDT's, 25 of them
+its `NumericTypeUnion`, which allows text as well as numbers). A shape that is also the class it
+targets, as QUDT writes them, is now read once rather than twice. A list may now be named by
+an IRI, as QUDT names its unions, not only be a blank node.
+
+  python oms/test_shacl_unions.py
+"""
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from app import ontology_interchange as oi  # noqa: E402
+
+passed = 0
+
+
+def check(condition, label, payload=None):
+    global passed
+    assert condition, f"{label}: {payload}"
+    passed += 1
+
+
+SHAPES = """@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix q: <https://q.example/> .
+q:Datatype a sh:NodeShape ; sh:targetClass q:Datatype .
+q:Enumerated a sh:NodeShape ; sh:targetClass q:Enumerated .
+q:Citation a sh:NodeShape ; sh:targetClass q:Citation .
+q:TextUnion a rdf:List ; rdf:first [ sh:datatype xsd:string ] ; rdf:rest ( [ sh:datatype rdf:HTML ] [ sh:datatype q:LatexString ] ) .
+q:Unit a sh:NodeShape ; sh:targetClass q:Unit ;
+  sh:property [ sh:path q:datatype ; sh:or ( [ sh:class q:Datatype ] [ sh:class q:Enumerated ] ) ; sh:maxCount 1 ] ;
+  sh:property [ sh:path q:exponent ; sh:or ( [ sh:datatype xsd:integer ] [ sh:datatype xsd:decimal ] ) ; sh:maxCount 1 ] ;
+  sh:property [ sh:path q:scale ; sh:xone ( [ sh:datatype xsd:int ] [ sh:datatype xsd:double ] ) ; sh:maxCount 1 ] ;
+  sh:property [ sh:path q:description ; sh:or q:TextUnion ; sh:maxCount 1 ] ;
+  sh:property [ sh:path q:informativeReference ; sh:or ( [ sh:datatype xsd:anyURI ] [ sh:class q:Citation ] ) ] ;
+  sh:property [ sh:path q:bound ; sh:or ( [ sh:datatype xsd:string ] [ sh:datatype xsd:decimal ] ) ; sh:maxCount 1 ] .
+"""
+result = oi.import_text(SHAPES, "turtle", package_id="units")
+manifest = result.manifest
+unit = next(item for item in manifest["object_types"] if item["id"] == "Unit")
+links = sorted((link["id"], link["target_object_type_id"], link["cardinality"]) for link in manifest["link_types"]
+               if link["source_object_type_id"] == "Unit")
+check(links == [("datatype", "Datatype", "MANY_TO_ONE"), ("datatype_Unit_Enumerated", "Enumerated", "MANY_TO_ONE")],
+      "a union of classes is a link to each", links)
+check(unit["properties"]["exponent"]["base_type"] == "decimal", "integer or decimal is decimal", unit["properties"]["exponent"])
+check(unit["properties"]["scale"]["base_type"] == "double", "sh:xone of int or double is double", unit["properties"]["scale"])
+check(unit["properties"]["description"]["base_type"] == "string", "a named union of three kinds of text is text",
+      unit["properties"]["description"])
+notes = [(note["subject"], note["message"]) for note in result.report["notes"] if note["code"] == "CONSTRAINT_NOT_CARRIED"]
+check(sorted(subject.rsplit("/", 1)[1] for subject, _ in notes) == ["bound", "informativeReference"],
+      "a union of text and a number, or of a datatype and a class, is still reported", notes)
+check("informativeReference" not in {link["id"] for link in manifest["link_types"]},
+      "and a mixed union makes no link", manifest["link_types"])
+
+# The manifest goes back out as Turtle and reads back with the same links and property types.
+again = oi.import_text(oi.export_manifest(manifest, package_id="units", version="1.0.0", fmt="turtle"), "turtle",
+                       package_id="units").manifest
+check({link["id"] for link in again["link_types"]} == {link["id"] for link in manifest["link_types"]}, "the export reads back with the same links",
+      again["link_types"])
+back_unit = next(item for item in again["object_types"] if item["id"] == "Unit")
+check({name: spec["base_type"] for name, spec in back_unit["properties"].items()}
+      == {name: spec["base_type"] for name, spec in unit["properties"].items()}, "and the same property types", back_unit)
+
+print(f"test_shacl_unions: {passed} checks passed")
