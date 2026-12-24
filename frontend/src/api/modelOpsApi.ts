@@ -28,7 +28,11 @@ export type ModelSubmission = {
   project_id: string;
   objective_id: string;
   algorithm: string;
+  // What training stored. Training fits nothing here, so these are "placeholder" metrics;
+  // only an evaluation on data (measured_evaluation) can decide an automatic gate.
   metrics: JsonObject;
+  metrics_source?: "placeholder" | "measured";
+  measured_evaluation?: MeasuredEvaluation | null;
   released: boolean;
   status: string;
   trainer_type?: string | null;
@@ -37,6 +41,41 @@ export type ModelSubmission = {
   eval_metric?: string | null;
   quality_preset?: string | null;
   created_at: number;
+};
+
+export type MeasuredEvaluation = {
+  metrics_source: "measured";
+  metrics: JsonObject;
+  subset_metrics?: JsonObject;
+  eval_dataset_id: string;
+  eval_asset_id?: string | null;
+  row_count: number;
+  predictions_source: "server" | "request";
+  evaluated_at: number;
+  evaluated_by?: string;
+};
+
+export type EvalDataset = {
+  id: string;
+  project_id: string;
+  objective_id: string;
+  asset_id?: string | null;
+  display_name: string;
+  created_at: number;
+};
+
+export type EvaluationResult = {
+  submission_id: string;
+  eval_dataset_id: string;
+  problem_type: string;
+  metrics: JsonObject;
+  subset_metrics: JsonObject;
+  metrics_source: "measured";
+  stored: boolean;
+  row_count: number;
+  predictions_source: "server" | "request";
+  evaluated_at: number;
+  check_results: Array<{ check_id: string; status: ModelCheckResult["status"] }>;
 };
 
 export type ModelCheck = {
@@ -62,7 +101,17 @@ export type ModelCheckResult = {
   decided_at?: number | null;
 };
 
-export type ReleaseEligibility = { eligible: boolean; reason?: string; checks?: JsonObject[]; summary?: JsonObject };
+export type ReleaseEligibility = {
+  eligible: boolean;
+  rejected_checks?: string[];
+  pending_manual_checks?: string[];
+  // Automatic checks wait here while the submission has only placeholder metrics.
+  pending_automatic_checks?: string[];
+  metrics_source?: "placeholder" | "measured";
+  reason?: string;
+  checks?: JsonObject[];
+  summary?: JsonObject;
+};
 export type ModelRelease = {
   id: string;
   project_id: string;
@@ -161,6 +210,10 @@ export const evaluateChecks = (submissionId: string) => postJson<ModelCheckResul
 export const listCheckResults = (submissionId: string) => api<ModelCheckResult[]>(`/modeling/submissions/${encodeURIComponent(submissionId)}/check-results`);
 export const decideCheck = (submissionId: string, checkId: string, status: "approved" | "rejected") => postJson<ModelCheckResult>(`/modeling/submissions/${encodeURIComponent(submissionId)}/check-results`, { check_id: checkId, status, reviewer: "modelops-ui", comment: `Reviewed in ModelOps: ${status}` });
 export const getReleaseEligibility = (submissionId: string) => api<ReleaseEligibility>(`/modeling/submissions/${encodeURIComponent(submissionId)}/release-eligibility`);
+export const listEvalDatasets = (objectiveId: string) => api<EvalDataset[]>(`/modeling/objectives/${encodeURIComponent(objectiveId)}/eval-datasets`);
+export const createEvalDataset = (objectiveId: string, body: { asset_id: string; display_name: string }) => postJson<EvalDataset>(`/modeling/objectives/${encodeURIComponent(objectiveId)}/eval-datasets`, body);
+// Scores the submission over the evaluation dataset's records on the server and stores the measured metrics.
+export const evaluateOnData = (objectiveId: string, body: { submission_id: string; eval_dataset_id: string }) => postJson<EvaluationResult>(`/modeling/objectives/${encodeURIComponent(objectiveId)}/evaluate`, body);
 export const listReleases = (objectiveId: string) => api<ModelRelease[]>(`/modeling/objectives/${encodeURIComponent(objectiveId)}/releases`);
 export const createRelease = (objectiveId: string, body: { submission_id: string; version: string; environment: string; notes?: string }) => postJson<ModelRelease>(`/modeling/objectives/${encodeURIComponent(objectiveId)}/releases`, body);
 export const promoteRelease = (releaseId: string) => postJson<ModelRelease>(`/modeling/releases/${encodeURIComponent(releaseId)}/promote`, {});
