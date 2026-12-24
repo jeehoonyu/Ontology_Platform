@@ -60,6 +60,11 @@ XSD = "http://www.w3.org/2001/XMLSchema#"
 SH = "http://www.w3.org/ns/shacl#"
 SKOS = "http://www.w3.org/2004/02/skos/core#"
 DCT = "http://purl.org/dc/terms/"
+# schema.org's loose domain and range, under both of its namespaces (I48).
+_INCLUDES = {
+    "http://www.w3.org/2000/01/rdf-schema#domain": tuple(base + "domainIncludes" for base in ("http://schema.org/", "https://schema.org/")),
+    "http://www.w3.org/2000/01/rdf-schema#range": tuple(base + "rangeIncludes" for base in ("http://schema.org/", "https://schema.org/")),
+}
 OP = "urn:ontology-platform:vocab:"
 
 PREFIXES: Dict[str, str] = {"rdf": RDF, "rdfs": RDFS, "owl": OWL, "xsd": XSD, "sh": SH, "op": OP}
@@ -1062,13 +1067,60 @@ _RDFXML_NO_NODE = {RDF + name for name in ("RDF", "ID", "about", "parseType", "r
                                             "aboutEach", "aboutEachPrefix", "bagID")}
 
 
+_DOCTYPE = re.compile(r"\A(\ufeff?\s*(?:<\?xml[^>]*\?>)?\s*(?:<!--.*?-->\s*)*)<!DOCTYPE\s+[\w:.-]+\s*\[(.*?)\]\s*>", re.DOTALL)
+_ENTITY = re.compile(r"<!ENTITY\s+([A-Za-z_][\w.-]*)\s+(?:\"([^\"]*)\"|'([^']*)')\s*>")
+_XML_PREDEFINED = {"amp", "lt", "gt", "quot", "apos"}
+MAX_ENTITIES = 1000
+
+
+def _expand_prefix_entities(text: str) -> str:
+    """Expand the entities of an RDF/XML document type that only abbreviate text (I49).
+
+    Protégé and the EDM Council's FIBO write `<!DOCTYPE rdf:RDF [<!ENTITY owl "http://…#">]>` and
+    then `&owl;Class` in attribute values. Only that shape is read: an internal subset made of
+    nothing but comments and general entities whose values are plain text, with no `&`, `%`, `<`,
+    `>` or quote, so no entity refers to another, nothing is fetched (no SYSTEM or PUBLIC) and
+    no markup is added. The expanded document may not exceed the input limit. Anything else in
+    the document type leaves it in place, and the caller refuses it as before.
+    """
+    match = _DOCTYPE.match(text)
+    if not match:
+        return text
+    subset = match.group(2)
+    rest = re.sub(r"<!--.*?-->", "", subset, flags=re.DOTALL)
+    entities: Dict[str, str] = {}
+    for declaration in _ENTITY.finditer(rest):
+        name, value = declaration.group(1), declaration.group(2) if declaration.group(2) is not None else declaration.group(3)
+        if name in _XML_PREDEFINED or name in entities or re.search(r"[&%<>\"']", value) or len(value) > 2000:
+            return text
+        entities[name] = value
+    if _ENTITY.sub("", rest).strip() or len(entities) > MAX_ENTITIES:
+        return text  # a parameter entity, an external one or another declaration: refused
+    body = text[match.end():]
+    references = re.compile(r"&(" + "|".join(re.escape(name) for name in sorted(entities, key=len, reverse=True)) + r");") if entities else None
+    if references is None:
+        return match.group(1) + body
+    parts = re.split(r"(<!\[CDATA\[.*?\]\]>)", body, flags=re.DOTALL)  # a CDATA section's text is literal
+    size = len(match.group(1).encode("utf-8"))
+    for index in range(0, len(parts), 2):
+        size += len(parts[index].encode("utf-8")) + sum(len(entities[found.group(1)].encode("utf-8")) - len(found.group(0))
+                                                        for found in references.finditer(parts[index]))
+    size += sum(len(parts[index].encode("utf-8")) for index in range(1, len(parts), 2))
+    if size > MAX_INPUT_BYTES:
+        raise InterchangeError(f"Input is larger than {MAX_INPUT_BYTES} bytes once its entities are expanded")
+    for index in range(0, len(parts), 2):
+        parts[index] = references.sub(lambda found: entities[found.group(1)], parts[index])
+    return match.group(1) + "".join(parts)
+
+
 def parse_rdfxml(text: str) -> List[Triple]:
     """Read RDF/XML (W3C RDF 1.1 XML Syntax), the one syntax OWL 2 requires a tool to read.
 
     Covers node elements (typed or `rdf:Description`), `rdf:about`, `rdf:ID`, `rdf:nodeID`,
     property attributes, `rdf:resource`, `rdf:datatype`, `xml:lang`, `xml:base`, `rdf:li`, and
     `rdf:parseType` "Resource", "Collection" and "Literal". It does not reify a statement whose
-    property element carries `rdf:ID`; the statement itself is kept. A document type or entity
+    property element carries `rdf:ID`; the statement itself is kept. Of a document type, only the
+    namespace abbreviations Protégé and FIBO write are read (`_expand_prefix_entities`); any other
     declaration is refused rather than expanded, because the caller chooses the file.
     """
     import xml.etree.ElementTree as ElementTree
@@ -1076,6 +1128,7 @@ def parse_rdfxml(text: str) -> List[Triple]:
 
     if len(text.encode("utf-8")) > MAX_INPUT_BYTES:
         raise InterchangeError(f"Input is larger than {MAX_INPUT_BYTES} bytes")
+    text = _expand_prefix_entities(text)
     if re.search(r"<!\s*(DOCTYPE|ENTITY)", text, re.IGNORECASE):
         raise InterchangeError("RDF/XML with a DOCTYPE or entity declarations is not read")
     try:
@@ -1606,13 +1659,23 @@ def triples_to_manifest(triples: List[Triple], *, package_id: str) -> ImportResu
             manifest["dependencies"].append(dependency)
         return f"{package}:{type_id}"
 
+    includes_read: set = set()
+
     def inherited(prop: Any, predicate: str) -> List[Term]:
         """A property's own rdfs:domain or rdfs:range, or, where it states none, the nearest
         super-property's (I46): in RDFS a sub-property's statements entail its super's, so the
         super's domain and range hold for it too."""
         seen, frontier = {prop}, [prop]
+        loose = _INCLUDES.get(predicate, ())
         while frontier:
             found = [value for term in frontier for value in graph.values(term, predicate)]
+            if not found:
+                # schema.org's domainIncludes and rangeIncludes, which SOSA, DCAT's profiles and
+                # schema.org itself use in place of rdfs:domain and rdfs:range (I48): each class
+                # named may carry the property, so it is read as a union, as owl:unionOf is.
+                found = [value for term in frontier for name in loose for value in graph.values(term, name)]
+                if found:
+                    includes_read.add(prop)
             if found:
                 return found
             frontier = [parent for term in frontier for parent in graph.values(term, RDFS + "subPropertyOf")
@@ -1735,6 +1798,9 @@ def triples_to_manifest(triples: List[Triple], *, package_id: str) -> ImportResu
                         "cardinality": cardinality}
                 links.append(link)
                 link_by_prop.setdefault(prop, link)
+
+    for prop in sorted(includes_read, key=lambda term: term.value):
+        note("INCLUDES_READ", prop, "schema:domainIncludes or rangeIncludes was read as the property's classes, each of which may carry it")
 
     # SHACL shapes add the value rules, and may declare properties OWL did not.
     pair_rules: List[Tuple[IRI, IRI, str, IRI]] = []

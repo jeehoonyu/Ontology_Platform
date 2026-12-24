@@ -15,6 +15,7 @@ installed into whichever project needs it. I6 of
 | a range such as `xsd:integer[> 0]` (`owl:onDatatype` with `owl:withRestrictions`), `owl:oneOf` over literals, or a named `rdfs:Datatype` defined by either | the property's bounds, lengths, pattern or allowed values (I35) |
 | `rdfs:subClassOf` | the subclass also receives its superclasses' properties, and its key |
 | `rdfs:subPropertyOf` | a sub-property with no domain or range of its own takes its super-property's |
+| `schema:domainIncludes`, `schema:rangeIncludes` | read where `rdfs:domain` or `rdfs:range` is absent; each class named receives the property or the link |
 | `owl:Restriction` on a class (`owl:minCardinality`, `owl:cardinality`, `owl:someValuesFrom`, `owl:maxCardinality 1`), also inside an `owl:equivalentClass` intersection | required and single-valued properties, read as the SHACL shapes below would be (I29) |
 | `owl:hasKey` with one property | the type's primary key (I36) |
 | `owl:InverseFunctionalProperty` on a data property | the property is unique across the type's objects (I38) |
@@ -37,8 +38,9 @@ its key, which the records in step 6 fill with each individual's local name; the
 like a name (`name`, `title`, `label`, `prefLabel` and so on) if it has one, else the key.
 
 Turtle, RDF/XML (`.owl`, `.rdf`, as Protégé saves) and JSON-LD are read. A JSON-LD file must
-carry its context inline; a remote context is never fetched, and an RDF/XML file with a DOCTYPE
-is refused. The export writes Turtle, JSON-LD or RDF/XML and states each rule in both SHACL and OWL
+carry its context inline; a remote context is never fetched, and an RDF/XML file's document type
+is read only when it holds plain namespace abbreviations (`<!ENTITY owl "...">`, as Protégé and
+FIBO write); any other declaration is refused. The export writes Turtle, JSON-LD or RDF/XML and states each rule in both SHACL and OWL
 terms, so either kind of tool reads it.
 
 ## A project that has JSON Schema instead

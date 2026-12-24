@@ -65,6 +65,8 @@ the order below; the rest stays in this document with its state.
 | P29 | **Licences (I44).** Added 24 December. A licensed model was flagged as unlicensed after import. | Reuse terms travel with a shared model. | `test_ontology_licence.py`. | No |
 | P30 | **Deprecated terms (I45).** Added 24 December. A deprecated OWL property arrived active. | Old terms stay readable without being enforced. | `test_owl_deprecated.py`. | No |
 | P31 | **Sub-properties (I46).** Added 24 December. A sub-property with no domain of its own was dropped. | FIBO-style models keep their specialised properties. | `test_sub_properties.py`. | No |
+| P32 | **schema.org's loose domains (I48).** Added 24 December after importing SOSA. Its links arrived as nothing. | Sensor and IoT models (SOSA/SSN) arrive with their links. | `test_schema_includes.py`. | No |
+| P33 | **FIBO's RDF/XML (I49).** Added 24 December after importing FIBO. Its entity abbreviations were refused. | FIBO modules can be read at all. | `test_rdfxml_entities.py`, with the refused shapes. | No |
 
 Order and why: P1 and P2 come first because they finish what the 22 December goal started:
 projects that depend on each other, and upgrades that say what they change. P3 is already
@@ -124,4 +126,6 @@ exception only if a comparison test shows a difference the design does not descr
 | P29 | Done: I44 | `test_ontology_licence.py` (7 checks) |
 | P30 | Done: I45 | `test_owl_deprecated.py` (5 checks) |
 | P31 | Done: I46 | `test_sub_properties.py` (5 checks) |
+| P32 | Done: I48 | `test_schema_includes.py` (6 checks) |
+| P33 | Done: I49 | `test_rdfxml_entities.py` (11 checks) |
 | Review | A separate reviewer read P13 to P26 and found six defects; all six are fixed with tests: duplicates set by an earlier update in the same transaction (I38), control characters in RDF/XML (I42), list lengths in OWL data ranges and optional lists turned required (I41), SKOS and unique-shape lookups that grew with the square of the file (I34, I38), and the panel guessing `.json` differently from the CLI (I40) | the tests named in each item |
