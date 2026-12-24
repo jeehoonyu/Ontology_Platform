@@ -153,6 +153,29 @@ exact = oi.triples_to_records(oi.parse_turtle('@prefix a: <https://z.example/> .
 check({row["id"]: row["label"] for row in exact["records"]["Party"]} == {"P4": "12345678901234567890.123456789", "P5": "007"},
       "the text is the value as written, not as a float would print it", exact["records"])
 
+# I69: the route read its model files one by one and ran them together, so the first blank
+# node of each file had one name and two files' anonymous restrictions merged into one: C's
+# restriction on q became a link from C to B through p. The model is now one graph with each
+# file's blank nodes apart, and is read once for the same files.
+R_A = """@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix e: <https://e.example/> .
+e:A a owl:Class ; rdfs:subClassOf [ a owl:Restriction ; owl:onProperty e:p ; owl:someValuesFrom e:B ] .
+e:B a owl:Class . e:p a owl:ObjectProperty .
+"""
+R_B = R_A.replace("e:A ", "e:C ").replace("e:p ;", "e:q ;").replace("e:B ]", "e:D ]").replace("e:B a", "e:D a").replace("e:p a", "e:q a")
+two = [{"format": "turtle", "content": R_A}, {"format": "turtle", "content": R_B}]
+restricted = {"format": "turtle", "id_prefix": "", "model": two,
+              "content": "@prefix e: <https://e.example/> .\ne:c1 a e:C ; e:q e:d1 .\ne:d1 a e:D .\n"}
+first = client.post("/ontology-packages/rdf/records", json=restricted)
+check(first.status_code == 200 and first.json()["links"] == {"q": [{"source_id": "c1", "target_id": "d1"}]},
+      "two model files' anonymous restrictions stay apart", first.text[:400])
+from app import ontology_packages  # noqa: E402
+cached = len(ontology_packages._RECORDS_MODELS)
+second = client.post("/ontology-packages/rdf/records", json=restricted)
+check(second.json() == first.json() and len(ontology_packages._RECORDS_MODELS) == cached,
+      "the same model files are read once and give the same records", (cached, len(ontology_packages._RECORDS_MODELS)))
+
 # The route takes several data files, or one, not both.
 files = [{"format": "turtle", "content": DATA_1}, {"format": "turtle", "content": DATA_2}]
 model_files = [{"format": "turtle", "content": MODEL_A}, {"format": "turtle", "content": MODEL_B}]

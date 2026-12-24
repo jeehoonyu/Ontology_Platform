@@ -2939,7 +2939,7 @@ def triples_to_records(triples: List[Triple], *, id_prefix: str = "", model: Opt
     # The model, read once: its links name the link rows, and its type ids name the record
     # classes, so a record lands on the type the model gave its class even where two classes
     # share a local name (I64). A class the model has no type for is named as before.
-    if manifest is None or class_ids is None or model:
+    if manifest is None or class_ids is None:
         try:
             model_result: Optional[ImportResult] = triples_to_manifest(schema_triples, package_id="records")
         except InterchangeError:
