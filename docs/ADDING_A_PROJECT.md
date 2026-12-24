@@ -285,3 +285,46 @@ travels as an annotation in this platform's own `op:` vocabulary, which other re
 model, and `python oms/test_second_project_end_to_end.py` runs all ten, on a hand-written
 logistics model, into two projects side by side, then an upgrade, then a Pydantic-shaped
 signal model with its JSON data.
+
+## Use the Python client
+
+Once the types are installed, the other project reads and changes them from Python with one
+generated file that needs nothing but the standard library (A6 of
+[PLAN_AIP_ROUND_2026-12-25](PLAN_AIP_ROUND_2026-12-25.md)).
+
+1. Give the project a token. An administrator creates a service account and a token scoped to
+   the project: `POST /admin/service-accounts {"id": "depot-bot", "display_name": "Depot bot", "organization_id": "<org>"}`,
+   then `POST /admin/tokens {"principal_type": "service_account", "principal_id": "depot-bot", "scopes": ["project:depot:view", "project:depot:execute"]}`.
+   The answer's `token` is shown once. Leave out `execute` for a client that only reads.
+2. Generate the client with that token:
+   `curl -s -X POST http://localhost:8000/api/v1/osdk/generate-client -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" -d '{"language": "python", "project_id": "depot"}' | python -c "import json,sys; open('ontology_client.py','w').write(json.load(sys.stdin)['python_client'])"`.
+   The file covers the types, links, actions and functions the token sees in that project;
+   another project's never appear in it. Generate it again after the ontology changes.
+3. Use it:
+
+```python
+from ontology_client import Client, ClientError
+
+client = Client("http://localhost:8000", token=TOKEN, project_id="depot")
+page = client.shipment.where(status="open", weight={"gt": 10}).fetch_page(page_size=50)
+for shipment in page:
+    print(shipment.object_id, shipment.weight)
+more = client.shipment.where(status="open").fetch_page(50, page.next_page_token)  # None on the last page
+one = client.shipment.get("shp-1")            # by object id
+trucks = one.links("carried_by")              # the objects at the other end of a link type
+total = client.shipment.aggregate("sum", "weight")   # count, sum, avg, min, max
+try:
+    client.apply_action_close_shipment(shipment_id="shp-1")
+except ClientError as exc:                    # exc.status 403 when the token may not execute
+    print(exc.status, exc.detail)
+client.run_function_open_count()              # an ontology function's output
+```
+
+Each object type is a property of `Client` named after its id, objects come back as a typed
+dataclass per type, each action is `apply_action_<id>` and each function `run_function_<id>`.
+An id or property that is not a Python name is renamed (`weight-kg` becomes `weight_kg`, `class`
+becomes `class_`) and the original is kept for the calls. The client calls the platform's own
+routes under `/api/v1`: `POST /object-sets/search`, `GET /objects/{type}/{id}`,
+`POST /object-sets/aggregate`, `POST /object-sets/search-around`, `POST /actions/execute` and
+`POST /ontology-functions/{id}/run`. `python oms/test_python_client.py` generates one for a
+small ontology and runs every call against the app.
