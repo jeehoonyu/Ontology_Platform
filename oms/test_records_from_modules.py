@@ -146,6 +146,9 @@ response = client.post("/ontology-packages/rdf/records", json={"files": files, "
 check(response.status_code == 200 and response.json()["counts"].get("Bank") == 3, "the records route reads several data files", response.text[:300])
 response = client.post("/ontology-packages/rdf/records", json={"files": files, "format": "turtle", "content": DATA_2})
 check(response.status_code == 422, "content and files together are refused", response.text[:200])
+from app import body_limits  # noqa: E402
+check(body_limits.limit_for("/ontology-packages/rdf/records") >= 2 * 2 * oi.MAX_SET_BYTES,
+      "the records route's body ceiling has room for a model set and a data set")
 response = client.post("/ontology-packages/rdf/records", json={})
 check(response.status_code == 422, "neither is refused", response.text[:200])
 
