@@ -1136,6 +1136,58 @@ def _literal_value(term: Term) -> Any:
     return None
 
 
+# OWL 2 datatype restrictions (I35): `xsd:integer[> 0]` is an owl:onDatatype with
+# owl:withRestrictions, each restriction one XML Schema facet; an enumeration is owl:oneOf.
+_FACETS = {"minInclusive": "minimum", "maxInclusive": "maximum", "minExclusive": "exclusive_minimum",
+           "maxExclusive": "exclusive_maximum", "minLength": "min_length", "maxLength": "max_length", "pattern": "pattern"}
+
+
+def _data_range(graph: "_Graph", term: Optional[Term], depth: int = 0) -> Tuple[Optional[str], Dict[str, Any], List[str]]:
+    """The XSD datatype a property's range comes down to, the rules the range states, and what
+    it states that has no form here. A named datatype is followed to its definition."""
+    if term is None or depth > 8:
+        return None, {}, []
+    if isinstance(term, IRI):
+        if base_type_for(term.value):
+            return term.value, {}, []
+        definition = graph.one(term, OWL + "equivalentClass")
+        if definition is not None and RDFS + "Datatype" in graph.types(term):
+            return _data_range(graph, definition, depth + 1)
+        return None, {}, []
+    members = graph.one(term, OWL + "oneOf")
+    if members is not None:
+        literals = [item for item in graph.items(members) if isinstance(item, Literal)]
+        if not literals:
+            return None, {}, []
+        datatypes = {literal.datatype or XSD + "string" for literal in literals}
+        if len(datatypes) == 1 and base_type_for(next(iter(datatypes))):
+            return next(iter(datatypes)), {"enum": [_literal_value(literal) for literal in literals]}, []
+        return XSD + "string", {"enum": [literal.lexical for literal in literals]}, []
+    on = graph.one(term, OWL + "onDatatype")
+    if on is not None:
+        datatype, rules, lost = _data_range(graph, on, depth + 1)
+        rules = dict(rules)
+        restrictions = graph.one(term, OWL + "withRestrictions")
+        for item in graph.items(restrictions) if restrictions is not None else []:
+            for predicate in sorted(graph.by_subject.get(item, {})):
+                facet = predicate[len(XSD):] if predicate.startswith(XSD) else predicate
+                value = graph.one(item, predicate)
+                if facet == "pattern" and isinstance(value, Literal):
+                    rules["pattern"] = value.lexical
+                elif facet == "length" and _number(value) is not None:
+                    rules["min_length"] = rules["max_length"] = int(_number(value))
+                elif facet in _FACETS and _number(value) is not None:
+                    number = _number(value)
+                    rules[_FACETS[facet]] = int(number) if facet in ("minLength", "maxLength") else number
+                else:
+                    lost.append(f"the facet {facet}")
+        return datatype, rules, lost
+    for word in ("unionOf", "intersectionOf", "datatypeComplementOf"):
+        if graph.one(term, OWL + word) is not None:
+            return None, {}, [f"an owl:{word} datatype"]
+    return None, {}, []
+
+
 def local_name(iri: str) -> str:
     for separator in ("#", "/", ":"):
         if separator in iri:
@@ -1397,7 +1449,7 @@ def triples_to_manifest(triples: List[Triple], *, package_id: str) -> ImportResu
     property_names: Dict[Tuple[IRI, IRI], str] = {}
     datatype_props = [subject for subject in graph.by_subject if isinstance(subject, IRI) and subject not in own_subjects and (
         OWL + "DatatypeProperty" in graph.types(subject)
-        or any(isinstance(rng, IRI) and base_type_for(rng.value) for rng in graph.values(subject, RDFS + "range"))
+        or any(_data_range(graph, rng)[0] for rng in graph.values(subject, RDFS + "range"))
     )]
     for prop in sorted(datatype_props, key=lambda term: term.value):
         targets = [domain for domain in domains(prop) if domain in new_types]
@@ -1408,7 +1460,12 @@ def triples_to_manifest(triples: List[Triple], *, package_id: str) -> ImportResu
             continue
         if len(graph.values(prop, RDFS + "domain")) > 1:
             note("MULTIPLE_DOMAINS", prop, "OWL reads several domains as their intersection; the property was added to each class instead")
-        range_iri = next((rng.value for rng in graph.values(prop, RDFS + "range") if isinstance(rng, IRI)), XSD + "string")
+        ranges = graph.values(prop, RDFS + "range")
+        range_term = next((rng for rng in ranges if isinstance(rng, IRI)), None) or next(iter(ranges), None)
+        datatype, range_rules, not_carried = _data_range(graph, range_term)
+        for item in not_carried:
+            note("CONSTRAINT_NOT_CARRIED", prop, f"The range states {item}, which has no form here; not imported")
+        range_iri = datatype or (range_term.value if isinstance(range_term, IRI) else XSD + "string")
         stated = _text(graph.one(prop, OP + "baseType"))
         base_type = stated or base_type_for(range_iri)
         if base_type is None:
@@ -1425,6 +1482,7 @@ def triples_to_manifest(triples: List[Triple], *, package_id: str) -> ImportResu
             comment = _label(graph, prop, RDFS + "comment")
             if comment:
                 spec["description"] = comment
+            spec.update(json.loads(json.dumps(range_rules)))
             property_specs[(target, name)] = spec
 
     # Object properties become link types between two imported classes.
@@ -1573,7 +1631,7 @@ def triples_to_manifest(triples: List[Triple], *, package_id: str) -> ImportResu
     skos = _skos_schemes(graph, manifest, own_subjects, notes)
     known = {OWL + "Class", RDFS + "Class", OWL + "DatatypeProperty", OWL + "ObjectProperty", OWL + "Ontology",
              SH + "NodeShape", OWL + "FunctionalProperty", OWL + "InverseFunctionalProperty", RDF + "Property",
-             OP + "ActionType", OWL + "AnnotationProperty"}
+             OP + "ActionType", OWL + "AnnotationProperty", RDFS + "Datatype"}
     read_as_skos = {iri for scheme, concepts in skos.values() for iri in [scheme, *concepts]}
     individuals = [subject for subject in graph.by_subject if isinstance(subject, IRI) and graph.types(subject) - known
                    and subject not in read_as_skos]
