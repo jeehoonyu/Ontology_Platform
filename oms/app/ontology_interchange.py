@@ -3218,33 +3218,46 @@ def _ref_name(ref: Any) -> Optional[str]:
     return None
 
 
-def _flatten_all_of(schema: Any, definitions: Dict[str, Any], depth: int = 0, seen: Optional[set] = None) -> Any:
+def _flatten_all_of(schema: Any, definitions: Dict[str, Any], depth: int = 0, seen: Optional[set] = None,
+                    memo: Optional[Dict[str, Any]] = None) -> Any:
     """An object schema composed with `allOf` (I72), as one object: the properties and required
-    keys of every part that is an object, the part's own or a definition's by `$ref`, the first
-    part to declare a key giving its schema. This is how JSON Schema writes one type extending
-    another (`allOf: [{$ref: Base}, {properties: ...}]`), and how 81 of SchemaStore's schemas
-    write their root. A part that is not an object (a condition, a `not`) adds no property."""
+    keys of every part that is an object, the part's own or a definition's by `$ref` (through a
+    definition that only names another), the first part to declare a key giving its schema.
+    This is how JSON Schema writes one type extending another (`allOf: [{$ref: Base},
+    {properties: ...}]`), and how 81 of SchemaStore's schemas write their root. A part that is
+    not an object (a condition, a `not`) adds no property. Each definition is flattened once
+    (`memo`), so a schema whose parts share definitions costs what its definitions do."""
     if not isinstance(schema, dict) or not isinstance(schema.get("allOf"), list) or depth > MAX_DEPTH:
         return schema
     seen = set() if seen is None else seen
+    memo = {} if memo is None else memo
     merged: Dict[str, Any] = {key: value for key, value in schema.items() if key != "allOf"}
     properties: Dict[str, Any] = dict(merged.get("properties") or {}) if isinstance(merged.get("properties"), dict) else {}
     required: List[Any] = list(merged.get("required") or []) if isinstance(merged.get("required"), list) else []
     composed = False
     for part in schema["allOf"]:
         name = _ref_name(part.get("$ref")) if isinstance(part, dict) else None
+        hops = 0
+        while name is not None and hops < MAX_DEPTH and name in definitions and isinstance(definitions[name], dict) \
+                and "properties" not in definitions[name] and "allOf" not in definitions[name] \
+                and _ref_name(definitions[name].get("$ref")) is not None:
+            name, hops = _ref_name(definitions[name].get("$ref")), hops + 1  # an alias of another definition
         if name is not None:
             if name in seen or name not in definitions:
                 continue
-            part = _flatten_all_of(definitions[name], definitions, depth + 1, seen | {name})
+            if name not in memo:
+                memo[name] = _flatten_all_of(definitions[name], definitions, depth + 1, seen | {name}, memo)
+            part = memo[name]
         else:
-            part = _flatten_all_of(part, definitions, depth + 1, seen)
+            part = _flatten_all_of(part, definitions, depth + 1, seen, memo)
         if not isinstance(part, dict) or not isinstance(part.get("properties"), dict):
             continue
         composed = True
         for key, value in part["properties"].items():
             properties.setdefault(key, value)
-        required.extend(item for item in part.get("required") or [] if item not in required)
+        part_required = part.get("required")
+        if isinstance(part_required, list):
+            required.extend(item for item in part_required if isinstance(item, (str, int)) and item not in required)
     if not composed:
         return schema
     merged["properties"] = properties
@@ -3270,8 +3283,10 @@ def jsonschema_to_manifest(document: Dict[str, Any], *, package_id: str,
         raise InterchangeError("A JSON Schema must be a JSON object")
     raw_definitions = _definitions(document)
     raw_root = document
-    definitions = {name: _flatten_all_of(schema, raw_definitions, 0, {name}) for name, schema in raw_definitions.items()}
-    document = _flatten_all_of(document, raw_definitions)
+    memo: Dict[str, Any] = {}
+    definitions = {name: memo[name] if name in memo else memo.setdefault(name, _flatten_all_of(schema, raw_definitions, 0, {name}, memo))
+                   for name, schema in raw_definitions.items()}
+    document = _flatten_all_of(document, raw_definitions, 0, None, memo)
     notes: List[Dict[str, str]] = []
 
     def note(code: str, subject: str, message: str) -> None:
@@ -3318,7 +3333,8 @@ def jsonschema_to_manifest(document: Dict[str, Any], *, package_id: str,
     link_ids: set = set()
     for name, schema in objects:
         type_id = type_ids[name]
-        required = {str(item) for item in schema.get("required") or [] if isinstance(item, (str, int))}
+        required = {str(item) for item in (schema.get("required") if isinstance(schema.get("required"), list) else [])
+                    if isinstance(item, (str, int))}
         properties: Dict[str, Any] = {}
         prop_names: set = set()
         entry_layout: Dict[str, Any] = {"type_id": type_id, "properties": {}, "links": {}, "primary_key": None}
@@ -3332,6 +3348,9 @@ def jsonschema_to_manifest(document: Dict[str, Any], *, package_id: str,
                 prop = {}
             target = _ref_name(prop.get("$ref"))
             items = prop.get("items") if isinstance(prop.get("items"), dict) else None
+            if items is not None and "$ref" not in items and isinstance(items.get("allOf"), list) and len(items["allOf"]) == 1 \
+                    and isinstance(items["allOf"][0], dict) and "$ref" in items["allOf"][0]:
+                items = {**{k: v for k, v in items.items() if k != "allOf"}, "$ref": items["allOf"][0]["$ref"]}  # as for a value (I72)
             items_target = _ref_name(items.get("$ref")) if items else None
             if target in type_ids or (prop.get("type") == "array" and items_target in type_ids):
                 many = target not in type_ids

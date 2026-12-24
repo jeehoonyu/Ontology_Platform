@@ -66,4 +66,34 @@ check(records["counts"] == {"fleet": 1, "Truck": 1, "Depot": 1} and sum(records[
 ROOT = {"allOf": [{"$ref": "#/definitions/Vehicle"}], "title": "car", "definitions": SCHEMA["definitions"]}
 check(oi.jsonschema_instances_to_records(ROOT, {"plate": "X"})["counts"] == {"car": 1}, "a root composed with allOf takes one document")
 
+# Review of P55.
+import time  # noqa: E402
+chain = {f"D{i}": {"allOf": [{"$ref": f"#/definitions/D{i + 1}"}, {"$ref": f"#/definitions/D{i + 1}"}]} for i in range(40)}
+chain["D40"] = {"type": "object", "properties": {"x": {"type": "string"}}}
+started = time.perf_counter()
+deep = oi.import_text(json.dumps({"definitions": chain}), "jsonschema", package_id="deep").manifest
+check(time.perf_counter() - started < 3 and len(deep["object_types"]) == 41, "a definition reached by many paths is flattened once",
+      time.perf_counter() - started)
+try:
+    odd = oi.import_text(json.dumps({"definitions": {"A": {"allOf": [{"properties": {"a": {"type": "string"}}, "required": True}]},
+                                                     "B": {"type": "object", "properties": {"b": {"type": "string"}}, "required": "b"}}}),
+                         "jsonschema", package_id="odd").manifest
+    odd_types = {item["id"]: item for item in odd["object_types"]}
+except TypeError as exc:
+    odd_types = str(exc)
+check(isinstance(odd_types, dict) and not odd_types["A"]["properties"]["a"]["required"],
+      "a `required` that is not a list is no list of keys, and no error", odd_types)
+aliased = oi.import_text(json.dumps({"definitions": {"Base": {"type": "object", "properties": {"b": {"type": "string"}}},
+                                                     "Alias": {"$ref": "#/definitions/Base"},
+                                                     "Child": {"allOf": [{"$ref": "#/definitions/Alias"}, {"properties": {"c": {"type": "string"}}}]}}}),
+                         "jsonschema", package_id="alias").manifest
+child = next(item for item in aliased["object_types"] if item["id"] == "Child")
+check({"b", "c"} <= set(child["properties"]),
+      "a part that names an alias of a definition is that definition", child["properties"])
+listed = oi.import_text(json.dumps({"title": "r", "type": "object", "properties": {"xs": {"type": "array", "items": {"allOf": [{"$ref": "#/definitions/X"}]}}},
+                                    "definitions": {"X": {"type": "object", "properties": {"k": {"type": "string"}}}}}),
+                        "jsonschema", package_id="items").manifest
+check([(link["id"], link["cardinality"]) for link in listed["link_types"]] == [("xs", "MANY_TO_MANY")], "a list of one-part allOf references is a link",
+      listed["link_types"])
+
 print(f"test_jsonschema_all_of: {passed} checks passed")
