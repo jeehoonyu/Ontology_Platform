@@ -109,6 +109,8 @@ python oms/ontology_cli.py rdf-records --input logistics.ttl --output-dir record
 python oms/ontology_cli.py load-records --records-dir records/ --project depot --namespace lg
 ```
 
+When the data file holds no model, as a web page's schema.org data does not, give the model's
+files with `--model` so that references between objects become links (I57).
 (`json-records --schema ... --input ...` in place of `rdf-records` for JSON data.) `load-records`
 does steps 8 and 9 for every file in the folder, types before links, through the same routes,
 and prints what each pipeline created. Each object gets only the properties its type declares;

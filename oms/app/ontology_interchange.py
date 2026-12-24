@@ -2451,10 +2451,15 @@ MAX_RECORDS = 50000
 ID_PREFIX_PATTERN = re.compile(r"^[A-Za-z0-9_.:-]{0,64}$")
 
 
+def _same_schema(iri: str) -> str:
+    """schema.org under one namespace: its context says http://, its current release https://."""
+    return "http://schema.org/" + iri[len("https://schema.org/"):] if iri.startswith("https://schema.org/") else iri
+
+
 def _model_link_index(triples: List[Triple], graph: "_Graph") -> Dict[Tuple[str, str, str], Tuple[str, bool]]:
     """(property IRI, source class name, target class name) -> (link type id, reversed).
 
-    Read from the model in the same file, so a link record names the link type the schema
+    Read from the model given with the data, so a link record names the link type the schema
     import made: the inverse of an imported property maps onto that link type with its ends
     swapped. A file with no model in it gives an empty index.
     """
@@ -2462,23 +2467,31 @@ def _model_link_index(triples: List[Triple], graph: "_Graph") -> Dict[Tuple[str,
         manifest = triples_to_manifest(triples, package_id="records").manifest
     except InterchangeError:
         return {}
-    by_endpoints: Dict[Tuple[str, str], List[str]] = {}
-    for link in manifest.get("link_types", []):
-        by_endpoints.setdefault((link["source_object_type_id"], link["target_object_type_id"]), []).append(link["id"])
+    # Each property by its local name, read once (a link's id is the name, or the name followed
+    # by its two ends when the property gives several links).
+    by_name: Dict[str, List[IRI]] = {}
+    for subject in graph.subjects_of_type(OWL + "ObjectProperty", RDF + "Property"):
+        if isinstance(subject, IRI):
+            by_name.setdefault(local_name(subject.value), []).append(subject)
+    declared_inverse_of: Dict[Any, List[IRI]] = {}
+    for other, predicates in graph.by_subject.items():
+        if isinstance(other, IRI):
+            for named in predicates.get(OWL + "inverseOf", []):
+                declared_inverse_of.setdefault(named, []).append(other)
     index: Dict[Tuple[str, str, str], Tuple[str, bool]] = {}
-    for (source, target), link_ids in by_endpoints.items():
-        for link_id in link_ids:
-            for subject in graph.subjects_of_type(OWL + "ObjectProperty", RDF + "Property"):
-                if not isinstance(subject, IRI):
+    for link in manifest.get("link_types", []):
+        link_id, source, target = link["id"], link["source_object_type_id"], link["target_object_type_id"]
+        suffix = f"_{source}_{target}"
+        names = [link_id] + ([link_id[:link_id.index(suffix)]] if suffix in link_id else [])
+        for name in names:
+            for subject in by_name.get(name, []):
+                if name != link_id and not link_id.startswith(f"{name}{suffix}"):
                     continue
-                name = local_name(subject.value)
-                if link_id == name or link_id.startswith(f"{name}_{source}_{target}"):
-                    index.setdefault((subject.value, source, target), (link_id, False))
-                    inverses = [value for value in graph.values(subject, OWL + "inverseOf") if isinstance(value, IRI)]
-                    inverses += [other for other, predicates in graph.by_subject.items()
-                                 if isinstance(other, IRI) and subject in predicates.get(OWL + "inverseOf", [])]
-                    for inverse in inverses:
-                        index.setdefault((inverse.value, target, source), (link_id, True))
+                index.setdefault((_same_schema(subject.value), source, target), (link_id, False))
+                inverses = [value for value in graph.values(subject, OWL + "inverseOf") if isinstance(value, IRI)]
+                inverses += declared_inverse_of.get(subject, [])
+                for inverse in inverses:
+                    index.setdefault((_same_schema(inverse.value), target, source), (link_id, True))
     return index
 
 
@@ -2552,11 +2565,25 @@ def _name_nested_nodes(triples: List[Triple]) -> List[Triple]:
     return [(swap(subject), predicate, swap(obj)) for subject, predicate, obj in triples]
 
 
-def triples_to_records(triples: List[Triple], *, id_prefix: str = "") -> Dict[str, Any]:
+def triples_to_records(triples: List[Triple], *, id_prefix: str = "", model: Optional[List[Triple]] = None) -> Dict[str, Any]:
+    """The individuals of `triples` as records, and the references between them as link rows.
+
+    `model`, when given, is the model the data was written against, read from its own files
+    (I57): its links name the link rows and its hierarchy lets a subclass's individual use a
+    superclass's link. Its own individuals are not records.
+    """
     if not ID_PREFIX_PATTERN.match(id_prefix or ""):
         raise InterchangeError("id_prefix may hold up to 64 letters, digits, '_', '.', ':' or '-'")
     triples = _name_nested_nodes(triples)
     graph = _Graph(triples)
+    if model:
+        # schema.org's two namespaces read as one, for the model's hierarchy and links.
+        def same(term: Term) -> Term:
+            return IRI(_same_schema(term.value)) if isinstance(term, IRI) else term
+        schema_triples = [(same(subject), same(predicate), same(obj)) for subject, predicate, obj in list(model) + triples]
+        schema_graph = _Graph(schema_triples)
+    else:
+        schema_triples, schema_graph = triples, graph
     class_iris = {subject for subject in graph.subjects_of_type(OWL + "Class", RDFS + "Class") if isinstance(subject, IRI)}
     taken: set = set()
     class_names: Dict[str, str] = {}
@@ -2588,21 +2615,22 @@ def triples_to_records(triples: List[Triple], *, id_prefix: str = "") -> Dict[st
                           "message": f"Another individual already has the id {base!r}; this one is {candidate!r}"})
         used_ids.add(candidate)
         ids[subject] = candidate
-    link_index = _model_link_index(triples, graph)
+    link_index = _model_link_index(schema_triples, schema_graph)
 
     def with_ancestors(type_iri: str) -> List[str]:
         # An individual typed with a subclass takes part in its superclasses' links.
-        names, seen, stack = [], set(), [type_iri]
+        names, seen, stack = [], set(), [_same_schema(type_iri)]
         while stack:
             current = stack.pop(0)
             if current in seen:
                 continue
             seen.add(current)
             names.append(class_name(current))
-            stack.extend(parent.value for parent in graph.values(IRI(current), RDFS + "subClassOf") if isinstance(parent, IRI))
+            stack.extend(parent.value for parent in schema_graph.values(IRI(current), RDFS + "subClassOf") if isinstance(parent, IRI))
         return names
 
     def find_link(predicate: str, source_type: str, target_type: str) -> Optional[Tuple[str, bool]]:
+        predicate = _same_schema(predicate)
         for source in with_ancestors(source_type):
             for target in with_ancestors(target_type):
                 found = link_index.get((predicate, source, target))

@@ -1261,6 +1261,9 @@ class RdfRecordsRequest(BaseModel):
     # Object ids are unique across the whole platform, so a second project loading the
     # same individuals gives its records a prefix (its install namespace, say).
     id_prefix: str = Field(default="", max_length=64)
+    # The model the data was written against, from its own files (I57), so references become
+    # link rows of that model's link types. Nothing in it becomes a record.
+    model: List[PackageRdfFile] = Field(default_factory=list, max_length=ontology_interchange.MAX_FILES)
 
 
 class JsonRecordsRequest(BaseModel):
@@ -1296,8 +1299,15 @@ def rdf_records(body: RdfRecordsRequest, principal: Principal = Depends(require_
     between individuals also come back as `links`, one list of `source_id`/`target_id` rows
     per link type of the file's model, for a pipeline's `link_objects` step.
     """
+    if sum(len(item.content) for item in body.model) > ontology_interchange.MAX_SET_BYTES:
+        raise HTTPException(status_code=413, detail="The model files together are larger than the input limit")
     try:
+        model = None
+        if body.model:
+            model = []
+            for item in body.model:
+                model.extend(ontology_interchange.parse(item.content, item.format))
         return ontology_interchange.triples_to_records(ontology_interchange.parse(body.content, body.format),
-                                                       id_prefix=body.id_prefix)
+                                                       id_prefix=body.id_prefix, model=model)
     except (ontology_interchange.InterchangeError, ValueError, RecursionError) as exc:
         raise HTTPException(status_code=422, detail={"message": "The file could not be read as " + body.format, "error": str(exc)[:500]})

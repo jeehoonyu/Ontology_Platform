@@ -177,6 +177,8 @@ def build_parser() -> argparse.ArgumentParser:
     rdf_records.add_argument("--format", choices=["turtle", "jsonld", "rdfxml"])
     rdf_records.add_argument("--output-dir", required=True, type=Path)
     rdf_records.add_argument("--id-prefix", default="", help="Prefix for every object id, e.g. the install namespace")
+    rdf_records.add_argument("--model", type=Path, nargs="+", default=[],
+                             help="the model's files or folder, when the data file holds no model, so references become links")
     load_records = commands.add_parser(
         "load-records",
         help="Load what rdf-records or json-records wrote into the types a package installed: an import job, "
@@ -338,8 +340,11 @@ def execute(args: argparse.Namespace) -> Dict[str, Any]:
         return _add_model(args)
     if args.command == "rdf-records":
         fmt = _rdf_format(args.input, args.format, reading=True)
-        result = _call(args.base_url, "/ontology-packages/rdf/records", args.token,
-                       {"format": fmt, "content": args.input.read_text(encoding="utf-8"), "id_prefix": args.id_prefix})
+        body = {"format": fmt, "content": args.input.read_text(encoding="utf-8"), "id_prefix": args.id_prefix}
+        if args.model:
+            body["model"] = [{"format": _rdf_format(path, None, reading=True), "content": path.read_text(encoding="utf-8")}
+                             for path in _model_files(list(args.model))]
+        result = _call(args.base_url, "/ontology-packages/rdf/records", args.token, body)
         written = []
         for class_name, rows in sorted(result["records"].items()):
             target = args.output_dir / _safe_file_name(f"{class_name}.json")
