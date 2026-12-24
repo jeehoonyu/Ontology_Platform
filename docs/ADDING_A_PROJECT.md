@@ -203,6 +203,64 @@ and follow the version on upgrade and rollback. A code list published in OWL can
 individuals as these rows: `import-rdf --individuals`. Larger data still goes through a pipeline or
 `load-records`.
 
+## Being told when something happens: webhooks
+
+A project that should react to this platform -- a trading module that wants a signal the moment
+an action applies, rather than polling -- receives a **live webhook**: a signed HTTP POST,
+retried until it lands (A3 of [PLAN_AIP_ROUND_2026-12-25](PLAN_AIP_ROUND_2026-12-25.md)).
+
+1. Choose a secret and give it to both sides. On this platform it lives only in the
+   environment, as `WEBHOOK_SECRET_<NAME>` (for example `WEBHOOK_SECRET_TRADING`); the webhook
+   stores the variable's name, never the value, and the API never returns it.
+2. Create the webhook in your project (`edit`):
+   `POST /connections/webhooks` with `{"project_id": "trading", "display_name": "Trading module",
+   "mode": "side_effect", "live": true, "url": "https://trading.example.net/hooks/ontology",
+   "secret_ref": "WEBHOOK_SECRET_TRADING"}`. `POST /connections/webhooks/{id}/ping` sends a
+   `webhook.ping` to check the receiver.
+3. Say what it hears: an action type's side effect `{"type": "webhook", "webhook_id": "<id>"}`
+   sends `action.applied` when the action applies; an event subscription with
+   `"target": {"type": "webhook", "webhook_id": "<id>"}` sends each matching event as it is
+   written, named by its event type (for example `pipeline.failed`).
+
+Every delivery is a JSON body `{"id", "event", "project_id", "webhook_id", "created_at", "data"}`
+with these headers:
+
+| Header | Holds |
+| --- | --- |
+| `X-Ontology-Event` | the event type, as in the body |
+| `X-Ontology-Delivery` | the delivery id; the same on every retry, so deduplicate on it |
+| `X-Ontology-Timestamp` | seconds since the epoch when this attempt was signed |
+| `X-Ontology-Signature` | `sha256=` and the hex HMAC-SHA256, keyed by the secret, of `<timestamp>.<raw body>` |
+
+Verify before you trust it, on the raw bytes as received (not re-serialised JSON), and refuse
+an old timestamp so a captured request cannot be replayed:
+
+```python
+import hashlib, hmac, time
+
+def verify(secret: str, headers, raw_body: bytes, tolerance_seconds: int = 300) -> bool:
+    timestamp = headers["X-Ontology-Timestamp"]
+    if abs(time.time() - int(timestamp)) > tolerance_seconds:
+        return False
+    expected = "sha256=" + hmac.new(secret.encode(), timestamp.encode() + b"." + raw_body,
+                                    hashlib.sha256).hexdigest()
+    return hmac.compare_digest(expected, headers.get("X-Ontology-Signature", ""))
+```
+
+Answer any 2xx once the event is stored. Anything else -- another status, a redirect, a
+timeout -- is retried after 30 s, 60 s, 120 s, ... (at most an hour apart) up to
+`WEBHOOK_MAX_ATTEMPTS` (5), then the delivery is dead-lettered.
+`GET /connections/webhooks/{id}/deliveries?status=dead_letter` (`view`) lists deliveries with
+every attempt; `POST .../deliveries/{delivery_id}/redeliver` (`edit`) sends a dead letter again.
+The first attempt is made inside the request that caused it; retries are made by a worker with
+the `webhook.deliver` capability (`POST /connections/webhooks/workers/run-next`).
+
+Where deliveries may go: in production only `https` URLs whose host matches
+`WEBHOOK_ALLOWED_HOSTS` (comma-separated, `*` patterns; empty allows none), and nowhere that
+resolves to a private, loopback or link-local address unless `WEBHOOK_ALLOW_PRIVATE_NETWORKS=true`
+(for a receiver on the same machine or network in development). A webhook without `live` is
+unchanged: it answers from its stored mock response and sends nothing.
+
 ## Upgrading
 
 Publish the new model as a new version and install it under the same namespace. Give it a

@@ -5,17 +5,37 @@ Docs (data-connection/{webhooks-overview,webhooks-setup,webhooks-reference,
 listeners-overview,listeners-event-processing}, action-types/{webhooks,set-up-webhook},
 administration/configure-outbound-applications).
 
-Deterministic transport
-------------------------
-We do NOT make real HTTP calls. A webhook stores a `request_config` and a
-`mock_response` (the deterministic stand-in for the external system). "Invoking"
-builds the request (parameter substitution) and then returns the mock_response
-unless `mock_response.fail` is true. This faithfully models the documented
-writeback vs side-effect semantics deterministically.
+Two transports
+--------------
+Mock (the default, `live` false): no HTTP call is made. A webhook stores a
+`request_config` and a `mock_response` (the deterministic stand-in for the external
+system). "Invoking" builds the request (parameter substitution) and returns the
+mock_response unless `mock_response.fail` is true. Unchanged by A3.
+
+Live (`live` true, A3 of docs/PLAN_AIP_ROUND_2026-12-25.md): the webhook is POSTed at
+`url` with a JSON envelope {id, event, project_id, webhook_id, created_at, data} and the
+headers X-Ontology-Event, X-Ontology-Delivery (stable across retries),
+X-Ontology-Timestamp and X-Ontology-Signature = "sha256=" + hex HMAC-SHA256 of
+"<timestamp>.<body>". The key is the value of the environment variable named by
+`secret_ref` (WEBHOOK_SECRET_<NAME>); only the name is stored or returned.
+  - writeback invoke: one synchronous signed POST; a non-2xx is the blocking 422 as before,
+    and output_parameters are read from the receiver's JSON answer.
+  - side-effect invoke, action side effects ({"type": "webhook", "webhook_id": ...}),
+    event subscriptions with target {"type": "webhook", "webhook_id": ...}, and ping:
+    a `wh_deliveries` row committed with the change it reports, tried once inline
+    (WEBHOOK_INLINE_DELIVERY, WEBHOOK_INLINE_TIMEOUT_SECONDS), then by `deliver_due`
+    (worker job `webhook.deliver`, POST /connections/webhooks/workers/run-next) with
+    backoff WEBHOOK_RETRY_BASE_SECONDS * 2^(n-1) (30 s, capped at 1 h) up to
+    WEBHOOK_MAX_ATTEMPTS (5), then dead_letter; redeliver puts it back.
+  - where: http(s) without credentials; in production https only and the host on
+    WEBHOOK_ALLOWED_HOSTS (empty = none); private/loopback/link-local addresses refused
+    unless WEBHOOK_ALLOW_PRIVATE_NETWORKS -- the model gateway's rules. Checked when made
+    live and before every attempt; redirects are not followed.
 
 Tables (all prefixed Wh / wh_ to avoid collisions on the shared Base):
     wh_webhooks         - outbound webhook configs (writeback | side_effect)
     wh_executions       - invocation log (success | failed), idempotency, outputs
+    wh_deliveries       - live deliveries: status, attempts, backoff, attempt log, dead letters
     wh_credentials      - per-source api_key/oauth2 credentials
     wh_outbound_apps    - registered OAuth2 outbound applications
     wh_listeners        - inbound listeners (hmac | bearer | api_key | none)
@@ -25,11 +45,14 @@ Tables (all prefixed Wh / wh_ to avoid collisions on the shared Base):
 from .database import Base, get_db
 from . import models, models_action, production_auth, semantic_scope
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from sqlalchemy import String, Integer, JSON, Boolean, Float, ForeignKey, inspect
+from sqlalchemy import String, Integer, JSON, Boolean, Float, ForeignKey, inspect, or_, false, event
 from sqlalchemy.orm import Mapped, mapped_column, Session
 from pydantic import BaseModel, ConfigDict, Field
 from typing import Optional, List, Any, Dict
-import time, uuid, hashlib, hmac, json
+import time, uuid, hashlib, hmac, json, os, re, sys, socket, ipaddress, fnmatch, logging
+import urllib.parse
+
+import httpx
 
 router = APIRouter(tags=["webhooks"])
 
@@ -61,6 +84,17 @@ class WhWebhook(Base):
     mock_response: Mapped[dict] = mapped_column(JSON, default=dict)
     created_at: Mapped[int] = mapped_column(Integer)
     updated_at: Mapped[int] = mapped_column(Integer)
+    # Live delivery (A3). Off by default: a webhook that is not live answers from
+    # `mock_response` exactly as before and never makes a network call.
+    live: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), nullable=False)
+    # The full https URL a live webhook POSTs to.
+    url: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    # The NAME of the environment variable holding the signing secret, never the secret.
+    secret_ref: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+
+    @property
+    def secret_configured(self) -> bool:
+        return bool(self.secret_ref and os.getenv(self.secret_ref))
 
 
 class WhExecution(Base):
@@ -77,6 +111,36 @@ class WhExecution(Base):
     idempotency_key: Mapped[Optional[str]] = mapped_column(String, nullable=True, index=True)
     actor: Mapped[Optional[str]] = mapped_column(String, nullable=True)
     created_at: Mapped[int] = mapped_column(Integer)
+
+
+class WhDelivery(Base):
+    """One event owed to a live webhook, and every attempt made to deliver it.
+
+    pending -> delivering (claimed, lease held) -> delivered | pending (retry later)
+    | dead_letter (after `max_attempts` failures; redeliver puts it back to pending).
+    """
+    __tablename__ = "wh_deliveries"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    project_id: Mapped[str] = mapped_column(String, default="default", server_default="default", index=True)
+    webhook_id: Mapped[str] = mapped_column(String, ForeignKey("wh_webhooks.id"), index=True)
+    event_type: Mapped[str] = mapped_column(String)
+    # action | event_subscription | side_effect_invoke | ping
+    source: Mapped[str] = mapped_column(String)
+    source_id: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    payload: Mapped[dict] = mapped_column(JSON, default=dict)
+    status: Mapped[str] = mapped_column(String, default="pending", index=True)
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    max_attempts: Mapped[int] = mapped_column(Integer, default=5)
+    next_attempt_at: Mapped[int] = mapped_column(Integer, index=True)
+    lease_expires_at: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    last_status_code: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    last_error: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    # [{attempt, at, status_code, error, duration_ms}]
+    attempt_log: Mapped[list] = mapped_column(JSON, default=list)
+    created_at: Mapped[int] = mapped_column(Integer)
+    updated_at: Mapped[int] = mapped_column(Integer)
+    delivered_at: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
 
 
 class WhCredential(Base):
@@ -150,6 +214,17 @@ class WebhookCreate(BaseModel):
     input_parameters: List[Dict[str, Any]] = Field(default_factory=list)
     output_parameters: List[str] = Field(default_factory=list)
     mock_response: Dict[str, Any] = Field(default_factory=dict)
+    live: bool = False
+    url: Optional[str] = Field(default=None, max_length=2048)
+    secret_ref: Optional[str] = Field(default=None, max_length=128)
+
+
+class WebhookPatch(BaseModel):
+    display_name: Optional[str] = None
+    live: Optional[bool] = None
+    url: Optional[str] = Field(default=None, max_length=2048)
+    secret_ref: Optional[str] = Field(default=None, max_length=128)
+    mock_response: Optional[Dict[str, Any]] = None
 
 
 class WebhookRead(BaseModel):
@@ -166,6 +241,11 @@ class WebhookRead(BaseModel):
     mock_response: Dict[str, Any]
     created_at: int
     updated_at: int
+    live: bool = False
+    url: Optional[str] = None
+    # The variable's name; the secret itself is never stored or returned.
+    secret_ref: Optional[str] = None
+    secret_configured: bool = False
 
 
 class WebhookInvoke(BaseModel):
@@ -449,6 +529,344 @@ def _audit(db: Session, event_type: str, subject_type: str, subject_id: str, pay
 
 
 # ---------------------------------------------------------------------------
+# Live delivery (A3): host safety, signing, retries, dead letters
+# ---------------------------------------------------------------------------
+
+logger = logging.getLogger(__name__)
+
+DELIVERY_STATUSES = ("pending", "delivering", "delivered", "dead_letter")
+SECRET_REF_PATTERN = re.compile(r"^WEBHOOK_SECRET_[A-Z0-9_]{1,100}$")
+USER_AGENT = "Ontology-Platform-Webhooks/1"
+RESPONSE_EXCERPT_CHARS = 200
+
+
+def _env_flag(name: str, default: str = "false") -> bool:
+    return os.getenv(name, default).strip().lower() in {"1", "true", "yes"}
+
+
+def _env_int(name: str, default: int, low: int, high: int) -> int:
+    try:
+        value = int(os.getenv(name, str(default)))
+    except ValueError:
+        value = default
+    return max(low, min(value, high))
+
+
+def max_attempts() -> int:
+    return _env_int("WEBHOOK_MAX_ATTEMPTS", 5, 1, 10)
+
+
+def backoff_seconds(attempt: int) -> int:
+    """Wait after the `attempt`-th failure: base * 2^(attempt-1), capped at an hour."""
+    base = _env_int("WEBHOOK_RETRY_BASE_SECONDS", 30, 1, 3600)
+    return min(base * (2 ** max(0, attempt - 1)), 3600)
+
+
+def _is_production() -> bool:
+    return os.getenv("APP_ENV", "development").strip().lower() == "production"
+
+
+def webhook_host_allowed(hostname: str) -> bool:
+    """`WEBHOOK_ALLOWED_HOSTS` (comma-separated, fnmatch patterns). In production an empty list
+    allows nothing; elsewhere it allows every host. The model gateway's rule, for webhooks."""
+    allowlist = [value.strip().lower() for value in os.getenv("WEBHOOK_ALLOWED_HOSTS", "").split(",") if value.strip()]
+    if _is_production() and not allowlist:
+        return False
+    return not allowlist or any(fnmatch.fnmatch(hostname.lower(), pattern) for pattern in allowlist)
+
+
+def validate_webhook_url(url: Optional[str], *, resolve: bool = True) -> None:
+    """Raise ValueError unless `url` may be delivered to.
+
+    https only in production (http elsewhere too); no credentials in the URL; the host on
+    `WEBHOOK_ALLOWED_HOSTS`; and, unless `WEBHOOK_ALLOW_PRIVATE_NETWORKS` is true, no address
+    the host resolves to may be private, loopback, link-local, multicast, reserved or unspecified.
+    Checked when a webhook is made live and again before every attempt."""
+    if not url:
+        raise ValueError("A live webhook needs a url")
+    parsed = urllib.parse.urlsplit(url)
+    allowed_schemes = {"https"} if _is_production() else {"http", "https"}
+    if parsed.scheme not in allowed_schemes or not parsed.hostname:
+        raise ValueError("Webhook url must use https" if _is_production() else "Webhook url must use http or https")
+    if parsed.username or parsed.password:
+        raise ValueError("Credentials must not be embedded in webhook urls")
+    if not webhook_host_allowed(parsed.hostname):
+        raise ValueError("Webhook host is not in WEBHOOK_ALLOWED_HOSTS")
+    allow_private = _env_flag("WEBHOOK_ALLOW_PRIVATE_NETWORKS")
+    try:
+        literal = ipaddress.ip_address(parsed.hostname)
+    except ValueError:
+        literal = None
+    if literal is not None:
+        addresses = {str(literal)}
+    elif not resolve:
+        return
+    else:
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        try:
+            addresses = {item[4][0] for item in socket.getaddrinfo(parsed.hostname, port, type=socket.SOCK_STREAM)}
+        except socket.gaierror as exc:
+            raise ValueError("Webhook host could not be resolved") from exc
+    for address in addresses:
+        ip = ipaddress.ip_address(address.split("%", 1)[0])
+        unsafe = ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_reserved or ip.is_unspecified
+        if unsafe and not allow_private:
+            raise ValueError("Private or local webhook addresses are disabled (WEBHOOK_ALLOW_PRIVATE_NETWORKS)")
+
+
+def _validate_secret_ref(secret_ref: Optional[str]) -> None:
+    if not secret_ref or not SECRET_REF_PATTERN.match(secret_ref):
+        raise ValueError("secret_ref must name an environment variable WEBHOOK_SECRET_<NAME> (upper case)")
+
+
+def webhook_signature(secret: str, timestamp: str, body: bytes) -> str:
+    """`sha256=<hex HMAC-SHA256 of "<timestamp>.<body>">`, the X-Ontology-Signature value."""
+    mac = hmac.new(secret.encode("utf-8"), timestamp.encode("ascii") + b"." + body, hashlib.sha256)
+    return "sha256=" + mac.hexdigest()
+
+
+def _validate_live_config(live: bool, url: Optional[str], secret_ref: Optional[str]) -> None:
+    try:
+        if url:
+            validate_webhook_url(url, resolve=live)
+        if live:
+            validate_webhook_url(url)
+            _validate_secret_ref(secret_ref)
+        elif secret_ref:
+            _validate_secret_ref(secret_ref)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+def _delivery_dict(row: WhDelivery) -> Dict[str, Any]:
+    return {
+        "id": row.id, "project_id": row.project_id, "webhook_id": row.webhook_id,
+        "event_type": row.event_type, "source": row.source, "source_id": row.source_id,
+        "payload": row.payload or {}, "status": row.status, "attempts": row.attempts,
+        "max_attempts": row.max_attempts, "next_attempt_at": row.next_attempt_at,
+        "last_status_code": row.last_status_code, "last_error": row.last_error,
+        "attempt_log": row.attempt_log or [], "created_at": row.created_at,
+        "updated_at": row.updated_at, "delivered_at": row.delivered_at,
+    }
+
+
+def enqueue_delivery(db: Session, webhook: WhWebhook, event_type: str, data: Dict[str, Any], *,
+                     source: str, source_id: Optional[str] = None, now: Optional[int] = None) -> WhDelivery:
+    """Add a pending delivery for a live webhook to the session; the caller commits it with the
+    change it reports, so an event is owed exactly when its change is kept."""
+    now = _now() if now is None else now
+    row = WhDelivery(
+        id="whd_" + uuid.uuid4().hex, project_id=webhook.project_id, webhook_id=webhook.id,
+        event_type=event_type, source=source, source_id=source_id, payload=data or {},
+        status="pending", attempts=0, max_attempts=max_attempts(), next_attempt_at=now,
+        lease_expires_at=None, attempt_log=[], created_at=now, updated_at=now,
+    )
+    db.add(row)
+    return row
+
+
+def _envelope_bytes(row: WhDelivery) -> bytes:
+    envelope = {
+        "id": row.id, "event": row.event_type, "project_id": row.project_id,
+        "webhook_id": row.webhook_id, "created_at": row.created_at, "data": row.payload or {},
+    }
+    return json.dumps(envelope, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")
+
+
+def _post_signed(webhook: WhWebhook, delivery_id: str, event_type: str, body: bytes, now: int,
+                 timeout: float) -> httpx.Response:
+    """One signed POST. Raises ValueError for a refused url or a missing secret, httpx errors for
+    transport failures. Redirects are not followed: a 3xx is a failed attempt."""
+    if not webhook.live:
+        raise ValueError("Webhook is not live")
+    validate_webhook_url(webhook.url)
+    secret = os.getenv(webhook.secret_ref or "") if webhook.secret_ref else None
+    if not secret:
+        raise ValueError("The webhook's secret reference is not set in this environment")
+    timestamp = str(int(now))
+    headers = {
+        "Content-Type": "application/json",
+        "User-Agent": USER_AGENT,
+        "X-Ontology-Event": event_type,
+        "X-Ontology-Delivery": delivery_id,
+        "X-Ontology-Timestamp": timestamp,
+        "X-Ontology-Signature": webhook_signature(secret, timestamp, body),
+    }
+    return httpx.post(webhook.url, content=body, headers=headers, timeout=timeout, follow_redirects=False)
+
+
+def _attempt(webhook: Optional[WhWebhook], row: WhDelivery, now: int, timeout: float) -> Dict[str, Any]:
+    started = time.monotonic()
+    status_code: Optional[int] = None
+    error: Optional[str] = None
+    excerpt: Optional[str] = None
+    try:
+        if webhook is None:
+            raise ValueError("Webhook no longer exists")
+        response = _post_signed(webhook, row.id, row.event_type, _envelope_bytes(row), now, timeout)
+        status_code = response.status_code
+        excerpt = response.text[:RESPONSE_EXCERPT_CHARS]
+        if not 200 <= status_code < 300:
+            error = f"HTTP {status_code}"
+    except ValueError as exc:
+        error = str(exc)
+    except httpx.HTTPError as exc:
+        error = f"{type(exc).__name__}: {exc}"[:300]
+    return {"at": now, "status_code": status_code, "error": error, "response_excerpt": excerpt,
+            "duration_ms": int((time.monotonic() - started) * 1000)}
+
+
+def _due_query(db: Session, now: int, projects: Optional[set] = None, ids: Optional[List[str]] = None,
+               webhook_id: Optional[str] = None):
+    query = db.query(WhDelivery).filter(
+        WhDelivery.status.in_(("pending", "delivering")),
+        WhDelivery.next_attempt_at <= now,
+        or_(WhDelivery.lease_expires_at.is_(None), WhDelivery.lease_expires_at <= now),
+    )
+    if projects is not None:
+        query = query.filter(WhDelivery.project_id.in_(sorted(projects)))
+    if ids is not None:
+        query = query.filter(WhDelivery.id.in_(ids))
+    if webhook_id is not None:
+        query = query.filter(WhDelivery.webhook_id == webhook_id)
+    return query.order_by(WhDelivery.next_attempt_at, WhDelivery.created_at, WhDelivery.id)
+
+
+def deliver_due(db: Session, now: Optional[int] = None, *, limit: int = 50,
+                projects: Optional[set] = None, ids: Optional[List[str]] = None,
+                timeout: Optional[float] = None) -> List[Dict[str, Any]]:
+    """Attempt every delivery that is due at `now` (default: the clock), at most `limit`.
+
+    A worker calls this (or the run-next route); the clock is a parameter so a test can step
+    through the backoff without sleeping. Each delivery is claimed with a conditional update
+    before its request, so two workers never send the same attempt; the claim counts the
+    attempt and holds a lease, so a worker that dies mid-request leaves it due again once the
+    lease ends. `projects` limits the claim to those projects (None: every project).
+    """
+    now = _now() if now is None else int(now)
+    timeout = float(timeout if timeout is not None else _env_int("WEBHOOK_TIMEOUT_SECONDS", 10, 1, 60))
+    lease = int(timeout) + 30
+    candidates = [(row.id, row.project_id, row.status, row.attempts)
+                  for row in _due_query(db, now, projects, ids).limit(max(1, min(limit, 500))).all()]
+    db.commit()
+    results: List[Dict[str, Any]] = []
+    for delivery_id, project_id, status, attempts in candidates:
+        claimed = db.query(WhDelivery).filter(
+            WhDelivery.id == delivery_id, WhDelivery.project_id == project_id,
+            WhDelivery.status == status, WhDelivery.attempts == attempts,
+        ).update({"status": "delivering", "attempts": attempts + 1,
+                  "lease_expires_at": now + lease, "updated_at": now}, synchronize_session=False)
+        db.commit()
+        if not claimed:
+            continue  # another worker took it
+        row = db.query(WhDelivery).filter(WhDelivery.id == delivery_id, WhDelivery.project_id == project_id).one()
+        webhook = db.query(WhWebhook).filter(WhWebhook.id == row.webhook_id, WhWebhook.project_id == project_id).first()
+        outcome = _attempt(webhook, row, now, timeout)
+        outcome["attempt"] = len(row.attempt_log or []) + 1
+        row.attempt_log = [*(row.attempt_log or []), outcome]
+        row.last_status_code = outcome["status_code"]
+        row.last_error = outcome["error"]
+        row.lease_expires_at = None
+        row.updated_at = now
+        if outcome["error"] is None:
+            row.status = "delivered"
+            row.delivered_at = now
+        elif row.attempts >= row.max_attempts:
+            row.status = "dead_letter"
+            _audit(db, "webhooks.delivery.dead_lettered", "webhook", row.webhook_id,
+                   {"delivery_id": row.id, "project_id": row.project_id, "attempts": row.attempts,
+                    "last_error": row.last_error})
+        else:
+            row.status = "pending"
+            row.next_attempt_at = now + backoff_seconds(row.attempts)
+        db.commit()
+        results.append(_delivery_dict(row))
+    return results
+
+
+def attempt_inline(db: Session, delivery_ids: List[str]) -> List[Dict[str, Any]]:
+    """The first attempt of fresh deliveries, inside the request that made them, bounded by
+    `WEBHOOK_INLINE_TIMEOUT_SECONDS` (default 2). Off with `WEBHOOK_INLINE_DELIVERY=false`;
+    a failure is left to `deliver_due`, never raised to the caller whose change already kept."""
+    if not delivery_ids or not _env_flag("WEBHOOK_INLINE_DELIVERY", "true"):
+        return []
+    try:
+        return deliver_due(db, ids=list(delivery_ids), limit=len(delivery_ids),
+                           timeout=_env_int("WEBHOOK_INLINE_TIMEOUT_SECONDS", 2, 1, 10))
+    except Exception:  # the change is committed; the worker retries what this did not send
+        db.rollback()
+        logger.exception("Inline webhook delivery failed; left to the delivery worker")
+        return []
+
+
+def live_webhook_for(db: Session, webhook_id: Optional[str], project_id: str) -> Optional[WhWebhook]:
+    """The live webhook `webhook_id` of `project_id`, or None (missing, other project, not live)."""
+    if not webhook_id:
+        return None
+    return db.query(WhWebhook).filter(
+        WhWebhook.id == str(webhook_id), WhWebhook.project_id == project_id, WhWebhook.live.is_(True),
+    ).first()
+
+
+# Push: an ops event that matches an active subscription whose target is a live webhook of the
+# same project owes that webhook a delivery, added in the flush that writes the event.
+_TABLES_PRESENT: Dict[int, bool] = {}
+
+
+def _push_tables_present(session: Session, platform_core) -> bool:
+    bind = session.get_bind()
+    key = id(getattr(bind, "engine", bind))
+    if not _TABLES_PRESENT.get(key):
+        inspector = inspect(bind)
+        _TABLES_PRESENT[key] = all(inspector.has_table(name) for name in (
+            platform_core.EventSubscription.__tablename__, WhDelivery.__tablename__, WhWebhook.__tablename__))
+    return _TABLES_PRESENT[key]
+
+
+def subscription_webhook_id(target: Any) -> Optional[str]:
+    if isinstance(target, dict) and target.get("type") == "webhook" and target.get("webhook_id"):
+        return str(target["webhook_id"])
+    return None
+
+
+@event.listens_for(Session, "before_flush")
+def _push_events_to_live_webhooks(session: Session, _flush_context, _instances) -> None:
+    ops_control = sys.modules.get(__package__ + ".ops_control")
+    platform_core = sys.modules.get(__package__ + ".platform_core")
+    if ops_control is None or platform_core is None:
+        return
+    events = [row for row in session.new if isinstance(row, ops_control.OpsEvent) and getattr(row, "id", None)]
+    if not events:
+        return
+    with session.no_autoflush:
+        if not _push_tables_present(session, platform_core):
+            return
+        Sub = platform_core.EventSubscription
+        project_ids = sorted({row.project_id or "default" for row in events})
+        subscriptions = [sub for sub in session.query(Sub).filter(
+            Sub.project_id.in_(project_ids), Sub.active.is_(True)).limit(1000).all()
+            if subscription_webhook_id(sub.target)]
+        if not subscriptions:
+            return
+        hook_ids = sorted({subscription_webhook_id(sub.target) for sub in subscriptions})
+        hooks = {(hook.project_id, hook.id): hook for hook in session.query(WhWebhook).filter(
+            WhWebhook.project_id.in_(project_ids), WhWebhook.id.in_(hook_ids), WhWebhook.live.is_(True)).all()}
+    for row in events:
+        if row.created_at is None:
+            row.created_at = _now()
+        project_id = row.project_id or "default"
+        event_dict = ops_control._event_dict(row)
+        for sub in subscriptions:
+            if sub.project_id != project_id:
+                continue
+            hook = hooks.get((project_id, subscription_webhook_id(sub.target)))
+            if hook is None or not platform_core._matches_event_filters(event_dict, sub.filters or {}):
+                continue
+            enqueue_delivery(session, hook, row.event_type, {"subscription_id": sub.id, "event": event_dict},
+                             source="event_subscription", source_id=sub.id)
+
+
+# ---------------------------------------------------------------------------
 # Webhook CRUD
 # ---------------------------------------------------------------------------
 
@@ -458,6 +876,7 @@ def create_webhook(body: WebhookCreate, db: Session = Depends(get_db), principal
     _validate_source_project(db, body.source_id, body.project_id)
     if body.mode not in WEBHOOK_MODES:
         raise HTTPException(status_code=422, detail=f"mode must be one of {sorted(WEBHOOK_MODES)}")
+    _validate_live_config(body.live, body.url, body.secret_ref)
     wh_id = body.id or uuid.uuid4().hex
     if db.query(WhWebhook).filter(WhWebhook.id == wh_id).first():
         raise HTTPException(status_code=400, detail="Webhook already exists")
@@ -472,12 +891,16 @@ def create_webhook(body: WebhookCreate, db: Session = Depends(get_db), principal
         input_parameters=body.input_parameters,
         output_parameters=body.output_parameters,
         mock_response=body.mock_response,
+        live=body.live,
+        url=body.url,
+        secret_ref=body.secret_ref,
         created_at=now,
         updated_at=now,
     )
     db.add(row)
     _audit(db, "webhooks.webhook.created", "webhook", wh_id,
-           {"display_name": body.display_name, "mode": body.mode}, actor=semantic_scope.principal_id(principal))
+           {"display_name": body.display_name, "mode": body.mode, "live": body.live,
+            "project_id": body.project_id}, actor=semantic_scope.principal_id(principal))
     db.commit()
     db.refresh(row)
     return row
@@ -493,9 +916,144 @@ def get_webhook(webhook_id: str, db: Session = Depends(get_db), principal: produ
     return _get_webhook(db, webhook_id, principal)
 
 
+@router.patch("/connections/webhooks/{webhook_id}", response_model=WebhookRead)
+def update_webhook(webhook_id: str, body: WebhookPatch, db: Session = Depends(get_db), principal: production_auth.Principal = Depends(production_auth.require_permission("edit"))):
+    """Change a webhook's name, mock response, or live delivery (`live`, `url`, `secret_ref`).
+    Turning `live` on checks the url and the secret reference as creating a live one does."""
+    wh = _get_webhook(db, webhook_id, principal, "edit")
+    changes = body.model_dump(exclude_unset=True)
+    for key in ("display_name", "live"):
+        if key in changes and (changes[key] is None or changes[key] == ""):
+            raise HTTPException(status_code=422, detail=f"{key} must not be empty")
+    live = changes.get("live", wh.live)
+    url = changes.get("url", wh.url)
+    secret_ref = changes.get("secret_ref", wh.secret_ref)
+    _validate_live_config(bool(live), url, secret_ref)
+    for key, value in changes.items():
+        setattr(wh, key, value if key != "mock_response" else (value or {}))
+    wh.updated_at = _now()
+    _audit(db, "webhooks.webhook.updated", "webhook", webhook_id,
+           {"changed": sorted(changes), "live": bool(wh.live), "project_id": wh.project_id},
+           actor=semantic_scope.principal_id(principal))
+    db.commit()
+    db.refresh(wh)
+    return wh
+
+
+# ---------------------------------------------------------------------------
+# Live deliveries: list, redeliver, ping, worker
+# ---------------------------------------------------------------------------
+
+class DeliveryWorkerRequest(BaseModel):
+    worker_id: str = Field(default="webhook-delivery", min_length=1, max_length=200)
+    lease_seconds: int = Field(default=120, ge=1, le=3600)
+
+
+@router.post("/connections/webhooks/workers/run-next")
+def run_next_delivery(body: DeliveryWorkerRequest, db: Session = Depends(get_db), principal: production_auth.Principal = Depends(production_auth.require_permission("execute"))):
+    """Attempt the next due delivery in a project where the caller may `execute`
+    (job type `webhook.deliver` for the worker daemon)."""
+    from . import tenancy, worker_control
+    worker_control.effective_worker_job_types(db, principal, body.worker_id, ["webhook.deliver"])
+    projects = tenancy.accessible_project_ids(db, principal, "execute")
+    done = deliver_due(db, limit=1, projects=projects)
+    if not done:
+        return {"claimed": False}
+    return {"claimed": True, "delivery": done[0]}
+
+
+@router.get("/connections/webhooks/{webhook_id}/deliveries")
+def list_deliveries(webhook_id: str, status: Optional[str] = None, limit: int = Query(100, ge=1, le=500),
+                    db: Session = Depends(get_db), principal: production_auth.Principal = Depends(production_auth.require_permission("view"))):
+    """A webhook's deliveries, newest first, each with its status and every attempt."""
+    wh = _get_webhook(db, webhook_id, principal, "view")
+    if status is not None and status not in DELIVERY_STATUSES:
+        raise HTTPException(status_code=422, detail=f"status must be one of {list(DELIVERY_STATUSES)}")
+    query = db.query(WhDelivery).filter(WhDelivery.project_id == wh.project_id, WhDelivery.webhook_id == webhook_id)
+    if status is not None:
+        query = query.filter(WhDelivery.status == status)
+    rows = query.order_by(WhDelivery.created_at.desc(), WhDelivery.id.desc()).limit(limit).all()
+    return {"count": len(rows), "deliveries": [_delivery_dict(row) for row in rows]}
+
+
+def _delivery_for(db: Session, wh: WhWebhook, delivery_id: str) -> WhDelivery:
+    row = db.query(WhDelivery).filter(
+        WhDelivery.id == delivery_id, WhDelivery.project_id == wh.project_id, WhDelivery.webhook_id == wh.id,
+    ).first()
+    if row is None:
+        raise HTTPException(status_code=404, detail=f"Delivery '{delivery_id}' not found")
+    return row
+
+
+@router.get("/connections/webhooks/{webhook_id}/deliveries/{delivery_id}")
+def get_delivery(webhook_id: str, delivery_id: str, db: Session = Depends(get_db), principal: production_auth.Principal = Depends(production_auth.require_permission("view"))):
+    wh = _get_webhook(db, webhook_id, principal, "view")
+    return _delivery_dict(_delivery_for(db, wh, delivery_id))
+
+
+@router.post("/connections/webhooks/{webhook_id}/deliveries/{delivery_id}/redeliver")
+def redeliver(webhook_id: str, delivery_id: str, db: Session = Depends(get_db), principal: production_auth.Principal = Depends(production_auth.require_permission("edit"))):
+    """Put a dead letter back to pending with a fresh set of attempts (same delivery id, so a
+    receiver that deduplicates still can), and try it once now."""
+    wh = _get_webhook(db, webhook_id, principal, "edit")
+    row = _delivery_for(db, wh, delivery_id)
+    if row.status != "dead_letter":
+        raise HTTPException(status_code=409, detail="Only a dead-lettered delivery can be redelivered")
+    now = _now()
+    row.status = "pending"
+    row.attempts = 0
+    row.max_attempts = max_attempts()
+    row.next_attempt_at = now
+    row.lease_expires_at = None
+    row.updated_at = now
+    _audit(db, "webhooks.delivery.redelivered", "webhook", webhook_id,
+           {"delivery_id": delivery_id, "project_id": wh.project_id}, actor=semantic_scope.principal_id(principal))
+    db.commit()
+    attempt_inline(db, [delivery_id])
+    return _delivery_dict(_delivery_for(db, wh, delivery_id))
+
+
+@router.post("/connections/webhooks/{webhook_id}/ping")
+def ping_webhook(webhook_id: str, db: Session = Depends(get_db), principal: production_auth.Principal = Depends(production_auth.require_permission("execute"))):
+    """Send a live webhook a signed `webhook.ping`, to check a receiver end to end."""
+    wh = _get_webhook(db, webhook_id, principal, "execute")
+    if not wh.live:
+        raise HTTPException(status_code=409, detail="Only a live webhook can be pinged")
+    row = enqueue_delivery(db, wh, "webhook.ping", {"message": "ping"}, source="ping",
+                           source_id=semantic_scope.principal_id(principal))
+    delivery_id = row.id
+    db.commit()
+    attempt_inline(db, [delivery_id])
+    return _delivery_dict(_delivery_for(db, wh, delivery_id))
+
+
 # ---------------------------------------------------------------------------
 # Invoke (writeback)
 # ---------------------------------------------------------------------------
+
+def _live_writeback(wh: WhWebhook, exec_id: str, request_payload: Dict[str, Any], now: int) -> Dict[str, Any]:
+    """A live writeback: one signed POST, answered in the shape of `mock_response`
+    ({status, body, fail?, error?}) so the rest of the invoke path is shared. Not retried: a
+    writeback's failure is returned to its caller, who rolls back."""
+    data = {"request": request_payload}
+    envelope = json.dumps({"id": exec_id, "event": "webhook.writeback", "project_id": wh.project_id,
+                           "webhook_id": wh.id, "created_at": now, "data": data},
+                          sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")
+    try:
+        response = _post_signed(wh, exec_id, "webhook.writeback", envelope, now,
+                                _env_int("WEBHOOK_TIMEOUT_SECONDS", 10, 1, 60))
+    except ValueError as exc:
+        return {"status": 502, "body": {}, "fail": True, "error": str(exc)}
+    except httpx.HTTPError as exc:
+        return {"status": 502, "body": {}, "fail": True, "error": f"{type(exc).__name__}: {exc}"[:300]}
+    try:
+        parsed = response.json()
+    except ValueError:
+        parsed = {"text": response.text[:RESPONSE_EXCERPT_CHARS]}
+    ok = 200 <= response.status_code < 300
+    return {"status": response.status_code, "body": parsed, "fail": not ok,
+            **({} if ok else {"error": f"HTTP {response.status_code}"})}
+
 
 @router.post("/connections/webhooks/{webhook_id}/invoke")
 def invoke_webhook(webhook_id: str, body: WebhookInvoke, db: Session = Depends(get_db), principal: production_auth.Principal = Depends(production_auth.require_permission("execute"))):
@@ -526,13 +1084,15 @@ def invoke_webhook(webhook_id: str, body: WebhookInvoke, db: Session = Depends(g
 
     request_payload = _build_request(wh, body.parameters)
     cred_status = _credential_status_for_source(db, wh.source_id, wh.project_id)
-    mock = wh.mock_response or {}
+    exec_id = uuid.uuid4().hex
+    now = _now()
+    if wh.live:
+        mock = _live_writeback(wh, exec_id, request_payload, now)
+    else:
+        mock = wh.mock_response or {}
     resp_status = mock.get("status", 200)
     resp_body = mock.get("body", {})
     failed = bool(mock.get("fail"))
-
-    exec_id = uuid.uuid4().hex
-    now = _now()
 
     if failed:
         execution = WhExecution(
@@ -607,6 +1167,7 @@ def invoke_side_effect(webhook_id: str, body: WebhookSideEffectInvoke, db: Sessi
     param_sets = body.parameter_sets if body.parameter_sets else [{}]
     results: List[Dict[str, Any]] = []
     now = _now()
+    queued: List[str] = []
 
     for params in param_sets:
         # Validate required params; a missing param logs a failed execution (non-blocking).
@@ -628,6 +1189,15 @@ def invoke_side_effect(webhook_id: str, body: WebhookSideEffectInvoke, db: Sessi
             db.add(execution)
             results.append({"execution_id": exec_id, "status": "failed",
                             "error": f"missing required parameters: {missing}"})
+            continue
+
+        if wh.live:
+            # A live side effect is owed, not awaited: it is queued, tried once below, and
+            # retried with backoff by the delivery worker until it lands or dead-letters.
+            delivery = enqueue_delivery(db, wh, "webhook.side_effect", {"request": request_payload},
+                                        source="side_effect_invoke", source_id=body.actor, now=now)
+            queued.append(delivery.id)
+            results.append({"delivery_id": delivery.id, "status": "queued"})
             continue
 
         failed = bool(mock.get("fail"))
@@ -657,7 +1227,12 @@ def invoke_side_effect(webhook_id: str, body: WebhookSideEffectInvoke, db: Sessi
     _audit(db, "webhooks.webhook.invoked", "webhook", webhook_id,
            {"mode": "side_effect", "count": len(results)}, actor=body.actor)
     db.commit()
-    return {
+    if queued:
+        sent = {item["id"]: item["status"] for item in attempt_inline(db, queued)}
+        for result in results:
+            if result.get("delivery_id") in sent:
+                result["status"] = "success" if sent[result["delivery_id"]] == "delivered" else "queued"
+    out = {
         "mode": "side_effect",
         "count": len(results),
         "succeeded": sum(1 for r in results if r["status"] == "success"),
@@ -665,6 +1240,9 @@ def invoke_side_effect(webhook_id: str, body: WebhookSideEffectInvoke, db: Sessi
         "results": results,
         "needs_refresh": cred_status["needs_refresh"],
     }
+    if wh.live:
+        out["queued"] = sum(1 for r in results if r["status"] == "queued")
+    return out
 
 
 # ---------------------------------------------------------------------------

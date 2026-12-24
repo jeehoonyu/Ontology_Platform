@@ -1180,7 +1180,7 @@ def _snapshot_collections(db: Session, project_id: Optional[str] = None) -> Dict
             for row in _for_project(db.query(webhooks_ops.WhListenerEvent), webhooks_ops.WhListenerEvent.project_id, project_id).all()
         ],
         "webhooks": lambda: [
-            _row_dict(row, ["id", "project_id", "source_id", "display_name", "mode", "request_config", "input_parameters", "output_parameters", "mock_response", "created_at", "updated_at"])
+            _row_dict(row, ["id", "project_id", "source_id", "display_name", "mode", "request_config", "input_parameters", "output_parameters", "mock_response", "url", "secret_ref", "created_at", "updated_at"])
             for row in _for_project(db.query(webhooks_ops.WhWebhook), webhooks_ops.WhWebhook.project_id, project_id).all()
         ],
         "webhook_executions": lambda: [
@@ -3076,7 +3076,9 @@ def import_project(
         row.setdefault("created_at", now)
         row.setdefault("updated_at", now)
         row.setdefault("project_id", "default")
-        track(_upsert_model(db, webhooks_ops.WhWebhook, row, ["id", "project_id", "source_id", "display_name", "mode", "request_config", "input_parameters", "output_parameters", "mock_response", "created_at", "updated_at"]))
+        # `live` is not carried: a restored webhook answers from its mock until someone turns
+        # delivery back on where it was restored (A3). `secret_ref` is a variable's name only.
+        track(_upsert_model(db, webhooks_ops.WhWebhook, row, ["id", "project_id", "source_id", "display_name", "mode", "request_config", "input_parameters", "output_parameters", "mock_response", "url", "secret_ref", "created_at", "updated_at"]))
     for row in snapshot.get("webhook_executions") or []:
         row.setdefault("created_at", now)
         row.setdefault("project_id", "default")

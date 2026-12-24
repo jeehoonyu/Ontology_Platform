@@ -1067,6 +1067,23 @@ def _subscription_for(db: Session, principal: production_auth.Principal, subscri
     return sub
 
 
+def _check_webhook_target(db: Session, target: Dict[str, Any], project_id: str) -> None:
+    """A target `{"type": "webhook", "webhook_id": ...}` must name a webhook of the same project.
+    One with no `webhook_id` is accepted as before and only read by `evaluate`.
+    When that webhook is live, matching events are pushed to it as they are written (A3);
+    otherwise the subscription is read by `evaluate`, as before."""
+    if not isinstance(target, dict) or target.get("type") != "webhook":
+        return
+    from . import webhooks_ops
+    webhook_id = webhooks_ops.subscription_webhook_id(target)
+    if webhook_id is None:
+        return  # names no webhook of ours: pull only, as before
+    hook = db.query(webhooks_ops.WhWebhook).filter(
+        webhooks_ops.WhWebhook.id == webhook_id, webhooks_ops.WhWebhook.project_id == project_id).first()
+    if hook is None:
+        raise HTTPException(status_code=422, detail="The target webhook must belong to the subscription's project")
+
+
 @router.post("/events/subscriptions", status_code=201)
 def create_event_subscription(body: EventSubscriptionCreate, db: Session = Depends(get_db),
                               principal: production_auth.Principal = Depends(production_auth.require_permission("edit"))):
@@ -1076,6 +1093,7 @@ def create_event_subscription(body: EventSubscriptionCreate, db: Session = Depen
     sub_id = body.id or _new_id("event_sub")
     if db.get(EventSubscription, sub_id):
         raise HTTPException(status_code=400, detail="EventSubscription already exists")
+    _check_webhook_target(db, body.target, body.project_id)
     now = _now()
     row = EventSubscription(
         id=sub_id,

@@ -31,6 +31,7 @@ JOB_ENDPOINTS = {
     "events-kafka": ("event.kafka.dispatch", "/api/v1/outbox/kafka/workers/run-next"),
     "event-routing": ("event.stream.route", "/api/v1/event-stream-bindings/workers/run-next"),
     "stream-processing": ("stream.process", "/api/v1/streams/processors/workers/run-next"),
+    "webhooks": ("webhook.deliver", "/connections/webhooks/workers/run-next"),
 }
 KNOWN_JOB_TYPES = {job_type for values in JOB_ENDPOINTS.values() for job_type in values[:-1]}
 

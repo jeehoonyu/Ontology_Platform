@@ -1836,6 +1836,7 @@ def execute_action_faithful(
 
     # 4) side effects
     fired = []
+    live_hooks = []  # (webhook, payload) for effects that name a live webhook of this project
     for eff in side_effects:
         etype = eff.get("type")
         if etype == "notification":
@@ -1848,9 +1849,24 @@ def execute_action_faithful(
                 payload={"url": eff.get("url"), "payload": eff.get("payload", params)},
                 status="PENDING", created_at=now))
             fired.append("webhook")
+            if eff.get("webhook_id"):
+                from . import webhooks_ops
+                hook = webhooks_ops.live_webhook_for(db, eff.get("webhook_id"), project_id)
+                if hook is not None:
+                    live_hooks.append((hook, eff.get("payload", params)))
 
     # 5) queryable action log (Act/act_) + control-plane audit
     log_id = uuid.uuid4().hex
+    # A live webhook is owed `action.applied` in the same commit as the change it reports (A3).
+    delivery_ids = []
+    if live_hooks:
+        from . import webhooks_ops
+        for hook, payload in live_hooks:
+            delivery_ids.append(webhooks_ops.enqueue_delivery(db, hook, "action.applied", {
+                "action_type_id": action_type_id, "action_log_id": log_id, "actor": actor,
+                "parameters": params, "mutated_object_ids": mutated_objects,
+                "links_changed": links_changed, "payload": payload,
+            }, source="action", source_id=log_id, now=now).id)
     db.add(ActionLog(
         id=log_id, project_id=project_id, action_type_id=action_type_id, actor=actor,
         parameters=params, mutated_object_ids=mutated_objects, reversal=reversal,
@@ -1859,12 +1875,17 @@ def execute_action_faithful(
            {"mutated_objects": mutated_objects, "links_changed": links_changed,
             "side_effects": fired, "action_log_id": log_id, "project_id": project_id})
     db.commit()
-    return {
+    result = {
         "action_type_id": action_type_id, "status": "applied",
         "mutated_object_ids": mutated_objects, "links_changed": links_changed,
         "side_effects_fired": fired, "submission": {"submittable": True},
         "action_log_id": log_id, "function_backed": bool(function_id),
     }
+    if delivery_ids:
+        from . import webhooks_ops
+        webhooks_ops.attempt_inline(db, delivery_ids)
+        result["webhook_delivery_ids"] = delivery_ids
+    return result
 
 
 # ---------------------------------------------------------------------------
