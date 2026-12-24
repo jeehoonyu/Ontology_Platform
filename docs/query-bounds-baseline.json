@@ -1,8 +1,8 @@
 {
   "provenance": {
-    "recorded_at": "2026-12-14T01:08:29Z",
+    "recorded_at": "2026-12-24T15:11:20Z",
     "stale_after": "migration head",
-    "migration_head": "0070_legacy_automation_project"
+    "migration_head": "0073_submission_measured_metrics"
   },
   "note": "Ratchet. This count may fall and must never rise. A new call site on an unbounded primitive fails the build.",
   "unbounded_call_sites_ceiling": 0
