@@ -112,6 +112,18 @@ check("owl:InverseFunctionalProperty" in turtle, "the export states it as owl:In
 standard = [triple for triple in oi.parse_turtle(turtle) if not triple[1].value.startswith(oi.OP)]
 again = oi.triples_to_manifest(standard, package_id="entities").manifest["object_types"][0]["properties"]
 check(again["lei"].get("unique") is True and not again["code"].get("unique"), "and a standard reader gets it back", again)
+check("sh:targetObjectsOf pkg:Company-lei" in turtle and "sh:inversePath pkg:Company-lei" in turtle,
+      "and in SHACL's terms, as at most one subject per value on the inverse path")
+shacl_only = """@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+@prefix ex: <https://example.org/securities#> .
+ex:SecurityShape a sh:NodeShape ; sh:targetClass ex:Security ; sh:property [ sh:path ex:isin ; sh:datatype xsd:string ] .
+ex:IsinIsUnique a sh:NodeShape ; sh:targetObjectsOf ex:isin ; sh:property [ sh:path [ sh:inversePath ex:isin ] ; sh:maxCount 1 ] .
+"""
+read = oi.import_text(shacl_only, "turtle", package_id="securities")
+check(read.manifest["object_types"][0]["properties"]["isin"].get("unique") is True
+      and not any(note["code"] == "COMPLEX_PATH" for note in read.report["notes"]),
+      "a SHACL file that states uniqueness that way imports it", read.report["notes"])
 plain = json.loads(json.dumps(manifest))
 del plain["object_types"][0]["properties"]["lei"]["unique"]
 check(pd.diff_manifests(plain, manifest)["breaking"] is True and pd.diff_manifests(manifest, plain)["breaking"] is False,

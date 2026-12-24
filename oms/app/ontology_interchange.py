@@ -269,8 +269,12 @@ def manifest_to_nodes(manifest: Dict[str, Any], *, package_id: str, version: str
                 # OWL and not SHACL (I30): one value at most, and at least one if required.
                 prop_pairs.append((RDF_TYPE, IRI(OWL + "FunctionalProperty")))
             if spec.get("unique"):
-                # No two individuals share a value (I38).
+                # No two individuals share a value (I38), in OWL's terms and in SHACL's.
                 prop_pairs.append((RDF_TYPE, IRI(OWL + "InverseFunctionalProperty")))
+                nodes[prop_iri + "-unique"] = Node([
+                    (RDF_TYPE, IRI(SH + "NodeShape")), (SH + "targetObjectsOf", IRI(prop_iri)),
+                    (SH + "property", Node([(SH + "path", Node([(SH + "inversePath", IRI(prop_iri))])),
+                                            (SH + "maxCount", _lit(1))]))])
             nodes[prop_iri] = Node(prop_pairs)
             if spec.get("required") and str(spec.get("status", "")).lower() != "archived":
                 class_pairs.append((RDFS + "subClassOf", Node([(RDF_TYPE, IRI(OWL + "Restriction")), (OWL + "onProperty", IRI(prop_iri)),
@@ -1587,6 +1591,21 @@ def triples_to_manifest(triples: List[Triple], *, package_id: str) -> ImportResu
             seen.append(parent)
             stack.extend(parents.get(parent, []))
         return seen
+
+    # SHACL's way of saying a property's values are unique (I38): a shape whose focus nodes are
+    # the property's values (sh:targetObjectsOf) allows each at most one subject on the inverse path.
+    for shape in graph.subjects_of_type(SH + "NodeShape"):
+        if shape in own_subjects:
+            continue
+        for prop in graph.values(shape, SH + "targetObjectsOf"):
+            for property_shape in graph.values(shape, SH + "property"):
+                path = graph.one(property_shape, SH + "path")
+                if path is None or isinstance(path, IRI) or graph.one(path, SH + "inversePath") != prop \
+                        or _number(graph.one(property_shape, SH + "maxCount")) != 1:
+                    continue
+                for (owner, named), name in list(property_names.items()):
+                    if named == prop and (owner, name) in property_specs:
+                        property_specs[(owner, name)]["unique"] = True
 
     # Pair rules name another property by IRI; with every property named, they take its name (I33).
     for target, path, key, other in pair_rules:

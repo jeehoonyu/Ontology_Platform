@@ -105,4 +105,4 @@ exception only if a comparison test shows a difference the design does not descr
 | P19 | Done: I35 | `test_owl_datatype_ranges.py` (10 checks) |
 | P20 | Done: I36 | `test_owl_keys.py` (7 checks) |
 | P21 | Done: I37 | `test_import_reports.py` (7 checks) |
-| P22 | Done: I38 | `test_unique_properties.py` (21 checks) |
+| P22 | Done: I38, also read and written as SHACL's inverse-path idiom | `test_unique_properties.py` (23 checks) |
