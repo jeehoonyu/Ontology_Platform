@@ -173,6 +173,8 @@ class PropertySpec(BaseModel):
     min_length: Optional[int] = Field(default=None, ge=0)
     max_length: Optional[int] = Field(default=None, ge=0)
     pattern: Optional[str] = None
+    # Flags of `pattern`: i, m, s or q, as SHACL's sh:flags (I28).
+    pattern_flags: Optional[str] = None
     enum: List[Any] = Field(default_factory=list)
     unit: Optional[str] = None
     geometry_type: Optional[str] = None
@@ -264,6 +266,8 @@ class ObjectTypePropertyCreate(BaseModel):
     min_length: Optional[int] = Field(default=None, ge=0)
     max_length: Optional[int] = Field(default=None, ge=0)
     pattern: Optional[str] = None
+    # Flags of `pattern`: i, m, s or q, as SHACL's sh:flags (I28).
+    pattern_flags: Optional[str] = None
     enum: List[Any] = Field(default_factory=list)
     unit: Optional[str] = None
     geometry_type: Optional[str] = None
@@ -290,6 +294,7 @@ class ObjectTypePropertyPatch(BaseModel):
     min_length: Optional[int] = Field(default=None, ge=0)
     max_length: Optional[int] = Field(default=None, ge=0)
     pattern: Optional[str] = None
+    pattern_flags: Optional[str] = None
     enum: Optional[List[Any]] = None
     unit: Optional[str] = None
     geometry_type: Optional[str] = None
@@ -494,6 +499,7 @@ def _property_rows(obj_type: models.ObjectType, profile: Optional[ObjectTypeProf
                 "min_length": spec.get("min_length") if isinstance(spec, dict) else None,
                 "max_length": spec.get("max_length") if isinstance(spec, dict) else None,
                 "pattern": spec.get("pattern") if isinstance(spec, dict) else None,
+                "pattern_flags": spec.get("pattern_flags") if isinstance(spec, dict) else None,
                 "enum": spec.get("enum", []) if isinstance(spec, dict) else [],
                 "unit": spec.get("unit") if isinstance(spec, dict) else None,
                 "geometry_type": spec.get("geometry_type") if isinstance(spec, dict) else None,
@@ -523,6 +529,7 @@ def _property_rows(obj_type: models.ObjectType, profile: Optional[ObjectTypeProf
             "min_length": (spec or {}).get("min_length") if isinstance(spec, dict) else None,
             "max_length": (spec or {}).get("max_length") if isinstance(spec, dict) else None,
             "pattern": (spec or {}).get("pattern") if isinstance(spec, dict) else None,
+            "pattern_flags": (spec or {}).get("pattern_flags") if isinstance(spec, dict) else None,
             "enum": (spec or {}).get("enum", []) if isinstance(spec, dict) else [],
             "unit": (spec or {}).get("unit") if isinstance(spec, dict) else None,
             "geometry_type": (spec or {}).get("geometry_type") if isinstance(spec, dict) else None,
@@ -670,6 +677,13 @@ def _validate_property_constraints(name: str, spec: Dict[str, Any]) -> None:
         errors.append(f"Property '{name}' has bounds that no value can meet")
     if spec.get("min_length") is not None and spec.get("max_length") is not None and spec["min_length"] > spec["max_length"]:
         errors.append(f"Property '{name}' min_length cannot exceed max_length")
+    if spec.get("pattern_flags"):
+        from . import pattern_rules
+
+        if pattern_rules.unsupported_flags(spec["pattern_flags"]):
+            errors.append(f"Property '{name}' pattern_flags may use only i, m, s and q")
+        elif not spec.get("pattern"):
+            errors.append(f"Property '{name}' has pattern_flags but no pattern")
     enum_values = spec.get("enum") or []
     if len({json.dumps(value, sort_keys=True, default=str) for value in enum_values}) != len(enum_values):
         errors.append(f"Property '{name}' enum values must be unique")
@@ -1253,7 +1267,7 @@ def add_object_type_property(object_type_id: str, body: ObjectTypePropertyCreate
         constraints={
             "minimum": body.minimum, "maximum": body.maximum,
             "exclusive_minimum": body.exclusive_minimum, "exclusive_maximum": body.exclusive_maximum, "min_length": body.min_length,
-            "max_length": body.max_length, "pattern": body.pattern, "enum": body.enum,
+            "max_length": body.max_length, "pattern": body.pattern, "pattern_flags": body.pattern_flags, "enum": body.enum,
             "unit": body.unit, "geometry_type": body.geometry_type,
         },
         profile_backed=profile_backed,
@@ -1331,7 +1345,7 @@ def update_object_type_property(object_type_id: str, property_name: str, body: O
         constraints={
             key: patch[key] if key in patch else existing.get(key)
             for key in ("minimum", "maximum", "exclusive_minimum", "exclusive_maximum", "min_length", "max_length",
-                        "pattern", "enum", "unit", "geometry_type")
+                        "pattern", "pattern_flags", "enum", "unit", "geometry_type")
         },
         profile_backed=profile_backed,
     )

@@ -84,6 +84,12 @@ def _rule_changes(type_id: str, name: str, old: Dict[str, Any], new: Dict[str, A
             # Whether one regular expression accepts everything another does is not decidable
             # in general, so a changed pattern counts as breaking.
             change("rule_added" if not old.get("pattern") else "rule_changed", True, f"pattern {old.get('pattern')!r} -> {new.get('pattern')!r}")
+    elif new.get("pattern") and (old.get("pattern_flags") or "") != (new.get("pattern_flags") or ""):
+        # Flags change what the same pattern matches (I28); a flag only ever added loosens it.
+        removed = set(old.get("pattern_flags") or "") - set(new.get("pattern_flags") or "")
+        added_q = "q" in set(new.get("pattern_flags") or "") - set(old.get("pattern_flags") or "")
+        change("rule_changed", bool(removed) or added_q,
+               f"pattern flags {old.get('pattern_flags') or ''!r} -> {new.get('pattern_flags') or ''!r}")
     old_enum, new_enum = old.get("enum"), new.get("enum")
     if old_enum != new_enum:
         if not isinstance(new_enum, list):

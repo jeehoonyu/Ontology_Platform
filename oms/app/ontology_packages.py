@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import Integer, JSON, String, UniqueConstraint, func
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
-from . import models, models_action, ontology_core, ontology_interchange, ontology_package_diff, ontology_pitfalls, semantic_scope, tenancy
+from . import models, models_action, ontology_core, ontology_interchange, ontology_package_diff, ontology_pitfalls, pattern_rules, semantic_scope, tenancy
 from .database import Base, get_db
 from .production_auth import Principal, require_permission
 
@@ -218,10 +218,13 @@ def _validate_manifest(db: Session, manifest: Dict[str, Any]) -> Dict[str, Any]:
             pattern = spec.get("pattern")
             if pattern:
                 try:
-                    re.compile(str(pattern))
+                    pattern_rules.compile_pattern(pattern, spec.get("pattern_flags"))
                 except re.error:
                     issues.append({"severity": "ERROR", "path": f"object_types[{index}].properties.{name}.pattern",
                                    "message": "Pattern is not a valid regular expression"})
+                except ValueError as exc:
+                    issues.append({"severity": "ERROR", "path": f"object_types[{index}].properties.{name}.pattern_flags",
+                                   "message": str(exc)})
         title_key = row.get("title_key")
         if title_key is not None and (not isinstance(title_key, str) or title_key not in properties):
             issues.append({"severity": "ERROR", "path": f"object_types[{index}].title_key", "message": "Title key must reference a declared property"})

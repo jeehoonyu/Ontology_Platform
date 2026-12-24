@@ -202,7 +202,8 @@ check(links["issuedBy"]["cardinality"] == "MANY_TO_ONE", "owl:FunctionalProperty
 check(links["primaryIssuer"]["cardinality"] == "MANY_TO_ONE" and links["primaryIssuer"]["target_object_type_id"] == "Issuer",
       "sh:class with sh:maxCount 1 becomes a many-to-one link", links["primaryIssuer"])
 codes = {note["code"] for note in foreign.report["notes"]}
-for code in ("NO_DOMAIN", "UNKNOWN_DATATYPE", "PATTERN_FLAGS", "COMPLEX_PATH", "INVERSE_MERGED",
+check(equity["ticker"].get("pattern_flags") == "i", "sh:flags \"i\" is carried with the pattern (I28)", equity["ticker"])
+for code in ("NO_DOMAIN", "UNKNOWN_DATATYPE", "COMPLEX_PATH", "INVERSE_MERGED",
              "IMPORT_NOT_FOLLOWED", "INDIVIDUALS_SKIPPED"):
     check(code in codes, f"what has no manifest form is reported: {code}", sorted(codes))
 
@@ -310,8 +311,10 @@ check({row["resource_id"] for row in install["installed_resources"]} >= {"pf__Eq
 with SessionLocal() as db:
     equity_type = db.get(models.ObjectType, "pf__Equity")
     check(equity_type is not None and equity_type.project_id == "trading", "the installed type belongs to the target project")
-    errors = validate_object_properties(equity_type, {"ticker": "aapl", "name": "Apple"})
+    errors = validate_object_properties(equity_type, {"ticker": "aapl1", "name": "Apple"})
     check(any("pattern" in error for error in errors), "an imported sh:pattern is enforced on write", errors)
+    errors = validate_object_properties(equity_type, {"ticker": "aapl", "name": "Apple"})
+    check(not any("pattern" in error for error in errors), "with its sh:flags \"i\" (I28)", errors)
     conforming = {"id": "aapl", "ticker": "AAPL", "name": "Apple", "board": "NYSE"}
     check(validate_object_properties(equity_type, conforming) == [], "a conforming object is accepted",
           validate_object_properties(equity_type, conforming))

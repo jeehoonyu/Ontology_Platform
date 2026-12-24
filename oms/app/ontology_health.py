@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import Integer, JSON, String, and_, distinct, exists, func, or_
 from sqlalchemy.orm import Mapped, Session, aliased, mapped_column
 
-from . import models, models_action, object_views_ops, ontology_core, ontology_pitfalls, ops_control, platform_core, property_masking, runtime, tenancy, workspace_routes
+from . import models, models_action, object_views_ops, ontology_core, ontology_pitfalls, ops_control, pattern_rules, platform_core, property_masking, runtime, tenancy, workspace_routes
 from .database import Base, get_db
 from .production_auth import Principal, require_permission
 
@@ -138,8 +138,8 @@ def _value_rules(properties: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
             rule["enum"] = list(spec["enum"])
         if spec.get("pattern"):
             try:
-                rule["pattern"] = re.compile(str(spec["pattern"]))
-            except re.error:
+                rule["pattern"] = pattern_rules.compile_pattern(spec["pattern"], spec.get("pattern_flags"))
+            except (re.error, ValueError):
                 pass
         for key in ("minimum", "maximum", "exclusive_minimum", "exclusive_maximum", "min_length", "max_length"):
             if isinstance(spec.get(key), (int, float)) and not isinstance(spec.get(key), bool):

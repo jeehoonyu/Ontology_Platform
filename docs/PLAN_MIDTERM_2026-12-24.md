@@ -46,6 +46,7 @@ the order below; the rest stays in this document with its state.
 | P10 | **Read RDF/XML (I25).** Added 24 December. OWL 2 requires a conformant tool to read RDF/XML, and Protégé saves it by default; the reader took only Turtle and JSON-LD. | An ontology published as `.owl` or `.rdf` imports without converting it first. | `test_rdfxml_reader.py`: the same model in Turtle and RDF/XML gives the same graph and manifest. | No |
 | P11 | **Strict bounds (I26).** Added 24 December. An import dropped SHACL's and JSON Schema's exclusive bounds, so "a price above zero" admitted zero. | A shared model's rules survive the import exactly. | `test_exclusive_bounds.py` across writes, health, exports, imports and diff. | No |
 | P12 | **A code list in OWL arrives with its rows (I27).** Added 24 December. An import skipped every individual, so a currency list needed a second load. | Opting in turns the file's individuals into the package's reference data. | `test_package_reference_data.py`. | No |
+| P13 | **Pattern flags (I28).** Added 24 December. An import dropped `sh:flags`, so a case-insensitive rule became case-sensitive. | A shared model's text rules survive the import exactly. | `test_pattern_flags.py`. | No |
 
 Order and why: P1 and P2 come first because they finish what the 22 December goal started:
 projects that depend on each other, and upgrades that say what they change. P3 is already
@@ -86,3 +87,4 @@ exception only if a comparison test shows a difference the design does not descr
 | P10 | Done: I25 | `test_rdfxml_reader.py` (23 checks) |
 | P11 | Done: I26 | `test_exclusive_bounds.py` (21 checks) |
 | P12 | Done: I27 | `test_package_reference_data.py` (76 checks) |
+| P13 | Done: I28 | `test_pattern_flags.py` (27 checks) |

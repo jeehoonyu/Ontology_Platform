@@ -107,10 +107,12 @@ def _constraint_errors(field: str, value: Any, definition: Any) -> List[str]:
 
     pattern = definition.get("pattern")
     if pattern and isinstance(value, str):
+        from . import pattern_rules
+
         try:
-            if re.search(str(pattern), value) is None:
+            if pattern_rules.compile_pattern(pattern, definition.get("pattern_flags")).search(value) is None:
                 errors.append(f"Property '{field}' does not match pattern {pattern!r}")
-        except re.error:
+        except (re.error, ValueError):
             # An unusable pattern is a defect in the schema, not in the row, and
             # failing the write would blame the wrong author. `/ontology/validate`
             # is where a bad declaration should surface.

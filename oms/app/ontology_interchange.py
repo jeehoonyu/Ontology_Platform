@@ -269,6 +269,8 @@ def manifest_to_nodes(manifest: Dict[str, Any], *, package_id: str, version: str
                     shape.append((SH + predicate, _lit(value)))
             if isinstance(spec.get("pattern"), str) and spec["pattern"]:
                 shape.append((SH + "pattern", Literal(spec["pattern"])))
+                if isinstance(spec.get("pattern_flags"), str) and spec["pattern_flags"]:
+                    shape.append((SH + "flags", Literal(spec["pattern_flags"])))
             if isinstance(spec.get("enum"), list) and spec["enum"]:
                 shape.append((SH + "in", Collection([_lit(value) if not isinstance(value, (dict, list)) else _json_lit(value) for value in spec["enum"]])))
             if archived:
@@ -1536,13 +1538,22 @@ def _apply_property_shape(graph: _Graph, target: IRI, property_shape: Term, new_
             spec[key] = value
     pattern = _text(graph.one(property_shape, SH + "pattern"))
     if pattern:
-        try:
-            re.compile(pattern)
-            spec["pattern"] = pattern
-        except re.error:
-            note("BAD_PATTERN", path, "sh:pattern is not a valid regular expression; not imported")
-        if graph.one(property_shape, SH + "flags") is not None:
-            note("PATTERN_FLAGS", path, "sh:flags are not carried; the pattern is matched as written")
+        from . import pattern_rules
+
+        flags = _text(graph.one(property_shape, SH + "flags")) or ""
+        if pattern_rules.unsupported_flags(flags):
+            # Matched without the flag, the pattern would test different text; it is left out
+            # rather than enforced with another meaning (I28).
+            note("PATTERN_FLAGS", path, f"sh:flags {pattern_rules.unsupported_flags(flags)!r} have no equivalent here (i, m, s and q do); "
+                                        "the pattern is not imported")
+        else:
+            try:
+                pattern_rules.compile_pattern(pattern, flags)
+                spec["pattern"] = pattern
+                if flags:
+                    spec["pattern_flags"] = flags
+            except re.error:
+                note("BAD_PATTERN", path, "sh:pattern is not a valid regular expression; not imported")
     members = graph.one(property_shape, SH + "in")
     if members is not None:
         spec["enum"] = [_literal_value(item) for item in graph.items(members)]
