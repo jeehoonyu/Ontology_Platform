@@ -62,7 +62,20 @@ type, `{"Ticker": [...], "Signal": [...]}`. From there, steps 7 to 10 below are 
 
 ## The short way
 
-Once the package is installed (steps 1 to 5 below), three commands bring a file's data in:
+One command does steps 1 to 5 below: it creates the package if it is new, imports the file,
+stops if the version does not validate, publishes it, previews the install and installs it,
+and prints what each step did.
+
+```
+python oms/ontology_cli.py add-model --input logistics.ttl --package logistics --version 1.0.0 --project depot --namespace lg
+```
+
+Run it again with a new version to upgrade. A breaking change under the same major version is
+refused at publish (`--allow-breaking` to publish it anyway), and an install that would break
+stored objects is refused at the preview (`--allow-invalid-objects`). `--individuals` brings a
+code list's individuals as reference data.
+
+Once the package is installed, these commands bring a file's data in:
 
 ```
 python oms/ontology_cli.py rdf-records --input logistics.ttl --output-dir records/ --id-prefix depot:

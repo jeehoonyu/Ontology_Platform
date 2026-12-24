@@ -48,6 +48,7 @@ the order below; the rest stays in this document with its state.
 | P12 | **A code list in OWL arrives with its rows (I27).** Added 24 December. An import skipped every individual, so a currency list needed a second load. | Opting in turns the file's individuals into the package's reference data. | `test_package_reference_data.py`. | No |
 | P13 | **Pattern flags (I28).** Added 24 December. An import dropped `sh:flags`, so a case-insensitive rule became case-sensitive. | A shared model's text rules survive the import exactly. | `test_pattern_flags.py`. | No |
 | P14 | **OWL restrictions (I29).** Added 24 December. Protégé states cardinality with `owl:Restriction`; the importer read only SHACL, so such a model arrived with nothing required. | Ontologies written in Protégé keep their required properties and one-to-one links. | `test_owl_restrictions.py`, in Turtle and RDF/XML. | No |
+| P15 | **Add a model with one command (I31).** Added 24 December. Bringing another project's model in took five calls. | The second and third projects come in with `add-model`. | `test_add_model.py`, through the app. | No |
 
 Order and why: P1 and P2 come first because they finish what the 22 December goal started:
 projects that depend on each other, and upgrades that say what they change. P3 is already
@@ -90,3 +91,4 @@ exception only if a comparison test shows a difference the design does not descr
 | P12 | Done: I27 | `test_package_reference_data.py` (76 checks) |
 | P13 | Done: I28 | `test_pattern_flags.py` (27 checks) |
 | P14 | Done: I29, and I30 for the export | `test_owl_restrictions.py` (14 checks) |
+| P15 | Done: I31 | `test_add_model.py` (10 checks) |
