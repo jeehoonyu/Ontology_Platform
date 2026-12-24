@@ -95,4 +95,4 @@ exception only if a comparison test shows a difference the design does not descr
 | P14 | Done: I29, and I30 for the export | `test_owl_restrictions.py` (14 checks) |
 | P15 | Done: I31 | `test_add_model.py` (10 checks) |
 | P16 | Done: I32; the export of a large model is still over the 5 MB import limit (noted under Limits) | `test_interchange_scaling.py` (7 checks) |
-| P17 | Done: I33 | `test_property_pairs.py` (46 checks) |
+| P17 | Done: I33. The property editor's constraint panel now sets strict bounds, pattern flags and the four pair rules (typechecked and built; not opened in a browser here) | `test_property_pairs.py` (46 checks) |
