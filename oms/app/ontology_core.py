@@ -170,6 +170,12 @@ class PropertySpec(BaseModel):
     # exclusiveMinimum / exclusiveMaximum state them (I26).
     exclusive_minimum: Optional[float] = None
     exclusive_maximum: Optional[float] = None
+    # Rules against another property of the same object, as SHACL's property pair
+    # constraints state them (I33): each names that property.
+    less_than: Optional[str] = None
+    less_than_or_equals: Optional[str] = None
+    equals: Optional[str] = None
+    disjoint: Optional[str] = None
     min_length: Optional[int] = Field(default=None, ge=0)
     max_length: Optional[int] = Field(default=None, ge=0)
     pattern: Optional[str] = None
@@ -263,6 +269,12 @@ class ObjectTypePropertyCreate(BaseModel):
     # exclusiveMinimum / exclusiveMaximum state them (I26).
     exclusive_minimum: Optional[float] = None
     exclusive_maximum: Optional[float] = None
+    # Rules against another property of the same object, as SHACL's property pair
+    # constraints state them (I33): each names that property.
+    less_than: Optional[str] = None
+    less_than_or_equals: Optional[str] = None
+    equals: Optional[str] = None
+    disjoint: Optional[str] = None
     min_length: Optional[int] = Field(default=None, ge=0)
     max_length: Optional[int] = Field(default=None, ge=0)
     pattern: Optional[str] = None
@@ -291,6 +303,12 @@ class ObjectTypePropertyPatch(BaseModel):
     # exclusiveMinimum / exclusiveMaximum state them (I26).
     exclusive_minimum: Optional[float] = None
     exclusive_maximum: Optional[float] = None
+    # Rules against another property of the same object, as SHACL's property pair
+    # constraints state them (I33): each names that property.
+    less_than: Optional[str] = None
+    less_than_or_equals: Optional[str] = None
+    equals: Optional[str] = None
+    disjoint: Optional[str] = None
     min_length: Optional[int] = Field(default=None, ge=0)
     max_length: Optional[int] = Field(default=None, ge=0)
     pattern: Optional[str] = None
@@ -496,6 +514,10 @@ def _property_rows(obj_type: models.ObjectType, profile: Optional[ObjectTypeProf
                 "maximum": spec.get("maximum") if isinstance(spec, dict) else None,
                 "exclusive_minimum": spec.get("exclusive_minimum") if isinstance(spec, dict) else None,
                 "exclusive_maximum": spec.get("exclusive_maximum") if isinstance(spec, dict) else None,
+                "less_than": spec.get("less_than") if isinstance(spec, dict) else None,
+                "less_than_or_equals": spec.get("less_than_or_equals") if isinstance(spec, dict) else None,
+                "equals": spec.get("equals") if isinstance(spec, dict) else None,
+                "disjoint": spec.get("disjoint") if isinstance(spec, dict) else None,
                 "min_length": spec.get("min_length") if isinstance(spec, dict) else None,
                 "max_length": spec.get("max_length") if isinstance(spec, dict) else None,
                 "pattern": spec.get("pattern") if isinstance(spec, dict) else None,
@@ -526,6 +548,10 @@ def _property_rows(obj_type: models.ObjectType, profile: Optional[ObjectTypeProf
             "maximum": (spec or {}).get("maximum") if isinstance(spec, dict) else None,
             "exclusive_minimum": (spec or {}).get("exclusive_minimum") if isinstance(spec, dict) else None,
             "exclusive_maximum": (spec or {}).get("exclusive_maximum") if isinstance(spec, dict) else None,
+            "less_than": (spec or {}).get("less_than") if isinstance(spec, dict) else None,
+            "less_than_or_equals": (spec or {}).get("less_than_or_equals") if isinstance(spec, dict) else None,
+            "equals": (spec or {}).get("equals") if isinstance(spec, dict) else None,
+            "disjoint": (spec or {}).get("disjoint") if isinstance(spec, dict) else None,
             "min_length": (spec or {}).get("min_length") if isinstance(spec, dict) else None,
             "max_length": (spec or {}).get("max_length") if isinstance(spec, dict) else None,
             "pattern": (spec or {}).get("pattern") if isinstance(spec, dict) else None,
@@ -687,6 +713,14 @@ def _validate_property_constraints(name: str, spec: Dict[str, Any]) -> None:
     enum_values = spec.get("enum") or []
     if len({json.dumps(value, sort_keys=True, default=str) for value in enum_values}) != len(enum_values):
         errors.append(f"Property '{name}' enum values must be unique")
+    if errors:
+        raise HTTPException(status_code=422, detail=errors)
+
+
+def _validate_property_pairs(name: str, spec: Dict[str, Any], names: set) -> None:
+    from . import property_pairs
+
+    errors = property_pairs.declaration_errors(name, spec, names)
     if errors:
         raise HTTPException(status_code=422, detail=errors)
 
@@ -1254,6 +1288,7 @@ def add_object_type_property(object_type_id: str, body: ObjectTypePropertyCreate
     name = str(body.name).strip()
     _validate_property_spec(name, body.base_type, body.status, set(properties.keys()))
     _validate_property_constraints(name, body.model_dump())
+    _validate_property_pairs(name, body.model_dump(), set(properties) | {name})
     properties[name] = _stored_property_spec(
         base_type=body.base_type,
         status=body.status,
@@ -1269,6 +1304,8 @@ def add_object_type_property(object_type_id: str, body: ObjectTypePropertyCreate
             "exclusive_minimum": body.exclusive_minimum, "exclusive_maximum": body.exclusive_maximum, "min_length": body.min_length,
             "max_length": body.max_length, "pattern": body.pattern, "pattern_flags": body.pattern_flags, "enum": body.enum,
             "unit": body.unit, "geometry_type": body.geometry_type,
+            "less_than": body.less_than, "less_than_or_equals": body.less_than_or_equals,
+            "equals": body.equals, "disjoint": body.disjoint,
         },
         profile_backed=profile_backed,
     )
@@ -1325,6 +1362,7 @@ def update_object_type_property(object_type_id: str, property_name: str, body: O
     status = str(patch.get("status") or existing.get("status") or "active")
     _validate_property_spec(next_name, base_type, status, set(properties.keys()), original_name=property_name)
     _validate_property_constraints(next_name, {**existing, **patch})
+    _validate_property_pairs(next_name, {**existing, **patch}, (set(properties) - {property_name}) | {next_name})
     required = bool(patch["required"]) if "required" in patch else bool(existing.get("required"))
     display_name = patch["display_name"] if "display_name" in patch else existing.get("display_name")
     indexed = bool(patch["indexed"]) if "indexed" in patch else bool(existing.get("indexed"))
@@ -1345,7 +1383,8 @@ def update_object_type_property(object_type_id: str, property_name: str, body: O
         constraints={
             key: patch[key] if key in patch else existing.get(key)
             for key in ("minimum", "maximum", "exclusive_minimum", "exclusive_maximum", "min_length", "max_length",
-                        "pattern", "pattern_flags", "enum", "unit", "geometry_type")
+                        "pattern", "pattern_flags", "enum", "unit", "geometry_type",
+                        "less_than", "less_than_or_equals", "equals", "disjoint")
         },
         profile_backed=profile_backed,
     )
@@ -1353,6 +1392,11 @@ def update_object_type_property(object_type_id: str, property_name: str, body: O
     for name, spec in properties.items():
         if name == property_name:
             next_properties[next_name] = next_spec
+        elif next_name != property_name and isinstance(spec, dict) \
+                and any(spec.get(rule) == property_name for rule in ("less_than", "less_than_or_equals", "equals", "disjoint")):
+            # A pair rule that named the renamed property follows it (I33).
+            next_properties[name] = {key: (next_name if key in ("less_than", "less_than_or_equals", "equals", "disjoint")
+                                           and value == property_name else value) for key, value in spec.items()}
         else:
             next_properties[name] = spec
     if profile and profile.title_key == property_name:
@@ -1379,6 +1423,12 @@ def archive_object_type_property(object_type_id: str, property_name: str, db: Se
     primary_key = _property_primary_key(obj_type, profile)
     if primary_key == property_name:
         raise HTTPException(status_code=422, detail=[f"Primary key property '{property_name}' cannot be archived"])
+    from . import property_pairs
+
+    naming = [f"Property '{name}' {rule} names '{property_name}'; change that rule before archiving it"
+              for name, rule, other in property_pairs.declared(properties) if other == property_name and name != property_name]
+    if naming:
+        raise HTTPException(status_code=422, detail=naming)
     archived_spec = properties[property_name]
     next_properties = {name: spec for name, spec in properties.items() if name != property_name}
     _write_property_store(obj_type, profile, next_properties, profile_backed=profile_backed)

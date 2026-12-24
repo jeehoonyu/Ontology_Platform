@@ -192,6 +192,9 @@ def _term(base: str, *parts: str) -> str:
     return base + "-".join(parts)
 
 
+_PAIR_PREDICATES = {"less_than": "lessThan", "less_than_or_equals": "lessThanOrEquals", "equals": "equals", "disjoint": "disjoint"}
+
+
 def manifest_to_nodes(manifest: Dict[str, Any], *, package_id: str, version: str) -> Tuple[str, Dict[str, Node]]:
     """Describe a package manifest as OWL classes and properties plus SHACL shapes.
 
@@ -283,6 +286,12 @@ def manifest_to_nodes(manifest: Dict[str, Any], *, package_id: str, version: str
                     shape.append((SH + "flags", Literal(spec["pattern_flags"])))
             if isinstance(spec.get("enum"), list) and spec["enum"]:
                 shape.append((SH + "in", Collection([_lit(value) if not isinstance(value, (dict, list)) else _json_lit(value) for value in spec["enum"]])))
+            for key in ("less_than", "less_than_or_equals", "equals", "disjoint"):
+                # A rule against another property of the class (I33), as SHACL's property pair
+                # constraints: the object is that property's IRI.
+                other = spec.get(key)
+                if isinstance(other, str) and other in properties:
+                    shape.append((SH + _PAIR_PREDICATES[key], IRI(_term(base, type_id, other))))
             if archived:
                 shape.append((SH + "deactivated", _lit(True)))
             class_pairs.append((SH + "property", Node(shape)))
@@ -1466,6 +1475,7 @@ def triples_to_manifest(triples: List[Triple], *, package_id: str) -> ImportResu
                 link_by_prop.setdefault(prop, link)
 
     # SHACL shapes add the value rules, and may declare properties OWL did not.
+    pair_rules: List[Tuple[IRI, IRI, str, IRI]] = []
     for shape in sorted(graph.subjects_of_type(SH + "NodeShape"), key=lambda term: str(getattr(term, "value", term))):
         if shape in own_subjects:
             continue
@@ -1477,7 +1487,7 @@ def triples_to_manifest(triples: List[Triple], *, package_id: str) -> ImportResu
                 continue
             for property_shape in graph.values(shape, SH + "property"):
                 _apply_property_shape(graph, target, property_shape, new_types, class_ids, property_specs,
-                                      property_names, links, link_ids, link_by_prop, note, names_by_owner)
+                                      property_names, links, link_ids, link_by_prop, note, names_by_owner, pair_rules)
 
     # Subclasses inherit their superclasses' properties (RDFS: a domain applies to every subclass).
     parents: Dict[IRI, List[IRI]] = {iri: [parent for parent in graph.values(iri, RDFS + "subClassOf") if isinstance(parent, IRI) and parent in new_types]
@@ -1498,6 +1508,16 @@ def triples_to_manifest(triples: List[Triple], *, package_id: str) -> ImportResu
             seen.append(parent)
             stack.extend(parents.get(parent, []))
         return seen
+
+    # Pair rules name another property by IRI; with every property named, they take its name (I33).
+    for target, path, key, other in pair_rules:
+        name = property_names.get((target, path))
+        other_name = next((property_names[(owner, other)] for owner in [target, *ancestors(target)]
+                           if (owner, other) in property_names), None)
+        if name is None or other_name is None or other_name == name or (target, name) not in property_specs:
+            note("CONSTRAINT_NOT_CARRIED", path, f"sh:{_PAIR_PREDICATES[key]} names {other.value}, which the class does not have; not imported")
+            continue
+        property_specs[(target, name)][key] = other_name
 
     # Each class's own property specs, in the order they were declared, indexed once: walking
     # every spec for every ancestor of every class grew with the square of a large model.
@@ -1601,7 +1621,8 @@ def _apply_property_shape(graph: _Graph, target: IRI, property_shape: Term, new_
                           class_ids: Dict[IRI, str], property_specs: Dict[Tuple[IRI, str], Dict[str, Any]],
                           property_names: Dict[Tuple[IRI, IRI], str], links: List[Dict[str, Any]], link_ids: set,
                           link_by_prop: Dict[IRI, Dict[str, Any]], note,
-                          names_by_owner: Optional[Dict[Any, set]] = None) -> None:
+                          names_by_owner: Optional[Dict[Any, set]] = None,
+                          pair_rules: Optional[List[Tuple[IRI, IRI, str, IRI]]] = None) -> None:
     path = graph.one(property_shape, SH + "path")
     if not isinstance(path, IRI):
         note("COMPLEX_PATH", target, "A property shape with a non-IRI sh:path (sequence, inverse, alternative) has no manifest form")
@@ -1687,7 +1708,14 @@ def _apply_property_shape(graph: _Graph, target: IRI, property_shape: Term, new_
     members = graph.one(property_shape, SH + "in")
     if members is not None:
         spec["enum"] = [_literal_value(item) for item in graph.items(members)]
-    for predicate in ("node", "or", "and", "xone", "not", "qualifiedValueShape", "equals", "disjoint", "lessThan", "lessThanOrEquals", "hasValue", "languageIn", "uniqueLang", "nodeKind"):
+    for key, predicate in _PAIR_PREDICATES.items():
+        # Read once every property is named (I33): the other property may come later.
+        for other in graph.values(property_shape, SH + predicate):
+            if pair_rules is not None and isinstance(other, IRI):
+                pair_rules.append((target, path, key, other))
+            else:
+                note("CONSTRAINT_NOT_CARRIED", path, f"sh:{predicate} names no property here; not imported")
+    for predicate in ("node", "or", "and", "xone", "not", "qualifiedValueShape", "hasValue", "languageIn", "uniqueLang", "nodeKind"):
         if graph.one(property_shape, SH + predicate) is not None:
             note("CONSTRAINT_NOT_CARRIED", path, f"sh:{predicate} has no manifest form; not imported")
 

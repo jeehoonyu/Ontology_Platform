@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import Integer, JSON, String, and_, distinct, exists, func, or_
 from sqlalchemy.orm import Mapped, Session, aliased, mapped_column
 
-from . import models, models_action, object_views_ops, ontology_core, ontology_pitfalls, ops_control, pattern_rules, platform_core, property_masking, runtime, tenancy, workspace_routes
+from . import models, models_action, object_views_ops, ontology_core, ontology_pitfalls, ops_control, pattern_rules, platform_core, property_masking, property_pairs, runtime, tenancy, workspace_routes
 from .database import Base, get_db
 from .production_auth import Principal, require_permission
 
@@ -119,7 +119,9 @@ SAMPLE_LIMIT = 20
 _RULE_NAMES = {"InConstraintComponent": "enum", "PatternConstraintComponent": "pattern",
                "MinInclusiveConstraintComponent": "minimum", "MaxInclusiveConstraintComponent": "maximum",
                "MinExclusiveConstraintComponent": "exclusive_minimum", "MaxExclusiveConstraintComponent": "exclusive_maximum",
-               "MinLengthConstraintComponent": "min_length", "MaxLengthConstraintComponent": "max_length"}
+               "MinLengthConstraintComponent": "min_length", "MaxLengthConstraintComponent": "max_length",
+               "LessThanConstraintComponent": "less_than", "LessThanOrEqualsConstraintComponent": "less_than_or_equals",
+               "EqualsConstraintComponent": "equals", "DisjointConstraintComponent": "disjoint"}
 
 
 def _value_rules(properties: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
@@ -308,6 +310,11 @@ def _evaluate_health(db: Session, body: OntologyHealthRequest) -> tuple[List[Dic
                     else:
                         invalid_types[name] += 1
                         _sample(samples, item.id, name, value if name not in sensitive else property_masking.MASK_VALUE, "DatatypeConstraintComponent", f"'{name}' is not a {base_type}")
+            # Rules between two properties of the object (I33), as the write path applies them.
+            for name, component, message in property_pairs.object_failures(properties, values):
+                broken_rules[(name, component)] += 1
+                value = values.get(name)
+                _sample(samples, item.id, name, value if name not in sensitive else property_masking.MASK_VALUE, component, message)
         if missing_required:
             _finding(findings, code="REQUIRED_VALUE_MISSING", severity="ERROR", category="data_quality", resource_type="object_type",
                      resource_id=object_type.id, object_type_id=object_type.id, title="Required object values are missing",

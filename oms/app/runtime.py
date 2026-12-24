@@ -198,6 +198,10 @@ def validate_object_properties(object_type: models.ObjectType, properties: Dict[
             continue
         errors.extend(_constraint_errors(field, value, definition))
 
+    # Rules between two properties of the object (I33), checked once both hold a value.
+    from . import property_pairs
+
+    errors.extend(message for _, _, message in property_pairs.object_failures(schema, properties))
     return errors
 
 

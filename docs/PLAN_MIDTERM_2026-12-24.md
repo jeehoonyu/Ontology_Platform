@@ -50,6 +50,7 @@ the order below; the rest stays in this document with its state.
 | P14 | **OWL restrictions (I29).** Added 24 December. Protégé states cardinality with `owl:Restriction`; the importer read only SHACL, so such a model arrived with nothing required. | Ontologies written in Protégé keep their required properties and one-to-one links. | `test_owl_restrictions.py`, in Turtle and RDF/XML. | No |
 | P15 | **Add a model with one command (I31).** Added 24 December. Bringing another project's model in took five calls. | The second and third projects come in with `add-model`. | `test_add_model.py`, through the app. | No |
 | P16 | **Large models (I32).** Added 24 December. A 1,500-class model took 14 seconds to read. | Industry ontologies of thousands of classes can be imported. | `test_interchange_scaling.py` counts comparisons. | No |
+| P17 | **Rules between two properties (I33).** Added 24 December. SHACL's sh:lessThan and its three siblings were dropped, and nothing here could say that an end follows a start. | Date ranges, valid-from and valid-to, and similar rules hold on every write and are counted on stored data. | `test_property_pairs.py`. | No |
 
 Order and why: P1 and P2 come first because they finish what the 22 December goal started:
 projects that depend on each other, and upgrades that say what they change. P3 is already
@@ -94,3 +95,4 @@ exception only if a comparison test shows a difference the design does not descr
 | P14 | Done: I29, and I30 for the export | `test_owl_restrictions.py` (14 checks) |
 | P15 | Done: I31 | `test_add_model.py` (10 checks) |
 | P16 | Done: I32; the export of a large model is still over the 5 MB import limit (noted under Limits) | `test_interchange_scaling.py` (7 checks) |
+| P17 | Done: I33 | `test_property_pairs.py` (46 checks) |

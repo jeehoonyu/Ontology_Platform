@@ -90,6 +90,15 @@ def _rule_changes(type_id: str, name: str, old: Dict[str, Any], new: Dict[str, A
         added_q = "q" in set(new.get("pattern_flags") or "") - set(old.get("pattern_flags") or "")
         change("rule_changed", bool(removed) or added_q,
                f"pattern flags {old.get('pattern_flags') or ''!r} -> {new.get('pattern_flags') or ''!r}")
+    for key in ("less_than", "less_than_or_equals", "equals", "disjoint"):
+        # A rule against another property (I33): any new or changed one can refuse a stored object.
+        before, after = old.get(key), new.get(key)
+        if before == after:
+            continue
+        if not after:
+            change("rule_removed", False, f"{key} {before} removed")
+        else:
+            change("rule_added" if not before else "rule_changed", True, f"{key} {before} -> {after}" if before else f"{key} {after} added")
     old_enum, new_enum = old.get("enum"), new.get("enum")
     if old_enum != new_enum:
         if not isinstance(new_enum, list):
