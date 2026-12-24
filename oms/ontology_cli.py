@@ -228,7 +228,8 @@ def _rdf_format(path: Path, explicit: str | None, reading: bool = False) -> str:
     if explicit:
         return explicit
     name = path.name.lower()
-    if name.endswith(".schema.json"):
+    if name.endswith(".schema.json") or path.suffix.lower() in (".yaml", ".yml"):
+        # A YAML file is a JSON Schema or an OpenAPI document written in YAML, as most are (I74).
         return "jsonschema"
     if path.suffix.lower() in (".rdf", ".owl", ".xml"):
         # RDF/XML, read since I25 and written since I42.
@@ -261,13 +262,29 @@ def _model_files(inputs: List[Path]) -> List[Path]:
     return found
 
 
+def _read_text(path: Path) -> str:
+    """A file's text; a YAML file as the JSON it holds (I74), read with YAML's safe loader,
+    which builds plain data only, since the file may come from anyone."""
+    text = path.read_text(encoding="utf-8")
+    if path.suffix.lower() not in (".yaml", ".yml"):
+        return text
+    try:
+        import yaml
+    except ImportError as exc:  # PyYAML is in oms/requirements.txt
+        raise RuntimeError("Reading a YAML file needs PyYAML (pip install -r oms/requirements.txt)") from exc
+    try:
+        return json.dumps(yaml.safe_load(text), default=str)
+    except yaml.YAMLError as exc:
+        raise RuntimeError(f"{path.name} is not valid YAML: {str(exc)[:300]}") from exc
+
+
 def _import_body(args: argparse.Namespace) -> Dict[str, Any]:
     paths = _model_files(list(args.input))
     body: Dict[str, Any] = {"version": args.version, "individuals_as_reference_data": bool(getattr(args, "individuals", False))}
     if len(paths) == 1:
-        body.update(format=_rdf_format(paths[0], args.format, reading=True), content=paths[0].read_text(encoding="utf-8"))
+        body.update(format=_rdf_format(paths[0], args.format, reading=True), content=_read_text(paths[0]))
     else:
-        body["files"] = [{"format": _rdf_format(path, args.format, reading=True), "content": path.read_text(encoding="utf-8")} for path in paths]
+        body["files"] = [{"format": _rdf_format(path, args.format, reading=True), "content": _read_text(path)} for path in paths]
     return body
 
 
@@ -447,8 +464,8 @@ def execute(args: argparse.Namespace) -> Dict[str, Any]:
         return _add_data(args)
     if args.command == "json-records":
         result = _call(args.base_url, "/ontology-packages/json/records", args.token,
-                       {"schema": json.loads(args.schema.read_text(encoding="utf-8")),
-                        "instances": json.loads(args.input.read_text(encoding="utf-8")), "id_prefix": args.id_prefix})
+                       {"schema": json.loads(_read_text(args.schema)),
+                        "instances": json.loads(_read_text(args.input)), "id_prefix": args.id_prefix})
         written = []
         for name, rows in sorted(result["records"].items()):
             target = args.output_dir / _safe_file_name(f"{name}.json")

@@ -48,7 +48,8 @@ terms, so either kind of tool reads it.
 A Python project with Pydantic models has its schema already:
 `json.dumps(Signal.model_json_schema())` writes it, and FastAPI and most API tools emit the
 same format; so does a service's OpenAPI description (`app.openapi()` in FastAPI). Import it
-with `--format jsonschema`, or name the file `*.schema.json`:
+with `--format jsonschema`, or name the file `*.schema.json`; a `.yaml` or `.yml` file, as most
+OpenAPI documents are, is read as the JSON it holds:
 
 | In the schema | Becomes |
 | --- | --- |

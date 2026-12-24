@@ -7,15 +7,32 @@ It now reads `components.schemas` as definitions, follows those references, and 
 3.0's `nullable: true` as "may be null". The platform's own API (OpenAPI 3.1, 744 schemas, 1.9
 MB) imports in 0.1 s as 744 types and 61 links, and its Turtle export reads back unchanged.
 
+Most OpenAPI documents are YAML; the CLI reads a `.yaml` or `.yml` file as the JSON it holds,
+with YAML's safe loader (I74).
+
   python oms/test_openapi_schemas.py
 """
 import json
+import os
 import sys
+import tempfile
 from pathlib import Path
+from unittest.mock import patch
 
+tmpdir = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+os.environ["DATABASE_URL"] = f"sqlite:///{os.path.join(tmpdir.name, 'openapi.db')}"
+os.environ["AUTH_MODE"] = "local"
+os.environ["APP_ENV"] = "test"
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import yaml  # noqa: E402
+from fastapi.testclient import TestClient  # noqa: E402
+
+import ontology_cli  # noqa: E402
 from app import ontology_interchange as oi  # noqa: E402
+from app.main import app  # noqa: E402
+
+client = TestClient(app)
 
 passed = 0
 
@@ -52,5 +69,36 @@ back = oi.import_text(oi.export_manifest(result.manifest, package_id="orders", v
                       package_id="orders").manifest
 check(back["object_types"] == result.manifest["object_types"] and back["link_types"] == result.manifest["link_types"],
       "and the export reads back unchanged")
+
+# I74: most OpenAPI documents are YAML. The CLI reads a .yaml or .yml file as the JSON it holds,
+# with YAML's safe loader, and imports it as a JSON Schema.
+
+
+def through_app(base_url, path, token=None, payload=None):
+    response = client.post(path, json=payload) if payload is not None else client.get(path)
+    if response.status_code >= 400:
+        raise RuntimeError(f"Ontology API returned {response.status_code}: {response.text[:800]}")
+    return response.json()
+
+
+def cli(*argv):
+    with patch("ontology_cli._call", side_effect=through_app):
+        return ontology_cli.execute(ontology_cli.build_parser().parse_args(list(argv)))
+
+
+spec = Path(tmpdir.name) / "orders.yaml"
+spec.write_text(yaml.safe_dump(API), encoding="utf-8")
+installed = cli("add-model", "--input", str(spec), "--package", "orders", "--version", "1.0.0", "--project", "default", "--namespace", "ord")
+check(not installed.get("failed") and any(step.get("step") == "install" for step in installed["steps"]), "a YAML OpenAPI document installs", installed)
+types_now = {row["id"] for row in client.get("/object-types?project_id=default").json()}
+check({"ord__Customer", "ord__Order", "ord__Line"} <= types_now, "with its schemas as types", sorted(types_now))
+unsafe = Path(tmpdir.name) / "unsafe.yaml"
+unsafe.write_text("!!python/object/apply:os.system ['echo no']\n", encoding="utf-8")
+try:
+    cli("add-model", "--input", str(unsafe), "--package", "unsafe", "--version", "1.0.0", "--project", "default", "--namespace", "un")
+    refused = None
+except RuntimeError as exc:
+    refused = str(exc)
+check(refused and "not valid YAML" in refused, "a YAML tag that would run code is refused, not run", refused)
 
 print(f"test_openapi_schemas: {passed} checks passed")
