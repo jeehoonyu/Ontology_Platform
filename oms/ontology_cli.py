@@ -173,7 +173,8 @@ def build_parser() -> argparse.ArgumentParser:
                             help="a file, or several files or folders read as one model (a modular ontology such as FIBO)")
 
     rdf_records = commands.add_parser("rdf-records", help="Write the individuals in an RDF file as import-job records, one JSON file per class")
-    rdf_records.add_argument("--input", required=True, type=Path)
+    rdf_records.add_argument("--input", required=True, type=Path, nargs="+",
+                             help="a data file, or several files or folders read as one (I64)")
     rdf_records.add_argument("--format", choices=["turtle", "jsonld", "rdfxml"])
     rdf_records.add_argument("--output-dir", required=True, type=Path)
     rdf_records.add_argument("--id-prefix", default="", help="Prefix for every object id, e.g. the install namespace")
@@ -189,7 +190,8 @@ def build_parser() -> argparse.ArgumentParser:
     add_data = commands.add_parser(
         "add-data",
         help="Bring an RDF data file into a project in one step: its records and links, then the load (I60)")
-    add_data.add_argument("--input", required=True, type=Path)
+    add_data.add_argument("--input", required=True, type=Path, nargs="+",
+                          help="a data file, or several files or folders read as one (I64)")
     add_data.add_argument("--format", choices=["turtle", "jsonld", "rdfxml"])
     add_data.add_argument("--model", type=Path, nargs="+", default=[],
                           help="the model's files or folder, when the data file holds no model")
@@ -281,11 +283,49 @@ def _add_data(args: argparse.Namespace) -> Dict[str, Any]:
         folder = args.keep_records or Path(scratch)
         records = execute(argparse.Namespace(command="rdf-records", base_url=args.base_url, token=args.token, input=args.input,
                                              format=args.format, output_dir=folder, id_prefix=prefix, model=args.model))
-        if not records["files"]:
-            return {"records": records, "loaded": [], "failed": 0}
+        # Individuals of a class the package did not install (one of another ontology's, say)
+        # have nowhere to land; their files, and links of link types not installed, are set
+        # aside and reported, so the rest loads (I64). load-records alone still refuses them.
+        query = parse.urlencode({"project_id": args.project})
+        object_types = {row.get("id"): row for row in _call(args.base_url, "/object-types?" + query, args.token) if isinstance(row, dict)}
+        installed = set(object_types)
+        installed |= {row.get("id") for row in _call(args.base_url, "/link-types?" + query, args.token) if isinstance(row, dict)}
+        skipped, incomplete = [], []
+        for path in sorted(folder.glob("*.json")):
+            name = path.name[:-len(".links.json")] if path.name.endswith(".links.json") else path.name[:-len(".json")]
+            target = f"{args.namespace}__{name}"
+            if target not in installed:
+                rows = json.loads(path.read_text(encoding="utf-8"))
+                skipped.append({"file": path.name, "records": len(rows) if isinstance(rows, list) else 0})
+                path.unlink()
+                continue
+            if path.name.endswith(".links.json") or target not in object_types:
+                continue
+            # A record without a value the type requires would fail its whole file; such
+            # records are set aside and named, and the rest of the file loads (I64).
+            required = sorted(prop for prop, spec in (object_types[target].get("properties") or {}).items()
+                              if isinstance(spec, dict) and spec.get("required") and str(spec.get("status", "active")).lower() == "active")
+            if not required:
+                continue
+            rows = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(rows, list):
+                continue
+            kept = [row for row in rows if not isinstance(row, dict) or all(row.get(prop) not in (None, "") for prop in required)]
+            if len(kept) < len(rows):
+                lacking = [row for row in rows if row not in kept]
+                incomplete.append({"file": path.name, "records": len(lacking), "required": required,
+                                   "ids": [str(row.get("id")) for row in lacking[:10]]})
+                if kept:
+                    _atomic_write(path, json.dumps(kept, indent=2, sort_keys=True) + "\n")
+                else:
+                    path.unlink()
+        if not any(folder.glob("*.json")):
+            return {"counts": records["counts"], "link_counts": records["link_counts"], "notes": records["notes"],
+                    "skipped": skipped, "incomplete": incomplete, "loaded": [], "failed": 0}
         loaded = _load_records(argparse.Namespace(base_url=args.base_url, token=args.token, records_dir=folder,
                                                   project=args.project, namespace=args.namespace))
-    return {"counts": records["counts"], "link_counts": records["link_counts"], "notes": records["notes"], **loaded}
+    return {"counts": records["counts"], "link_counts": records["link_counts"], "notes": records["notes"], "skipped": skipped,
+            "incomplete": incomplete, **loaded}
 
 
 def _add_model(args: argparse.Namespace) -> Dict[str, Any]:
@@ -369,8 +409,14 @@ def execute(args: argparse.Namespace) -> Dict[str, Any]:
     if args.command == "add-model":
         return _add_model(args)
     if args.command == "rdf-records":
-        fmt = _rdf_format(args.input, args.format, reading=True)
-        body = {"format": fmt, "content": args.input.read_text(encoding="utf-8"), "id_prefix": args.id_prefix}
+        inputs = args.input if isinstance(args.input, list) else [args.input]
+        paths = _model_files(list(inputs))
+        body: Dict[str, Any] = {"id_prefix": args.id_prefix}
+        if len(paths) == 1:
+            body.update(format=_rdf_format(paths[0], args.format, reading=True), content=paths[0].read_text(encoding="utf-8"))
+        else:
+            body["files"] = [{"format": _rdf_format(path, args.format, reading=True), "content": path.read_text(encoding="utf-8")}
+                             for path in paths]
         if args.model:
             body["model"] = [{"format": _rdf_format(path, None, reading=True), "content": path.read_text(encoding="utf-8")}
                              for path in _model_files(list(args.model))]

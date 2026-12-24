@@ -109,7 +109,11 @@ python oms/ontology_cli.py add-data --input logistics.ttl --project depot --name
 ```
 
 It writes the records (ids prefixed with the namespace, or `--id-prefix`) and loads them; give
-`--model` when the data file holds no model. The same two steps, one at a time:
+`--model` when the data file holds no model. `--input` takes several files or folders, read as
+one (an ontology's individuals spread over its modules, as FIBO's are), and records that would
+fail their whole file are set aside and named rather than loaded: individuals of a class the
+package did not install (`skipped`) and records without a value their type requires
+(`incomplete`) (I64). The same two steps, one at a time:
 
 ```
 python oms/ontology_cli.py rdf-records --input logistics.ttl --output-dir records/ --id-prefix depot:

@@ -1696,6 +1696,9 @@ class ImportResult:
     report: Dict[str, Any]
     # The SKOS concept schemes read as object types (I34): type id -> (scheme, its concepts).
     skos: Optional[Dict[str, Tuple[IRI, List[IRI]]]] = None
+    # Each imported class's IRI and the object type id it became (I64), so records name their
+    # classes as the model does even where two classes share a local name.
+    class_ids: Optional[Dict[str, str]] = None
 
 
 TITLE_CANDIDATES = ("name", "title", "label", "displayName", "display_name", "prefLabel", "fullName", "full_name")
@@ -2294,7 +2297,8 @@ def triples_to_manifest(triples: List[Triple], *, package_id: str) -> ImportResu
         manifest.pop("dependencies")
         if any(key == "dependencies" for key in _stored_keys(graph)):
             manifest["dependencies"] = []
-    return ImportResult(manifest, report, skos or None)
+    return ImportResult(manifest, report, skos or None,
+                        {iri.value: type_id for iri, type_id in class_ids.items() if isinstance(iri, IRI)})
 
 
 # ---------------------------------------------------------------------------
@@ -2690,7 +2694,8 @@ def _name_nested_nodes(triples: List[Triple]) -> List[Triple]:
 
 
 def triples_to_records(triples: List[Triple], *, id_prefix: str = "", model: Optional[List[Triple]] = None,
-                       manifest: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+                       manifest: Optional[Dict[str, Any]] = None, class_ids: Optional[Dict[str, str]] = None,
+                       as_objects: bool = True) -> Dict[str, Any]:
     """The individuals of `triples` as records, and the references between them as link rows.
 
     `model`, when given, is the model the data was written against, read from its own files
@@ -2711,19 +2716,33 @@ def triples_to_records(triples: List[Triple], *, id_prefix: str = "", model: Opt
         schema_graph = _Graph(schema_triples)
     else:
         schema_triples, schema_graph = triples, graph
+    # The model, read once: its links name the link rows, and its type ids name the record
+    # classes, so a record lands on the type the model gave its class even where two classes
+    # share a local name (I64). A class the model has no type for is named as before.
+    if manifest is None or class_ids is None or model:
+        try:
+            model_result: Optional[ImportResult] = triples_to_manifest(schema_triples, package_id="records")
+        except InterchangeError:
+            model_result = None
+        if model_result is not None:
+            manifest, class_ids = model_result.manifest, model_result.class_ids
+    known = {_same_schema(iri): type_id for iri, type_id in (class_ids or {}).items()}
     class_iris = {subject for subject in graph.subjects_of_type(OWL + "Class", RDFS + "Class") if isinstance(subject, IRI)}
-    taken: set = set()
-    class_names: Dict[str, str] = {}
+    taken: set = set(known.values())
+    class_names: Dict[str, str] = dict(known)
 
     def class_name(iri: str) -> str:
         if iri not in class_names:
             class_names[iri] = _api_name(local_name(iri), taken, "Type")
         return class_names[iri]
 
-    for iri in sorted(class_iris, key=lambda term: term.value):
-        class_name(iri.value)
     individuals = [subject for subject in graph.by_subject if isinstance(subject, IRI)
                    and (graph.types(subject) - SCHEMA_TYPES) and subject not in class_iris]
+    # Classes are named in IRI order, as a model names them, whether the data declares them or
+    # only uses them; naming them as individuals meet them could swap two that share a name (I64).
+    used = {kind for subject in individuals for kind in graph.types(subject) - SCHEMA_TYPES}
+    for iri in sorted({term.value for term in class_iris} | used):
+        class_name(iri)
     if len(individuals) > MAX_RECORDS:
         raise InterchangeError(f"More than {MAX_RECORDS} individuals; split the file")
     notes = []
@@ -2743,7 +2762,7 @@ def triples_to_records(triples: List[Triple], *, id_prefix: str = "", model: Opt
         used_ids.add(candidate)
         ids[subject] = candidate
     # `manifest`, when the caller has just read the same triples as a model, saves reading them twice.
-    link_index = _model_link_index(schema_triples, schema_graph, manifest if not model else None)
+    link_index = _model_link_index(schema_triples, schema_graph, manifest)
 
     ancestry: Dict[str, List[str]] = {}
 
@@ -2772,6 +2791,21 @@ def triples_to_records(triples: List[Triple], *, id_prefix: str = "", model: Opt
                 if found is not None:
                     return found
         return None
+    several_types: List[str] = []
+
+    def _one_type(kinds: List[str], subject: IRI) -> List[str]:
+        """An object here has one type, so an individual of several classes gives one record (I64):
+        of the classes it is typed with, the most specific (no other of them is its subclass),
+        and of several such the first by name; the others are reported."""
+        if len(kinds) < 2:
+            return kinds
+        named = {kind: set(with_ancestors(kind)[1:]) for kind in kinds}
+        specific = [kind for kind in kinds if not any(class_name(kind) in named[other] for other in kinds if other != kind)]
+        chosen = sorted(specific or kinds, key=class_name)[:1]
+        if len(specific) > 1:
+            several_types.append(f"{ids[subject]} ({', '.join(sorted(class_name(kind) for kind in specific))})")
+        return chosen
+
     records: Dict[str, List[Dict[str, Any]]] = {}
     links: Dict[str, List[Dict[str, Any]]] = {}
     link_seen: set = set()
@@ -2779,6 +2813,10 @@ def triples_to_records(triples: List[Triple], *, id_prefix: str = "", model: Opt
     untyped_values = 0
     for subject in sorted(individuals, key=lambda term: term.value):
         types = sorted(graph.types(subject) - SCHEMA_TYPES)
+        if as_objects:
+            # Reference data keeps a row in each class (a code list's entry may be in two);
+            # an object has one type.
+            types = _one_type(types, subject)
         for type_iri in types:
             owner = class_name(type_iri)
             record: Dict[str, Any] = {"id": ids[subject], "_iri": subject.value}
@@ -2807,6 +2845,32 @@ def triples_to_records(triples: List[Triple], *, id_prefix: str = "", model: Opt
                         untyped_values += 1
                 record[key] = converted[0] if len(converted) == 1 else converted
             records.setdefault(owner, []).append(record)
+    if as_objects and manifest:
+        # A property the model gives one value, given several in the data (FIBO gives a
+        # currency two numeric codes): the first in order is kept, as for reference data
+        # (I58), so the record loads; the holders are reported (I64).
+        declared = {item["id"]: item.get("properties") or {} for item in manifest.get("object_types") or []}
+        for owner, rows in sorted(records.items()):
+            specs, key = declared.get(owner) or {}, next((item.get("primary_key") for item in manifest.get("object_types") or []
+                                                         if item["id"] == owner), None)
+            several: Dict[str, List[str]] = {}
+            for row in rows:
+                for name, value in list(row.items()):
+                    if (isinstance(value, list) and name in specs and name != key
+                            and property_base_type(specs[name]) != "array"):
+                        if not value:
+                            row.pop(name)
+                            continue
+                        row[name] = sorted(value, key=str)[0]
+                        several.setdefault(name, []).append(str(row.get("id")))
+            for name, holders in sorted(several.items()):
+                notes.append({"code": "SEVERAL_VALUES", "subject": owner,
+                              "message": f"{len(holders)} individual(s) ({', '.join(holders[:5])}) give several values of {name}, "
+                                         "which holds one; the first in order was kept"})
+    if several_types:
+        notes.append({"code": "SEVERAL_TYPES", "subject": "",
+                      "message": f"{len(several_types)} individual(s) are of several unrelated classes, and an object here has one type; "
+                                 f"each became a record of the first by name: {', '.join(several_types[:5])}"})
     if untyped_values:
         notes.append({"code": "BLANK_NODE_VALUES", "subject": "", "message": f"{untyped_values} value(s) were blank nodes, which have no record form; left out"})
     for predicate, count in sorted(unmatched_links.items()):
@@ -3150,7 +3214,7 @@ def individuals_as_reference_data(triples: List[Triple], result: ImportResult) -
     manifest = result.manifest
     if manifest.get("reference_data"):
         return result
-    records = triples_to_records(triples, manifest=manifest)
+    records = triples_to_records(triples, manifest=manifest, class_ids=result.class_ids, as_objects=False)
     types = {item["id"]: item for item in manifest.get("object_types") or []}
     notes = [note for note in result.report.get("notes") or [] if note.get("code") != "INDIVIDUALS_SKIPPED"]
     blocks: List[Dict[str, Any]] = []
@@ -3229,6 +3293,25 @@ MAX_FILES = 500  # FIBO in full is a few hundred modules
 MAX_SET_BYTES = 4 * MAX_INPUT_BYTES
 
 
+def parse_files(files: List[Tuple[str, str]]) -> List[Triple]:
+    """Several RDF files as one graph (I50): each file's blank nodes kept apart from the other
+    files', and a statement two files share counted once."""
+    if len(files) > MAX_FILES:
+        raise InterchangeError(f"At most {MAX_FILES} files are read together")
+    if sum(len(text.encode("utf-8")) for text, _ in files) > MAX_SET_BYTES:
+        raise InterchangeError(f"The files together are larger than {MAX_SET_BYTES} bytes")
+    merged: Dict[Triple, None] = {}
+    for index, (text, fmt) in enumerate(files):
+        def scoped(term: Term) -> Term:
+            return BNode(f"f{index}.{term.label}") if isinstance(term, BNode) else term
+        try:
+            for subject, predicate, obj in parse(text, fmt):
+                merged.setdefault((scoped(subject), predicate, scoped(obj)), None)
+        except InterchangeError as exc:
+            raise InterchangeError(f"File {index + 1}: {exc}") from None
+    return list(merged)
+
+
 def import_texts(files: List[Tuple[str, str]], *, package_id: str, individuals: bool = False) -> ImportResult:
     """Several files read as one model (I50): a modular ontology such as FIBO, whose modules
     owl:import one another, arrives whole, with each owl:imports of a file in the set followed.
@@ -3246,16 +3329,7 @@ def import_texts(files: List[Tuple[str, str]], *, package_id: str, individuals: 
         return import_text(files[0][0], files[0][1], package_id=package_id, individuals=individuals)
     if any(fmt == "jsonschema" for _, fmt in files):
         raise InterchangeError("JSON Schema files are imported one at a time")
-    merged: Dict[Triple, None] = {}
-    for index, (text, fmt) in enumerate(files):
-        def scoped(term: Term) -> Term:
-            return BNode(f"f{index}.{term.label}") if isinstance(term, BNode) else term
-        try:
-            for subject, predicate, obj in parse(text, fmt):
-                merged.setdefault((scoped(subject), predicate, scoped(obj)), None)
-        except InterchangeError as exc:
-            raise InterchangeError(f"File {index + 1}: {exc}") from None
-    triples = list(merged)
+    triples = parse_files(files)
     result = triples_to_manifest(triples, package_id=package_id)
     result.report["files"] = len(files)
     return individuals_as_reference_data(triples, result) if individuals else result
