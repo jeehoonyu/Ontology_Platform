@@ -70,7 +70,9 @@ other than a date or a date-time have no form here and are reported.
 
 The data comes the same way. `python oms/ontology_cli.py json-records --schema signal.schema.json --input signals.json --output-dir records/`
 (or `POST /ontology-packages/json/records {"schema": ..., "instances": [...]}`) reads JSON as
-`[signal.model_dump() for signal in signals]` writes it. A nested object becomes a record of its
+`[signal.model_dump() for signal in signals]` writes it, or one document of the schema, as a
+configuration file is. When the schema's root has no `title`, give `--package` (`package_id`)
+the package it was imported as, which names the root type. A nested object becomes a record of its
 own type plus a link row; a bare key in its place becomes a link row alone, whose target must
 already exist. Every record carries its object id as `_object_id`: its key's value, or, for an
 object with no key value, a stable id made from its content. Instances may also be given per

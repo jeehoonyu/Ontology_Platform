@@ -8,6 +8,9 @@ of the definition the root names with `$ref`. 1,463 of SchemaStore's 1,693 reada
 now convert (13,598 records, 18,278 links); the rest name no property the root declares, or have a root of `allOf`, `anyOf` or `oneOf`,
 where no one definition is the document's.
 
+A schema with no `title` names its root after the package; `json-records --package` (the
+route's `package_id`) names the records' root the same way (I76).
+
   python oms/test_jsonschema_documents.py
 """
 import json
@@ -74,6 +77,25 @@ LISTED = {"title": "cfg", "type": "object", "properties": {"env": {"type": "arra
           "definitions": {"env": {"type": "object", "properties": {"k": {"type": "string"}}}}}
 check(oi.jsonschema_instances_to_records(LISTED, {"env": ["prod", "dev"]})["counts"] == {"cfg": 1},
       "a list of values under a root property is the root's, though a definition has its name")
+
+# I76: a schema with no title names its root after the package it was imported as, so its
+# records must too, or they name a type nobody installed.
+UNTITLED = {k: v for k, v in SCHEMA.items() if k != "title"}
+imported = oi.import_text(json.dumps(UNTITLED), "jsonschema", package_id="deployer").manifest
+check("deployer" in {item["id"] for item in imported["object_types"]}, "the root is named after the package", imported["object_types"])
+named = oi.jsonschema_instances_to_records(UNTITLED, DOCUMENT, id_prefix="d:", package_id="deployer")
+check(named["counts"].get("deployer") == 1, "and its records name the same type", named["counts"])
+check(oi.jsonschema_instances_to_records(UNTITLED, DOCUMENT)["counts"].get("records") == 1, "without a package, as before")
+routed = client.post("/ontology-packages/json/records", json={"schema": UNTITLED, "instances": DOCUMENT, "package_id": "deployer"})
+check(routed.status_code == 200 and routed.json()["counts"].get("deployer") == 1, "the route takes the package", routed.text[:200])
+
+# An enum of values of several kinds (CSS Lint's `[2, true, false]`) has no one type and is read
+# as json; it was typed by its first value, and its other values failed every record (I76).
+MIXED = {"title": "lint", "type": "object", "properties": {"rule": {"enum": [2, True, False]}, "level": {"enum": [1, 2.5]},
+                                                          "name": {"const": "x"}}}
+mixed_props = oi.import_text(json.dumps(MIXED), "jsonschema", package_id="lint").manifest["object_types"][0]["properties"]
+check((mixed_props["rule"]["base_type"], mixed_props["level"]["base_type"], mixed_props["name"]["base_type"]) == ("json", "double", "string"),
+      "an enum's kind is its values' one kind, or json", mixed_props)
 
 response = client.post("/ontology-packages/json/records", json={"schema": SCHEMA, "instances": DOCUMENT, "id_prefix": "d:"})
 check(response.status_code == 200 and response.json()["counts"] == one["counts"], "the route takes one document", response.text[:300])

@@ -221,6 +221,8 @@ def build_parser() -> argparse.ArgumentParser:
     json_records.add_argument("--input", required=True, type=Path)
     json_records.add_argument("--output-dir", required=True, type=Path)
     json_records.add_argument("--id-prefix", default="", help="Prefix for every object id, e.g. the install namespace")
+    json_records.add_argument("--package", default="records",
+                              help="the package the schema was imported as, which names a root object with no title (I76)")
     return parser
 
 
@@ -514,7 +516,8 @@ def execute(args: argparse.Namespace) -> Dict[str, Any]:
     if args.command == "json-records":
         result = _call(args.base_url, "/ontology-packages/json/records", args.token,
                        {"schema": json.loads(_read_text(args.schema)),
-                        "instances": json.loads(_read_text(args.input)), "id_prefix": args.id_prefix})
+                        "instances": json.loads(_read_text(args.input)), "id_prefix": args.id_prefix,
+                        "package_id": getattr(args, "package", "records") or "records"})
         written = []
         for name, rows in sorted(result["records"].items()):
             target = args.output_dir / _safe_file_name(f"{name}.json")

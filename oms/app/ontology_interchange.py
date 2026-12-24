@@ -3425,11 +3425,19 @@ def jsonschema_to_manifest(document: Dict[str, Any], *, package_id: str,
                 kinds = [kind for kind in json_type if kind != "null"]
                 nullable = nullable or len(kinds) < len(json_type)
                 json_type = kinds[0] if len(kinds) == 1 else None
-            if json_type is None and "enum" in prop and prop["enum"]:
-                sample = prop["enum"][0]
-                json_type = "boolean" if isinstance(sample, bool) else "integer" if isinstance(sample, int) else "number" if isinstance(sample, float) else "string"
-            if json_type is None and "const" in prop:
-                json_type = "string" if isinstance(prop["const"], str) else "number"
+            def kind_of(value: Any) -> str:
+                return ("boolean" if isinstance(value, bool) else "integer" if isinstance(value, int) else
+                        "number" if isinstance(value, float) else "string" if isinstance(value, str) else "json")
+
+            if json_type is None and isinstance(prop.get("enum"), list) and prop["enum"]:
+                # The values' one kind, integers and decimals being numbers; values of several
+                # kinds (CSS Lint's `[2, true, false]`) have none, and are read as json (I76).
+                kinds_seen = {kind_of(value) for value in prop["enum"] if value is not None}
+                if kinds_seen == {"integer", "number"}:
+                    kinds_seen = {"number"}
+                json_type = next(iter(kinds_seen)) if len(kinds_seen) == 1 and kinds_seen != {"json"} else None
+            if json_type is None and "const" in prop and prop["const"] is not None:
+                json_type = None if kind_of(prop["const"]) == "json" else kind_of(prop["const"])
             base_type = _JSON_TYPES.get(str(json_type), "json")
             if base_type == "string" and prop.get("format") == "date":
                 base_type = "date"
@@ -3549,36 +3557,39 @@ def _reads_as_document(instances: Dict[str, Any], root: Dict[str, Any], layout: 
     return not all(as_type(key) for key in instances)
 
 
-def _document_root(document: Dict[str, Any], layout: Dict[str, Dict[str, Any]]) -> Optional[str]:
+def _document_root(document: Dict[str, Any], layout: Dict[str, Dict[str, Any]], root_name: str = "records") -> Optional[str]:
     """The definition a whole document is an instance of: the schema's root object, or the
     definition its root names with `$ref` (`{"$ref": "#/definitions/config"}`)."""
-    if _is_object_schema(document) and str(document.get("title") or "records") in layout:
-        return str(document.get("title") or "records")
+    if _is_object_schema(document) and str(document.get("title") or root_name) in layout:
+        return str(document.get("title") or root_name)
     name = _ref_name(document.get("$ref"))
     if name is not None and name in layout:
         return name
     return None
 
 
-def jsonschema_instances_to_records(document: Dict[str, Any], instances: Any, *, id_prefix: str = "") -> Dict[str, Any]:
+def jsonschema_instances_to_records(document: Dict[str, Any], instances: Any, *, id_prefix: str = "",
+                                    package_id: str = "records") -> Dict[str, Any]:
+    """`package_id` names the root object of a schema with no `title`, as the import of the
+    same schema into that package did (I76), so its records land on the installed root type."""
     if not ID_PREFIX_PATTERN.match(id_prefix or ""):
         raise InterchangeError("id_prefix may hold up to 64 letters, digits, '_', '.', ':' or '-'")
     layout: Dict[str, Dict[str, Any]] = {}
-    jsonschema_to_manifest(document, package_id="records", layout=layout)
+    jsonschema_to_manifest(document, package_id=package_id, layout=layout)
     document = _flatten_all_of(document, _definitions(document))  # its root as the manifest read it (I72)
     by_type = {entry["type_id"]: name for name, entry in layout.items()}
     if isinstance(instances, list):
-        root = str(document.get("title") or "records") if _is_object_schema(document) else None
+        root = str(document.get("title") or package_id) if _is_object_schema(document) else None
         if root is None or root not in layout:
             raise InterchangeError("A list of instances needs a schema whose root is an object; otherwise send {type: [instances]}")
         batches = [(root, instances)]
-    elif isinstance(instances, dict) and _document_root(document, layout) and _reads_as_document(
-            instances, layout[str(_document_root(document, layout))], layout, by_type):
+    elif isinstance(instances, dict) and _document_root(document, layout, package_id) and _reads_as_document(
+            instances, layout[str(_document_root(document, layout, package_id))], layout, by_type):
         # One document of the schema itself, as a configuration file is (SchemaStore's 1,702
         # test files are each one): its root object is the one instance (I71). It is taken for
         # one when it has a key the root declares; an object whose every key names a type and
         # holds a list, or that names no root property, is read as instances by type as before.
-        batches = [(str(_document_root(document, layout)), [instances])]
+        batches = [(str(_document_root(document, layout, package_id)), [instances])]
     elif isinstance(instances, dict):
         batches = []
         for key, rows in instances.items():
