@@ -227,6 +227,9 @@ def manifest_to_nodes(manifest: Dict[str, Any], *, package_id: str, version: str
                 return package_base(dependency, dependency_versions[dependency]) + type_id
         return _term(base, text)
 
+    links_from: Dict[str, List[Dict[str, Any]]] = {}
+    for link in link_types:
+        links_from.setdefault(str(link.get("source_object_type_id")), []).append(link)
     for position, item in enumerate(object_types):
         type_id = str(item.get("id", ""))
         class_iri = _term(base, type_id)
@@ -283,16 +286,15 @@ def manifest_to_nodes(manifest: Dict[str, Any], *, package_id: str, version: str
             if archived:
                 shape.append((SH + "deactivated", _lit(True)))
             class_pairs.append((SH + "property", Node(shape)))
-        for link in link_types:
-            if str(link.get("source_object_type_id")) == type_id:
-                cardinality = str(link.get("cardinality") or "MANY_TO_MANY")
-                link_shape: List[Tuple[str, Any]] = [
-                    (SH + "path", IRI(_term(base, str(link.get("id", ""))))),
-                    (SH + "class", IRI(type_iri(link.get("target_object_type_id", "")))),
-                ]
-                if cardinality in {"MANY_TO_ONE", "ONE_TO_ONE"}:
-                    link_shape.append((SH + "maxCount", _lit(1)))
-                class_pairs.append((SH + "property", Node(link_shape)))
+        for link in links_from.get(type_id, []):
+            cardinality = str(link.get("cardinality") or "MANY_TO_MANY")
+            link_shape: List[Tuple[str, Any]] = [
+                (SH + "path", IRI(_term(base, str(link.get("id", ""))))),
+                (SH + "class", IRI(type_iri(link.get("target_object_type_id", "")))),
+            ]
+            if cardinality in {"MANY_TO_ONE", "ONE_TO_ONE"}:
+                link_shape.append((SH + "maxCount", _lit(1)))
+            class_pairs.append((SH + "property", Node(link_shape)))
         class_pairs.append((OP + "position", _lit(position)))
         class_pairs.append((OP + "item", _json_lit(item)))
         nodes[class_iri] = Node(class_pairs)
@@ -361,31 +363,26 @@ def manifest_to_nodes(manifest: Dict[str, Any], *, package_id: str, version: str
 _PN_LOCAL = re.compile(r"^[A-Za-z_][A-Za-z0-9_\-]*$")
 
 
+_WRITE_ESCAPES = {ord("\\"): "\\\\", ord('"'): '\\"', ord("\n"): "\\n", ord("\r"): "\\r", ord("\t"): "\\t"}
+_WRITE_ESCAPES.update({code: f"\\u{code:04X}" for code in range(0x20) if code not in _WRITE_ESCAPES})
+
+
 def _escape(text: str) -> str:
-    out = []
-    for char in text:
-        if char == "\\":
-            out.append("\\\\")
-        elif char == '"':
-            out.append('\\"')
-        elif char == "\n":
-            out.append("\\n")
-        elif char == "\r":
-            out.append("\\r")
-        elif char == "\t":
-            out.append("\\t")
-        elif ord(char) < 0x20:
-            out.append(f"\\u{ord(char):04X}")
-        else:
-            out.append(char)
-    return "".join(out)
+    return text.translate(_WRITE_ESCAPES)
 
 
 class _Names:
     def __init__(self, prefixes: Dict[str, str]):
         self.prefixes = prefixes
+        self._written: Dict[str, str] = {}
 
     def iri(self, value: str) -> str:
+        written = self._written.get(value)
+        if written is None:
+            written = self._written[value] = self._iri(value)
+        return written
+
+    def _iri(self, value: str) -> str:
         if value == RDF_TYPE:
             return "a"
         for prefix, namespace in self.prefixes.items():
@@ -1323,19 +1320,25 @@ def triples_to_manifest(triples: List[Triple], *, package_id: str) -> ImportResu
     # -- everything described only in standard terms.
     class_iris = [subject for subject in graph.subjects_of_type(OWL + "Class", RDFS + "Class")
                   if isinstance(subject, IRI) and subject not in own_subjects and not subject.value.startswith((OWL, RDFS, RDF, XSD, SH))]
+    listed = set(class_iris)
     for shape in graph.subjects_of_type(SH + "NodeShape"):
         for target in graph.values(shape, SH + "targetClass"):
-            if isinstance(target, IRI) and target not in class_iris and target not in own_subjects:
+            if isinstance(target, IRI) and target not in listed and target not in own_subjects:
                 class_iris.append(target)
+                listed.add(target)
     class_iris = sorted(set(class_iris), key=lambda term: term.value)
     taken = {str(item.get("id")) for item in manifest["object_types"]}
     class_ids: Dict[IRI, str] = {}
+    # Each class this platform wrote, by the id its `op:item` gives it, read once.
+    own_class_by_id: Dict[str, List[IRI]] = {}
+    for subject in own_subjects:
+        if isinstance(subject, IRI) and OWL + "Class" in graph.types(subject):
+            stored = graph.one(subject, OP + "item")
+            if isinstance(stored, Literal):
+                own_class_by_id.setdefault(str(json.loads(stored.lexical).get("id")), []).append(subject)
     for item in manifest["object_types"]:
-        for subject in own_subjects:
-            if isinstance(subject, IRI) and OWL + "Class" in graph.types(subject):
-                stored = graph.one(subject, OP + "item")
-                if isinstance(stored, Literal) and json.loads(stored.lexical).get("id") == item.get("id"):
-                    class_ids[subject] = str(item.get("id"))
+        for subject in own_class_by_id.get(str(item.get("id")), []):
+            class_ids[subject] = str(item.get("id"))
     new_types: Dict[IRI, Dict[str, Any]] = {}
     for iri in class_iris:
         type_id = _api_name(local_name(iri.value), taken, "Type")
@@ -1378,6 +1381,7 @@ def triples_to_manifest(triples: List[Triple], *, package_id: str) -> ImportResu
 
     # Datatype properties: a property whose range is a datatype, or that OWL says is one.
     property_specs: Dict[Tuple[IRI, str], Dict[str, Any]] = {}
+    names_by_owner: Dict[Any, set] = {}
     property_names: Dict[Tuple[IRI, IRI], str] = {}
     datatype_props = [subject for subject in graph.by_subject if isinstance(subject, IRI) and subject not in own_subjects and (
         OWL + "DatatypeProperty" in graph.types(subject)
@@ -1399,7 +1403,7 @@ def triples_to_manifest(triples: List[Triple], *, package_id: str) -> ImportResu
             note("UNKNOWN_DATATYPE", prop, f"Range {range_iri} has no base type here; read as string")
             base_type = "string"
         for target in targets:
-            names = {name for (owner, name) in property_specs if owner == target}
+            names = names_by_owner.setdefault(target, set())
             name = _api_name(_property_local(prop.value, class_ids.get(target, "")), names, "property")
             property_names[(target, prop)] = name
             spec: Dict[str, Any] = {"type": _runtime_type(base_type), "base_type": base_type, "required": False}
@@ -1413,22 +1417,26 @@ def triples_to_manifest(triples: List[Triple], *, package_id: str) -> ImportResu
 
     # Object properties become link types between two imported classes.
     links: List[Dict[str, Any]] = []
+    datatype_set = set(datatype_props)
     link_ids = {str(item.get("id")) for item in manifest["link_types"]}
     object_props = [subject for subject in graph.by_subject if isinstance(subject, IRI) and subject not in own_subjects and (
         OWL + "ObjectProperty" in graph.types(subject)
         or any(isinstance(rng, IRI) and rng in new_types for rng in graph.values(subject, RDFS + "range"))
-    ) and subject not in datatype_props]
+    ) and subject not in datatype_set]
     inverse_seen: set = set()
     link_by_prop: Dict[IRI, Dict[str, Any]] = {}
+    # Who declares itself the inverse of each property, read once rather than for every property.
+    declared_inverse_of: Dict[Any, List[Any]] = {}
+    for subject, predicates in graph.by_subject.items():
+        for named in predicates.get(OWL + "inverseOf", []):
+            declared_inverse_of.setdefault(named, []).append(subject)
     for prop in sorted(object_props, key=lambda term: term.value):
         if prop in inverse_seen:
             note("INVERSE_MERGED", prop, "Declared as the inverse of a link already imported; one link type covers both directions")
             continue
         for inverse in graph.values(prop, OWL + "inverseOf"):
             inverse_seen.add(inverse)
-        for subject, predicates in graph.by_subject.items():
-            if prop in predicates.get(OWL + "inverseOf", []):
-                inverse_seen.add(subject)
+        inverse_seen.update(declared_inverse_of.get(prop, []))
         # An end may be another platform package's type, named by that version's IRI: it
         # becomes `<package_id>:<type_id>` and the package a dependency (I22).
         sources = [domain for domain in domains(prop) if domain in new_types or dependency_type(domain)]
@@ -1469,7 +1477,7 @@ def triples_to_manifest(triples: List[Triple], *, package_id: str) -> ImportResu
                 continue
             for property_shape in graph.values(shape, SH + "property"):
                 _apply_property_shape(graph, target, property_shape, new_types, class_ids, property_specs,
-                                      property_names, links, link_ids, link_by_prop, note)
+                                      property_names, links, link_ids, link_by_prop, note, names_by_owner)
 
     # Subclasses inherit their superclasses' properties (RDFS: a domain applies to every subclass).
     parents: Dict[IRI, List[IRI]] = {iri: [parent for parent in graph.values(iri, RDFS + "subClassOf") if isinstance(parent, IRI) and parent in new_types]
@@ -1477,24 +1485,31 @@ def triples_to_manifest(triples: List[Triple], *, package_id: str) -> ImportResu
 
     def ancestors(iri: IRI) -> List[IRI]:
         seen: List[IRI] = []
+        visited: set = set()
         stack = list(parents.get(iri, []))
         while stack:
             parent = stack.pop()
             if parent == iri:
                 note("HIERARCHY_CYCLE", iri, "Class is its own ancestor through rdfs:subClassOf")
                 continue
-            if parent in seen:
+            if parent in visited:
                 continue
+            visited.add(parent)
             seen.append(parent)
             stack.extend(parents.get(parent, []))
         return seen
 
+    # Each class's own property specs, in the order they were declared, indexed once: walking
+    # every spec for every ancestor of every class grew with the square of a large model.
+    specs_by_owner: Dict[Any, List[Tuple[str, Dict[str, Any]]]] = {}
+    for (owner, name), spec in property_specs.items():
+        specs_by_owner.setdefault(owner, []).append((name, spec))
     for iri, entry in new_types.items():
-        own_props = {name: spec for (owner, name), spec in property_specs.items() if owner == iri}
+        own_props = dict(specs_by_owner.get(iri, []))
         inherited: Dict[str, Any] = {}
         for parent in ancestors(iri):
-            for (owner, name), spec in property_specs.items():
-                if owner == parent and name not in own_props and name not in inherited:
+            for name, spec in specs_by_owner.get(parent, []):
+                if name not in own_props and name not in inherited:
                     inherited[name] = dict(spec)
         entry["properties"] = {**inherited, **own_props}
         if entry.get("primary_key") and entry["primary_key"] not in entry["properties"]:
@@ -1585,7 +1600,8 @@ def _runtime_type(base_type: str) -> str:
 def _apply_property_shape(graph: _Graph, target: IRI, property_shape: Term, new_types: Dict[IRI, Dict[str, Any]],
                           class_ids: Dict[IRI, str], property_specs: Dict[Tuple[IRI, str], Dict[str, Any]],
                           property_names: Dict[Tuple[IRI, IRI], str], links: List[Dict[str, Any]], link_ids: set,
-                          link_by_prop: Dict[IRI, Dict[str, Any]], note) -> None:
+                          link_by_prop: Dict[IRI, Dict[str, Any]], note,
+                          names_by_owner: Optional[Dict[Any, set]] = None) -> None:
     path = graph.one(property_shape, SH + "path")
     if not isinstance(path, IRI):
         note("COMPLEX_PATH", target, "A property shape with a non-IRI sh:path (sequence, inverse, alternative) has no manifest form")
@@ -1616,7 +1632,10 @@ def _apply_property_shape(graph: _Graph, target: IRI, property_shape: Term, new_
         return
     name = property_names.get((target, path))
     if name is None:
-        names = {owned for (owner, owned) in property_specs if owner == target}
+        if names_by_owner is None:
+            names = {owned for (owner, owned) in property_specs if owner == target}
+        else:
+            names = names_by_owner.setdefault(target, set())
         name = _api_name(_property_local(path.value, class_ids.get(target, "")), names, "property")
         property_names[(target, path)] = name
         property_specs[(target, name)] = {"type": "string", "base_type": "string", "required": False}
