@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import Integer, JSON, String, UniqueConstraint, func
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
-from . import models, models_action, ontology_core, ontology_interchange, ontology_package_diff, ontology_pitfalls, pattern_rules, property_pairs, semantic_scope, tenancy
+from . import models, models_action, ontology_core, ontology_interchange, ontology_package_diff, ontology_pitfalls, pattern_rules, property_masking, property_pairs, semantic_scope, tenancy
 from .database import Base, get_db
 from .production_auth import Principal, require_permission
 
@@ -1237,6 +1237,63 @@ def export_package_version_rdf(package_id: str, version: str, format: str = Quer
         "package_id": package_id, "version": version, "checksum": row.checksum,
         "base_iri": ontology_interchange.package_base(package_id, version), "content": content,
     }
+
+
+MAX_EXPORT_OBJECTS = 50000
+
+
+@router.get("/ontology-package-installations/{installation_id}/export/rdf")
+def export_installation_objects_rdf(installation_id: str, format: str = Query("turtle", pattern="^(turtle|jsonld|rdfxml)$"),
+                                    limit: int = Query(10000, ge=1, le=MAX_EXPORT_OBJECTS), after: str = Query(""),
+                                    principal: Principal = Depends(require_permission("export")), db: Session = Depends(get_db)):
+    """The objects and links of an installed package, as RDF individuals of its classes (I59).
+
+    The counterpart of `rdf/records`: what a project holds under a package's types goes back out
+    in the package's own vocabulary, for another RDF tool or another platform. One page of
+    objects in id order, after `after`; `next_after` names the next page while there is one.
+    """
+    installation = db.query(OntologyPackageInstallation).filter(OntologyPackageInstallation.id == installation_id).first()
+    if installation is None:
+        raise HTTPException(status_code=404, detail="Installation not found")
+    tenancy.assert_project_permission(db, principal, installation.target_project_id, "export")
+    if installation.status != "ACTIVE":
+        raise HTTPException(status_code=409, detail="Only an active installation is exported")
+    row = db.query(OntologyPackageVersion).filter(OntologyPackageVersion.id == installation.package_version_id).first()
+    if row is None:
+        raise HTTPException(status_code=404, detail="The installed version is gone")
+    manifest = row.manifest or {}
+    type_ids = [_resource_id(installation.namespace, str(item.get("id"))) for item in manifest.get("object_types") or []
+                if isinstance(item, dict)]
+    link_ids = [_resource_id(installation.namespace, str(item.get("id"))) for item in manifest.get("link_types") or []
+                if isinstance(item, dict)]
+    query = db.query(models.ObjectInstance).filter(
+        models.ObjectInstance.project_id == installation.target_project_id,
+        models.ObjectInstance.object_type_id.in_(type_ids),
+        models.ObjectInstance.is_active.is_(True))
+    if after:
+        query = query.filter(models.ObjectInstance.id > after)
+    page = query.order_by(models.ObjectInstance.id).limit(limit + 1).all()
+    more = len(page) > limit
+    page = page[:limit]
+    ids = [item.id for item in page]
+    links: List[tuple] = []
+    for start in range(0, len(ids), 500):
+        links.extend(db.query(models.LinkInstance.link_type_id, models.LinkInstance.source_object_id, models.LinkInstance.target_object_id)
+                     .filter(models.LinkInstance.project_id == installation.target_project_id,
+                             models.LinkInstance.link_type_id.in_(link_ids),
+                             models.LinkInstance.source_object_id.in_(ids[start:start + 500]))
+                     .order_by(models.LinkInstance.id).limit(MAX_EXPORT_OBJECTS).all())
+    mask = property_masking.for_principal(db, principal, project_ids=[installation.target_project_id], object_type_ids=type_ids)
+    content = ontology_interchange.export_objects(
+        manifest, package_id=installation.package_id, version=installation.version, namespace=installation.namespace,
+        # A value the caller may not see is left out of the file (a masked placeholder would not
+        # be a value of the property's datatype).
+        objects=[(item.id, item.object_type_id, {name: value for name, value in (item.properties or {}).items()
+                                                 if not mask.is_masked(item.object_type_id, name)}) for item in page],
+        links=[tuple(link) for link in links], fmt=format)
+    return {"format": format, "installation_id": installation.id, "package_id": installation.package_id,
+            "version": installation.version, "objects": len(page), "links": len(links),
+            "next_after": page[-1].id if more and page else None, "content": content}
 
 
 @router.post("/ontology-packages/{package_id}/versions/import-rdf", status_code=201)

@@ -699,6 +699,69 @@ def export_manifest(manifest: Dict[str, Any], *, package_id: str, version: str, 
     raise InterchangeError("format must be 'turtle', 'jsonld' or 'rdfxml'")
 
 
+def object_iri(package_id: str, version: str, object_id: str) -> str:
+    """An installed object's IRI in its package's data (I59). Its local name, after the `#`, is
+    the object id, so the records reader gives the same id back."""
+    from urllib.parse import quote
+
+    return f"{package_base(package_id, version)}object#{quote(object_id, safe=":/@!$&'()*+,;=._~-")}"
+
+
+def export_objects(manifest: Dict[str, Any], *, package_id: str, version: str, namespace: str,
+                   objects: List[Tuple[str, str, Dict[str, Any]]], links: List[Tuple[str, str, str]], fmt: str) -> str:
+    """Objects of an installed package as RDF individuals of its classes (I59).
+
+    `objects` is (object id, installed type id, properties) and `links` (installed link type id,
+    source id, target id). Each object is an individual of its type's class, each declared
+    property a statement with the property's datatype, under the IRI the model's export gives
+    the property, and each link a statement of the link's property. The model's export and this
+    one together are what another RDF tool, or this platform's records reader, needs.
+    """
+    base = package_base(package_id, version)
+    object_types = [item for item in manifest.get("object_types") or [] if isinstance(item, dict)]
+    by_type = {str(item.get("id")): item for item in object_types}
+    hierarchy = _Hierarchy(object_types)
+    prefix = f"{namespace}__"
+    nodes: Dict[str, Node] = {}
+    for object_id, installed_type, properties in objects:
+        type_id = installed_type[len(prefix):] if installed_type.startswith(prefix) else installed_type
+        item = by_type.get(type_id)
+        if item is None:
+            continue
+        declared = item.get("properties") if isinstance(item.get("properties"), dict) else {}
+        pairs: List[Tuple[str, Any]] = [(RDF_TYPE, IRI(_term(base, type_id)))]
+        for name in sorted(properties or {}):
+            if name not in declared or str(name).startswith("__"):
+                continue
+            base_type = property_base_type(declared[name])
+            predicate = _term(base, hierarchy.owner(type_id, name), name)
+            values = properties[name] if isinstance(properties[name], list) and base_type == "array" else [properties[name]]
+            for value in values:
+                if value is None:
+                    continue
+                if base_type in ("json", "array") and isinstance(value, (dict, list)):
+                    pairs.append((predicate, _json_lit(value)))
+                elif isinstance(value, bool):
+                    pairs.append((predicate, _lit(value)))
+                elif base_type in _BASE_TO_XSD and base_type != "string":
+                    pairs.append((predicate, Literal(str(value), datatype_for(base_type))))
+                else:
+                    pairs.append((predicate, Literal(str(value))))
+        nodes[object_iri(package_id, version, object_id)] = Node(pairs)
+    for link_type, source, target in links:
+        link_id = link_type[len(prefix):] if link_type.startswith(prefix) else link_type
+        subject = object_iri(package_id, version, source)
+        if subject in nodes:
+            nodes[subject].pairs.append((_term(base, link_id), IRI(object_iri(package_id, version, target))))
+    if fmt == "turtle":
+        return to_turtle(nodes, base=base)
+    if fmt == "jsonld":
+        return to_jsonld(nodes, base=base)
+    if fmt == "rdfxml":
+        return to_rdfxml(_TurtleParser(to_turtle(nodes, base=base)).parse(), base=base)
+    raise InterchangeError("format must be 'turtle', 'jsonld' or 'rdfxml'")
+
+
 _NCNAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_.\-]*$")
 _XML_FORBIDDEN = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff\ud800-\udfff]")
 
@@ -2285,7 +2348,13 @@ def _stored_keys(graph: _Graph) -> List[str]:
 def _property_local(iri: str, type_id: str) -> str:
     name = local_name(iri)
     prefix = f"{type_id}-"
-    return name[len(prefix):] if type_id and name.startswith(prefix) else name
+    if type_id and name.startswith(prefix):
+        return name[len(prefix):]
+    if iri.startswith("urn:ontology-platform:package:") and "-" in name:
+        # A property this platform wrote on the class that declares it (I52), `<Type>-<name>`:
+        # a subclass's individual holds it under its own name (I59).
+        return name.split("-", 1)[1]
+    return name
 
 
 def _runtime_type(base_type: str) -> str:
