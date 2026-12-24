@@ -1961,6 +1961,7 @@ def triples_to_manifest(triples: List[Triple], *, package_id: str) -> ImportResu
                         "cardinality": cardinality}
                 links.append(link)
                 link_by_prop.setdefault(prop, link)
+                link_by_prop[(prop, source_id, target_id)] = link  # type: ignore[index]
 
     for prop in sorted(includes_read, key=lambda term: term.value):
         note("INCLUDES_READ", prop, "schema:domainIncludes or rangeIncludes was read as the property's classes, each of which may carry it")
@@ -2276,6 +2277,20 @@ def _runtime_type(base_type: str) -> str:
     return "string"
 
 
+def _is_subclass(graph: "_Graph", candidate: IRI, ancestor_id: str, class_ids: Dict[IRI, str]) -> bool:
+    """Whether the class is the type `ancestor_id` or one of its subclasses."""
+    seen, frontier = set(), [candidate]
+    while frontier and len(seen) < 10000:
+        current = frontier.pop()
+        if current in seen:
+            continue
+        seen.add(current)
+        if class_ids.get(current) == ancestor_id:
+            return True
+        frontier.extend(parent for parent in graph.values(current, RDFS + "subClassOf") if isinstance(parent, IRI))
+    return False
+
+
 def _apply_property_shape(graph: _Graph, target: IRI, property_shape: Term, new_types: Dict[IRI, Dict[str, Any]],
                           class_ids: Dict[IRI, str], property_specs: Dict[Tuple[IRI, str], Dict[str, Any]],
                           property_names: Dict[Tuple[IRI, IRI], str], links: List[Dict[str, Any]], link_ids: set,
@@ -2296,15 +2311,24 @@ def _apply_property_shape(graph: _Graph, target: IRI, property_shape: Term, new_
         if target_class not in new_types:
             note("CLASS_NOT_IMPORTED", path, f"sh:class {target_class.value} is not a class in this file")
             return
-        existing = link_by_prop.get(path)
+        source_id, target_id = class_ids[target], class_ids[target_class]
+        existing = link_by_prop.get((path, source_id, target_id))  # type: ignore[call-overload]
+        first = link_by_prop.get(path)
+        if existing is None and first is not None and first["source_object_type_id"] == source_id \
+                and _is_subclass(graph, target_class, first["target_object_type_id"], class_ids):
+            existing = first  # the same class narrowing the property's range: one link
         if existing is None:
-            link_id = _api_name(local_name(path.value), link_ids, "link")
-            existing = {"id": link_id, "display_name": _name_of(graph, path) or local_name(path.value),
+            # A link for each class that a shape or a restriction gives the property (I55): a
+            # subclass's restriction is its own link, since a link here joins exact types.
+            plain = local_name(path.value)
+            link_id = _api_name(plain if first is None else f"{plain}_{source_id}_{target_id}", link_ids, "link")
+            existing = {"id": link_id, "display_name": _name_of(graph, path) or plain,
                         "description": _description(graph, path),
-                        "source_object_type_id": class_ids[target], "target_object_type_id": class_ids[target_class],
+                        "source_object_type_id": source_id, "target_object_type_id": target_id,
                         "cardinality": "MANY_TO_ONE" if max_count == 1 else "MANY_TO_MANY"}
             links.append(existing)
-            link_by_prop[path] = existing
+            link_by_prop.setdefault(path, existing)
+            link_by_prop[(path, source_id, target_id)] = existing  # type: ignore[index]
         elif max_count == 1 and existing["cardinality"] == "MANY_TO_MANY":
             existing["cardinality"] = "MANY_TO_ONE"
         elif max_count == 1 and existing["cardinality"] == "ONE_TO_MANY":
@@ -2423,7 +2447,7 @@ def _model_link_index(triples: List[Triple], graph: "_Graph") -> Dict[Tuple[str,
     index: Dict[Tuple[str, str, str], Tuple[str, bool]] = {}
     for (source, target), link_ids in by_endpoints.items():
         for link_id in link_ids:
-            for subject in graph.subjects_of_type(OWL + "ObjectProperty"):
+            for subject in graph.subjects_of_type(OWL + "ObjectProperty", RDF + "Property"):
                 if not isinstance(subject, IRI):
                     continue
                 name = local_name(subject.value)
