@@ -58,9 +58,11 @@ class StatementCount:
 
 types = [f"type_{i:05d}" for i in range(CORPUS)]
 actions = [f"action_{i:05d}" for i in range(CORPUS)]
-# Two types where the column and the generator's record disagree; the contract check goes by
-# the generator's record first, so `claimed_elsewhere` is another project's and
-# `claimed_here` is this one's.
+# Two types where the column and the generator's record disagree. The contract check goes by
+# the one rule every reader uses (semantic_scope.object_type_project, T11): the column, unless
+# it was never set. So `claimed_elsewhere` (column unset, record "other") and `claimed_here`
+# (column "other", record "default") are both another project's. Until 24 December this check
+# let the record win, and called `claimed_here` this project's although authorization did not.
 with SessionLocal() as db:
     db.execute(models.ObjectType.__table__.insert(), [
         {"id": type_id, "project_id": "default", "display_name": type_id, "description": None,
@@ -106,6 +108,7 @@ codes = [(issue["code"], issue.get("object_type_id") or issue.get("action_type_i
 check(codes == [
     ("ACTIVE_ONTOLOGY_REVISION_REQUIRED", None),
     ("CROSS_PROJECT_OBJECT_TYPE", "claimed_elsewhere"),
+    ("CROSS_PROJECT_OBJECT_TYPE", "claimed_here"),
     ("CROSS_PROJECT_OBJECT_TYPE", "foreign_type"),
     ("OBJECT_TYPE_NOT_FOUND", "missing_type"),
     ("CROSS_PROJECT_ACTION_TYPE", "foreign_action"),

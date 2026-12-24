@@ -16,13 +16,15 @@ because those are the W3C Recommendations for exactly those two jobs:
     `owl:InverseFunctionalProperty` carry a link's cardinality.
   * SHACL Core (Recommendation, 20 July 2017) states what a valid instance looks
     like: `sh:minCount` / `sh:maxCount`, `sh:datatype`, `sh:class`,
-    `sh:minInclusive` / `sh:maxInclusive`, `sh:minLength` / `sh:maxLength`,
-    `sh:pattern` and `sh:in` -- the same seven constraints a property here can
-    declare (`required`, `minimum`, `maximum`, `min_length`, `max_length`,
+    `sh:minInclusive` / `sh:maxInclusive`, `sh:minExclusive` / `sh:maxExclusive`,
+    `sh:minLength` / `sh:maxLength`, `sh:pattern` and `sh:in` -- the same nine
+    constraints a property here can declare (`required`, `minimum`, `maximum`,
+    `exclusive_minimum`, `exclusive_maximum`, `min_length`, `max_length`,
     `pattern`, `enum`).
   * Turtle (Recommendation, 25 February 2014) and JSON-LD are the two RDF
     syntaxes people actually read and write; OWL 2 lists Turtle among its
-    syntaxes.
+    syntaxes. RDF/XML (RDF 1.1 XML Syntax, 25 February 2014) is the one syntax
+    OWL 2 requires a conformant tool to read, and is read too.
 
 What the mapping keeps, and how
 -------------------------------
@@ -49,6 +51,7 @@ import json
 import re
 from dataclasses import dataclass
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple, Union
+from urllib.parse import quote
 
 RDF = "http://www.w3.org/1999/02/22-rdf-syntax-ns#"
 RDFS = "http://www.w3.org/2000/01/rdf-schema#"
@@ -259,6 +262,7 @@ def manifest_to_nodes(manifest: Dict[str, Any], *, package_id: str, version: str
             if base_type != "array":
                 shape.append((SH + "maxCount", _lit(1)))
             for key, predicate in (("minimum", "minInclusive"), ("maximum", "maxInclusive"),
+                                   ("exclusive_minimum", "minExclusive"), ("exclusive_maximum", "maxExclusive"),
                                    ("min_length", "minLength"), ("max_length", "maxLength")):
                 value = spec.get(key)
                 if isinstance(value, (int, float)) and not isinstance(value, bool):
@@ -314,6 +318,30 @@ def manifest_to_nodes(manifest: Dict[str, Any], *, package_id: str, version: str
         pairs.append((OP + "position", _lit(position)))
         pairs.append((OP + "item", _json_lit(action)))
         nodes[action_iri] = Node(pairs)
+
+    # Reference data (I24) as OWL 2 named individuals with data property assertions, so another
+    # tool sees the rows, not only this platform's `op:manifest` annotation, which still carries
+    # them for an exact round trip.
+    keys = {str(item.get("id")): item.get("primary_key") or (item.get("profile") or {}).get("primary_key")
+            for item in object_types}
+    declared = {str(item.get("id")): set((item.get("properties") or {}) if isinstance(item.get("properties"), dict) else {})
+                for item in object_types}
+    for block in manifest.get("reference_data") or []:
+        if not isinstance(block, dict):
+            continue
+        type_id = str(block.get("object_type_id") or "")
+        key = keys.get(type_id)
+        if not key or type_id not in declared:
+            continue
+        for row in block.get("rows") or []:
+            if not isinstance(row, dict) or row.get(key) in (None, ""):
+                continue
+            pairs = [(RDF_TYPE, IRI(OWL + "NamedIndividual")), (RDF_TYPE, IRI(_term(base, type_id)))]
+            for name in sorted(row):
+                value = row[name]
+                if name in declared[type_id] and value is not None:
+                    pairs.append((_term(base, type_id, name), _json_lit(value) if isinstance(value, (dict, list)) else _lit(value)))
+            nodes[base + type_id + "." + quote(str(row[key]), safe="")] = Node(pairs)
     return base, nodes
 
 
@@ -855,12 +883,160 @@ def parse_jsonld(text: str) -> List[Triple]:
     return triples
 
 
+XML_NS = "{http://www.w3.org/XML/1998/namespace}"
+_RDFXML_SYNTAX_ATTRS = {RDF + name for name in ("about", "ID", "nodeID", "resource", "datatype", "parseType", "aboutEach",
+                                                 "aboutEachPrefix", "bagID")}
+_RDFXML_NO_NODE = {RDF + name for name in ("RDF", "ID", "about", "parseType", "resource", "nodeID", "datatype", "li",
+                                            "aboutEach", "aboutEachPrefix", "bagID")}
+
+
+def parse_rdfxml(text: str) -> List[Triple]:
+    """Read RDF/XML (W3C RDF 1.1 XML Syntax), the one syntax OWL 2 requires a tool to read.
+
+    Covers node elements (typed or `rdf:Description`), `rdf:about`, `rdf:ID`, `rdf:nodeID`,
+    property attributes, `rdf:resource`, `rdf:datatype`, `xml:lang`, `xml:base`, `rdf:li`, and
+    `rdf:parseType` "Resource", "Collection" and "Literal". It does not reify a statement whose
+    property element carries `rdf:ID`; the statement itself is kept. A document type or entity
+    declaration is refused rather than expanded, because the caller chooses the file.
+    """
+    import xml.etree.ElementTree as ElementTree
+    from urllib.parse import urljoin
+
+    if len(text.encode("utf-8")) > MAX_INPUT_BYTES:
+        raise InterchangeError(f"Input is larger than {MAX_INPUT_BYTES} bytes")
+    if re.search(r"<!\s*(DOCTYPE|ENTITY)", text, re.IGNORECASE):
+        raise InterchangeError("RDF/XML with a DOCTYPE or entity declarations is not read")
+    try:
+        root = ElementTree.fromstring(text)
+    except ElementTree.ParseError as exc:
+        raise InterchangeError(f"Not well-formed XML: {exc}") from None
+    triples: List[Triple] = []
+    counter = [0]
+
+    def name_of(tag: str) -> str:
+        if not tag.startswith("{"):
+            raise InterchangeError(f"Element or attribute '{tag}' has no namespace")
+        namespace, local = tag[1:].split("}", 1)
+        return namespace + local
+
+    def attributes(element: Any) -> Dict[str, str]:
+        # ElementTree spells a namespaced attribute `{namespace}local`; here it is the IRI.
+        return {name_of(key): value for key, value in element.attrib.items()
+                if key.startswith("{") and not key.startswith(XML_NS)}
+
+    def fresh() -> BNode:
+        counter[0] += 1
+        return BNode(f"x{counter[0]}")
+
+    def resolve(base: Optional[str], reference: str) -> IRI:
+        return IRI(urljoin(base, reference) if base else reference)
+
+    def scope(element: Any, base: Optional[str], lang: Optional[str]) -> Tuple[Optional[str], Optional[str]]:
+        if XML_NS + "base" in element.attrib:
+            base = urljoin(base, element.attrib[XML_NS + "base"]) if base else element.attrib[XML_NS + "base"]
+        if XML_NS + "lang" in element.attrib:
+            lang = element.attrib[XML_NS + "lang"].lower() or None
+        return base, lang
+
+    def plain(value: str, lang: Optional[str]) -> Literal:
+        return Literal(value, RDF_LANG_STRING, lang) if lang else Literal(value)
+
+    def property_attributes(element: Any, subject: Union[IRI, BNode], base: Optional[str], lang: Optional[str]) -> None:
+        for predicate, value in attributes(element).items():
+            if predicate in _RDFXML_SYNTAX_ATTRS:
+                continue
+            if predicate == RDF_TYPE:
+                triples.append((subject, IRI(RDF_TYPE), resolve(base, value)))
+            else:
+                triples.append((subject, IRI(predicate), plain(value, lang)))
+
+    def node_element(element: Any, base: Optional[str], lang: Optional[str], depth: int) -> Union[IRI, BNode]:
+        if depth > MAX_DEPTH:
+            raise InterchangeError(f"Nesting deeper than {MAX_DEPTH} levels")
+        base, lang = scope(element, base, lang)
+        tag = name_of(element.tag)
+        if tag in _RDFXML_NO_NODE:
+            raise InterchangeError(f"<{tag}> cannot describe a node")
+        attrs = attributes(element)
+        if RDF + "about" in attrs:
+            subject: Union[IRI, BNode] = resolve(base, attrs[RDF + "about"])
+        elif RDF + "ID" in attrs:
+            subject = resolve(base, "#" + attrs[RDF + "ID"])
+        elif RDF + "nodeID" in attrs:
+            subject = BNode("n" + attrs[RDF + "nodeID"])
+        else:
+            subject = fresh()
+        if tag != RDF + "Description":
+            triples.append((subject, IRI(RDF_TYPE), IRI(tag)))
+        property_attributes(element, subject, base, lang)
+        property_elements(element, subject, base, lang, depth)
+        return subject
+
+    def property_elements(element: Any, subject: Union[IRI, BNode], base: Optional[str], lang: Optional[str], depth: int) -> None:
+        item = 0
+        for child in element:
+            child_base, child_lang = scope(child, base, lang)
+            predicate = name_of(child.tag)
+            if predicate == RDF + "li":
+                item += 1
+                predicate = f"{RDF}_{item}"
+            elif predicate in _RDFXML_NO_NODE or predicate == RDF + "Description":
+                raise InterchangeError(f"<{predicate}> cannot be a property")
+            attrs = attributes(child)
+            parse_type = attrs.get(RDF + "parseType")
+            nested = list(child)
+            if parse_type == "Resource":
+                obj: Term = fresh()
+                triples.append((subject, IRI(predicate), obj))
+                property_elements(child, obj, child_base, child_lang, depth + 1)
+            elif parse_type == "Collection":
+                items = [node_element(node, child_base, child_lang, depth + 1) for node in nested]
+                head: Term = IRI(RDF_NIL)
+                for node in reversed(items):
+                    cell = fresh()
+                    triples.append((cell, IRI(RDF_FIRST), node))
+                    triples.append((cell, IRI(RDF_REST), head))
+                    head = cell
+                triples.append((subject, IRI(predicate), head))
+            elif parse_type is not None:
+                # "Literal" and any other value: the content, as XML, is the literal (7.2.17).
+                content = (child.text or "") + "".join(ElementTree.tostring(node, encoding="unicode") for node in nested)
+                triples.append((subject, IRI(predicate), Literal(content, RDF + "XMLLiteral")))
+            elif nested:
+                if len(nested) != 1:
+                    raise InterchangeError(f"<{predicate}> holds more than one node")
+                triples.append((subject, IRI(predicate), node_element(nested[0], child_base, child_lang, depth + 1)))
+            elif RDF + "resource" in attrs or RDF + "nodeID" in attrs or any(key not in _RDFXML_SYNTAX_ATTRS for key in attrs):
+                if RDF + "resource" in attrs:
+                    obj = resolve(child_base, attrs[RDF + "resource"])
+                elif RDF + "nodeID" in attrs:
+                    obj = BNode("n" + attrs[RDF + "nodeID"])
+                else:
+                    obj = fresh()
+                triples.append((subject, IRI(predicate), obj))
+                property_attributes(child, obj, child_base, child_lang)
+            elif RDF + "datatype" in attrs:
+                triples.append((subject, IRI(predicate), Literal(child.text or "", resolve(child_base, attrs[RDF + "datatype"]).value)))
+            else:
+                triples.append((subject, IRI(predicate), plain(child.text or "", child_lang)))
+
+    base, lang = scope(root, None, None)
+    if name_of(root.tag) == RDF + "RDF":
+        for element in root:
+            node_element(element, base, lang, 1)
+    else:
+        node_element(root, base, lang, 1)
+    return triples
+
+
 def parse(text: str, fmt: str) -> List[Triple]:
     if fmt == "turtle":
         return parse_turtle(text)
     if fmt == "jsonld":
         return parse_jsonld(text)
-    raise InterchangeError("format must be 'turtle' or 'jsonld'")
+    if fmt == "rdfxml":
+        return parse_rdfxml(text)
+    raise InterchangeError("format must be 'turtle', 'jsonld' or 'rdfxml'")
 
 
 # ---------------------------------------------------------------------------
@@ -1353,13 +1529,11 @@ def _apply_property_shape(graph: _Graph, target: IRI, property_shape: Term, new_
         spec["required"] = True
     if status:
         spec["status"] = status
-    for predicate, key in (("minInclusive", "minimum"), ("maxInclusive", "maximum"), ("minLength", "min_length"), ("maxLength", "max_length")):
+    for predicate, key in (("minInclusive", "minimum"), ("maxInclusive", "maximum"), ("minExclusive", "exclusive_minimum"),
+                           ("maxExclusive", "exclusive_maximum"), ("minLength", "min_length"), ("maxLength", "max_length")):
         value = _number(graph.one(property_shape, SH + predicate))
         if value is not None:
             spec[key] = value
-    for predicate in ("minExclusive", "maxExclusive"):
-        if graph.one(property_shape, SH + predicate) is not None:
-            note("EXCLUSIVE_BOUND", path, f"sh:{predicate} has no exact equivalent here (bounds are inclusive); not imported")
     pattern = _text(graph.one(property_shape, SH + "pattern"))
     if pattern:
         try:
@@ -1665,10 +1839,15 @@ def jsonschema_to_manifest(document: Dict[str, Any], *, package_id: str,
                 spec["display_name"] = str(prop["title"])
             if prop.get("description"):
                 spec["description"] = str(prop["description"])
-            for source, target_key in (("minimum", "minimum"), ("maximum", "maximum"), ("minLength", "min_length"), ("maxLength", "max_length")):
+            for source, target_key in (("minimum", "minimum"), ("maximum", "maximum"), ("exclusiveMinimum", "exclusive_minimum"),
+                                       ("exclusiveMaximum", "exclusive_maximum"), ("minLength", "min_length"), ("maxLength", "max_length")):
                 value = prop.get(source)
                 if isinstance(value, (int, float)) and not isinstance(value, bool):
                     spec[target_key] = value
+            # Draft 4 wrote an exclusive bound as `exclusiveMinimum: true` beside `minimum`.
+            for flag, bound in (("exclusiveMinimum", "minimum"), ("exclusiveMaximum", "maximum")):
+                if prop.get(flag) is True and bound in spec:
+                    spec[f"exclusive_{bound}"] = spec.pop(bound)
             if isinstance(prop.get("enum"), list) and prop["enum"]:
                 spec["enum"] = list(prop["enum"])
             elif "const" in prop:
@@ -1679,7 +1858,7 @@ def jsonschema_to_manifest(document: Dict[str, Any], *, package_id: str,
                     spec["pattern"] = prop["pattern"]
                 except re.error:
                     note("BAD_PATTERN", f"{name}.{raw_name}", "The pattern is not a regular expression this platform can run; not imported")
-            for keyword in ("exclusiveMinimum", "exclusiveMaximum", "multipleOf", "uniqueItems", "minItems", "maxItems"):
+            for keyword in ("multipleOf", "uniqueItems", "minItems", "maxItems"):
                 if keyword in prop:
                     note("CONSTRAINT_NOT_CARRIED", f"{name}.{raw_name}", f"{keyword} has no manifest form; not imported")
             if _ref_name(prop.get("$ref")) and _ref_name(prop.get("$ref")) not in definitions:
@@ -1832,7 +2011,63 @@ def jsonschema_instances_to_records(document: Dict[str, Any], instances: Any, *,
             "links": links, "link_counts": {name: len(rows) for name, rows in links.items()}, "notes": notes}
 
 
-def import_text(text: str, fmt: str, *, package_id: str) -> ImportResult:
+REFERENCE_ROW_LIMIT = 10_000
+
+
+def individuals_as_reference_data(triples: List[Triple], result: ImportResult) -> ImportResult:
+    """Carry a model file's typed individuals into the manifest as reference data (I27).
+
+    For a code list published in OWL (currencies, exchanges), the individuals are the point.
+    Each individual of a class that became an object type becomes a row of that type, keyed by
+    the type's primary key, with the values of the type's own properties. What has no place in
+    a row (an individual of a class not imported, a value of an undeclared property, a link
+    between individuals) is reported, not guessed at. A file this platform wrote already
+    carries its reference data, so it is left as it is."""
+    manifest = result.manifest
+    if manifest.get("reference_data"):
+        return result
+    records = triples_to_records(triples)
+    types = {item["id"]: item for item in manifest.get("object_types") or []}
+    notes = [note for note in result.report.get("notes") or [] if note.get("code") != "INDIVIDUALS_SKIPPED"]
+    blocks: List[Dict[str, Any]] = []
+    total = 0
+    for class_name, rows in sorted(records["records"].items()):
+        item = types.get(class_name)
+        key = (item or {}).get("primary_key")
+        if not item or not key:
+            notes.append({"code": "INDIVIDUALS_NOT_CARRIED", "subject": class_name,
+                          "message": f"{len(rows)} individual(s) of a class that is not an object type with a key; load them as records"})
+            continue
+        declared = set(item.get("properties") or {})
+        kept, seen, dropped = [], set(), set()
+        for row in rows:
+            values = {name: value for name, value in row.items() if name in declared}
+            dropped.update(name for name in row if name not in declared and not name.startswith("_") and name != "id")
+            if values.get(key) in (None, "") or str(values[key]) in seen:
+                continue
+            seen.add(str(values[key]))
+            kept.append(values)
+        if dropped:
+            notes.append({"code": "VALUES_NOT_CARRIED", "subject": class_name,
+                          "message": f"values of {', '.join(sorted(dropped))}, which {class_name} does not declare, were left out"})
+        if kept:
+            blocks.append({"object_type_id": class_name, "rows": kept})
+            total += len(kept)
+    if records.get("links"):
+        notes.append({"code": "INDIVIDUAL_LINKS_NOT_CARRIED", "subject": "",
+                      "message": "references between individuals are not reference data; load them with rdf-records after installing"})
+    if total > REFERENCE_ROW_LIMIT:
+        notes.append({"code": "TOO_MANY_INDIVIDUALS", "subject": "",
+                      "message": f"{total} individuals; a package carries at most {REFERENCE_ROW_LIMIT}. Load them with rdf-records instead"})
+        blocks = []
+    if blocks:
+        manifest["reference_data"] = blocks
+    result.report["notes"] = notes
+    result.report["reference_rows"] = total if blocks else 0
+    return result
+
+
+def import_text(text: str, fmt: str, *, package_id: str, individuals: bool = False) -> ImportResult:
     if fmt == "jsonschema":
         if len(text.encode("utf-8")) > MAX_INPUT_BYTES:
             raise InterchangeError("Input is larger than 5 MB")
@@ -1841,4 +2076,6 @@ def import_text(text: str, fmt: str, *, package_id: str) -> ImportResult:
         except json.JSONDecodeError as exc:
             raise InterchangeError(f"Not JSON: {exc.msg} on line {exc.lineno}") from exc
         return jsonschema_to_manifest(document, package_id=package_id)
-    return triples_to_manifest(parse(text, fmt), package_id=package_id)
+    triples = parse(text, fmt)
+    result = triples_to_manifest(triples, package_id=package_id)
+    return individuals_as_reference_data(triples, result) if individuals else result

@@ -125,6 +125,12 @@ def _constraint_errors(field: str, value: Any, definition: Any) -> List[str]:
             errors.append(f"Property '{field}' is below the minimum of {minimum}")
         if maximum is not None and value > maximum:
             errors.append(f"Property '{field}' is above the maximum of {maximum}")
+        exclusive_minimum = definition.get("exclusive_minimum")
+        exclusive_maximum = definition.get("exclusive_maximum")
+        if exclusive_minimum is not None and value <= exclusive_minimum:
+            errors.append(f"Property '{field}' must be greater than {exclusive_minimum}")
+        if exclusive_maximum is not None and value >= exclusive_maximum:
+            errors.append(f"Property '{field}' must be less than {exclusive_maximum}")
 
     if isinstance(value, (str, list)):
         min_length = definition.get("min_length")

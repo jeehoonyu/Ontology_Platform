@@ -73,12 +73,20 @@ def object_type_project(object_type) -> str:
     edit and one decision.
     """
     column = str(getattr(object_type, "project_id", "") or "")
-    manager = (getattr(object_type, "properties", None) or {}).get("__manager")
-    manager = manager if isinstance(manager, dict) else {}
-    named = str(manager.get("project_id") or "")
+    named = recorded_manager_project(getattr(object_type, "properties", None))
     if column and column != "default":
         return column
     return named or column or "default"
+
+
+def recorded_manager_project(properties) -> str:
+    """The project the second record (`properties["__manager"]["project_id"]`) names, or "".
+
+    This is the only place that reads it (`test_object_type_project_reads.py` holds every other
+    module to that). It is a record to reconcile, not an answer: the answer is
+    `object_type_project`."""
+    manager = (properties or {}).get("__manager") if isinstance(properties, dict) else None
+    return str(manager.get("project_id") or "") if isinstance(manager, dict) else ""
 
 
 def object_type_projects(db: Session, object_type_ids) -> Dict[str, str]:

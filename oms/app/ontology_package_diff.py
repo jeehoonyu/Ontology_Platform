@@ -64,6 +64,8 @@ def _rule_changes(type_id: str, name: str, old: Dict[str, Any], new: Dict[str, A
     if _required(old) != _required(new):
         change("property_required_changed", _required(new), "now required" if _required(new) else "no longer required")
     for keys, label, tighter in ((("minimum",), "minimum", lambda a, b: b > a), (("maximum",), "maximum", lambda a, b: b < a),
+                                 (("exclusive_minimum",), "exclusive_minimum", lambda a, b: b > a),
+                                 (("exclusive_maximum",), "exclusive_maximum", lambda a, b: b < a),
                                  (("min_length", "minLength"), "min_length", lambda a, b: b > a),
                                  (("max_length", "maxLength"), "max_length", lambda a, b: b < a)):
         before, after = _bound(old, *keys), _bound(new, *keys)
@@ -93,6 +95,24 @@ def _rule_changes(type_id: str, name: str, old: Dict[str, Any], new: Dict[str, A
             added = [value for value in new_enum if value not in old_enum]
             change("enum_changed", bool(removed), f"removed {removed}, added {added}")
     return changes
+
+
+def _reference_rows(manifest: Dict[str, Any]) -> Dict[tuple, Any]:
+    keys = {}
+    for item in manifest.get("object_types") or []:
+        if isinstance(item, dict):
+            profile = item.get("profile") if isinstance(item.get("profile"), dict) else {}
+            keys[str(item.get("id"))] = item.get("primary_key") or profile.get("primary_key")
+    rows: Dict[tuple, Any] = {}
+    for block in manifest.get("reference_data") or []:
+        if not isinstance(block, dict):
+            continue
+        type_id = str(block.get("object_type_id"))
+        key = keys.get(type_id)
+        for row in block.get("rows") or []:
+            if isinstance(row, dict) and key and row.get(key) not in (None, ""):
+                rows[(type_id, str(row[key]))] = row
+    return rows
 
 
 def diff_manifests(old: Dict[str, Any], new: Dict[str, Any]) -> Dict[str, Any]:
@@ -168,6 +188,18 @@ def diff_manifests(old: Dict[str, Any], new: Dict[str, Any]) -> Dict[str, Any]:
             # A new or different dependency must be installed first, which an installer may not have.
             add("dependency_changed", f"dependencies.{package_id}", package_id in new_deps,
                 f"{old_deps.get(package_id)} -> {new_deps.get(package_id)}")
+
+    # Reference data (I24): a row the new version drops is retired on upgrade, so anything that
+    # names it loses it; a new or changed row is data, not a change of rules.
+    old_rows, new_rows = _reference_rows(old), _reference_rows(new)
+    for type_id, key in sorted(set(old_rows) | set(new_rows)):
+        path = f"reference_data.{type_id}.{key}"
+        if (type_id, key) not in new_rows:
+            add("reference_row_removed", path, True)
+        elif (type_id, key) not in old_rows:
+            add("reference_row_added", path, False)
+        elif old_rows[(type_id, key)] != new_rows[(type_id, key)]:
+            add("reference_row_changed", path, False)
 
     breaking = [change for change in changes if change["breaking"]]
     return {"changes": changes, "breaking": bool(breaking),

@@ -118,6 +118,7 @@ def _type_facts(db: Session, type_ids: List[str]) -> tuple[Dict[str, Any], set, 
 SAMPLE_LIMIT = 20
 _RULE_NAMES = {"InConstraintComponent": "enum", "PatternConstraintComponent": "pattern",
                "MinInclusiveConstraintComponent": "minimum", "MaxInclusiveConstraintComponent": "maximum",
+               "MinExclusiveConstraintComponent": "exclusive_minimum", "MaxExclusiveConstraintComponent": "exclusive_maximum",
                "MinLengthConstraintComponent": "min_length", "MaxLengthConstraintComponent": "max_length"}
 
 
@@ -140,7 +141,7 @@ def _value_rules(properties: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
                 rule["pattern"] = re.compile(str(spec["pattern"]))
             except re.error:
                 pass
-        for key in ("minimum", "maximum", "min_length", "max_length"):
+        for key in ("minimum", "maximum", "exclusive_minimum", "exclusive_maximum", "min_length", "max_length"):
             if isinstance(spec.get(key), (int, float)) and not isinstance(spec.get(key), bool):
                 rule[key] = spec[key]
         if rule:
@@ -161,6 +162,10 @@ def _rule_failures(rule: Optional[Dict[str, Any]], value: Any) -> List[tuple]:
             failed.append(("MinInclusiveConstraintComponent", f"is below {rule['minimum']}"))
         if "maximum" in rule and value > rule["maximum"]:
             failed.append(("MaxInclusiveConstraintComponent", f"is above {rule['maximum']}"))
+        if "exclusive_minimum" in rule and value <= rule["exclusive_minimum"]:
+            failed.append(("MinExclusiveConstraintComponent", f"is not above {rule['exclusive_minimum']}"))
+        if "exclusive_maximum" in rule and value >= rule["exclusive_maximum"]:
+            failed.append(("MaxExclusiveConstraintComponent", f"is not below {rule['exclusive_maximum']}"))
     if isinstance(value, (str, list)):
         if "min_length" in rule and len(value) < rule["min_length"]:
             failed.append(("MinLengthConstraintComponent", f"is shorter than {rule['min_length']}"))

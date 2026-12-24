@@ -25,9 +25,10 @@ the order below; the rest stays in this document with its state.
 - Two K10 routes still repeat one statement per record. The fix is designed in
   [DESIGN_BATCHED_JOIN_AND_INTERVAL_CLOSE_2026-12-23.md](DESIGN_BATCHED_JOIN_AND_INTERVAL_CLOSE_2026-12-23.md)
   and waits for approval.
-- Older goals list conditions as Open whose state has moved since they were written. For
-  example, R9 in GOAL_REPAIR says a release gate thresholds a hash. `_evaluate_submission_checks`
-  now compares the submission's stored metric, and `modeling_evaluation_ops` has no hashing left.
+- Older goals list conditions as Open whose state has moved since they were written.
+  (Correction after P5: this plan first gave R9 in GOAL_REPAIR as an example of a condition
+  already met. It is not. `modeling_evaluation_ops` hashes nothing itself, but the metrics it
+  thresholds are still made from a hash in `modeling._pseudo_metric`. R9 became item P7.)
 
 ## Items, in order
 
@@ -39,6 +40,12 @@ the order below; the rest stays in this document with its state.
 | P4 | **One place for an object type's project (T11), on the read side.** Every module reads a type's project through one helper. The second spelling (`__manager.project_id`) is no longer read as a source of truth anywhere. | A type cannot belong to two projects depending on which screen reaches it, which matters once several projects share a platform. | The tenancy audits, plus a test that makes the two spellings disagree and checks every reader. | No for the read side. Removing the stored second spelling is a data migration: decision D3 |
 | P5 | **Goal documents say what is true.** Re-check each Open condition in the goal documents against the code, mark the ones already met with their evidence, and name the next step of the rest. | The repo's own list of open work can be trusted when choosing the next round. | `audit_iteration_state.py` and `validate_docs_conformance.py`; each change names the code or test that shows it. | No |
 | P6 | **Package data along with the model (if time remains).** A package version may carry reference data, such as a list of exchanges or currencies, which installs with the types. | A shared model can arrive with the rows every project needs, without a separate load. | A test that installs reference data and upgrades it. | No |
+| P7 | **A model release is gated on measured metrics (R9).** Added 24 December after P5. Training stores placeholder metrics made from a hash; evaluating a submission on data computes real metrics and does not store them; release checks the placeholders. | A model cannot be released on numbers that were never measured. | A test that trains, is refused release, evaluates, and is released or refused by the measured value. | **Yes, decision D5.** The ModelOps screen has no step that evaluates a submission on data, so gating on measured metrics alone would stop every release that has an automatic check until that step exists |
+| P8 | **A schedule trigger runs what it says it ran (R8, part d).** Added 24 December after P5. `POST /schedules/{id}/trigger` records a build with status `success` and runs nothing; `POST /schedules/{id}/run` evaluates the trigger condition and also runs nothing. | The schedule history stops showing builds that never happened. | A test that triggers a schedule and checks the run it records. | **Yes, decision D6.** What a build of a schedule's target should execute is a product choice the code does not make anywhere yet |
+| P9 | **No stored copy of an object hands its values back (R16).** Added 24 December from P5. Of the 18 handlers the masking audit flags, two returned property values that another path had stored: an incident's linked objects and a decision checkpoint in a job. | A sensitive property stays hidden from a caller without `view_sensitive`, also through incidents and job reads. | `test_stored_object_values.py`. | No |
+| P10 | **Read RDF/XML (I25).** Added 24 December. OWL 2 requires a conformant tool to read RDF/XML, and Protégé saves it by default; the reader took only Turtle and JSON-LD. | An ontology published as `.owl` or `.rdf` imports without converting it first. | `test_rdfxml_reader.py`: the same model in Turtle and RDF/XML gives the same graph and manifest. | No |
+| P11 | **Strict bounds (I26).** Added 24 December. An import dropped SHACL's and JSON Schema's exclusive bounds, so "a price above zero" admitted zero. | A shared model's rules survive the import exactly. | `test_exclusive_bounds.py` across writes, health, exports, imports and diff. | No |
+| P12 | **A code list in OWL arrives with its rows (I27).** Added 24 December. An import skipped every individual, so a currency list needed a second load. | Opting in turns the file's individuals into the package's reference data. | `test_package_reference_data.py`. | No |
 
 Order and why: P1 and P2 come first because they finish what the 22 December goal started:
 projects that depend on each other, and upgrades that say what they change. P3 is already
@@ -52,8 +59,10 @@ is a larger feature that only makes sense after P1 and P2.
 | --- | --- | --- | --- |
 | D1 | Merge the two K10 speed fixes (P3) | Yes, once the comparison tests pass. **Answered 24 December: "Merge them if tests pass".** | The design keeps every emitted pair and every interval the same. The gain is on large batches. |
 | D2 | Make interfaces per project | Yes, as an optional `project_id` on interfaces, where empty means shared by all projects as today | Interfaces are the one ontology resource every project shares, so a package cannot carry its own. Doing it needs a database migration. |
-| D3 | Remove the second spelling of an object type's project (`__manager.project_id`) from stored rows | Yes, after P4 has run for a while | Once nothing reads it, keeping it only risks disagreement. Removing it is a data migration. |
+| D3 | Remove the second spelling of an object type's project (`__manager.project_id`) from stored rows | Yes, after P4 has run for a while. First copy it into the column where the column still says "default", then drop it. | Once nothing reads it, keeping it only risks disagreement. Removing it is a data migration. P4 found that about 94 reads use the column directly; they agree with the rule except for those legacy rows, which the copy settles. |
 | D4 | What a required property's empty string means | Count `""` as present in the health run, as writes do, SHACL `sh:minCount` and JSON Schema `required` do. A type that wants non-empty text declares `min_length: 1`. | The two disagree today. Changing writes would refuse data that is stored now. Changing the health run removes false findings. |
+| D5 | How a model release gets measured metrics (P7) | Store the metrics that `POST /modeling/objectives/{id}/evaluate` computes on the submission, mark trained metrics as placeholders, and have an automatic check on a submission with only placeholders stay pending rather than pass or fail. Add an "Evaluate on data" step to the ModelOps screen in the same change. | Until then a release can pass on numbers derived from the objective's name. The cost is one more step before release. |
+| D6 | What a schedule's manual trigger should do (P8) | Record the build as `TRIGGERED`, not `success`, until a schedule target is actually executed, and keep `success` for builds that ran. | Today the schedule metrics count every manual trigger as a successful build. Changing the status changes those counts and one existing test. |
 
 ## How each round is delivered
 
@@ -68,6 +77,12 @@ exception only if a comparison test shows a difference the design does not descr
 | P1 | Done: I22 | `test_package_dependencies.py` (37 checks) |
 | P2 | Done: I23 | `test_package_version_diff.py` (83 checks) |
 | P3 | Done | `test_stream_join_batched.py` (1,074 checks), `test_object_interval_batched.py` (10 checks); suite-cost-regressions doc |
-| P4 | Planned | |
-| P5 | Planned | |
-| P6 | Planned | |
+| P4 | Done (ObjectType) | `test_object_type_project_reads.py` (14 checks); GOAL_TENANCY T11 |
+| P5 | Done | 31 Open conditions rechecked: T7 and G4 to G6 marked Met; counts corrected in T2 and R16; R9 and R13 notes corrected. The rest stay Open, and their next steps feed P7 and P8 |
+| P6 | Done: I24 | `test_package_reference_data.py` (65 checks, including the OWL export of the rows as named individuals) |
+| P7 | Waits for D5 | |
+| P8 | Waits for D6 | |
+| P9 | Done | `test_stored_object_values.py` (14 checks); GOAL_REPAIR R16 note |
+| P10 | Done: I25 | `test_rdfxml_reader.py` (23 checks) |
+| P11 | Done: I26 | `test_exclusive_bounds.py` (21 checks) |
+| P12 | Done: I27 | `test_package_reference_data.py` (76 checks) |
