@@ -67,7 +67,7 @@ exception only if a comparison test shows a difference the design does not descr
 | --- | --- | --- |
 | P1 | Done: I22 | `test_package_dependencies.py` (37 checks) |
 | P2 | Done: I23 | `test_package_version_diff.py` (83 checks) |
-| P3 | Planned | |
+| P3 | Done | `test_stream_join_batched.py` (1,074 checks), `test_object_interval_batched.py` (10 checks); suite-cost-regressions doc |
 | P4 | Planned | |
 | P5 | Planned | |
 | P6 | Planned | |

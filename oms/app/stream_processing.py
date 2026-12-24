@@ -603,6 +603,7 @@ class _JoinBatch:
         self.existing: Dict[str, StreamJoinInput] = {}
         for start in range(0, len(record_ids), 500):
             for row in db.query(StreamJoinInput).filter(
+                    StreamJoinInput.project_id == processor.project_id,
                     StreamJoinInput.processor_id == processor.id,
                     StreamJoinInput.record_id.in_(record_ids[start:start + 500])).all():
                 self.existing[row.record_id] = row
@@ -624,6 +625,7 @@ class _JoinBatch:
             low, high = min(times) - self.tolerance, max(times) + self.tolerance
             for start in range(0, len(ordered_keys), 500):
                 for row in db.query(StreamJoinInput).filter(
+                        StreamJoinInput.project_id == processor.project_id,
                         StreamJoinInput.processor_id == processor.id,
                         StreamJoinInput.join_key.in_(ordered_keys[start:start + 500]),
                         StreamJoinInput.event_time >= low,
@@ -637,6 +639,7 @@ class _JoinBatch:
             for column in (StreamJoinReceipt.left_record_id, StreamJoinReceipt.right_record_id):
                 self.receipts.update((left, right) for left, right in db.query(
                     StreamJoinReceipt.left_record_id, StreamJoinReceipt.right_record_id).filter(
+                    StreamJoinReceipt.project_id == processor.project_id,
                     StreamJoinReceipt.processor_id == processor.id, column.in_(chunk)))
         self.records: Dict[str, streaming.StreamRecord] = {record.id: record for record in records}
         self.records.update(_stream_records(db, involved - set(self.records)))
