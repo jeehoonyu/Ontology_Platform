@@ -3207,6 +3207,62 @@ def _definitions(document: Dict[str, Any]) -> Dict[str, Any]:
     components = document.get("components")
     if isinstance(components, dict) and isinstance(components.get("schemas"), dict):
         found.update(components["schemas"])
+    for name, schema in _operation_schemas(document).items():
+        found.setdefault(name, schema)
+    return found
+
+
+_METHODS = ("get", "put", "post", "delete", "options", "head", "patch", "trace")
+
+
+def _operation_schemas(document: Dict[str, Any]) -> Dict[str, Any]:
+    """The objects an OpenAPI operation's JSON request or success response declares inline
+    (I75), each a definition named after the operation: `<operationId>Request`, or
+    `<operationId>Response` (a list's items, for a response that is a list). 103 of 470 public
+    OpenAPI descriptions define every body this way and have no `components.schemas`. A body
+    that refers to a schema is that schema, already read; two bodies alike are one definition."""
+    if not isinstance(document.get("paths"), dict) or not ("openapi" in document or "swagger" in document):
+        return {}
+    found: Dict[str, Any] = {}
+    seen: Dict[str, str] = {}
+
+    def json_schema(content: Any) -> Any:
+        if not isinstance(content, dict):
+            return None
+        for media, entry in sorted(content.items()):
+            if isinstance(entry, dict) and "json" in str(media).lower():
+                return entry.get("schema")
+        return None
+
+    def add(name: str, schema: Any) -> None:
+        if isinstance(schema, dict) and schema.get("type") == "array" and isinstance(schema.get("items"), dict):
+            schema = schema["items"]
+        if not _is_object_schema(schema) or "$ref" in schema:
+            return
+        canonical = json.dumps(schema, sort_keys=True, default=str)
+        if canonical in seen or name in found:
+            return
+        seen[canonical] = name
+        found[name] = schema
+
+    for path, item in sorted(document["paths"].items(), key=lambda pair: str(pair[0])):
+        if not isinstance(item, dict):
+            continue
+        for method in _METHODS:
+            operation = item.get(method)
+            if not isinstance(operation, dict):
+                continue
+            base = str(operation.get("operationId") or f"{method}_{path}")
+            body = operation.get("requestBody")
+            add(f"{base}Request", json_schema(body.get("content")) if isinstance(body, dict) else None)
+            for parameter in operation.get("parameters") or []:
+                if isinstance(parameter, dict) and parameter.get("in") == "body":  # Swagger 2.0
+                    add(f"{base}Request", parameter.get("schema"))
+            responses = operation.get("responses") if isinstance(operation.get("responses"), dict) else {}
+            for status, response in sorted(responses.items(), key=lambda pair: str(pair[0])):
+                if str(status).startswith("2") and isinstance(response, dict):
+                    add(f"{base}Response", json_schema(response.get("content")) or response.get("schema"))
+                    break
     return found
 
 
@@ -3283,6 +3339,7 @@ def jsonschema_to_manifest(document: Dict[str, Any], *, package_id: str,
         raise InterchangeError("A JSON Schema must be a JSON object")
     raw_definitions = _definitions(document)
     raw_root = document
+    from_operations = sorted(name for name in _operation_schemas(document) if name in raw_definitions)
     memo: Dict[str, Any] = {}
     definitions = {name: memo[name] if name in memo else memo.setdefault(name, _flatten_all_of(schema, raw_definitions, 0, {name}, memo))
                    for name, schema in raw_definitions.items()}
@@ -3449,6 +3506,10 @@ def jsonschema_to_manifest(document: Dict[str, Any], *, package_id: str,
                              "description": schema.get("description"), "properties": properties, "primary_key": primary_key,
                              **({"title_key": title_key} if title_key else {}),
                              **({"parents": list(dict.fromkeys(parents))} if parents else {})})
+    if from_operations:
+        note("OPERATION_BODIES_READ", ", ".join(from_operations)[:200],
+             f"{len(from_operations)} request or response bodies declared inline in the API's operations were read as types, "
+             "named after their operations")
     skipped = [name for name, schema in definitions.items() if name not in type_ids]
     if skipped:
         note("DEFINITIONS_INLINED", ", ".join(sorted(skipped))[:200], "Definitions that are not objects (enums, scalars) were read into the properties that use them")

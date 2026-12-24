@@ -136,7 +136,9 @@ files, each read as YAML with the safe loader and imported as a JSON Schema (I73
 not YAML the safe loader reads, three are over the 5 MB input limit, and the other 470 import,
 as 23,058 types, 144,478 properties and 18,784 links, none failing otherwise. All 470 read back
 from their Turtle export unchanged. 103 of them give no types, because they describe their
-request and response bodies inline in each operation and have no `components.schemas`.
+request and response bodies inline in each operation and have no `components.schemas`. Since
+I75 those bodies are types named after their operations: the 470 give 27,092 types and only 55
+give none (Swagger 2.0: 4,592 types from 149).
 
 The older Swagger 2.0 form keeps its schemas under `definitions`, which the reader already
 read: 150 of the directory's `swagger.yaml` files (one per provider) give 149 that import, as

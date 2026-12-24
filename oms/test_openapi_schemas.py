@@ -7,7 +7,9 @@ It now reads `components.schemas` as definitions, follows those references, and 
 3.0's `nullable: true` as "may be null". The platform's own API (OpenAPI 3.1, 744 schemas, 1.9
 MB) imports in 0.1 s as 744 types and 61 links, and its Turtle export reads back unchanged.
 
-Most OpenAPI documents are YAML; the CLI reads a `.yaml` or `.yml` file as the JSON it holds,
+An API that declares its request and response bodies inline in each operation, with no
+`components.schemas`, gets a type for each, named after the operation (I75). Most OpenAPI
+documents are YAML; the CLI reads a `.yaml` or `.yml` file as the JSON it holds,
 with YAML's safe loader (I74).
 
   python oms/test_openapi_schemas.py
@@ -69,6 +71,27 @@ back = oi.import_text(oi.export_manifest(result.manifest, package_id="orders", v
                       package_id="orders").manifest
 check(back["object_types"] == result.manifest["object_types"] and back["link_types"] == result.manifest["link_types"],
       "and the export reads back unchanged")
+
+# I75: an API that declares its bodies inline in each operation, with no components.schemas.
+INLINE = {"openapi": "3.0.0", "info": {"title": "t", "version": "1"}, "paths": {
+    "/tickets": {"post": {"operationId": "createTicket",
+                          "requestBody": {"content": {"application/json": {"schema": {"type": "object", "properties": {"title": {"type": "string"}}}}}},
+                          "responses": {"201": {"content": {"application/json": {"schema": {"type": "object", "properties": {"id": {"type": "string"}, "title": {"type": "string"}}}}}}}},
+                 "get": {"operationId": "listTickets",
+                         "responses": {"200": {"content": {"application/json": {"schema": {"type": "array", "items": {
+                             "type": "object", "properties": {"id": {"type": "string"}, "title": {"type": "string"}}}}}}}}}},
+    "/health": {"get": {"responses": {"200": {"content": {"application/json": {"schema": {"type": "string"}}}}}}}}}
+inline = oi.import_text(json.dumps(INLINE), "jsonschema", package_id="t")
+inline_types = sorted(item["id"] for item in inline.manifest["object_types"])
+check(inline_types == ["createTicketRequest", "listTicketsResponse"], "inline bodies are types named after their operations, a list's "
+      "items alike, and the same body twice one type", inline_types)
+check(any(note["code"] == "OPERATION_BODIES_READ" for note in inline.report["notes"]), "and the report says so", inline.report["notes"])
+check(not oi.import_text(json.dumps({"paths": INLINE["paths"]}), "jsonschema", package_id="x").manifest["object_types"],
+      "a document that is not OpenAPI is not read for operations")
+SWAGGER = {"swagger": "2.0", "info": {"title": "s", "version": "1"}, "paths": {"/a": {"post": {"operationId": "makeA", "parameters": [
+    {"in": "body", "name": "body", "schema": {"type": "object", "properties": {"n": {"type": "integer"}}}}], "responses": {"200": {"description": "ok"}}}}}}
+check([item["id"] for item in oi.import_text(json.dumps(SWAGGER), "jsonschema", package_id="s").manifest["object_types"]] == ["makeARequest"],
+      "a Swagger 2.0 body parameter likewise")
 
 # I74: most OpenAPI documents are YAML. The CLI reads a .yaml or .yml file as the JSON it holds,
 # with YAML's safe loader, and imports it as a JSON Schema.
