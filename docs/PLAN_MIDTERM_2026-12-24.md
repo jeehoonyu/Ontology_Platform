@@ -35,14 +35,14 @@ the order below; the rest stays in this document with its state.
 | --- | --- | --- | --- | --- |
 | P1 | **Packages that use a dependency's types.** A link or an action mutation may name a type of a declared dependency. Validation checks that the dependency holds the type. Install resolves it to that dependency's installation in the same project. Export and import carry the reference as the dependency's IRI. | A second project's model can link to the first project's types: signals to the shared equities model, shipments to a shared warehouses model. Before, it had to copy them. | A new test: two packages, one depending on the other, installed into one project. Links across them are loaded and pass the health run. Also an export and import round trip with the same checksum, plus the refusals. | No |
 | P2 | **What changed between two versions, and whether it breaks.** `GET /ontology-packages/{id}/versions/{a}/diff/{b}` lists added, removed and changed types, properties, rules, links and actions. Each change is classified as breaking or not. Publish refuses a breaking change that keeps the same major version, unless the caller says so. | He can see what an upgrade changes before installing it, and a version number means something to whoever installs it. | Tests for each kind of change and its classification, publish refusals, and the diff of two imported files. | No |
-| P3 | **The two K10 speed fixes**, built as the design says, with tests that compare old and new results. | Stream joins and pipeline delivery stop running one statement per record. | Comparison tests and statement-count bound tests, in an open PR. | **Yes.** The PR stays open, not merged into dev or master, until he says yes |
+| P3 | **The two K10 speed fixes**, built as the design says, with tests that compare old and new results. | Stream joins and pipeline delivery stop running one statement per record. | Comparison tests and statement-count bound tests. | Answered 24 December: merge if tests pass. A comparison that differs from today's results beyond the design leaves the PR open |
 | P4 | **One place for an object type's project (T11), on the read side.** Every module reads a type's project through one helper. The second spelling (`__manager.project_id`) is no longer read as a source of truth anywhere. | A type cannot belong to two projects depending on which screen reaches it, which matters once several projects share a platform. | The tenancy audits, plus a test that makes the two spellings disagree and checks every reader. | No for the read side. Removing the stored second spelling is a data migration: decision D3 |
 | P5 | **Goal documents say what is true.** Re-check each Open condition in the goal documents against the code, mark the ones already met with their evidence, and name the next step of the rest. | The repo's own list of open work can be trusted when choosing the next round. | `audit_iteration_state.py` and `validate_docs_conformance.py`; each change names the code or test that shows it. | No |
 | P6 | **Package data along with the model (if time remains).** A package version may carry reference data, such as a list of exchanges or currencies, which installs with the types. | A shared model can arrive with the rows every project needs, without a separate load. | A test that installs reference data and upgrades it. | No |
 
 Order and why: P1 and P2 come first because they finish what the 22 December goal started:
 projects that depend on each other, and upgrades that say what they change. P3 is already
-designed, so building it is quick work, but it waits for approval. P4 removes a real
+designed, so building it is quick work. Jeehoon approved it on 24 December ("Merge them if tests pass"). P4 removes a real
 ambiguity between projects at low risk. P5 keeps the backlog honest for the next round. P6
 is a larger feature that only makes sense after P1 and P2.
 
@@ -50,7 +50,7 @@ is a larger feature that only makes sense after P1 and P2.
 
 | # | Decision | My recommendation | Why |
 | --- | --- | --- | --- |
-| D1 | Merge the two K10 speed fixes (P3) | Yes, once the comparison tests pass | The design keeps every emitted pair and every interval the same. The gain is on large batches. |
+| D1 | Merge the two K10 speed fixes (P3) | Yes, once the comparison tests pass. **Answered 24 December: "Merge them if tests pass".** | The design keeps every emitted pair and every interval the same. The gain is on large batches. |
 | D2 | Make interfaces per project | Yes, as an optional `project_id` on interfaces, where empty means shared by all projects as today | Interfaces are the one ontology resource every project shares, so a package cannot carry its own. Doing it needs a database migration. |
 | D3 | Remove the second spelling of an object type's project (`__manager.project_id`) from stored rows | Yes, after P4 has run for a while | Once nothing reads it, keeping it only risks disagreement. Removing it is a data migration. |
 | D4 | What a required property's empty string means | Count `""` as present in the health run, as writes do, SHACL `sh:minCount` and JSON Schema `required` do. A type that wants non-empty text declares `min_length: 1`. | The two disagree today. Changing writes would refuse data that is stored now. Changing the health run removes false findings. |
@@ -59,13 +59,13 @@ is a larger feature that only makes sense after P1 and P2.
 
 On `claude/ontology-interop`. One PR into `dev` per round or group of rounds, merged when its
 13 checks pass with no conflict. Then one tested PR from `dev` into `master`. P3 is the
-exception: it goes in its own open PR on `claude/k10-batching` and waits for D1.
+exception only if a comparison test shows a difference the design does not describe: then its PR stays open and the difference is reported.
 
 ## State
 
 | # | State | Where |
 | --- | --- | --- |
-| P1 | Planned | |
+| P1 | Done: I22 | `test_package_dependencies.py` (37 checks) |
 | P2 | Planned | |
 | P3 | Planned | |
 | P4 | Planned | |

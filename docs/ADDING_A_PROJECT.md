@@ -122,6 +122,16 @@ The platform's own CLI talks to a running server (`--base-url`, default
     its key at import (step 3's report says `KEY_ADDED`), so the health run finds no error;
     what it still warns about (no description, no title key, no object view) is yours to fill in.
 
+## Building on another project's model
+
+A project often shares types with one already here: signals about the tickers of a shared
+equities model. Publish the shared model as its own package, declare it as a dependency, and
+name its types as `<package_id>:<type_id>` in link ends and action mutations:
+`{"source_object_type_id": "Signal", "target_object_type_id": "equities:Ticker"}`. Install the
+shared package first; the link then joins `sig__Signal` to `eq__Ticker` in the same project.
+A model written in OWL does the same by naming the other package's type by its IRI,
+`urn:ontology-platform:package:equities:1.0.0:Ticker`, which this platform's own export writes.
+
 ## Upgrading
 
 Publish the new model as a new version and install it under the same namespace. First
