@@ -3214,6 +3214,42 @@ def _ref_name(ref: Any) -> Optional[str]:
     return None
 
 
+def _flatten_all_of(schema: Any, definitions: Dict[str, Any], depth: int = 0, seen: Optional[set] = None) -> Any:
+    """An object schema composed with `allOf` (I72), as one object: the properties and required
+    keys of every part that is an object, the part's own or a definition's by `$ref`, the first
+    part to declare a key giving its schema. This is how JSON Schema writes one type extending
+    another (`allOf: [{$ref: Base}, {properties: ...}]`), and how 81 of SchemaStore's schemas
+    write their root. A part that is not an object (a condition, a `not`) adds no property."""
+    if not isinstance(schema, dict) or not isinstance(schema.get("allOf"), list) or depth > MAX_DEPTH:
+        return schema
+    seen = set() if seen is None else seen
+    merged: Dict[str, Any] = {key: value for key, value in schema.items() if key != "allOf"}
+    properties: Dict[str, Any] = dict(merged.get("properties") or {}) if isinstance(merged.get("properties"), dict) else {}
+    required: List[Any] = list(merged.get("required") or []) if isinstance(merged.get("required"), list) else []
+    composed = False
+    for part in schema["allOf"]:
+        name = _ref_name(part.get("$ref")) if isinstance(part, dict) else None
+        if name is not None:
+            if name in seen or name not in definitions:
+                continue
+            part = _flatten_all_of(definitions[name], definitions, depth + 1, seen | {name})
+        else:
+            part = _flatten_all_of(part, definitions, depth + 1, seen)
+        if not isinstance(part, dict) or not isinstance(part.get("properties"), dict):
+            continue
+        composed = True
+        for key, value in part["properties"].items():
+            properties.setdefault(key, value)
+        required.extend(item for item in part.get("required") or [] if item not in required)
+    if not composed:
+        return schema
+    merged["properties"] = properties
+    if required:
+        merged["required"] = required
+    merged.setdefault("type", "object")
+    return merged
+
+
 def _is_object_schema(schema: Any) -> bool:
     return isinstance(schema, dict) and (schema.get("type") == "object" or isinstance(schema.get("properties"), dict)) \
         and isinstance(schema.get("properties"), dict)
@@ -3228,7 +3264,10 @@ def jsonschema_to_manifest(document: Dict[str, Any], *, package_id: str,
     import did."""
     if not isinstance(document, dict):
         raise InterchangeError("A JSON Schema must be a JSON object")
-    definitions = _definitions(document)
+    raw_definitions = _definitions(document)
+    raw_root = document
+    definitions = {name: _flatten_all_of(schema, raw_definitions, 0, {name}) for name, schema in raw_definitions.items()}
+    document = _flatten_all_of(document, raw_definitions)
     notes: List[Dict[str, str]] = []
 
     def note(code: str, subject: str, message: str) -> None:
@@ -3256,6 +3295,12 @@ def jsonschema_to_manifest(document: Dict[str, Any], *, package_id: str,
                     schema = {**real[0], **{k: v for k, v in merged.items() if k in ("title", "description", "default")}}
                     continue
                 return schema, nullable
+            parts = schema.get("allOf")
+            if isinstance(parts, list) and len(parts) == 1 and isinstance(parts[0], dict) and "$ref" in parts[0] and "$ref" not in schema:
+                # `allOf: [{$ref: X}]`, how many generators write a reference that carries a
+                # description of its own: the reference itself (I72).
+                schema = {**{k: v for k, v in schema.items() if k != "allOf"}, "$ref": parts[0]["$ref"]}
+                continue
             name = _ref_name(schema.get("$ref"))
             if name is not None and name not in type_ids and name in definitions:
                 extra = {k: v for k, v in schema.items() if k != "$ref"}
@@ -3369,9 +3414,16 @@ def jsonschema_to_manifest(document: Dict[str, Any], *, package_id: str,
         title_key, guessed = choose_title_key(properties, primary_key)
         if guessed:
             note("TITLE_KEY_GUESSED", name, f"`{title_key}` was taken as the property lists show for an object")
+        # The definitions an `allOf` extends are its parents (I52), so the export writes what
+        # it inherits once, on the parent.
+        raw = raw_root if schema is document else raw_definitions.get(name)
+        parents = [type_ids[ref] for ref in (_ref_name(part.get("$ref")) for part in (raw or {}).get("allOf") or []
+                                              if isinstance(part, dict)) if ref in type_ids and type_ids[ref] != type_id] \
+            if isinstance(raw, dict) and isinstance(raw.get("allOf"), list) else []
         object_types.append({"id": type_id, "display_name": str(schema.get("title") or name),
                              "description": schema.get("description"), "properties": properties, "primary_key": primary_key,
-                             **({"title_key": title_key} if title_key else {})})
+                             **({"title_key": title_key} if title_key else {}),
+                             **({"parents": list(dict.fromkeys(parents))} if parents else {})})
     skipped = [name for name, schema in definitions.items() if name not in type_ids]
     if skipped:
         note("DEFINITIONS_INLINED", ", ".join(sorted(skipped))[:200], "Definitions that are not objects (enums, scalars) were read into the properties that use them")
@@ -3427,6 +3479,7 @@ def jsonschema_instances_to_records(document: Dict[str, Any], instances: Any, *,
         raise InterchangeError("id_prefix may hold up to 64 letters, digits, '_', '.', ':' or '-'")
     layout: Dict[str, Dict[str, Any]] = {}
     jsonschema_to_manifest(document, package_id="records", layout=layout)
+    document = _flatten_all_of(document, _definitions(document))  # its root as the manifest read it (I72)
     by_type = {entry["type_id"]: name for name, entry in layout.items()}
     if isinstance(instances, list):
         root = str(document.get("title") or "records") if _is_object_schema(document) else None

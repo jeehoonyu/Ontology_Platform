@@ -1,0 +1,69 @@
+"""An object schema composed with allOf is one object type (I72).
+
+PLAN_MIDTERM_2026-12-24 P55. JSON Schema writes one type extending another as
+`allOf: [{"$ref": "#/definitions/Base"}, {"properties": {...}}]`, and many generators write a
+reference that has a description of its own as `allOf: [{"$ref": ...}]`. The JSON Schema reader
+read neither: a composed definition had no properties of its own, so it was not an object type,
+and a property wrapped this way was not a link. Now the parts' properties and required keys are
+the type's, the definitions it extends are its `parents` (so the export writes what it inherits
+once, I52), and a one-part `allOf` reference is the reference. SchemaStore: 14,269 types from its
+1,072 schemas (13,371 before), 1,069 of which read back from their export unchanged; the other
+three (Renovate's, 15 MB of Turtle each) are over the 5 MB a file may be. Its test files that
+convert to records: 1,544 of 1,693 (1,463 before).
+
+  python oms/test_jsonschema_all_of.py
+"""
+import json
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from app import ontology_interchange as oi  # noqa: E402
+
+passed = 0
+
+
+def check(condition, label, payload=None):
+    global passed
+    assert condition, f"{label}: {payload}"
+    passed += 1
+
+
+SCHEMA = {
+    "title": "fleet", "type": "object",
+    "properties": {"vehicles": {"type": "array", "items": {"$ref": "#/definitions/Truck"}},
+                   "depot": {"allOf": [{"$ref": "#/definitions/Depot"}], "description": "where the fleet parks"}},
+    "definitions": {
+        "Vehicle": {"type": "object", "properties": {"plate": {"type": "string"}, "year": {"type": "integer"}}, "required": ["plate"]},
+        "Truck": {"allOf": [{"$ref": "#/definitions/Vehicle"},
+                            {"type": "object", "properties": {"axles": {"type": "integer"}}, "required": ["axles"]},
+                            {"not": {"required": ["wings"]}}]},
+        "Depot": {"type": "object", "properties": {"city": {"type": "string"}}},
+    },
+}
+result = oi.import_text(json.dumps(SCHEMA), "jsonschema", package_id="fleet")
+types = {item["id"]: item for item in result.manifest["object_types"]}
+truck = types.get("Truck")
+check(truck is not None and {"plate", "year", "axles"} <= set(truck["properties"]), "a composed definition is an object type with every part's properties", types.keys())
+check(truck["properties"]["plate"]["required"] and truck["properties"]["axles"]["required"] and not truck["properties"]["year"]["required"],
+      "and every part's required keys", truck["properties"])
+check(truck.get("parents") == ["Vehicle"], "the definition it extends is its parent", truck.get("parents"))
+links = {link["id"]: link for link in result.manifest["link_types"]}
+check(links.get("vehicles", {}).get("target_object_type_id") == "Truck", "a list of the composed type is a link to it", links)
+check(links.get("depot", {}).get("target_object_type_id") == "Depot", "a one-part allOf reference is a link", links)
+
+turtle = oi.export_manifest(result.manifest, package_id="fleet", version="1.0.0", fmt="turtle")
+back = oi.import_text(turtle, "turtle", package_id="fleet").manifest
+check(back["object_types"] == result.manifest["object_types"] and back["link_types"] == result.manifest["link_types"],
+      "the export reads back unchanged", None)
+check(turtle.count("fleet:1.0.0:Vehicle-plate") + turtle.count("Vehicle-plate") >= 1 and "Truck-plate" not in turtle,
+      "the inherited property is written once, on the parent", None)
+
+records = oi.jsonschema_instances_to_records(SCHEMA, {"vehicles": [{"plate": "BC-1", "axles": 3}], "depot": {"city": "Surrey"}}, id_prefix="f:")
+check(records["counts"] == {"fleet": 1, "Truck": 1, "Depot": 1} and sum(records["link_counts"].values()) == 2,
+      "a document of the composed types is its records", records["counts"])
+ROOT = {"allOf": [{"$ref": "#/definitions/Vehicle"}], "title": "car", "definitions": SCHEMA["definitions"]}
+check(oi.jsonschema_instances_to_records(ROOT, {"plate": "X"})["counts"] == {"car": 1}, "a root composed with allOf takes one document")
+
+print(f"test_jsonschema_all_of: {passed} checks passed")

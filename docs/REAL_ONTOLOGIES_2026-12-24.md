@@ -117,6 +117,10 @@ turned into records with their schema: 12 converted, because one document was ta
 types; since I71, 1,463 of the 1,693 that are JSON do, as 13,598 records and 18,278 links. The
 others have a root of `allOf`, `anyOf` or `oneOf`, or use only keys the root does not declare.
 
+Since I72 an `allOf` composition is one type: the schemas give 14,269 types and 168,274
+properties, 1,069 of the 1,072 read back from their export unchanged (Renovate's three export as
+15 MB of Turtle each, over the 5 MB a file may be), and 1,544 of the test files convert.
+
 ## How to repeat it
 
 Each repository is public. Clone only the paths named above, for example
