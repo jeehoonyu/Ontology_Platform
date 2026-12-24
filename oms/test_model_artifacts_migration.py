@@ -13,7 +13,7 @@ import tempfile
 from sqlalchemy import create_engine, inspect, text
 from tier_b_evidence import current_head
 
-PRIOR = "0073_submission_measured_metrics"
+PRIOR = "0074_webhook_deliveries"
 TABLE = "model_submissions"
 COLUMNS = ("model_kind", "model_artifact", "model_endpoint", "secret_ref")
 SEED = [

@@ -15,7 +15,7 @@ a submission names its own HTTP model endpoint. `model_submissions` gains:
 The downgrade drops all four columns.
 
 Revision ID: 0075_model_artifacts
-Revises: 0073_submission_measured_metrics
+Revises: 0074_webhook_deliveries
 """
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision = "0075_model_artifacts"
-down_revision = "0073_submission_measured_metrics"
+down_revision = "0074_webhook_deliveries"
 branch_labels = None
 depends_on = None
 
