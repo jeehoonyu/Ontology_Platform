@@ -1601,9 +1601,23 @@ def triples_to_manifest(triples: List[Triple], *, package_id: str) -> ImportResu
             manifest["dependencies"].append(dependency)
         return f"{package}:{type_id}"
 
+    def inherited(prop: Any, predicate: str) -> List[Term]:
+        """A property's own rdfs:domain or rdfs:range, or, where it states none, the nearest
+        super-property's (I46): in RDFS a sub-property's statements entail its super's, so the
+        super's domain and range hold for it too."""
+        seen, frontier = {prop}, [prop]
+        while frontier:
+            found = [value for term in frontier for value in graph.values(term, predicate)]
+            if found:
+                return found
+            frontier = [parent for term in frontier for parent in graph.values(term, RDFS + "subPropertyOf")
+                        if isinstance(parent, IRI) and parent not in seen]
+            seen.update(frontier)
+        return []
+
     def domains(prop: Any) -> List[IRI]:
         found: List[IRI] = []
-        for domain in graph.values(prop, RDFS + "domain"):
+        for domain in inherited(prop, RDFS + "domain"):
             if isinstance(domain, IRI):
                 found.append(domain)
             elif isinstance(domain, BNode):
@@ -1618,7 +1632,7 @@ def triples_to_manifest(triples: List[Triple], *, package_id: str) -> ImportResu
     property_names: Dict[Tuple[IRI, IRI], str] = {}
     datatype_props = [subject for subject in graph.by_subject if isinstance(subject, IRI) and subject not in own_subjects and (
         OWL + "DatatypeProperty" in graph.types(subject)
-        or any(_data_range(graph, rng)[0] for rng in graph.values(subject, RDFS + "range"))
+        or any(_data_range(graph, rng)[0] for rng in inherited(subject, RDFS + "range"))
     )]
     for prop in sorted(datatype_props, key=lambda term: term.value):
         targets = [domain for domain in domains(prop) if domain in new_types]
@@ -1629,7 +1643,7 @@ def triples_to_manifest(triples: List[Triple], *, package_id: str) -> ImportResu
             continue
         if len(graph.values(prop, RDFS + "domain")) > 1:
             note("MULTIPLE_DOMAINS", prop, "OWL reads several domains as their intersection; the property was added to each class instead")
-        ranges = graph.values(prop, RDFS + "range")
+        ranges = inherited(prop, RDFS + "range")
         range_term = next((rng for rng in ranges if isinstance(rng, IRI)), None) or next(iter(ranges), None)
         datatype, range_rules, not_carried = _data_range(graph, range_term)
         for other in ranges:
@@ -1673,7 +1687,7 @@ def triples_to_manifest(triples: List[Triple], *, package_id: str) -> ImportResu
     link_ids = {str(item.get("id")) for item in manifest["link_types"]}
     object_props = [subject for subject in graph.by_subject if isinstance(subject, IRI) and subject not in own_subjects and (
         OWL + "ObjectProperty" in graph.types(subject)
-        or any(isinstance(rng, IRI) and rng in new_types for rng in graph.values(subject, RDFS + "range"))
+        or any(isinstance(rng, IRI) and rng in new_types for rng in inherited(subject, RDFS + "range"))
     ) and subject not in datatype_set]
     inverse_seen: set = set()
     link_by_prop: Dict[IRI, Dict[str, Any]] = {}
@@ -1692,7 +1706,7 @@ def triples_to_manifest(triples: List[Triple], *, package_id: str) -> ImportResu
         # An end may be another platform package's type, named by that version's IRI: it
         # becomes `<package_id>:<type_id>` and the package a dependency (I22).
         sources = [domain for domain in domains(prop) if domain in new_types or dependency_type(domain)]
-        targets = [rng for rng in graph.values(prop, RDFS + "range") if isinstance(rng, IRI)
+        targets = [rng for rng in inherited(prop, RDFS + "range") if isinstance(rng, IRI)
                    and (rng in new_types or dependency_type(rng))]
         if not any(end in new_types for end in sources + targets):
             sources, targets = [], []

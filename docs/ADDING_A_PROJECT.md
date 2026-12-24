@@ -14,6 +14,7 @@ installed into whichever project needs it. I6 of
 | `owl:DatatypeProperty`, or any property whose `rdfs:range` is a datatype | a property of each class in its `rdfs:domain` (an `owl:unionOf` domain gives it to each member); the XML Schema range picks the base type |
 | a range such as `xsd:integer[> 0]` (`owl:onDatatype` with `owl:withRestrictions`), `owl:oneOf` over literals, or a named `rdfs:Datatype` defined by either | the property's bounds, lengths, pattern or allowed values (I35) |
 | `rdfs:subClassOf` | the subclass also receives its superclasses' properties, and its key |
+| `rdfs:subPropertyOf` | a sub-property with no domain or range of its own takes its super-property's |
 | `owl:Restriction` on a class (`owl:minCardinality`, `owl:cardinality`, `owl:someValuesFrom`, `owl:maxCardinality 1`), also inside an `owl:equivalentClass` intersection | required and single-valued properties, read as the SHACL shapes below would be (I29) |
 | `owl:hasKey` with one property | the type's primary key (I36) |
 | `owl:InverseFunctionalProperty` on a data property | the property is unique across the type's objects (I38) |
