@@ -72,6 +72,24 @@ check("kind" not in types["Equity"]["properties"] and "RESTRICTION_NOT_CARRIED" 
       "owl:hasValue has no form here and is reported", codes)
 check("RESTRICTIONS_READ_AS_SHAPES" in codes, "and the report says the restrictions were read as shapes", codes)
 
+# A defined class: owl:equivalentClass with an intersection of a class and restrictions.
+defined = oi.import_text(PREFIXES + """
+ex:Bond a owl:Class ;
+  rdfs:subClassOf [ a owl:Restriction ; owl:onProperty ex:isin ; owl:cardinality 1 ] .
+ex:CallableBond a owl:Class ;
+  owl:equivalentClass [ a owl:Class ; owl:intersectionOf ( ex:Bond
+      [ a owl:Restriction ; owl:onProperty ex:callDate ; owl:someValuesFrom xsd:date ] ) ] .
+ex:Perpetual a owl:Class ;
+  owl:equivalentClass [ a owl:Restriction ; owl:onProperty ex:maturity ; owl:maxCardinality 0 ] .
+""", "turtle", package_id="m").manifest
+defined_types = {item["id"]: item for item in defined["object_types"]}
+check(defined_types["CallableBond"]["properties"]["isin"]["required"] is True
+      and defined_types["CallableBond"]["properties"]["callDate"]["required"] is True
+      and defined_types["CallableBond"]["properties"]["callDate"]["base_type"] == "date",
+      "a defined class inherits its named member's rules and takes its restrictions", defined_types["CallableBond"]["properties"])
+check("maturity" not in defined_types["Perpetual"]["properties"],
+      "a maximum cardinality of 0 forbids a property, so it is not declared", defined_types["Perpetual"]["properties"])
+
 # The same restrictions as Protégé saves them, in RDF/XML.
 RDFXML = """<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:rdfs="http://www.w3.org/2000/01/rdf-schema#"
      xmlns:owl="http://www.w3.org/2002/07/owl#" xml:base="https://example.org/m">

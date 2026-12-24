@@ -1190,11 +1190,24 @@ def _restrictions_as_shapes(triples: List[Triple]) -> Tuple[List[Triple], List[D
     graph = _Graph(triples)
     notes: List[Dict[str, str]] = []
     gathered: Dict[Tuple[IRI, IRI], Dict[str, Any]] = {}
+    extra: List[Triple] = []
     read = 0
     for subject, predicates in list(graph.by_subject.items()):
         if not isinstance(subject, IRI):
             continue
-        for restriction in predicates.get(RDFS + "subClassOf", []):
+        # A defined class, `C owl:equivalentClass [ owl:intersectionOf ( N R ... ) ]`, is a
+        # subclass of each member: its named classes become superclasses (so their properties
+        # are inherited) and its restrictions apply as if stated with rdfs:subClassOf.
+        superclasses: List[Term] = list(predicates.get(RDFS + "subClassOf", []))
+        for equivalent in predicates.get(OWL + "equivalentClass", []):
+            members = graph.items(graph.one(equivalent, OWL + "intersectionOf")) if isinstance(equivalent, BNode) else []
+            if isinstance(equivalent, BNode) and OWL + "Restriction" in graph.types(equivalent):
+                members = [equivalent]
+            for member in members:
+                superclasses.append(member)
+                if isinstance(member, IRI) and member != subject:
+                    extra.append((subject, IRI(RDFS + "subClassOf"), member))
+        for restriction in superclasses:
             if not isinstance(restriction, BNode) or OWL + "Restriction" not in graph.types(restriction):
                 continue
             on_property = graph.one(restriction, OWL + "onProperty")
@@ -1222,8 +1235,11 @@ def _restrictions_as_shapes(triples: List[Triple]) -> Tuple[List[Triple], List[D
                     if predicate == "someValuesFrom":
                         entry["min"] = max(entry["min"] or 0, 1)
                     break
-    extra: List[Triple] = []
     for counter, ((subject, on_property), entry) in enumerate(sorted(gathered.items(), key=lambda item: (item[0][0].value, item[0][1].value)), 1):
+        if entry["max"] == 0:
+            notes.append({"code": "RESTRICTION_NOT_CARRIED", "subject": subject.value,
+                          "message": f"a maximum cardinality of 0 forbids {on_property.value} on this class, which has no form here"})
+            continue
         filler = entry["filler"]
         if filler is None and OWL + "ObjectProperty" in graph.types(on_property):
             ranged = graph.one(on_property, RDFS + "range")
