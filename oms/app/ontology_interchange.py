@@ -286,6 +286,14 @@ def _term(base: str, *parts: str) -> str:
     return base + "-".join(parts)
 
 
+def _link_term(base: str, link_id: str, type_ids: Any) -> str:
+    """A link type's IRI: the package base and its id, unless an object type has the same id
+    (JSON Schema's `env` property of type `env`, as 107 of SchemaStore's schemas have), when
+    one IRI would be both a class and a property and the class would be lost on reading it back
+    (I70). Then it is `link.<id>`; a dot is in no type or property id, so it meets nothing."""
+    return base + ("link." + link_id if link_id in type_ids else link_id)
+
+
 def _owl_data_range(spec: Dict[str, Any], datatype: str) -> Optional[Node]:
     """A property's enumeration or facets as an OWL 2 data range, or None when it has neither.
 
@@ -352,6 +360,7 @@ def manifest_to_nodes(manifest: Dict[str, Any], *, package_id: str, version: str
                 return package_base(dependency, dependency_versions[dependency]) + type_id
         return _term(base, text)
 
+    type_ids = {str(item.get("id", "")) for item in object_types}
     links_from: Dict[str, List[Dict[str, Any]]] = {}
     for link in link_types:
         links_from.setdefault(str(link.get("source_object_type_id")), []).append(link)
@@ -460,7 +469,7 @@ def manifest_to_nodes(manifest: Dict[str, Any], *, package_id: str, version: str
         for link in links_from.get(type_id, []):
             cardinality = str(link.get("cardinality") or "MANY_TO_MANY")
             link_shape: List[Tuple[str, Any]] = [
-                (SH + "path", IRI(_term(base, str(link.get("id", ""))))),
+                (SH + "path", IRI(_link_term(base, str(link.get("id", "")), type_ids))),
                 (SH + "class", IRI(type_iri(link.get("target_object_type_id", "")))),
             ]
             if cardinality in {"MANY_TO_ONE", "ONE_TO_ONE"}:
@@ -471,7 +480,7 @@ def manifest_to_nodes(manifest: Dict[str, Any], *, package_id: str, version: str
         nodes[class_iri] = Node(class_pairs)
 
     for position, link in enumerate(link_types):
-        link_iri = _term(base, str(link.get("id", "")))
+        link_iri = _link_term(base, str(link.get("id", "")), type_ids)
         cardinality = str(link.get("cardinality") or "MANY_TO_MANY")
         pairs: List[Tuple[str, Any]] = [
             (RDF_TYPE, IRI(OWL + "ObjectProperty")),
@@ -746,6 +755,7 @@ def export_objects(manifest: Dict[str, Any], *, package_id: str, version: str, n
     """
     base = package_base(package_id, version)
     object_types = [item for item in manifest.get("object_types") or [] if isinstance(item, dict)]
+    object_type_ids = {str(item.get("id", "")) for item in object_types}
     by_type = {str(item.get("id")): item for item in object_types}
     hierarchy = _Hierarchy(object_types)
     prefix = f"{namespace}__"
@@ -789,7 +799,7 @@ def export_objects(manifest: Dict[str, Any], *, package_id: str, version: str, n
         link_id = link_type[len(prefix):] if link_type.startswith(prefix) else link_type
         subject = object_iri(package_id, version, source)
         if subject in nodes:
-            nodes[subject].pairs.append((_term(base, link_id), IRI(object_iri(package_id, version, target))))
+            nodes[subject].pairs.append((_link_term(base, link_id, object_type_ids), IRI(object_iri(package_id, version, target))))
     if fmt == "turtle":
         return to_turtle(nodes, base=base)
     if fmt == "jsonld":
@@ -2819,7 +2829,8 @@ def _model_link_index(triples: List[Triple], graph: "_Graph",
     by_name: Dict[str, List[IRI]] = {}
     for subject in graph.subjects_of_type(OWL + "ObjectProperty", RDF + "Property"):
         if isinstance(subject, IRI):
-            by_name.setdefault(local_name(subject.value), []).append(subject)
+            # A link this platform wrote under `link.<id>` (I70) is found by its id.
+            by_name.setdefault(re.sub(r"^link\.", "", local_name(subject.value)), []).append(subject)
     declared_inverse_of: Dict[Any, List[IRI]] = {}
     for other, predicates in graph.by_subject.items():
         if isinstance(other, IRI):

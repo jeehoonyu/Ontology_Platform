@@ -104,6 +104,14 @@ a boolean or number for a text property (24), several values of a one-value prop
 an individual of several types (5). Each example takes about 0.3 s, most of it reading the
 model.
 
+## SchemaStore's JSON Schemas
+
+SchemaStore (`src/schemas/json`, 1,077 schemas for configuration files of every kind) is the
+largest public set of JSON Schemas. Each was imported with the JSON Schema reader and its Turtle
+export read back: 1,072 import (five are over the 5 MB input limit), as 13,371 types, 111,077
+properties and 14,814 links, and none fails otherwise. 107 did not read back the same, because a
+type and a link shared an id; since I70 all 1,072 do.
+
 ## How to repeat it
 
 Each repository is public. Clone only the paths named above, for example
