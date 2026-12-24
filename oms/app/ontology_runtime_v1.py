@@ -8,6 +8,7 @@ and allows old clients to continue operating during the OntologyOS transition.
 from __future__ import annotations
 
 import base64
+from contextlib import contextmanager
 import hashlib
 import json
 import math
@@ -1184,6 +1185,92 @@ def materialize_semantic_definitions(
     return {"status": "COMPILED", "project_id": project_id, "revision_id": revision_id, "counts": counts, "checksum": checksum}
 
 
+_INTERVAL_BATCH = "ontology_runtime_v1.interval_batch"
+
+
+@contextmanager
+def batched_interval_closes(db: Session):
+    """Close superseded valid-time intervals for a whole batch of writes at once.
+
+    `_close_prior_interval` closes, for each object's new version, the open interval of the
+    version before it: an event the same transaction added, found by walking the session's
+    pending rows, and a stored event, with one UPDATE per object. A bulk writer (a pipeline
+    delivery, a hydrate) pays that UPDATE once per updated object and the walk once per
+    object over every pending row. Inside this block the pending events are indexed once by
+    object, and each object's first boundary is recorded instead of updated; on a normal exit
+    the stored rows are closed in one UPDATE per boundary and 250 objects, applying each
+    object's boundaries in the order its writes recorded them. Every event ends
+    with the same `valid_from`, `valid_to` and `transaction_time` as it would without the
+    block (docs/DESIGN_BATCHED_JOIN_AND_INTERVAL_CLOSE_2026-12-23.md, section 2).
+
+    The stored rows' `valid_to` is not set until the block ends, so code inside it must not
+    read it. On an exception the closes recorded so far are still applied before it
+    propagates, so a caller that commits a partial batch sees what it saw before.
+    """
+    if db.info.get(_INTERVAL_BATCH) is not None:
+        yield
+        return
+    pending: Dict[tuple, List[ObjectChangeEvent]] = {}
+    for row in list(db.new):
+        if isinstance(row, ObjectChangeEvent):
+            pending.setdefault((row.project_id, row.object_id), []).append(row)
+    # Every event the batch closes from its index, including those pending before it began,
+    # is kept out of the stored UPDATE, which would otherwise also see it once flushed.
+    batch = {"pending": pending, "stored": {},
+             "added": {(key, row.id) for key, rows in pending.items() for row in rows}}
+    db.info[_INTERVAL_BATCH] = batch
+    try:
+        yield
+    except BaseException:
+        db.info.pop(_INTERVAL_BATCH, None)
+        # A caller that keeps a partial batch (a backfill records the failure and commits)
+        # keeps today's result: every write before the failure had already closed its
+        # interval. If the session cannot run the UPDATE, the caller must roll back anyway,
+        # and the original error is the one to report.
+        try:
+            _apply_batch(db, batch)
+        except Exception:
+            pass
+        raise
+    db.info.pop(_INTERVAL_BATCH, None)
+    _apply_batch(db, batch)
+
+
+def _apply_batch(db: Session, batch: Dict[str, Any]) -> None:
+    added_by_object: Dict[tuple, List[str]] = {}
+    for key, event_id in batch["added"]:
+        added_by_object.setdefault(key, []).append(event_id)
+    # Each object's boundaries are applied in the order its writes recorded them, as the
+    # per-write UPDATEs were; round r runs every object's r-th boundary. A delivery writes each
+    # object once with one `now`, so there is one round and usually one boundary.
+    rounds = max((len(boundaries) for boundaries in batch["stored"].values()), default=0)
+    for round_index in range(rounds):
+        by_boundary: Dict[tuple, List[str]] = {}
+        for (project_id, object_id), boundaries in batch["stored"].items():
+            if round_index < len(boundaries):
+                by_boundary.setdefault((project_id, boundaries[round_index]), []).append(object_id)
+        _apply_stored_closes(db, by_boundary, added_by_object)
+
+
+def _apply_stored_closes(db: Session, by_boundary: Dict[tuple, List[str]], added_by_object: Dict[tuple, List[str]]) -> None:
+    for (project_id, boundary), object_ids in sorted(by_boundary.items()):
+        object_ids = sorted(object_ids)
+        for start in range(0, len(object_ids), 250):
+            chunk = object_ids[start:start + 250]
+            # Events this batch added, if a flush stored them meanwhile, were already closed
+            # (or left open, as the newest) from the index; the UPDATE leaves them alone.
+            added = sorted(event_id for object_id in chunk for event_id in added_by_object.get((project_id, object_id), []))
+            query = db.query(ObjectChangeEvent).filter(
+                ObjectChangeEvent.project_id == project_id,
+                ObjectChangeEvent.object_id.in_(chunk),
+                ObjectChangeEvent.valid_to.is_(None),
+                ObjectChangeEvent.valid_from <= boundary,
+            )
+            if added:
+                query = query.filter(ObjectChangeEvent.id.notin_(added))
+            query.update({"valid_to": boundary}, synchronize_session=False)
+
+
 def _close_prior_interval(db: Session, project_id: str, object_id: str, boundary: int) -> int:
     """Close the valid-time interval this event supersedes.
 
@@ -1206,6 +1293,20 @@ def _close_prior_interval(db: Session, project_id: str, object_id: str, boundary
     whose `valid_from` precedes an already-closed interval leaves that interval
     alone.
     """
+    batch = db.info.get(_INTERVAL_BATCH)
+    if batch is not None:
+        # Inside `batched_interval_closes`: the events this transaction added are closed now,
+        # from the batch's index, exactly as the walk below would; the UPDATE for stored rows
+        # waits until the batch ends.
+        closed = 0
+        for pending in batch["pending"].get((project_id, object_id), []):
+            if pending.valid_to is None and pending.valid_from <= boundary:
+                pending.valid_to = boundary
+                closed += 1
+        boundaries = batch["stored"].setdefault((project_id, object_id), [])
+        if not boundaries or boundaries[-1] != boundary:
+            boundaries.append(boundary)
+        return closed
     closed = 0
     for pending in list(db.new):
         if (isinstance(pending, ObjectChangeEvent)
@@ -1276,6 +1377,10 @@ def record_object_change(
         transaction_time=now,
     )
     db.add(row)
+    batch = db.info.get(_INTERVAL_BATCH)
+    if batch is not None:
+        batch["pending"].setdefault((row.project_id, row.object_id), []).append(row)
+        batch["added"].add(((row.project_id, row.object_id), row.id))
     # Import lazily so the semantic runtime does not depend on transport setup
     # during module initialization or partial-schema compatibility tests.
     from . import event_outbox

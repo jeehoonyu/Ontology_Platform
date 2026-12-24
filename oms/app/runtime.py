@@ -2319,83 +2319,86 @@ def hydrate_objects(
                 models.ObjectInstance.id.in_(unique_ids[start:start + 500])).all():
             existing_by_id[row.id] = row
 
-    for record in records:
-        object_id = _object_id_for(record)
-        if not object_id:
-            raise ValueError("map_to_ontology step could not resolve object id")
+    # Superseded valid-time intervals are closed for the whole hydrate at once
+    # (DESIGN_BATCHED_JOIN_AND_INTERVAL_CLOSE section 2).
+    with ontology_runtime_v1.batched_interval_closes(db):
+        for record in records:
+            object_id = _object_id_for(record)
+            if not object_id:
+                raise ValueError("map_to_ontology step could not resolve object id")
 
-        properties = {
-            target: resolve_value(source_expr, record)
-            for target, source_expr in property_map.items()
-        } if property_map else dict(record)
-        if step.get("omit_nulls"):
-            properties = {key: value for key, value in properties.items() if value is not None}
+            properties = {
+                target: resolve_value(source_expr, record)
+                for target, source_expr in property_map.items()
+            } if property_map else dict(record)
+            if step.get("omit_nulls"):
+                properties = {key: value for key, value in properties.items() if value is not None}
 
-        # Checked here rather than left to the chokepoint so the contract this
-        # function has always had survives: pipeline execution catches ValueError,
-        # and a 422 raised from inside the write would pass straight through it.
-        errors = validate_object_properties(object_type, properties,
-                                            schema=resolve_schema(object_type))
-        if errors:
-            raise ValueError("; ".join(errors))
+            # Checked here rather than left to the chokepoint so the contract this
+            # function has always had survives: pipeline execution catches ValueError,
+            # and a 422 raised from inside the write would pass straight through it.
+            errors = validate_object_properties(object_type, properties,
+                                                schema=resolve_schema(object_type))
+            if errors:
+                raise ValueError("; ".join(errors))
 
-        existing = existing_by_id.get(str(object_id))
-        lineage = {
-            "source_asset_id": source_asset_id,
-            "pipeline_id": pipeline_id,
-            "pipeline_run_id": run_id,
-            "operation": "map_to_ontology",
-        }
-        if existing:
-            if existing.project_id != object_type.project_id:
-                raise ValueError(f"ObjectInstance '{object_id}' belongs to another project; object ids are unique "
-                                 "across projects, so prefix this project's ids (a namespace_id step, or id_prefix "
-                                 "when converting RDF records)")
-            # An object of another type holding the id was updated with this type's
-            # properties, validated against this type's schema, and kept its own type.
-            # Pipeline Builder rejects the same row as OBJECT_ID_CONFLICT.
-            if existing.object_type_id != object_type_id:
-                raise ValueError(f"ObjectInstance '{object_id}' belongs to another object type")
-            if not upsert:
-                raise ValueError(f"ObjectInstance '{object_id}' already exists")
-            existing.source_asset_id = source_asset_id
-            object_writes.update_object(
-                db,
-                existing,
-                properties=properties,
-                schema=resolve_schema(object_type),
-                actor="pipeline",
-                event_type="pipeline.object.updated",
-                source_type="pipeline_run",
-                source_id=run_id,
-                lineage=lineage,
-                evidence={"pipeline_id": pipeline_id, "pipeline_run_id": run_id,
-                          "source_asset_id": source_asset_id},
-            )
-            updated += 1
-        else:
-            object_writes.create_object(
-                db,
-                object_id=str(object_id),
-                object_type_id=object_type_id,
-                project_id=object_type.project_id,
-                properties=properties,
-                schema=resolve_schema(object_type),
-                source_asset_id=source_asset_id,
-                lineage=lineage,
-                actor="pipeline",
-                event_type="pipeline.object.created",
-                source_type="pipeline_run",
-                source_id=run_id,
-                evidence={"pipeline_id": pipeline_id, "pipeline_run_id": run_id,
-                          "source_asset_id": source_asset_id},
-                object_type=object_type,
-            )
-            materialized += 1
+            existing = existing_by_id.get(str(object_id))
+            lineage = {
+                "source_asset_id": source_asset_id,
+                "pipeline_id": pipeline_id,
+                "pipeline_run_id": run_id,
+                "operation": "map_to_ontology",
+            }
+            if existing:
+                if existing.project_id != object_type.project_id:
+                    raise ValueError(f"ObjectInstance '{object_id}' belongs to another project; object ids are unique "
+                                     "across projects, so prefix this project's ids (a namespace_id step, or id_prefix "
+                                     "when converting RDF records)")
+                # An object of another type holding the id was updated with this type's
+                # properties, validated against this type's schema, and kept its own type.
+                # Pipeline Builder rejects the same row as OBJECT_ID_CONFLICT.
+                if existing.object_type_id != object_type_id:
+                    raise ValueError(f"ObjectInstance '{object_id}' belongs to another object type")
+                if not upsert:
+                    raise ValueError(f"ObjectInstance '{object_id}' already exists")
+                existing.source_asset_id = source_asset_id
+                object_writes.update_object(
+                    db,
+                    existing,
+                    properties=properties,
+                    schema=resolve_schema(object_type),
+                    actor="pipeline",
+                    event_type="pipeline.object.updated",
+                    source_type="pipeline_run",
+                    source_id=run_id,
+                    lineage=lineage,
+                    evidence={"pipeline_id": pipeline_id, "pipeline_run_id": run_id,
+                              "source_asset_id": source_asset_id},
+                )
+                updated += 1
+            else:
+                object_writes.create_object(
+                    db,
+                    object_id=str(object_id),
+                    object_type_id=object_type_id,
+                    project_id=object_type.project_id,
+                    properties=properties,
+                    schema=resolve_schema(object_type),
+                    source_asset_id=source_asset_id,
+                    lineage=lineage,
+                    actor="pipeline",
+                    event_type="pipeline.object.created",
+                    source_type="pipeline_run",
+                    source_id=run_id,
+                    evidence={"pipeline_id": pipeline_id, "pipeline_run_id": run_id,
+                              "source_asset_id": source_asset_id},
+                    object_type=object_type,
+                )
+                materialized += 1
 
-        next_record = dict(record)
-        next_record["_ontology_object_id"] = str(object_id)
-        hydrated_records.append(next_record)
+            next_record = dict(record)
+            next_record["_ontology_object_id"] = str(object_id)
+            hydrated_records.append(next_record)
 
     return hydrated_records, {"materialized_objects": materialized, "updated_objects": updated}
 

@@ -1616,64 +1616,67 @@ def _execute_ontology_contract(
             # not fail a write the recorder itself would not have failed.
             pass
         live_schema = object_writes.schema_resolver(db)(object_type)
-        for _row_index, _row, object_id, mapped_properties, existing in accepted:
-            if existing:
-                before = dict(existing.properties or {})
-                after = {**before, **mapped_properties}
-                lifecycle_changed = bool(
-                    materialization_id and (
-                        existing.materialization_id != materialization_id
-                        or not existing.is_active
-                        or existing.retired_at is not None
+        # Superseded valid-time intervals are closed for the whole delivery at once, not one
+        # UPDATE per updated object (DESIGN_BATCHED_JOIN_AND_INTERVAL_CLOSE section 2).
+        with ontology_runtime_v1.batched_interval_closes(db):
+            for _row_index, _row, object_id, mapped_properties, existing in accepted:
+                if existing:
+                    before = dict(existing.properties or {})
+                    after = {**before, **mapped_properties}
+                    lifecycle_changed = bool(
+                        materialization_id and (
+                            existing.materialization_id != materialization_id
+                            or not existing.is_active
+                            or existing.retired_at is not None
+                        )
                     )
-                )
-                if after == before and not lifecycle_changed:
-                    unchanged_count += 1
+                    if after == before and not lifecycle_changed:
+                        unchanged_count += 1
+                    else:
+                        was_active = existing.is_active
+                        existing.properties = after
+                        existing.source_asset_id = config.get("source_asset_id") or existing.source_asset_id
+                        existing.materialization_id = materialization_id or existing.materialization_id
+                        existing.is_active = True
+                        existing.retired_at = None
+                        existing.lineage = {
+                            **(existing.lineage or {}), "pipeline_builder_graph_id": graph.id,
+                            "node_id": node_id, "field_lineage": field_lineage,
+                            **({
+                                "materialization_id": materialization_id,
+                                "materialization_active": True,
+                                "retired_by_materialization_id": None,
+                            } if materialization_id else {}),
+                        }
+                        existing.updated_at = _now()
+                        updated_count += 1
+                        event_type = "pipeline_builder.object.reactivated" if not was_active else (
+                            "pipeline_builder.object.rematerialized" if after == before else "pipeline_builder.object.updated"
+                        )
+                        decision_intelligence.record_object_snapshot(db, existing, event_type=event_type, actor="pipeline_builder", source_type="pipeline_builder_graph", source_id=graph.id)
+                        ontology_runtime_v1.record_object_change(
+                            db, existing, before_state=before, event_type=event_type,
+                            actor="pipeline_builder", source_type="pipeline_builder_graph", source_id=graph.id,
+                            evidence={"node_id": node_id, "field_lineage": field_lineage, "materialization_id": materialization_id},
+                        )
                 else:
-                    was_active = existing.is_active
-                    existing.properties = after
-                    existing.source_asset_id = config.get("source_asset_id") or existing.source_asset_id
-                    existing.materialization_id = materialization_id or existing.materialization_id
-                    existing.is_active = True
-                    existing.retired_at = None
-                    existing.lineage = {
-                        **(existing.lineage or {}), "pipeline_builder_graph_id": graph.id,
-                        "node_id": node_id, "field_lineage": field_lineage,
-                        **({
-                            "materialization_id": materialization_id,
-                            "materialization_active": True,
-                            "retired_by_materialization_id": None,
-                        } if materialization_id else {}),
-                    }
-                    existing.updated_at = _now()
-                    updated_count += 1
-                    event_type = "pipeline_builder.object.reactivated" if not was_active else (
-                        "pipeline_builder.object.rematerialized" if after == before else "pipeline_builder.object.updated"
-                    )
-                    decision_intelligence.record_object_snapshot(db, existing, event_type=event_type, actor="pipeline_builder", source_type="pipeline_builder_graph", source_id=graph.id)
-                    ontology_runtime_v1.record_object_change(
-                        db, existing, before_state=before, event_type=event_type,
-                        actor="pipeline_builder", source_type="pipeline_builder_graph", source_id=graph.id,
+                    created = object_writes.create_object(
+                        db, object_id=object_id, project_id=graph.project_id,
+                        object_type_id=object_type_id,
+                        properties=mapped_properties, source_asset_id=config.get("source_asset_id"),
+                        materialization_id=materialization_id, is_active=True, retired_at=None,
+                        lineage={
+                            "pipeline_builder_graph_id": graph.id, "node_id": node_id,
+                            "field_lineage": field_lineage,
+                            **({"materialization_id": materialization_id, "materialization_active": True} if materialization_id else {}),
+                        },
+                        actor="pipeline_builder",
+                        event_type="pipeline_builder.object.created",
+                        source_type="pipeline_builder_graph", source_id=graph.id,
                         evidence={"node_id": node_id, "field_lineage": field_lineage, "materialization_id": materialization_id},
+                        now=_now(), object_type=object_type, schema=live_schema,
                     )
-            else:
-                created = object_writes.create_object(
-                    db, object_id=object_id, project_id=graph.project_id,
-                    object_type_id=object_type_id,
-                    properties=mapped_properties, source_asset_id=config.get("source_asset_id"),
-                    materialization_id=materialization_id, is_active=True, retired_at=None,
-                    lineage={
-                        "pipeline_builder_graph_id": graph.id, "node_id": node_id,
-                        "field_lineage": field_lineage,
-                        **({"materialization_id": materialization_id, "materialization_active": True} if materialization_id else {}),
-                    },
-                    actor="pipeline_builder",
-                    event_type="pipeline_builder.object.created",
-                    source_type="pipeline_builder_graph", source_id=graph.id,
-                    evidence={"node_id": node_id, "field_lineage": field_lineage, "materialization_id": materialization_id},
-                    now=_now(), object_type=object_type, schema=live_schema,
-                )
-                created_count += 1
+                    created_count += 1
     else:
         for _row_index, _row, _object_id, mapped_properties, existing in accepted:
             if not existing:
