@@ -191,7 +191,8 @@ equity = types["Equity"]["properties"]
 check(equity["ticker"]["required"] is True and equity["ticker"]["pattern"] == "^[A-Z]+$" and equity["ticker"]["display_name"] == "Ticker symbol",
       "a SHACL property shape declares a property OWL never mentioned", equity["ticker"])
 check(equity["shares"]["base_type"] == "integer" and equity["shares"]["minimum"] == 0, "sh:minInclusive becomes minimum", equity["shares"])
-check("minimum" not in equity["price"], "an exclusive bound is not passed off as an inclusive one", equity["price"])
+check("minimum" not in equity["price"] and equity["price"]["exclusive_minimum"] == 0,
+      "an exclusive bound is carried as one, not passed off as an inclusive one (I26)", equity["price"])
 check(equity["board"]["enum"] == ["NYSE", "NASDAQ"], "sh:in becomes an enum", equity["board"])
 check(types["Bond"]["properties"]["rating"]["base_type"] == "string", "an unknown datatype is read as string")
 links = {item["id"]: item for item in manifest["link_types"]}
@@ -201,7 +202,7 @@ check(links["issuedBy"]["cardinality"] == "MANY_TO_ONE", "owl:FunctionalProperty
 check(links["primaryIssuer"]["cardinality"] == "MANY_TO_ONE" and links["primaryIssuer"]["target_object_type_id"] == "Issuer",
       "sh:class with sh:maxCount 1 becomes a many-to-one link", links["primaryIssuer"])
 codes = {note["code"] for note in foreign.report["notes"]}
-for code in ("NO_DOMAIN", "UNKNOWN_DATATYPE", "EXCLUSIVE_BOUND", "PATTERN_FLAGS", "COMPLEX_PATH", "INVERSE_MERGED",
+for code in ("NO_DOMAIN", "UNKNOWN_DATATYPE", "PATTERN_FLAGS", "COMPLEX_PATH", "INVERSE_MERGED",
              "IMPORT_NOT_FOLLOWED", "INDIVIDUALS_SKIPPED"):
     check(code in codes, f"what has no manifest form is reported: {code}", sorted(codes))
 
@@ -367,6 +368,7 @@ PYDANTIC = {
         "tags": {"title": "Tags", "type": "array", "items": {"type": "string"}},
         "note": {"anyOf": [{"type": "string", "maxLength": 280}, {"type": "null"}], "default": None, "title": "Note"},
         "edge": {"title": "Edge", "type": "number", "exclusiveMinimum": 0},
+        "lot": {"type": "integer", "multipleOf": 100},
     },
     "required": ["id", "action", "confidence", "issued", "ticker", "note"],
     "$defs": {
@@ -391,7 +393,8 @@ check(signal["issued"]["base_type"] == "timestamp" and types["Ticker"]["properti
 check(signal["note"]["required"] is False and signal["note"]["max_length"] == 280,
       "an Optional field (anyOf with null) is not required, and keeps its rule", signal["note"])
 check(signal["tags"]["base_type"] == "array", "an array of strings is an array property")
-check("minimum" not in signal["edge"], "exclusiveMinimum is not passed off as inclusive")
+check("minimum" not in signal["edge"] and signal["edge"]["exclusive_minimum"] == 0,
+      "exclusiveMinimum is carried as an exclusive bound, not passed off as inclusive (I26)", signal["edge"])
 check(types["Ticker"]["primary_key"] == "symbol" and types["Signal"]["primary_key"] == "id",
       "a required id or symbol is taken as the key, and the report says so")
 links = {item["id"]: item for item in schema_import.manifest["link_types"]}

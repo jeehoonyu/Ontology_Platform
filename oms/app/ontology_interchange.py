@@ -16,13 +16,15 @@ because those are the W3C Recommendations for exactly those two jobs:
     `owl:InverseFunctionalProperty` carry a link's cardinality.
   * SHACL Core (Recommendation, 20 July 2017) states what a valid instance looks
     like: `sh:minCount` / `sh:maxCount`, `sh:datatype`, `sh:class`,
-    `sh:minInclusive` / `sh:maxInclusive`, `sh:minLength` / `sh:maxLength`,
-    `sh:pattern` and `sh:in` -- the same seven constraints a property here can
-    declare (`required`, `minimum`, `maximum`, `min_length`, `max_length`,
+    `sh:minInclusive` / `sh:maxInclusive`, `sh:minExclusive` / `sh:maxExclusive`,
+    `sh:minLength` / `sh:maxLength`, `sh:pattern` and `sh:in` -- the same nine
+    constraints a property here can declare (`required`, `minimum`, `maximum`,
+    `exclusive_minimum`, `exclusive_maximum`, `min_length`, `max_length`,
     `pattern`, `enum`).
   * Turtle (Recommendation, 25 February 2014) and JSON-LD are the two RDF
     syntaxes people actually read and write; OWL 2 lists Turtle among its
-    syntaxes.
+    syntaxes. RDF/XML (RDF 1.1 XML Syntax, 25 February 2014) is the one syntax
+    OWL 2 requires a conformant tool to read, and is read too.
 
 What the mapping keeps, and how
 -------------------------------
@@ -260,6 +262,7 @@ def manifest_to_nodes(manifest: Dict[str, Any], *, package_id: str, version: str
             if base_type != "array":
                 shape.append((SH + "maxCount", _lit(1)))
             for key, predicate in (("minimum", "minInclusive"), ("maximum", "maxInclusive"),
+                                   ("exclusive_minimum", "minExclusive"), ("exclusive_maximum", "maxExclusive"),
                                    ("min_length", "minLength"), ("max_length", "maxLength")):
                 value = spec.get(key)
                 if isinstance(value, (int, float)) and not isinstance(value, bool):
@@ -1526,13 +1529,11 @@ def _apply_property_shape(graph: _Graph, target: IRI, property_shape: Term, new_
         spec["required"] = True
     if status:
         spec["status"] = status
-    for predicate, key in (("minInclusive", "minimum"), ("maxInclusive", "maximum"), ("minLength", "min_length"), ("maxLength", "max_length")):
+    for predicate, key in (("minInclusive", "minimum"), ("maxInclusive", "maximum"), ("minExclusive", "exclusive_minimum"),
+                           ("maxExclusive", "exclusive_maximum"), ("minLength", "min_length"), ("maxLength", "max_length")):
         value = _number(graph.one(property_shape, SH + predicate))
         if value is not None:
             spec[key] = value
-    for predicate in ("minExclusive", "maxExclusive"):
-        if graph.one(property_shape, SH + predicate) is not None:
-            note("EXCLUSIVE_BOUND", path, f"sh:{predicate} has no exact equivalent here (bounds are inclusive); not imported")
     pattern = _text(graph.one(property_shape, SH + "pattern"))
     if pattern:
         try:
@@ -1838,10 +1839,15 @@ def jsonschema_to_manifest(document: Dict[str, Any], *, package_id: str,
                 spec["display_name"] = str(prop["title"])
             if prop.get("description"):
                 spec["description"] = str(prop["description"])
-            for source, target_key in (("minimum", "minimum"), ("maximum", "maximum"), ("minLength", "min_length"), ("maxLength", "max_length")):
+            for source, target_key in (("minimum", "minimum"), ("maximum", "maximum"), ("exclusiveMinimum", "exclusive_minimum"),
+                                       ("exclusiveMaximum", "exclusive_maximum"), ("minLength", "min_length"), ("maxLength", "max_length")):
                 value = prop.get(source)
                 if isinstance(value, (int, float)) and not isinstance(value, bool):
                     spec[target_key] = value
+            # Draft 4 wrote an exclusive bound as `exclusiveMinimum: true` beside `minimum`.
+            for flag, bound in (("exclusiveMinimum", "minimum"), ("exclusiveMaximum", "maximum")):
+                if prop.get(flag) is True and bound in spec:
+                    spec[f"exclusive_{bound}"] = spec.pop(bound)
             if isinstance(prop.get("enum"), list) and prop["enum"]:
                 spec["enum"] = list(prop["enum"])
             elif "const" in prop:
@@ -1852,7 +1858,7 @@ def jsonschema_to_manifest(document: Dict[str, Any], *, package_id: str,
                     spec["pattern"] = prop["pattern"]
                 except re.error:
                     note("BAD_PATTERN", f"{name}.{raw_name}", "The pattern is not a regular expression this platform can run; not imported")
-            for keyword in ("exclusiveMinimum", "exclusiveMaximum", "multipleOf", "uniqueItems", "minItems", "maxItems"):
+            for keyword in ("multipleOf", "uniqueItems", "minItems", "maxItems"):
                 if keyword in prop:
                     note("CONSTRAINT_NOT_CARRIED", f"{name}.{raw_name}", f"{keyword} has no manifest form; not imported")
             if _ref_name(prop.get("$ref")) and _ref_name(prop.get("$ref")) not in definitions:

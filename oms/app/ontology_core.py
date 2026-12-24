@@ -166,6 +166,10 @@ class PropertySpec(BaseModel):
     description: Optional[str] = None
     minimum: Optional[float] = None
     maximum: Optional[float] = None
+    # Strict bounds, as SHACL's sh:minExclusive / sh:maxExclusive and JSON Schema's
+    # exclusiveMinimum / exclusiveMaximum state them (I26).
+    exclusive_minimum: Optional[float] = None
+    exclusive_maximum: Optional[float] = None
     min_length: Optional[int] = Field(default=None, ge=0)
     max_length: Optional[int] = Field(default=None, ge=0)
     pattern: Optional[str] = None
@@ -253,6 +257,10 @@ class ObjectTypePropertyCreate(BaseModel):
     shared_property_type_id: Optional[str] = None
     minimum: Optional[float] = None
     maximum: Optional[float] = None
+    # Strict bounds, as SHACL's sh:minExclusive / sh:maxExclusive and JSON Schema's
+    # exclusiveMinimum / exclusiveMaximum state them (I26).
+    exclusive_minimum: Optional[float] = None
+    exclusive_maximum: Optional[float] = None
     min_length: Optional[int] = Field(default=None, ge=0)
     max_length: Optional[int] = Field(default=None, ge=0)
     pattern: Optional[str] = None
@@ -275,6 +283,10 @@ class ObjectTypePropertyPatch(BaseModel):
     shared_property_type_id: Optional[str] = None
     minimum: Optional[float] = None
     maximum: Optional[float] = None
+    # Strict bounds, as SHACL's sh:minExclusive / sh:maxExclusive and JSON Schema's
+    # exclusiveMinimum / exclusiveMaximum state them (I26).
+    exclusive_minimum: Optional[float] = None
+    exclusive_maximum: Optional[float] = None
     min_length: Optional[int] = Field(default=None, ge=0)
     max_length: Optional[int] = Field(default=None, ge=0)
     pattern: Optional[str] = None
@@ -477,6 +489,8 @@ def _property_rows(obj_type: models.ObjectType, profile: Optional[ObjectTypeProf
                 "description": spec.get("description") if isinstance(spec, dict) else None,
                 "minimum": spec.get("minimum") if isinstance(spec, dict) else None,
                 "maximum": spec.get("maximum") if isinstance(spec, dict) else None,
+                "exclusive_minimum": spec.get("exclusive_minimum") if isinstance(spec, dict) else None,
+                "exclusive_maximum": spec.get("exclusive_maximum") if isinstance(spec, dict) else None,
                 "min_length": spec.get("min_length") if isinstance(spec, dict) else None,
                 "max_length": spec.get("max_length") if isinstance(spec, dict) else None,
                 "pattern": spec.get("pattern") if isinstance(spec, dict) else None,
@@ -504,6 +518,8 @@ def _property_rows(obj_type: models.ObjectType, profile: Optional[ObjectTypeProf
             "description": (spec or {}).get("description") if isinstance(spec, dict) else None,
             "minimum": (spec or {}).get("minimum") if isinstance(spec, dict) else None,
             "maximum": (spec or {}).get("maximum") if isinstance(spec, dict) else None,
+            "exclusive_minimum": (spec or {}).get("exclusive_minimum") if isinstance(spec, dict) else None,
+            "exclusive_maximum": (spec or {}).get("exclusive_maximum") if isinstance(spec, dict) else None,
             "min_length": (spec or {}).get("min_length") if isinstance(spec, dict) else None,
             "max_length": (spec or {}).get("max_length") if isinstance(spec, dict) else None,
             "pattern": (spec or {}).get("pattern") if isinstance(spec, dict) else None,
@@ -647,6 +663,11 @@ def _validate_property_constraints(name: str, spec: Dict[str, Any]) -> None:
     errors: List[str] = []
     if spec.get("minimum") is not None and spec.get("maximum") is not None and spec["minimum"] > spec["maximum"]:
         errors.append(f"Property '{name}' minimum cannot exceed maximum")
+    lows = [spec[key] for key in ("minimum", "exclusive_minimum") if spec.get(key) is not None]
+    highs = [spec[key] for key in ("maximum", "exclusive_maximum") if spec.get(key) is not None]
+    if (spec.get("exclusive_minimum") is not None or spec.get("exclusive_maximum") is not None) and lows and highs \
+            and max(lows) >= min(highs):
+        errors.append(f"Property '{name}' has bounds that no value can meet")
     if spec.get("min_length") is not None and spec.get("max_length") is not None and spec["min_length"] > spec["max_length"]:
         errors.append(f"Property '{name}' min_length cannot exceed max_length")
     enum_values = spec.get("enum") or []
@@ -1230,7 +1251,8 @@ def add_object_type_property(object_type_id: str, body: ObjectTypePropertyCreate
         render_hint=body.render_hint,
         shared_property_type_id=body.shared_property_type_id,
         constraints={
-            "minimum": body.minimum, "maximum": body.maximum, "min_length": body.min_length,
+            "minimum": body.minimum, "maximum": body.maximum,
+            "exclusive_minimum": body.exclusive_minimum, "exclusive_maximum": body.exclusive_maximum, "min_length": body.min_length,
             "max_length": body.max_length, "pattern": body.pattern, "enum": body.enum,
             "unit": body.unit, "geometry_type": body.geometry_type,
         },
@@ -1308,7 +1330,8 @@ def update_object_type_property(object_type_id: str, property_name: str, body: O
         shared_property_type_id=shared_property_type_id,
         constraints={
             key: patch[key] if key in patch else existing.get(key)
-            for key in ("minimum", "maximum", "min_length", "max_length", "pattern", "enum", "unit", "geometry_type")
+            for key in ("minimum", "maximum", "exclusive_minimum", "exclusive_maximum", "min_length", "max_length",
+                        "pattern", "enum", "unit", "geometry_type")
         },
         profile_backed=profile_backed,
     )

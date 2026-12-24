@@ -125,7 +125,8 @@ def _json_property(spec: Any) -> Dict[str, Any]:
     if values:
         result["enum"] = values
     if isinstance(spec, dict):
-        for source, target in (("description", "description"), ("minimum", "minimum"), ("maximum", "maximum"), ("unit", "x-unit")):
+        for source, target in (("description", "description"), ("minimum", "minimum"), ("maximum", "maximum"),
+                               ("exclusive_minimum", "exclusiveMinimum"), ("exclusive_maximum", "exclusiveMaximum"), ("unit", "x-unit")):
             if spec.get(source) is not None:
                 result[target] = spec[source]
     return result

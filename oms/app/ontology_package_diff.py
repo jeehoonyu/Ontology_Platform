@@ -64,6 +64,8 @@ def _rule_changes(type_id: str, name: str, old: Dict[str, Any], new: Dict[str, A
     if _required(old) != _required(new):
         change("property_required_changed", _required(new), "now required" if _required(new) else "no longer required")
     for keys, label, tighter in ((("minimum",), "minimum", lambda a, b: b > a), (("maximum",), "maximum", lambda a, b: b < a),
+                                 (("exclusive_minimum",), "exclusive_minimum", lambda a, b: b > a),
+                                 (("exclusive_maximum",), "exclusive_maximum", lambda a, b: b < a),
                                  (("min_length", "minLength"), "min_length", lambda a, b: b > a),
                                  (("max_length", "maxLength"), "max_length", lambda a, b: b < a)):
         before, after = _bound(old, *keys), _bound(new, *keys)
