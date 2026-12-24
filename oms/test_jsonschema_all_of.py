@@ -96,4 +96,23 @@ listed = oi.import_text(json.dumps({"title": "r", "type": "object", "properties"
 check([(link["id"], link["cardinality"]) for link in listed["link_types"]] == [("xs", "MANY_TO_MANY")], "a list of one-part allOf references is a link",
       listed["link_types"])
 
+# I78: a reference beside properties of its own is read as both (JSON Schema 2019-09 and
+# later); before, the referenced definition's properties were lost, and so was every value of
+# them in a document (Probot stale's configuration file).
+BESIDE = {"type": "object", "$ref": "#/definitions/configuration",
+          "properties": {"pulls": {"$ref": "#/definitions/configuration"}},
+          "definitions": {"configuration": {"type": "object", "properties": {"daysUntilStale": {"type": "integer"},
+                                                                              "staleLabel": {"type": "string"}}}}}
+beside = oi.import_text(json.dumps(BESIDE), "jsonschema", package_id="stale").manifest
+root_type = next(item for item in beside["object_types"] if item["id"] == "stale")
+check({"daysUntilStale", "staleLabel"} <= set(root_type["properties"]), "the root has the referenced definition's properties", root_type["properties"])
+check(any(link["id"] == "pulls" for link in beside["link_types"]), "and keeps its own, here a link", beside["link_types"])
+beside_rows = oi.jsonschema_instances_to_records(BESIDE, {"daysUntilStale": 60, "staleLabel": "wontfix", "pulls": {"daysUntilStale": 30}},
+                                                 package_id="stale")
+check(beside_rows["counts"] == {"stale": 1, "configuration": 1} and beside_rows["records"]["stale"][0]["daysUntilStale"] == 60,
+      "and a configuration file of it reads", beside_rows)
+LOOP = {"definitions": {"a": {"$ref": "#/definitions/a", "properties": {"x": {"type": "string"}}}}}
+check([item["id"] for item in oi.import_text(json.dumps(LOOP), "jsonschema", package_id="l").manifest["object_types"]] == ["a"],
+      "a definition that names itself beside its properties still ends")
+
 print(f"test_jsonschema_all_of: {passed} checks passed")

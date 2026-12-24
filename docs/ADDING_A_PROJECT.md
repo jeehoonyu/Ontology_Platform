@@ -48,7 +48,8 @@ terms, so either kind of tool reads it.
 A Python project with Pydantic models has its schema already:
 `json.dumps(Signal.model_json_schema())` writes it, and FastAPI and most API tools emit the
 same format; so does a service's OpenAPI description (`app.openapi()` in FastAPI). Import it
-with `--format jsonschema`, or name the file `*.schema.json`:
+with `--format jsonschema`, or name the file `*.schema.json`; a `.yaml` or `.yml` file, as most
+OpenAPI documents are, is read as the JSON it holds:
 
 | In the schema | Becomes |
 | --- | --- |
@@ -69,7 +70,9 @@ other than a date or a date-time have no form here and are reported.
 
 The data comes the same way. `python oms/ontology_cli.py json-records --schema signal.schema.json --input signals.json --output-dir records/`
 (or `POST /ontology-packages/json/records {"schema": ..., "instances": [...]}`) reads JSON as
-`[signal.model_dump() for signal in signals]` writes it. A nested object becomes a record of its
+`[signal.model_dump() for signal in signals]` writes it, or one document of the schema, as a
+configuration file is. When the schema's root has no `title`, give `--package` (`package_id`)
+the package it was imported as, which names the root type. A nested object becomes a record of its
 own type plus a link row; a bare key in its place becomes a link row alone, whose target must
 already exist. Every record carries its object id as `_object_id`: its key's value, or, for an
 object with no key value, a stable id made from its content. Instances may also be given per

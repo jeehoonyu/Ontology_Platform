@@ -3207,6 +3207,62 @@ def _definitions(document: Dict[str, Any]) -> Dict[str, Any]:
     components = document.get("components")
     if isinstance(components, dict) and isinstance(components.get("schemas"), dict):
         found.update(components["schemas"])
+    for name, schema in _operation_schemas(document).items():
+        found.setdefault(name, schema)
+    return found
+
+
+_METHODS = ("get", "put", "post", "delete", "options", "head", "patch", "trace")
+
+
+def _operation_schemas(document: Dict[str, Any]) -> Dict[str, Any]:
+    """The objects an OpenAPI operation's JSON request or success response declares inline
+    (I75), each a definition named after the operation: `<operationId>Request`, or
+    `<operationId>Response` (a list's items, for a response that is a list). 103 of 470 public
+    OpenAPI descriptions define every body this way and have no `components.schemas`. A body
+    that refers to a schema is that schema, already read; two bodies alike are one definition."""
+    if not isinstance(document.get("paths"), dict) or not ("openapi" in document or "swagger" in document):
+        return {}
+    found: Dict[str, Any] = {}
+    seen: Dict[str, str] = {}
+
+    def json_schema(content: Any) -> Any:
+        if not isinstance(content, dict):
+            return None
+        for media, entry in sorted(content.items()):
+            if isinstance(entry, dict) and "json" in str(media).lower():
+                return entry.get("schema")
+        return None
+
+    def add(name: str, schema: Any) -> None:
+        if isinstance(schema, dict) and schema.get("type") == "array" and isinstance(schema.get("items"), dict):
+            schema = schema["items"]
+        if not _is_object_schema(schema) or "$ref" in schema:
+            return
+        canonical = json.dumps(schema, sort_keys=True, default=str)
+        if canonical in seen or name in found:
+            return
+        seen[canonical] = name
+        found[name] = schema
+
+    for path, item in sorted(document["paths"].items(), key=lambda pair: str(pair[0])):
+        if not isinstance(item, dict):
+            continue
+        for method in _METHODS:
+            operation = item.get(method)
+            if not isinstance(operation, dict):
+                continue
+            base = str(operation.get("operationId") or f"{method}_{path}")
+            body = operation.get("requestBody")
+            add(f"{base}Request", json_schema(body.get("content")) if isinstance(body, dict) else None)
+            for parameter in operation.get("parameters") if isinstance(operation.get("parameters"), list) else []:
+                if isinstance(parameter, dict) and parameter.get("in") == "body":  # Swagger 2.0
+                    add(f"{base}Request", parameter.get("schema"))
+            responses = operation.get("responses") if isinstance(operation.get("responses"), dict) else {}
+            for status, response in sorted(responses.items(), key=lambda pair: str(pair[0])):
+                if str(status).startswith("2") and isinstance(response, dict):
+                    add(f"{base}Response", json_schema(response.get("content")) or response.get("schema"))
+                    break
     return found
 
 
@@ -3226,7 +3282,17 @@ def _flatten_all_of(schema: Any, definitions: Dict[str, Any], depth: int = 0, se
     This is how JSON Schema writes one type extending another (`allOf: [{$ref: Base},
     {properties: ...}]`), and how 81 of SchemaStore's schemas write their root. A part that is
     not an object (a condition, a `not`) adds no property. Each definition is flattened once
-    (`memo`), so a schema whose parts share definitions costs what its definitions do."""
+    (`memo`), so a schema whose parts share definitions costs what its definitions do.
+
+    An object schema that names a definition with `$ref` beside properties of its own
+    (`{"$ref": "#/definitions/configuration", "properties": {"pulls": ...}}`, as 28 of
+    SchemaStore's schemas write 215 times) is read as both, as JSON Schema 2019-09 and later
+    read it, so the referenced definition's properties are not lost (I78)."""
+    if isinstance(schema, dict) and isinstance(schema.get("$ref"), str) and isinstance(schema.get("properties"), dict) \
+            and depth <= MAX_DEPTH:
+        parts = schema.get("allOf") if isinstance(schema.get("allOf"), list) else []
+        schema = {**{key: value for key, value in schema.items() if key not in ("$ref", "allOf")},
+                  "allOf": [{"$ref": schema["$ref"]}, *parts]}
     if not isinstance(schema, dict) or not isinstance(schema.get("allOf"), list) or depth > MAX_DEPTH:
         return schema
     seen = set() if seen is None else seen
@@ -3272,6 +3338,31 @@ def _is_object_schema(schema: Any) -> bool:
         and isinstance(schema.get("properties"), dict)
 
 
+def _list_root(document: Any) -> Optional[Dict[str, Any]]:
+    """The object each entry of a document is, when the schema's root is a list of objects
+    declared in place (`{"type": "array", "items": {"properties": ...}}`, as pre-commit's
+    hooks file and S3's CORS rules are): it is the root type, named as a root object is (I77)."""
+    if isinstance(document, dict) and document.get("type") == "array" and not _is_object_schema(document) \
+            and _is_object_schema(document.get("items")):
+        return document["items"]
+    return None
+
+
+def _root_key(document: Any, package_id: str) -> str:
+    """The name the schema's root object goes by in the layout: its `title`, else the package
+    id, and `<name>_root` when a definition already has that name, so the two stay two types
+    and the records converter finds the root by the same name (review 9)."""
+    name = str((document.get("title") if isinstance(document, dict) else None) or package_id)
+    return f"{name}_root" if name in _definitions(document if isinstance(document, dict) else {}) else name
+
+
+def _list_root_ref(document: Any) -> Optional[str]:
+    """The definition each entry is, when the root is a list of references (`items: {$ref}`)."""
+    if isinstance(document, dict) and document.get("type") == "array" and isinstance(document.get("items"), dict):
+        return _ref_name(document["items"].get("$ref"))
+    return None
+
+
 def jsonschema_to_manifest(document: Dict[str, Any], *, package_id: str,
                            layout: Optional[Dict[str, Dict[str, Any]]] = None) -> ImportResult:
     """`layout`, when given, is filled with how each definition's JSON keys map onto the
@@ -3283,6 +3374,8 @@ def jsonschema_to_manifest(document: Dict[str, Any], *, package_id: str,
         raise InterchangeError("A JSON Schema must be a JSON object")
     raw_definitions = _definitions(document)
     raw_root = document
+    root_key = _root_key(document, package_id)
+    from_operations = sorted(name for name, body in _operation_schemas(document).items() if raw_definitions.get(name) is body)
     memo: Dict[str, Any] = {}
     definitions = {name: memo[name] if name in memo else memo.setdefault(name, _flatten_all_of(schema, raw_definitions, 0, {name}, memo))
                    for name, schema in raw_definitions.items()}
@@ -3294,7 +3387,15 @@ def jsonschema_to_manifest(document: Dict[str, Any], *, package_id: str,
 
     objects: List[Tuple[str, Dict[str, Any]]] = [(name, schema) for name, schema in definitions.items() if _is_object_schema(schema)]
     if _is_object_schema(document):
-        objects.insert(0, (str(document.get("title") or package_id), document))
+        objects.insert(0, (root_key, document))
+    elif _list_root(document) is not None:
+        entry = dict(_list_root(document) or {})
+        for key in ("title", "description"):
+            if document.get(key) and not entry.get(key):
+                entry[key] = document[key]
+        objects.insert(0, (root_key, entry))
+        note("LIST_ROOT_READ", root_key,
+             "The schema's root is a list of objects: each entry is an object of this type")
     taken: set = set()
     type_ids: Dict[str, str] = {}
     for name, _schema in objects:
@@ -3368,11 +3469,19 @@ def jsonschema_to_manifest(document: Dict[str, Any], *, package_id: str,
                 kinds = [kind for kind in json_type if kind != "null"]
                 nullable = nullable or len(kinds) < len(json_type)
                 json_type = kinds[0] if len(kinds) == 1 else None
-            if json_type is None and "enum" in prop and prop["enum"]:
-                sample = prop["enum"][0]
-                json_type = "boolean" if isinstance(sample, bool) else "integer" if isinstance(sample, int) else "number" if isinstance(sample, float) else "string"
-            if json_type is None and "const" in prop:
-                json_type = "string" if isinstance(prop["const"], str) else "number"
+            def kind_of(value: Any) -> str:
+                return ("boolean" if isinstance(value, bool) else "integer" if isinstance(value, int) else
+                        "number" if isinstance(value, float) else "string" if isinstance(value, str) else "json")
+
+            if json_type is None and isinstance(prop.get("enum"), list) and prop["enum"]:
+                # The values' one kind, integers and decimals being numbers; values of several
+                # kinds (CSS Lint's `[2, true, false]`) have none, and are read as json (I76).
+                kinds_seen = {kind_of(value) for value in prop["enum"] if value is not None}
+                if kinds_seen == {"integer", "number"}:
+                    kinds_seen = {"number"}
+                json_type = next(iter(kinds_seen)) if len(kinds_seen) == 1 and kinds_seen != {"json"} else None
+            if json_type is None and "const" in prop and prop["const"] is not None:
+                json_type = None if kind_of(prop["const"]) == "json" else kind_of(prop["const"])
             base_type = _JSON_TYPES.get(str(json_type), "json")
             if base_type == "string" and prop.get("format") == "date":
                 base_type = "date"
@@ -3449,6 +3558,10 @@ def jsonschema_to_manifest(document: Dict[str, Any], *, package_id: str,
                              "description": schema.get("description"), "properties": properties, "primary_key": primary_key,
                              **({"title_key": title_key} if title_key else {}),
                              **({"parents": list(dict.fromkeys(parents))} if parents else {})})
+    if from_operations:
+        note("OPERATION_BODIES_READ", ", ".join(from_operations)[:200],
+             f"{len(from_operations)} request or response bodies declared inline in the API's operations were read as types, "
+             "named after their operations")
     skipped = [name for name, schema in definitions.items() if name not in type_ids]
     if skipped:
         note("DEFINITIONS_INLINED", ", ".join(sorted(skipped))[:200], "Definitions that are not objects (enums, scalars) were read into the properties that use them")
@@ -3488,36 +3601,43 @@ def _reads_as_document(instances: Dict[str, Any], root: Dict[str, Any], layout: 
     return not all(as_type(key) for key in instances)
 
 
-def _document_root(document: Dict[str, Any], layout: Dict[str, Dict[str, Any]]) -> Optional[str]:
+def _document_root(document: Dict[str, Any], layout: Dict[str, Dict[str, Any]], root_name: str = "records",
+                   root_key: Optional[str] = None) -> Optional[str]:
     """The definition a whole document is an instance of: the schema's root object, or the
     definition its root names with `$ref` (`{"$ref": "#/definitions/config"}`)."""
-    if _is_object_schema(document) and str(document.get("title") or "records") in layout:
-        return str(document.get("title") or "records")
+    key = root_key or str(document.get("title") or root_name)
+    if _is_object_schema(document) and key in layout:
+        return key
     name = _ref_name(document.get("$ref"))
     if name is not None and name in layout:
         return name
     return None
 
 
-def jsonschema_instances_to_records(document: Dict[str, Any], instances: Any, *, id_prefix: str = "") -> Dict[str, Any]:
+def jsonschema_instances_to_records(document: Dict[str, Any], instances: Any, *, id_prefix: str = "",
+                                    package_id: str = "records") -> Dict[str, Any]:
+    """`package_id` names the root object of a schema with no `title`, as the import of the
+    same schema into that package did (I76), so its records land on the installed root type."""
     if not ID_PREFIX_PATTERN.match(id_prefix or ""):
         raise InterchangeError("id_prefix may hold up to 64 letters, digits, '_', '.', ':' or '-'")
     layout: Dict[str, Dict[str, Any]] = {}
-    jsonschema_to_manifest(document, package_id="records", layout=layout)
+    jsonschema_to_manifest(document, package_id=package_id, layout=layout)
+    root_key = _root_key(document, package_id)
     document = _flatten_all_of(document, _definitions(document))  # its root as the manifest read it (I72)
     by_type = {entry["type_id"]: name for name, entry in layout.items()}
     if isinstance(instances, list):
-        root = str(document.get("title") or "records") if _is_object_schema(document) else None
+        root = root_key if _is_object_schema(document) or _list_root(document) is not None \
+            else _list_root_ref(document)
         if root is None or root not in layout:
             raise InterchangeError("A list of instances needs a schema whose root is an object; otherwise send {type: [instances]}")
         batches = [(root, instances)]
-    elif isinstance(instances, dict) and _document_root(document, layout) and _reads_as_document(
-            instances, layout[str(_document_root(document, layout))], layout, by_type):
+    elif isinstance(instances, dict) and _document_root(document, layout, package_id, root_key) and _reads_as_document(
+            instances, layout[str(_document_root(document, layout, package_id, root_key))], layout, by_type):
         # One document of the schema itself, as a configuration file is (SchemaStore's 1,702
         # test files are each one): its root object is the one instance (I71). It is taken for
         # one when it has a key the root declares; an object whose every key names a type and
         # holds a list, or that names no root property, is read as instances by type as before.
-        batches = [(str(_document_root(document, layout)), [instances])]
+        batches = [(str(_document_root(document, layout, package_id, root_key)), [instances])]
     elif isinstance(instances, dict):
         batches = []
         for key, rows in instances.items():

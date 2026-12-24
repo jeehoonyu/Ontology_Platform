@@ -221,6 +221,8 @@ def build_parser() -> argparse.ArgumentParser:
     json_records.add_argument("--input", required=True, type=Path)
     json_records.add_argument("--output-dir", required=True, type=Path)
     json_records.add_argument("--id-prefix", default="", help="Prefix for every object id, e.g. the install namespace")
+    json_records.add_argument("--package", default="records",
+                              help="the package the schema was imported as, which names a root object with no title (I76)")
     return parser
 
 
@@ -228,7 +230,8 @@ def _rdf_format(path: Path, explicit: str | None, reading: bool = False) -> str:
     if explicit:
         return explicit
     name = path.name.lower()
-    if name.endswith(".schema.json"):
+    if name.endswith(".schema.json") or (reading and path.suffix.lower() in (".yaml", ".yml")):
+        # A YAML file is a JSON Schema or an OpenAPI document written in YAML, as most are (I74).
         return "jsonschema"
     if path.suffix.lower() in (".rdf", ".owl", ".xml"):
         # RDF/XML, read since I25 and written since I42.
@@ -261,13 +264,78 @@ def _model_files(inputs: List[Path]) -> List[Path]:
     return found
 
 
+YAML_NODE_LIMIT = 2_000_000
+
+
+def _yaml_loader() -> Any:
+    """YAML's safe loader, reading scalars as YAML 1.2 does, as OpenAPI 3.1 says: only
+    true/false are booleans (YAML 1.1 also takes yes, no, on and off, so Ontario's `ON` in an
+    enum became true), and a date stays text, since JSON has none (I74)."""
+    import yaml
+
+    class Loader(yaml.SafeLoader):
+        pass
+
+    Loader.yaml_implicit_resolvers = {
+        first: [(tag, pattern) for tag, pattern in resolvers if tag not in ("tag:yaml.org,2002:bool", "tag:yaml.org,2002:timestamp")]
+        for first, resolvers in yaml.SafeLoader.yaml_implicit_resolvers.items()}
+    Loader.add_implicit_resolver("tag:yaml.org,2002:bool", re.compile(r"^(?:true|True|TRUE|false|False|FALSE)$"), list("tTfF"))
+    return Loader
+
+
+def _json_size(value: Any, sizes: Dict[int, int], path: set) -> int:
+    """How many values `value` holds once its YAML aliases are written out, each shared value
+    counted once per place it appears, without writing them; a value that holds itself is
+    refused (I74)."""
+    if not isinstance(value, (dict, list)):
+        return 1
+    key = id(value)
+    if key in path:
+        raise RuntimeError("The YAML file refers to itself through an alias")
+    if key in sizes:
+        return sizes[key]
+    path.add(key)
+    children = value.values() if isinstance(value, dict) else value
+    total = 1
+    for child in children:
+        total += _json_size(child, sizes, path)
+        if total > YAML_NODE_LIMIT:
+            break
+    path.discard(key)
+    sizes[key] = total
+    return total
+
+
+def _read_text(path: Path) -> str:
+    """A file's text; a YAML file as the JSON it holds (I74), read with YAML's safe loader,
+    which builds plain data only, since the file may come from anyone. Aliases that would
+    write out to more than two million values are refused before they are written."""
+    text = path.read_text(encoding="utf-8")
+    if path.suffix.lower() not in (".yaml", ".yml"):
+        return text
+    try:
+        import yaml
+    except ImportError as exc:  # PyYAML is in oms/requirements.txt
+        raise RuntimeError("Reading a YAML file needs PyYAML (pip install -r oms/requirements.txt)") from exc
+    try:
+        data = yaml.load(text, Loader=_yaml_loader())  # noqa: S506 - a SafeLoader subclass
+    except (yaml.YAMLError, ValueError, TypeError) as exc:
+        raise RuntimeError(f"{path.name} is not valid YAML: {str(exc)[:300]}") from exc
+    if _json_size(data, {}, set()) > YAML_NODE_LIMIT:
+        raise RuntimeError(f"{path.name} holds more than {YAML_NODE_LIMIT} values once its aliases are written out")
+    try:
+        return json.dumps(data)
+    except (TypeError, ValueError) as exc:
+        raise RuntimeError(f"{path.name} holds values JSON cannot: {str(exc)[:300]}") from exc
+
+
 def _import_body(args: argparse.Namespace) -> Dict[str, Any]:
     paths = _model_files(list(args.input))
     body: Dict[str, Any] = {"version": args.version, "individuals_as_reference_data": bool(getattr(args, "individuals", False))}
     if len(paths) == 1:
-        body.update(format=_rdf_format(paths[0], args.format, reading=True), content=paths[0].read_text(encoding="utf-8"))
+        body.update(format=_rdf_format(paths[0], args.format, reading=True), content=_read_text(paths[0]))
     else:
-        body["files"] = [{"format": _rdf_format(path, args.format, reading=True), "content": path.read_text(encoding="utf-8")} for path in paths]
+        body["files"] = [{"format": _rdf_format(path, args.format, reading=True), "content": _read_text(path)} for path in paths]
     return body
 
 
@@ -447,8 +515,9 @@ def execute(args: argparse.Namespace) -> Dict[str, Any]:
         return _add_data(args)
     if args.command == "json-records":
         result = _call(args.base_url, "/ontology-packages/json/records", args.token,
-                       {"schema": json.loads(args.schema.read_text(encoding="utf-8")),
-                        "instances": json.loads(args.input.read_text(encoding="utf-8")), "id_prefix": args.id_prefix})
+                       {"schema": json.loads(_read_text(args.schema)),
+                        "instances": json.loads(_read_text(args.input)), "id_prefix": args.id_prefix,
+                        "package_id": getattr(args, "package", "records") or "records"})
         written = []
         for name, rows in sorted(result["records"].items()):
             target = args.output_dir / _safe_file_name(f"{name}.json")

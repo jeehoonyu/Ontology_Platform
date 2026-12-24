@@ -99,7 +99,10 @@ def _constraint_errors(field: str, value: Any, definition: Any) -> List[str]:
     errors: List[str] = []
 
     enum_values = definition.get("enum") or []
-    if enum_values and value not in enum_values:
+    # `True == 1` in Python, so an enum of several kinds (`[2, true, false]`, read as json)
+    # would take 1 and 0 for true and false: a match also needs the same boolean-ness (review 9).
+    if enum_values and not any(value == candidate and isinstance(value, bool) == isinstance(candidate, bool)
+                               for candidate in enum_values):
         allowed = ", ".join(repr(candidate) for candidate in enum_values[:6])
         if len(enum_values) > 6:
             allowed += ", ..."

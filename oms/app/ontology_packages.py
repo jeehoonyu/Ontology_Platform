@@ -1373,6 +1373,8 @@ class JsonRecordsRequest(BaseModel):
     schema_: Dict[str, Any] = Field(alias="schema")
     instances: Any
     id_prefix: str = Field(default="", max_length=64)
+    # The package the schema was imported as, which names a root object with no `title` (I76).
+    package_id: str = Field(default="records", min_length=1, max_length=120, pattern=r"^[A-Za-z0-9_.:-]+$")
 
     model_config = {"populate_by_name": True}
 
@@ -1388,7 +1390,8 @@ def json_records(body: JsonRecordsRequest, principal: Principal = Depends(requir
     if size > ontology_interchange.MAX_INPUT_BYTES:
         raise HTTPException(status_code=413, detail="The schema and instances are larger than the input limit; split the data")
     try:
-        return ontology_interchange.jsonschema_instances_to_records(body.schema_, body.instances, id_prefix=body.id_prefix)
+        return ontology_interchange.jsonschema_instances_to_records(body.schema_, body.instances, id_prefix=body.id_prefix,
+                                                                    package_id=body.package_id)
     except (ontology_interchange.InterchangeError, ValueError, RecursionError) as exc:
         raise HTTPException(status_code=422, detail={"message": "The instances could not be read against the schema", "error": str(exc)[:500]})
 
