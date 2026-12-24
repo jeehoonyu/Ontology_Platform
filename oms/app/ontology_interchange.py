@@ -1366,6 +1366,29 @@ _FACETS = {"minInclusive": "minimum", "maxInclusive": "maximum", "minExclusive":
            "maxExclusive": "exclusive_maximum", "minLength": "min_length", "maxLength": "max_length", "pattern": "pattern"}
 
 
+# schema.org's own data types (I51), under both of its namespaces. schema.org declares them as
+# classes (`schema:Text a rdfs:Class, schema:DataType`), so they would otherwise become object types.
+_SCHEMA_DATATYPES = {f"{base}{name}": XSD + xsd for base in ("http://schema.org/", "https://schema.org/") for name, xsd in {
+    "Text": "string", "URL": "anyURI", "Number": "decimal", "Integer": "integer", "Float": "double", "Boolean": "boolean",
+    "Date": "date", "DateTime": "dateTime", "Time": "time", "DataType": "string"}.items()}
+
+
+def _schema_datatype(graph: "_Graph", iri: Any, depth: int = 0) -> Optional[str]:
+    """The XSD datatype a schema.org data type, or a subclass of one, stands for (I51)."""
+    if not isinstance(iri, IRI) or depth > 8:
+        return None
+    if iri.value in _SCHEMA_DATATYPES:
+        return _SCHEMA_DATATYPES[iri.value]
+    for parent in graph.values(iri, RDFS + "subClassOf"):
+        found = _schema_datatype(graph, parent, depth + 1)
+        if found:
+            return found
+    kinds = graph.types(iri)
+    if any(kind in _SCHEMA_DATATYPES for kind in kinds) and (RDFS + "Class" in kinds or OWL + "Class" in kinds):
+        return XSD + "string"  # a data type schema.org added later, such as CssSelectorType
+    return None
+
+
 def _data_range(graph: "_Graph", term: Optional[Term], depth: int = 0) -> Tuple[Optional[str], Dict[str, Any], List[str]]:
     """The XSD datatype a property's range comes down to, the rules the range states, and what
     it states that has no form here. A named datatype is followed to its definition."""
@@ -1374,6 +1397,9 @@ def _data_range(graph: "_Graph", term: Optional[Term], depth: int = 0) -> Tuple[
     if isinstance(term, IRI):
         if base_type_for(term.value):
             return term.value, {}, []
+        schema_type = _schema_datatype(graph, term)
+        if schema_type:
+            return schema_type, {}, []
         definition = graph.one(term, OWL + "equivalentClass")
         if definition is not None and RDFS + "Datatype" in graph.types(term):
             return _data_range(graph, definition, depth + 1)
@@ -1607,7 +1633,8 @@ def triples_to_manifest(triples: List[Triple], *, package_id: str) -> ImportResu
 
     # -- everything described only in standard terms.
     class_iris = [subject for subject in graph.subjects_of_type(OWL + "Class", RDFS + "Class")
-                  if isinstance(subject, IRI) and subject not in own_subjects and not subject.value.startswith((OWL, RDFS, RDF, XSD, SH))]
+                  if isinstance(subject, IRI) and subject not in own_subjects and not subject.value.startswith((OWL, RDFS, RDF, XSD, SH))
+                  and not _schema_datatype(graph, subject)]
     listed = set(class_iris)
     for shape in graph.subjects_of_type(SH + "NodeShape"):
         for target in graph.values(shape, SH + "targetClass"):
@@ -1700,7 +1727,9 @@ def triples_to_manifest(triples: List[Triple], *, package_id: str) -> ImportResu
     property_names: Dict[Tuple[IRI, IRI], str] = {}
     datatype_props = [subject for subject in graph.by_subject if isinstance(subject, IRI) and subject not in own_subjects and (
         OWL + "DatatypeProperty" in graph.types(subject)
-        or any(_data_range(graph, rng)[0] for rng in inherited(subject, RDFS + "range"))
+        or (any(_data_range(graph, rng)[0] for rng in inherited(subject, RDFS + "range"))
+            # schema.org's `rangeIncludes Text, Person` may hold either: the link to the class is kept (I51).
+            and not (subject in includes_read and any(isinstance(rng, IRI) and rng in new_types for rng in inherited(subject, RDFS + "range"))))
     )]
     for prop in sorted(datatype_props, key=lambda term: term.value):
         targets = [domain for domain in domains(prop) if domain in new_types]
@@ -1719,6 +1748,8 @@ def triples_to_manifest(triples: List[Triple], *, package_id: str) -> ImportResu
             # one together mean the restricted one (I39).
             if other is not range_term:
                 other_type, other_rules, other_lost = _data_range(graph, other)
+                if prop in includes_read and datatype and other_type and other_type != datatype:
+                    datatype = XSD + "string"  # rangeIncludes is a union: text holds either (I51)
                 datatype = datatype or other_type
                 range_rules = {**range_rules, **other_rules}
                 not_carried = not_carried + other_lost
@@ -1783,6 +1814,8 @@ def triples_to_manifest(triples: List[Triple], *, package_id: str) -> ImportResu
         if not sources or not targets:
             note("NO_ENDPOINTS", prop, "Object property needs an rdfs:domain and rdfs:range among the imported classes to become a link type")
             continue
+        if any(_data_range(graph, rng)[0] for rng in inherited(prop, RDFS + "range")):
+            note("DATA_RANGE_DROPPED", prop, "The range also allows a plain value, such as text; the link to the class was kept and the plain value is not")
         types = graph.types(prop)
         functional = OWL + "FunctionalProperty" in types
         inverse_functional = OWL + "InverseFunctionalProperty" in types
@@ -2762,7 +2795,7 @@ def individuals_as_reference_data(triples: List[Triple], result: ImportResult) -
     return result
 
 
-MAX_FILES = 64
+MAX_FILES = 500  # FIBO in full is a few hundred modules
 MAX_SET_BYTES = 4 * MAX_INPUT_BYTES
 
 

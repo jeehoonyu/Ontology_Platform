@@ -68,6 +68,7 @@ the order below; the rest stays in this document with its state.
 | P32 | **schema.org's loose domains (I48).** Added 24 December after importing SOSA. Its links arrived as nothing. | Sensor and IoT models (SOSA/SSN) arrive with their links. | `test_schema_includes.py`. | No |
 | P33 | **FIBO's RDF/XML (I49).** Added 24 December after importing FIBO. Its entity abbreviations were refused. | FIBO modules can be read at all. | `test_rdfxml_entities.py`, with the refused shapes. | No |
 | P34 | **Modular ontologies (I50).** Added 24 December after importing FIBO. Each module arrived without the classes of the others. | FIBO, and any model split over files, arrives whole in one version. | `test_model_file_sets.py`, through the route and the CLI. | No |
+| P35 | **schema.org (I51).** Added 24 December after importing schema.org. Its data types became object types. | schema.org's vocabulary arrives with plain properties typed. | `test_schema_datatypes.py`. | No |
 
 Order and why: P1 and P2 come first because they finish what the 22 December goal started:
 projects that depend on each other, and upgrades that say what they change. P3 is already
@@ -130,4 +131,5 @@ exception only if a comparison test shows a difference the design does not descr
 | P32 | Done: I48 | `test_schema_includes.py` (6 checks) |
 | P33 | Done: I49 | `test_rdfxml_entities.py` (11 checks) |
 | P34 | Done: I50 | `test_model_file_sets.py` (13 checks); FIBO FND, 59 files: 453 types, 182 links |
+| P35 | Done: I51 | `test_schema_datatypes.py` (7 checks); schema.org 29.2: 907 types, 1,952 links |
 | Review | A separate reviewer read P13 to P26 and found six defects; all six are fixed with tests: duplicates set by an earlier update in the same transaction (I38), control characters in RDF/XML (I42), list lengths in OWL data ranges and optional lists turned required (I41), SKOS and unique-shape lookups that grew with the square of the file (I34, I38), and the panel guessing `.json` differently from the CLI (I40) | the tests named in each item |
