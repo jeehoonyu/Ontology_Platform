@@ -301,6 +301,9 @@ def manifest_to_nodes(manifest: Dict[str, Any], *, package_id: str, version: str
                 # The same facts the shape below states, in OWL's own terms, for tools that read
                 # OWL and not SHACL (I30): one value at most, and at least one if required.
                 prop_pairs.append((RDF_TYPE, IRI(OWL + "FunctionalProperty")))
+            if str(spec.get("status", "")).lower() == "archived":
+                # OWL 2's own word for a term kept only for old data (I45).
+                prop_pairs.append((OWL + "deprecated", _lit(True)))
             if spec.get("unique"):
                 # No two individuals share a value (I38), in OWL's terms and in SHACL's.
                 prop_pairs.append((RDF_TYPE, IRI(OWL + "InverseFunctionalProperty")))
@@ -1575,6 +1578,9 @@ def triples_to_manifest(triples: List[Triple], *, package_id: str) -> ImportResu
         primary_key = _text(graph.one(iri, OP + "primaryKey"))
         if primary_key:
             entry["primary_key"] = primary_key
+        if _literal_value(graph.one(iri, OWL + "deprecated") or Literal("false", XSD + "boolean")) is True \
+                or OWL + "DeprecatedClass" in graph.types(iri):
+            note("DEPRECATED_CLASS", iri, "The class is marked deprecated; an object type here has no such status, so it was imported as any other")
         new_types[iri] = entry
 
     def dependency_type(iri: Any) -> Optional[str]:
@@ -1656,6 +1662,9 @@ def triples_to_manifest(triples: List[Triple], *, package_id: str) -> ImportResu
             spec.update(json.loads(json.dumps(range_rules)))
             if OWL + "InverseFunctionalProperty" in graph.types(prop):
                 spec["unique"] = True  # I38
+            if _literal_value(graph.one(prop, OWL + "deprecated") or Literal("false", XSD + "boolean")) is True \
+                    or OWL + "DeprecatedProperty" in graph.types(prop):
+                spec["status"] = "archived"  # I45: kept for old data, enforced on nothing
             property_specs[(target, name)] = spec
 
     # Object properties become link types between two imported classes.
