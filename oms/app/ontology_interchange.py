@@ -1109,6 +1109,16 @@ def _label(graph: _Graph, subject: Any, predicate: str) -> Optional[str]:
     return None
 
 
+def _description(graph: "_Graph", subject: Any) -> Optional[str]:
+    """rdfs:comment, or the SKOS and Dublin Core terms many published ontologies use instead (I37)."""
+    for predicate in (RDFS + "comment", SKOS + "definition", "http://purl.org/dc/terms/description",
+                      "http://purl.org/dc/elements/1.1/description"):
+        text = _label(graph, subject, predicate)
+        if text:
+            return text
+    return None
+
+
 def _number(term: Optional[Term]) -> Optional[Union[int, float]]:
     if not isinstance(term, Literal):
         return None
@@ -1411,7 +1421,7 @@ def triples_to_manifest(triples: List[Triple], *, package_id: str) -> ImportResu
         type_id = _api_name(local_name(iri.value), taken, "Type")
         class_ids[iri] = type_id
         entry: Dict[str, Any] = {"id": type_id, "display_name": _label(graph, iri, RDFS + "label") or local_name(iri.value),
-                                 "description": _label(graph, iri, RDFS + "comment"), "properties": {}, "primary_key": None}
+                                 "description": _description(graph, iri), "properties": {}, "primary_key": None}
         primary_key = _text(graph.one(iri, OP + "primaryKey"))
         if primary_key:
             entry["primary_key"] = primary_key
@@ -1482,7 +1492,7 @@ def triples_to_manifest(triples: List[Triple], *, package_id: str) -> ImportResu
             label = _label(graph, prop, RDFS + "label")
             if label and label != name:
                 spec["display_name"] = label
-            comment = _label(graph, prop, RDFS + "comment")
+            comment = _description(graph, prop)
             if comment:
                 spec["description"] = comment
             spec.update(json.loads(json.dumps(range_rules)))
@@ -1532,7 +1542,7 @@ def triples_to_manifest(triples: List[Triple], *, package_id: str) -> ImportResu
                 source_id, target_id = end_id(source), end_id(target)
                 link_id = _api_name(local_name(prop.value) if len(sources) * len(targets) == 1 else f"{local_name(prop.value)}_{local_name(source_id)}_{local_name(target_id)}", link_ids, "link")
                 link = {"id": link_id, "display_name": _label(graph, prop, RDFS + "label") or local_name(prop.value),
-                        "description": _label(graph, prop, RDFS + "comment"),
+                        "description": _description(graph, prop),
                         "source_object_type_id": source_id, "target_object_type_id": target_id,
                         "cardinality": cardinality}
                 links.append(link)
@@ -1648,7 +1658,22 @@ def triples_to_manifest(triples: List[Triple], *, package_id: str) -> ImportResu
     skos = _skos_schemes(graph, manifest, own_subjects, notes)
     known = {OWL + "Class", RDFS + "Class", OWL + "DatatypeProperty", OWL + "ObjectProperty", OWL + "Ontology",
              SH + "NodeShape", OWL + "FunctionalProperty", OWL + "InverseFunctionalProperty", RDF + "Property",
-             OP + "ActionType", OWL + "AnnotationProperty", RDFS + "Datatype"}
+             OP + "ActionType", OWL + "AnnotationProperty", RDFS + "Datatype",
+             OWL + "TransitiveProperty", OWL + "SymmetricProperty", OWL + "AsymmetricProperty",
+             OWL + "ReflexiveProperty", OWL + "IrreflexiveProperty", OWL + "DeprecatedClass",
+             OWL + "DeprecatedProperty", OWL + "OntologyProperty", OWL + "AllDisjointClasses"}
+    # What a reasoner would use and this platform has no form for, said rather than dropped (I37).
+    for left, right in sorted(((a, b) for a in class_iris for b in graph.values(a, OWL + "equivalentClass")
+                               if isinstance(b, IRI) and b in new_types and b != a), key=lambda pair: pair[0].value):
+        note("EQUIVALENT_CLASSES", left, f"owl:equivalentClass {right.value}: both were imported as separate object types; merge them if they are one")
+    for prop in sorted(set(datatype_props) | set(object_props), key=lambda term: term.value):
+        kinds = {OWL + "InverseFunctionalProperty": "unique values (owl:InverseFunctionalProperty)",
+                 OWL + "TransitiveProperty": "transitivity", OWL + "SymmetricProperty": "symmetry",
+                 OWL + "AsymmetricProperty": "asymmetry", OWL + "ReflexiveProperty": "reflexivity",
+                 OWL + "IrreflexiveProperty": "irreflexivity"}
+        stated = sorted(words for kind, words in kinds.items() if kind in graph.types(prop))
+        if stated:
+            note("CHARACTERISTIC_NOT_CARRIED", prop, f"{', '.join(stated)} has no form here; the property was imported without it")
     read_as_skos = {iri for scheme, concepts in skos.values() for iri in [scheme, *concepts]}
     individuals = [subject for subject in graph.by_subject if isinstance(subject, IRI) and graph.types(subject) - known
                    and subject not in read_as_skos]
@@ -1806,7 +1831,7 @@ def _apply_property_shape(graph: _Graph, target: IRI, property_shape: Term, new_
         if existing is None:
             link_id = _api_name(local_name(path.value), link_ids, "link")
             existing = {"id": link_id, "display_name": _label(graph, path, RDFS + "label") or local_name(path.value),
-                        "description": _label(graph, path, RDFS + "comment"),
+                        "description": _description(graph, path),
                         "source_object_type_id": class_ids[target], "target_object_type_id": class_ids[target_class],
                         "cardinality": "MANY_TO_ONE" if max_count == 1 else "MANY_TO_MANY"}
             links.append(existing)

@@ -54,6 +54,7 @@ the order below; the rest stays in this document with its state.
 | P18 | **SKOS code lists (I34).** Added 24 December. A code list in SKOS imported as nothing. | Currency, country and sector lists published in SKOS arrive as types with their rows. | `test_skos_schemes.py`, through `add-model`. | No |
 | P19 | **OWL datatype restrictions (I35).** Added 24 December. Protégé's `xsd:integer[> 0]` and enumerated ranges arrived as plain text, silently. | A model's value rules arrive with it whichever of OWL or SHACL states them. | `test_owl_datatype_ranges.py`. | No |
 | P20 | **OWL keys (I36).** Added 24 December. owl:hasKey was ignored both ways. | A model's identifying property arrives as the type's key. | `test_owl_keys.py`. | No |
+| P21 | **Honest import reports (I37).** Added 24 December. Equivalent classes and property characteristics were dropped silently, and two property kinds were miscounted as data. | An import report lists everything the file said that did not arrive. | `test_import_reports.py`. | No |
 
 Order and why: P1 and P2 come first because they finish what the 22 December goal started:
 projects that depend on each other, and upgrades that say what they change. P3 is already
@@ -102,3 +103,4 @@ exception only if a comparison test shows a difference the design does not descr
 | P18 | Done: I34 | `test_skos_schemes.py` (9 checks) |
 | P19 | Done: I35 | `test_owl_datatype_ranges.py` (10 checks) |
 | P20 | Done: I36 | `test_owl_keys.py` (7 checks) |
+| P21 | Done: I37 | `test_import_reports.py` (7 checks) |
