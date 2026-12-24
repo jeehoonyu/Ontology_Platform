@@ -247,6 +247,9 @@ def manifest_to_nodes(manifest: Dict[str, Any], *, package_id: str, version: str
         if item.get("primary_key"):
             class_pairs.append((OP + "primaryKey", Literal(str(item["primary_key"]))))
         properties = item.get("properties") if isinstance(item.get("properties"), dict) else {}
+        if item.get("primary_key") in properties:
+            # The same key in OWL 2's own terms (I36), for a reader that does not know op:.
+            class_pairs.append((OWL + "hasKey", Collection([IRI(_term(base, type_id, str(item["primary_key"])))])))
         for name in sorted(properties):
             spec = properties[name] if isinstance(properties[name], dict) else {}
             prop_iri = _term(base, type_id, name)
@@ -1596,6 +1599,20 @@ def triples_to_manifest(triples: List[Triple], *, package_id: str) -> ImportResu
         if entry.get("primary_key") and entry["primary_key"] not in entry["properties"]:
             note("PRIMARY_KEY_UNDECLARED", iri, "op:primaryKey names a property the class does not have; dropped")
             entry["primary_key"] = None
+        if not entry.get("primary_key"):
+            # OWL 2 states a key as owl:hasKey (I36); this platform keys a type by one property.
+            # A key stated on a superclass holds for its subclasses' individuals too.
+            keyed = next((owner for owner in [iri, *ancestors(iri)] if graph.values(owner, OWL + "hasKey")), iri)
+            for keys in graph.values(keyed, OWL + "hasKey")[:1]:
+                members = graph.items(keys)
+                named = [next((property_names[(owner, member)] for owner in [iri, *ancestors(iri)]
+                               if (owner, member) in property_names), None) for member in members]
+                if len(members) == 1 and named[0] in entry["properties"]:
+                    entry["primary_key"] = named[0]
+                elif len(members) > 1:
+                    note("COMPOUND_KEY", iri, f"owl:hasKey names {len(members)} properties; a type here is keyed by one, so it was not used")
+                else:
+                    note("PRIMARY_KEY_UNDECLARED", iri, "owl:hasKey names a property the class does not have; not used")
         if not entry.get("primary_key"):
             # OWL names an individual by its IRI, which no property holds. The records that
             # triples_to_records writes carry it as `id`, the IRI's local name, so a class
