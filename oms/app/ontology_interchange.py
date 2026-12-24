@@ -1635,6 +1635,7 @@ def _restrictions_as_shapes(triples: List[Triple]) -> Tuple[List[Triple], List[D
     notes: List[Dict[str, str]] = []
     gathered: Dict[Tuple[IRI, IRI], Dict[str, Any]] = {}
     extra: List[Triple] = []
+    inverse_links: set = set()
     read = 0
     for subject, predicates in list(graph.by_subject.items()):
         if not isinstance(subject, IRI) or OP + "item" in predicates:
@@ -1656,6 +1657,15 @@ def _restrictions_as_shapes(triples: List[Triple]) -> Tuple[List[Triple], List[D
             if not isinstance(restriction, BNode) or OWL + "Restriction" not in graph.types(restriction):
                 continue
             on_property = graph.one(restriction, OWL + "onProperty")
+            inverse = graph.one(on_property, OWL + "inverseOf") if isinstance(on_property, BNode) else None
+            filler = next((value for predicate in ("someValuesFrom", "allValuesFrom", "onClass")
+                           if isinstance(value := graph.one(restriction, OWL + predicate), IRI)), None)
+            if isinstance(inverse, IRI) and filler is not None:
+                # `C ⊑ ∃ inverse(P).F`: some F has P to each C (I56). The link F to C is what this
+                # says that a link can hold; how many there are has no form on F, so none is set.
+                inverse_links.add((filler, inverse, subject))
+                read += 1
+                continue
             if not isinstance(on_property, IRI):
                 notes.append({"code": "RESTRICTION_NOT_CARRIED", "subject": subject.value,
                               "message": "an owl:Restriction on an inverse or anonymous property has no property here"})
@@ -1706,6 +1716,12 @@ def _restrictions_as_shapes(triples: List[Triple]) -> Tuple[List[Triple], List[D
             is_datatype = (filler.value.startswith(XSD) or filler.value in (RDFS + "Literal", RDF_LANG_STRING)
                            or RDFS + "Datatype" in graph.types(filler))
             extra.append((path, IRI(SH + ("datatype" if is_datatype else "class")), filler))
+    for counter, (source, on_property, target) in enumerate(sorted(inverse_links, key=lambda item: tuple(term.value for term in item)), 1):
+        if (source, on_property) in gathered:
+            continue  # the source class already restricts the property itself
+        shape, path = BNode(f"inverse_restriction_shape_{counter}"), BNode(f"inverse_restriction_{counter}")
+        extra.extend([(shape, IRI(RDF_TYPE), IRI(SH + "NodeShape")), (shape, IRI(SH + "targetClass"), source),
+                      (shape, IRI(SH + "property"), path), (path, IRI(SH + "path"), on_property), (path, IRI(SH + "class"), target)])
     if read:
         notes.append({"code": "RESTRICTIONS_READ_AS_SHAPES", "subject": "",
                       "message": f"{read} owl:Restriction(s) were read as the SHACL property shapes they correspond to"})
@@ -1980,6 +1996,11 @@ def triples_to_manifest(triples: List[Triple], *, package_id: str) -> ImportResu
             for property_shape in graph.values(shape, SH + "property"):
                 _apply_property_shape(graph, target, property_shape, new_types, class_ids, property_specs,
                                       property_names, links, link_ids, link_by_prop, note, names_by_owner, pair_rules)
+
+    # A property the OWL reading left without ends may have one from a shape or a restriction;
+    # it is then not reported as having none.
+    shaped = {key[0].value for key in link_by_prop if isinstance(key, tuple)}
+    notes[:] = [item for item in notes if not (item["code"] == "NO_ENDPOINTS" and item["subject"] in shaped)]
 
     # Subclasses inherit their superclasses' properties (RDFS: a domain applies to every subclass).
     parents: Dict[IRI, List[IRI]] = {iri: [parent for parent in graph.values(iri, RDFS + "subClassOf") if isinstance(parent, IRI) and parent in new_types]
