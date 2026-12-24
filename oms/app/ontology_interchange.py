@@ -1262,6 +1262,11 @@ def _label(graph: _Graph, subject: Any, predicate: str) -> Optional[str]:
     return None
 
 
+def _name_of(graph: "_Graph", subject: Any) -> Optional[str]:
+    """rdfs:label, or skos:prefLabel where an ontology names its terms that way (I47)."""
+    return _label(graph, subject, RDFS + "label") or _label(graph, subject, SKOS + "prefLabel")
+
+
 def _description(graph: "_Graph", subject: Any) -> Optional[str]:
     """rdfs:comment, or the SKOS and Dublin Core terms many published ontologies use instead (I37)."""
     for predicate in (RDFS + "comment", SKOS + "definition", "http://purl.org/dc/terms/description",
@@ -1573,7 +1578,7 @@ def triples_to_manifest(triples: List[Triple], *, package_id: str) -> ImportResu
     for iri in class_iris:
         type_id = _api_name(local_name(iri.value), taken, "Type")
         class_ids[iri] = type_id
-        entry: Dict[str, Any] = {"id": type_id, "display_name": _label(graph, iri, RDFS + "label") or local_name(iri.value),
+        entry: Dict[str, Any] = {"id": type_id, "display_name": _name_of(graph, iri) or local_name(iri.value),
                                  "description": _description(graph, iri), "properties": {}, "primary_key": None}
         primary_key = _text(graph.one(iri, OP + "primaryKey"))
         if primary_key:
@@ -1667,7 +1672,7 @@ def triples_to_manifest(triples: List[Triple], *, package_id: str) -> ImportResu
             name = _api_name(_property_local(prop.value, class_ids.get(target, "")), names, "property")
             property_names[(target, prop)] = name
             spec: Dict[str, Any] = {"type": _runtime_type(base_type), "base_type": base_type, "required": False}
-            label = _label(graph, prop, RDFS + "label")
+            label = _name_of(graph, prop)
             if label and label != name:
                 spec["display_name"] = label
             comment = _description(graph, prop)
@@ -1724,7 +1729,7 @@ def triples_to_manifest(triples: List[Triple], *, package_id: str) -> ImportResu
             for target in targets:
                 source_id, target_id = end_id(source), end_id(target)
                 link_id = _api_name(local_name(prop.value) if len(sources) * len(targets) == 1 else f"{local_name(prop.value)}_{local_name(source_id)}_{local_name(target_id)}", link_ids, "link")
-                link = {"id": link_id, "display_name": _label(graph, prop, RDFS + "label") or local_name(prop.value),
+                link = {"id": link_id, "display_name": _name_of(graph, prop) or local_name(prop.value),
                         "description": _description(graph, prop),
                         "source_object_type_id": source_id, "target_object_type_id": target_id,
                         "cardinality": cardinality}
@@ -2051,7 +2056,7 @@ def _apply_property_shape(graph: _Graph, target: IRI, property_shape: Term, new_
         existing = link_by_prop.get(path)
         if existing is None:
             link_id = _api_name(local_name(path.value), link_ids, "link")
-            existing = {"id": link_id, "display_name": _label(graph, path, RDFS + "label") or local_name(path.value),
+            existing = {"id": link_id, "display_name": _name_of(graph, path) or local_name(path.value),
                         "description": _description(graph, path),
                         "source_object_type_id": class_ids[target], "target_object_type_id": class_ids[target_class],
                         "cardinality": "MANY_TO_ONE" if max_count == 1 else "MANY_TO_MANY"}
@@ -2071,7 +2076,7 @@ def _apply_property_shape(graph: _Graph, target: IRI, property_shape: Term, new_
         name = _api_name(_property_local(path.value, class_ids.get(target, "")), names, "property")
         property_names[(target, path)] = name
         property_specs[(target, name)] = {"type": "string", "base_type": "string", "required": False}
-        label = _label(graph, path, RDFS + "label") or _label(graph, property_shape, SH + "name")
+        label = _name_of(graph, path) or _label(graph, property_shape, SH + "name")
         if label and label != name:
             property_specs[(target, name)]["display_name"] = label
     spec = property_specs[(target, name)]

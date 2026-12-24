@@ -10,7 +10,7 @@ installed into whichever project needs it. I6 of
 
 | In the file | Becomes |
 | --- | --- |
-| `owl:Class` or `rdfs:Class` | an object type; `rdfs:label` (English or untagged first) is its display name, `rdfs:comment` its description (else `skos:definition` or Dublin Core's description) |
+| `owl:Class` or `rdfs:Class` | an object type; `rdfs:label` (English or untagged first, else `skos:prefLabel`) is its display name, `rdfs:comment` its description (else `skos:definition` or Dublin Core's description) |
 | `owl:DatatypeProperty`, or any property whose `rdfs:range` is a datatype | a property of each class in its `rdfs:domain` (an `owl:unionOf` domain gives it to each member); the XML Schema range picks the base type |
 | a range such as `xsd:integer[> 0]` (`owl:onDatatype` with `owl:withRestrictions`), `owl:oneOf` over literals, or a named `rdfs:Datatype` defined by either | the property's bounds, lengths, pattern or allowed values (I35) |
 | `rdfs:subClassOf` | the subclass also receives its superclasses' properties, and its key |
