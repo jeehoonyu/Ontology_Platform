@@ -980,11 +980,7 @@ class _TurtleParser:
         return self.triples
 
     def resolve(self, iri: str) -> str:
-        if self.base and not re.match(r"^[A-Za-z][A-Za-z0-9+.\-]*:", iri):
-            if iri.startswith("#"):
-                return self.base.split("#", 1)[0] + iri
-            return self.base.rsplit("/", 1)[0] + "/" + iri if "/" in self.base else self.base + iri
-        return iri
+        return resolve_iri(self.base, iri) if self.base else iri
 
     def statement(self) -> None:
         kind, _ = self.peek()
@@ -1128,6 +1124,88 @@ _KNOWN_CONTEXTS: Dict[str, Dict[str, Any]] = {
 }
 
 
+_SCHEME = re.compile(r"^[A-Za-z][A-Za-z0-9+.\-]*:")
+_IRI_PARTS = re.compile(r"^(?:([^:/?#]+):)?(?://([^/?#]*))?([^?#]*)(?:\?([^#]*))?(?:#(.*))?$", re.S)
+
+
+def _remove_dot_segments(path: str) -> str:
+    """RFC 3986 section 5.2.4."""
+    output: List[str] = []
+    while path:
+        if path.startswith("../"):
+            path = path[3:]
+        elif path.startswith("./"):
+            path = path[2:]
+        elif path.startswith("/./"):
+            path = path[2:]
+        elif path == "/.":
+            path = "/"
+        elif path.startswith("/../"):
+            path = path[3:]
+            if output:
+                output.pop()
+        elif path == "/..":
+            path = "/"
+            if output:
+                output.pop()
+        elif path in (".", ".."):
+            path = ""
+        else:
+            start = 1 if path.startswith("/") else 0
+            end = path.find("/", start)
+            end = len(path) if end < 0 else end
+            output.append(path[:end])
+            path = path[end:]
+    return "".join(output)
+
+
+def resolve_iri(base: Optional[str], reference: str) -> str:
+    """A relative reference resolved against a base IRI, by RFC 3986 section 5.2 (I66).
+
+    Every scheme is resolved alike, so a `urn:`, `tag:` or `file:` base works as `http:` does
+    (Python's urljoin leaves schemes it does not know unresolved). With no base, or an absolute
+    reference, the reference is returned as it is."""
+    if not base:
+        return reference
+    if _SCHEME.match(reference):
+        return _join_parts(*_strict(reference))
+    scheme, authority, path, query, fragment = _IRI_PARTS.match(base).groups()
+    r_scheme, r_authority, r_path, r_query, r_fragment = _IRI_PARTS.match(reference).groups()
+    if r_authority is not None:
+        authority, path, query = r_authority, _remove_dot_segments(r_path), r_query
+    elif r_path == "":
+        query = r_query if r_query is not None else query
+    else:
+        if r_path.startswith("/"):
+            path = _remove_dot_segments(r_path)
+        else:
+            if authority is not None and path == "":
+                merged = "/" + r_path
+            else:
+                merged = path[:path.rfind("/") + 1] + r_path
+            path = _remove_dot_segments(merged)
+        query = r_query
+    return _join_parts(scheme, authority, path, query, r_fragment)
+
+
+def _strict(reference: str) -> Tuple[Optional[str], ...]:
+    scheme, authority, path, query, fragment = _IRI_PARTS.match(reference).groups()
+    return scheme, authority, _remove_dot_segments(path), query, fragment
+
+
+def _join_parts(scheme: Optional[str], authority: Optional[str], path: str, query: Optional[str], fragment: Optional[str]) -> str:
+    """RFC 3986 section 5.3."""
+    text = f"{scheme}:" if scheme is not None else ""
+    if authority is not None:
+        text += "//" + authority
+    text += path
+    if query is not None:
+        text += "?" + query
+    if fragment is not None:
+        text += "#" + fragment
+    return text
+
+
 def parse_jsonld(text: str) -> List[Triple]:
     if len(text.encode("utf-8")) > MAX_INPUT_BYTES:
         raise InterchangeError("Input is larger than 5 MB")
@@ -1229,7 +1307,13 @@ def parse_jsonld(text: str) -> List[Triple]:
     def _node_ref(value: str, context: Dict[str, Any]) -> Union[IRI, BNode]:
         if value.startswith("_:"):
             return BNode("u" + value[2:])
-        return IRI(expand(value, context))
+        # A node's id is a compact IRI, an absolute one, or relative to the document's @base
+        # (I66); @vocab names properties and types, not nodes.
+        prefix, sep, local = value.partition(":")
+        if sep and not local.startswith("//") and prefix in context and isinstance(context[prefix], str):
+            return IRI(context[prefix] + local)
+        base = context.get("@base")
+        return IRI(resolve_iri(base, value) if isinstance(base, str) and base else value)
 
     def node(item: Dict[str, Any], context: Dict[str, Any], depth: int) -> Union[IRI, BNode]:
         if depth > MAX_DEPTH:
@@ -1349,7 +1433,6 @@ def parse_rdfxml(text: str) -> List[Triple]:
     declaration is refused rather than expanded, because the caller chooses the file.
     """
     import xml.etree.ElementTree as ElementTree
-    from urllib.parse import urljoin
 
     if len(text.encode("utf-8")) > MAX_INPUT_BYTES:
         raise InterchangeError(f"Input is larger than {MAX_INPUT_BYTES} bytes")
@@ -1379,11 +1462,11 @@ def parse_rdfxml(text: str) -> List[Triple]:
         return BNode(f"x{counter[0]}")
 
     def resolve(base: Optional[str], reference: str) -> IRI:
-        return IRI(urljoin(base, reference) if base else reference)
+        return IRI(resolve_iri(base, reference) if base else reference)
 
     def scope(element: Any, base: Optional[str], lang: Optional[str]) -> Tuple[Optional[str], Optional[str]]:
         if XML_NS + "base" in element.attrib:
-            base = urljoin(base, element.attrib[XML_NS + "base"]) if base else element.attrib[XML_NS + "base"]
+            base = resolve_iri(base, element.attrib[XML_NS + "base"]) if base else element.attrib[XML_NS + "base"]
         if XML_NS + "lang" in element.attrib:
             lang = element.attrib[XML_NS + "lang"].lower() or None
         return base, lang
