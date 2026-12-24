@@ -25,7 +25,7 @@ from types import SimpleNamespace
 from typing import Optional, List, Any, Dict
 
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import String, Integer, JSON, inspect
+from sqlalchemy import String, Integer, JSON, inspect, or_
 from sqlalchemy.orm.attributes import flag_modified
 from sqlalchemy.orm import Mapped, mapped_column, Session
 from pydantic import BaseModel, ConfigDict, Field
@@ -1000,7 +1000,7 @@ def _object_type_walkthrough(db: Session, object_type_id: str) -> Dict[str, Any]
     }
 
 
-def _object_type_interface_state(db: Session, object_type_id: str) -> Dict[str, Any]:
+def _object_type_interface_state(db: Session, object_type_id: str, owner_project: str) -> Dict[str, Any]:
     """Build the manager-facing view of explicitly implemented interfaces."""
     from . import ontology_interfaces, ontology_interfaces_ops
 
@@ -1015,11 +1015,15 @@ def _object_type_interface_state(db: Session, object_type_id: str) -> Dict[str, 
     link_constraint_count = 0
     action_count = 0
     for implementation in implementations:
-        interface = db.get(ontology_interfaces.OntologyInterface, implementation.interface_id)
+        # An interface this type may implement: a shared one or its own project's (D2).
+        interface = db.query(ontology_interfaces.OntologyInterface).filter(
+            ontology_interfaces.OntologyInterface.id == implementation.interface_id,
+            or_(ontology_interfaces.OntologyInterface.project_id.is_(None),
+                ontology_interfaces.OntologyInterface.project_id == owner_project)).first()
         if interface is None:
             continue
-        resolved_properties, inherited_from = ontology_interfaces_ops._resolve_properties(db, interface.id)
-        resolved_links = ontology_interfaces_ops._resolve_link_constraints(db, interface.id)
+        resolved_properties, inherited_from = ontology_interfaces_ops._resolve_properties(db, interface)
+        resolved_links = ontology_interfaces_ops._resolve_link_constraints(db, interface)
         interface_actions = (
             db.query(ontology_interfaces_ops.IfaceAction)
             .filter(ontology_interfaces_ops.IfaceAction.interface_id == interface.id)
@@ -1115,7 +1119,8 @@ def _object_type_section_state(db: Session, object_type_id: str, section_id: str
         "security": {"summary": {"visibility": object_type["visibility"], "groups": object_type.get("groups", [])}, "rows": []},
         "capabilities": {"summary": {"action_types": cards["action_types"]["count"], "link_types": cards["link_types"]["count"]}, "rows": []},
         "object_views": {"summary": {"configured": False}, "rows": []},
-        "interfaces": _object_type_interface_state(db, object_type_id),
+        "interfaces": _object_type_interface_state(
+            db, object_type_id, semantic_scope.object_type_project(db.get(models.ObjectType, object_type_id))),
         "materializations": {"summary": {"datasource_count": cards["datasources"]["count"]}, "rows": cards["datasources"].get("rows", [])},
         "automations": {"summary": {"configured": False}, "rows": []},
         "usage": {"summary": {"object_count": cards["observability"].get("object_count", 0)}, "rows": cards["dependents"].get("rows", [])},

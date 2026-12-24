@@ -97,7 +97,7 @@ assert arch["archived"] == 2, arch
 # ---------------------------------------------------------- 7. schedules
 ok(client.post("/schedules", json={"id": "sch1", "display_name": "Nightly", "target_type": "pipeline", "target_id": "tool_pipe", "trigger_type": "cron", "cron": "0 0 * * *"}), "schedule create")
 build = ok(client.post("/schedules/sch1/trigger"), "schedule trigger")
-assert build["status"] == "success", build
+assert build["status"] == "TRIGGERED", build  # asked for, not run (decision D6)
 assert len(ok(client.get("/builds", params={"target_id": "tool_pipe"}), "builds list")) >= 1
 
 # --------------------------------------------------------- 8. media sets

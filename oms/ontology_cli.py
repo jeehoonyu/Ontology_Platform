@@ -12,6 +12,7 @@ Examples:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -113,11 +114,15 @@ def _load_records(args: argparse.Namespace) -> Dict[str, Any]:
             present = {key for row in rows for key in row}
             step = {"operation": "map_to_ontology", "object_type_id": target, "object_id_field": id_field,
                     "property_map": {name: f"${name}" for name in sorted(declared[target] & present)}, "omit_nulls": True}
+            if "_iri" in present:
+                step["iri_field"] = "_iri"  # kept on each object, and a record from another IRI refused (D8)
         job = _call(args.base_url, "/imports/json", args.token,
                     {"project_id": args.project, "display_name": f"{target} from {path.name}", "records": rows})
         _call(args.base_url, f"/imports/jobs/{parse.quote(job['id'], safe='')}/promote-to-dataset", args.token,
               {"dataset_id": stem, "replace": True})
-        pipeline_id = f"load_{stem}"
+        # The pipeline is named after its step as well, so a load whose step changed (another
+        # property set, or the IRI check of D8) runs a pipeline made for it, not an earlier one.
+        pipeline_id = f"load_{stem}_{hashlib.sha256(json.dumps(step, sort_keys=True).encode()).hexdigest()[:8]}"
         if pipeline_id not in existing:
             _call(args.base_url, "/pipelines", args.token, {"id": pipeline_id, "project_id": args.project,
                                                             "display_name": f"Load {target}", "input_asset_id": stem, "steps": [step]})

@@ -141,20 +141,21 @@ T_0900 = 1609491600  # 2021-01-01 09:00:00 UTC
 b_ign = ok(client.post("/schedules/sch1/run", json={"context": {"timestamp": T_0900 + 60}}), "run ignored", expect=201)
 check(b_ign["status"] == "IGNORED", f"trigger false -> IGNORED (got {b_ign['status']})")
 
-# Run with a timestamp where the cron IS due => success.
-b_ok = ok(client.post("/schedules/sch1/run", json={"context": {"timestamp": T_0900}}), "run success", expect=201)
-check(b_ok["status"] == "success", f"trigger true -> success (got {b_ok['status']})")
+# Run with a timestamp where the cron IS due => TRIGGERED: nothing executes the target, so
+# the build is recorded as asked for, not as a success (decision D6).
+b_ok = ok(client.post("/schedules/sch1/run", json={"context": {"timestamp": T_0900}}), "run triggered", expect=201)
+check(b_ok["status"] == "TRIGGERED" and b_ok["completed_at"] is None, f"trigger true -> TRIGGERED (got {b_ok['status']})")
 
-# Existing /trigger endpoint still records 'success' unconditionally (preserved).
-b_trig = ok(client.post("/schedules/sch1/trigger"), "trigger preserved", expect=201)
-check(b_trig["status"] == "success", "legacy /trigger still success")
+# The /trigger endpoint records TRIGGERED too (it recorded 'success').
+b_trig = ok(client.post("/schedules/sch1/trigger"), "trigger", expect=201)
+check(b_trig["status"] == "TRIGGERED" and b_trig["metrics"].get("executed") is False, "/trigger is TRIGGERED, not success")
 
 # =====================================================================
 # (4) SCHEDULE metrics
 # =====================================================================
 sm = ok(client.get("/schedules/sch1/metrics"), "schedule metrics")
 check(sm["total"] == 3, f"total builds == 3 (got {sm['total']})")
-check(sm["success"] == 2, f"success == 2 (got {sm['success']})")
+check(sm["success"] == 0 and sm["triggered"] == 2, f"no success, 2 triggered (got {sm})")
 check(sm["ignored"] == 1, f"ignored == 1 (got {sm['ignored']})")
 check(sm["failed"] == 0, f"failed == 0 (got {sm['failed']})")
 check(sm["last_run"] is not None, "last_run present")

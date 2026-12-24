@@ -77,16 +77,27 @@ check(len(readers["semantic_scope.py"]) == 1, "and it reads it in one place", re
 # --- 2. The readers agree when the two records disagree --------------------------------------------
 
 db = SessionLocal()
+# Rows as stored before D3, written past the ORM (whose writes now settle the second record).
 for type_id, column, named in (("Pump", "plant_a", "plant_b"), ("Valve", "default", "plant_b"), ("Gauge", "plant_a", "")):
     properties = {"tag": {"type": "string"}}
     if named:
         properties["__manager"] = {"project_id": named}
-    db.add(models.ObjectType(id=type_id, display_name=type_id, description="", properties=properties,
-                             project_id=column, created_at=0, updated_at=0))
+    db.execute(models.ObjectType.__table__.insert(), [{"id": type_id, "display_name": type_id, "description": "",
+                                                       "properties": properties, "project_id": column,
+                                                       "created_at": 0, "updated_at": 0}])
 db.commit()
 types = {row.id: row for row in db.query(models.ObjectType).all()}
 check(semantic_scope.object_type_project(types["Pump"]) == "plant_a", "the column wins over the second record")
 check(semantic_scope.object_type_project(types["Valve"]) == "plant_b", "a column never set yields to the second record")
+# D3: a new write never moves a type by its second record; the record is dropped.
+db.add(models.ObjectType(id="Planted", display_name="P", description="", properties={"__manager": {"project_id": "plant_b"}},
+                         project_id="default", created_at=0, updated_at=0))
+db.commit()
+planted = db.get(models.ObjectType, "Planted")
+check(planted.project_id == "default" and planted.properties == {"__manager": {"project_id": "plant_b"}},
+      "D3: a write never moves a type by its second record", (planted.project_id, planted.properties))
+db.delete(planted)
+db.commit()
 check(semantic_scope.object_type_project(types["Gauge"]) == "plant_a", "a type with one record has that project")
 check(semantic_scope.object_type_projects(db, ["Pump", "Valve", "Gauge"]) == {"Pump": "plant_a", "Valve": "plant_b", "Gauge": "plant_a"},
       "the batched read gives the same answers")
@@ -122,5 +133,25 @@ edit("Gauge", {"tag": {"type": "string"}, "__manager": {"project_id": "plant_a"}
 edit("Gauge", {"tag": {"type": "string"}, "note": {"type": "string"}}, 200)
 edit("Valve", {"tag": {"type": "string"}}, 403)   # dropping its only record would move it to "default"
 edit("Valve", {"tag": {"type": "string"}, "__manager": {"project_id": "plant_b"}, "note": {"type": "string"}}, 200)
+db = SessionLocal()
+valve = db.get(models.ObjectType, "Valve")
+check(semantic_scope.object_type_project(valve) == "plant_b",
+      "D3: a legacy type written with its record keeps its project (migration 0072 moves its column)",
+      (valve.project_id, valve.properties))
+pump = db.get(models.ObjectType, "Pump")
+pump.description = "edited"
+db.commit()
+check(db.get(models.ObjectType, "Pump").properties.get("__manager") == {"project_id": "plant_b"},
+      "D3: disagreeing records both stay through a write", db.get(models.ObjectType, "Pump").properties)
+gauge = db.get(models.ObjectType, "Gauge")
+check("__manager" not in (gauge.properties or {}), "an edit that names the type's own project stores no second record", gauge.properties)
+db.close()
+check(semantic_scope.settle_manager_project("default", {"__manager": {"project_id": "p", "primary_key": "k"}}, legacy=True)
+      == ("p", {"__manager": {"primary_key": "k"}}, False), "a legacy row takes its record's project, and the rest of __manager stays")
+check(semantic_scope.settle_manager_project("default", {"__manager": {"project_id": "p"}}) == ("default", {"__manager": {"project_id": "p"}}, False),
+      "a write is not moved by the record, nor loses it")
+check(semantic_scope.settle_manager_project("p", {"__manager": {"project_id": "p", "status": "A"}}) == ("p", {"__manager": {"status": "A"}}, False),
+      "an agreeing record is dropped on a write")
+check(semantic_scope.settle_manager_project("q", {"__manager": {"project_id": "p"}})[2] is True, "a disagreement is reported")
 
 print(f"object type project reads: {passed} checks passed")

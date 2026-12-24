@@ -242,6 +242,13 @@ def _t_upsert_object_type(db: Session, args: Dict[str, Any], mask: property_mask
     project_id = existing.project_id if existing else str(args.get("project_id") or "default")
     if not _in_scope(scope, project_id):
         raise HTTPException(status_code=403, detail={"message": "Project permission 'edit' is required", "project_id": project_id})
+    # The type's project is its column (D3); properties that name another one would be read as
+    # the owner, so they may only repeat it.
+    owner = semantic_scope.object_type_project(existing) if existing else project_id
+    named = semantic_scope.recorded_manager_project(args.get("properties"))
+    if named and named != owner:
+        raise HTTPException(status_code=403, detail={"message": "properties.__manager.project_id names another project",
+                                                     "project_id": owner, "named": named})
     if existing:
         existing.display_name = args.get("display_name", existing.display_name)
         existing.properties = args.get("properties", existing.properties)
