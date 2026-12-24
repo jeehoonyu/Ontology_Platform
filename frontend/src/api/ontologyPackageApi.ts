@@ -43,6 +43,25 @@ export interface OntologyPackageInstallation {
   installed_resources: Array<{ resource_type: string; resource_id: string }>;
 }
 
+export function listPackageInstallations(projectId: string): Promise<OntologyPackageInstallation[]> {
+  return api<OntologyPackageInstallation[]>(`/ontology-package-installations?project_id=${encodeURIComponent(projectId)}`);
+}
+
+export interface InstallationExport {
+  content: string;
+  objects: number;
+  links: number;
+  next_after?: string | null;
+  links_cut?: boolean;
+}
+
+/** One page of an installation's objects and links as RDF in the package's vocabulary (I59). */
+export function exportInstallationObjects(installationId: string, after = ""): Promise<InstallationExport> {
+  const query = new URLSearchParams({ format: "turtle", limit: "50000" });
+  if (after) query.set("after", after);
+  return api<InstallationExport>(`/ontology-package-installations/${encodeURIComponent(installationId)}/export/rdf?${query}`);
+}
+
 export function listTenancyProjects(): Promise<TenancyProject[]> {
   return api<TenancyProject[]>("/tenancy/projects");
 }

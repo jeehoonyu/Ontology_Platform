@@ -3,17 +3,20 @@ import {
   bootstrapTenancy,
   captureOntologyPackageVersion,
   createOntologyPackage,
+  exportInstallationObjects,
   getOntologyPackage,
   importOntologyPackageFiles,
   importOntologyPackageVersion,
   installOntologyPackageVersion,
   listOntologyPackages,
+  listPackageInstallations,
   listTenancyProjects,
   modelFileFormat,
   publishOntologyPackageVersion,
   type ImportNote,
   type ModelFile,
   type ModelFileFormat,
+  type OntologyPackageInstallation,
   type OntologyPackageSummary,
   type OntologyPackageVersionSummary,
   type TenancyProject
@@ -71,6 +74,7 @@ interface OntologyPackagePanelProps {
 
 export function OntologyPackagePanel({ objectTypeId, objectTypeName, form, onForm }: OntologyPackagePanelProps) {
   const [projects, setProjects] = useState<TenancyProject[]>([]);
+  const [installations, setInstallations] = useState<OntologyPackageInstallation[]>([]);
   const [packages, setPackages] = useState<OntologyPackageSummary[]>([]);
   const [detail, setDetail] = useState<OntologyPackageSummary | null>(null);
   const [status, setStatus] = useState("");
@@ -126,6 +130,29 @@ export function OntologyPackagePanel({ objectTypeId, objectTypeName, form, onFor
   useEffect(() => {
     reload().catch((error) => setStatus(error instanceof Error ? error.message : String(error)));
   }, []);
+
+  // The packages installed in the target project, each of which can hand its data back out (I59).
+  useEffect(() => {
+    if (!targetProjectId) {
+      setInstallations([]);
+      return;
+    }
+    listPackageInstallations(targetProjectId)
+      .then((rows) => setInstallations(rows.filter((row) => row.status === "ACTIVE")))
+      .catch(() => setInstallations([]));
+  }, [targetProjectId, status]);
+
+  async function exportInstallation(installation: OntologyPackageInstallation) {
+    const page = await exportInstallationObjects(installation.id);
+    const url = URL.createObjectURL(new Blob([page.content], { type: "text/turtle" }));
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = `${installation.package_id}-${installation.version}-${installation.namespace}.ttl`;
+    anchor.click();
+    URL.revokeObjectURL(url);
+    const more = page.next_after ? " This is the first 50,000; the rest needs the route's next page." : "";
+    setStatus(`Exported ${page.objects} objects and ${page.links} links.${more}`);
+  }
 
   useEffect(() => {
     if (!selectedPackageId) {
@@ -208,6 +235,16 @@ export function OntologyPackagePanel({ objectTypeId, objectTypeName, form, onFor
                     <label>Namespace<input value={namespace} onChange={(event) => setNamespace(event.target.value.replace(/[^A-Za-z0-9_]/g, ""))} /></label>
                     <button disabled={busy || !targetProjectId || !namespace} onClick={() => run(() => installOntologyPackageVersion(selectedPackageId, publishedVersion, targetProjectId, namespace), `Installed ${publishedVersion}`)}>Install package</button>
                   </div>
+                ) : null}
+                {installations.length ? (
+                  <ul className="package-installations" aria-label="Packages installed in the target project">
+                    {installations.map((installation) => (
+                      <li key={installation.id}>
+                        <span>{installation.package_id} {installation.version} as {installation.namespace}</span>
+                        <button disabled={busy} onClick={() => void exportInstallation(installation).catch((error) => setStatus(error instanceof Error ? error.message : String(error)))}>Export data as Turtle</button>
+                      </li>
+                    ))}
+                  </ul>
                 ) : null}
               </>
             ) : null}
