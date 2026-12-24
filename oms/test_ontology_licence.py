@@ -53,4 +53,10 @@ check(any(triple[1].value == oi.DCT + "license" for triple in standard), "the ex
 check(oi.triples_to_manifest(standard, package_id="market").manifest.get("license") == manifest["license"],
       "and a reader of the standard triples alone gets it back")
 
+# Review fix: a licence that is not a writable IRI is written as text, not lost.
+odd = dict(manifest, license="https://example.org/licence?a=<b>")
+for fmt in ("turtle", "rdfxml", "jsonld"):
+    written = oi.export_manifest(odd, package_id="market", version="1.0.0", fmt=fmt)
+    check(oi.import_text(written, fmt, package_id="market").manifest["license"] == odd["license"], f"{fmt}: an odd licence is kept")
+
 print(f"ontology licence: {passed} checks passed")

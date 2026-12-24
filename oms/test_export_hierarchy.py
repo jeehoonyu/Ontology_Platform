@@ -11,6 +11,7 @@ full, as before.
 
   python oms/test_export_hierarchy.py
 """
+import re
 import sys
 from pathlib import Path
 
@@ -86,5 +87,17 @@ changed = {**manifest, "object_types": [dict(item, parents=[]) if item["id"] == 
 report = diff_manifests(manifest, changed)
 check([(change["kind"], change["breaking"]) for change in report["changes"]] == [("parents_changed", False)],
       "the diff reports a change of parents, which breaks nothing", report["changes"])
+
+# Review fixes: a type with no properties key, and a key inherited down a chain longer than
+# the nesting limit, both survive the export.
+bare = {**manifest, "object_types": manifest["object_types"] + [{"id": "Bare", "display_name": "Bare"}]}
+check(oi.import_text(oi.export_manifest(bare, package_id="h", version="1.0.0", fmt="turtle"), "turtle", package_id="h").manifest == bare,
+      "a type with no properties key reads back as it was")
+chain = [{"id": "T0", "primary_key": "k", "properties": {"k": {"type": "string", "base_type": "string", "required": True}}}]
+chain += [{"id": f"T{n}", "primary_key": "k", "parents": [f"T{n - 1}"], "properties": dict(chain[0]["properties"])} for n in range(1, 70)]
+long_text = oi.export_manifest({"schema_version": 1, "object_types": chain, "link_types": [], "action_types": []},
+                               package_id="h", version="1.0.0", fmt="turtle")
+keys = set(re.findall(r"owl:hasKey \((pkg:[^)]+)\)", long_text))
+check(keys == {"pkg:T0-k"} and "pkg:T0-k\n" in long_text, "a key inherited down 70 levels names the class that declares it", keys)
 
 print(f"export hierarchy: {passed} checks passed")

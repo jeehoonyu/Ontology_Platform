@@ -246,14 +246,18 @@ class _Hierarchy:
     def parents(self, type_id: str) -> List[str]:
         return self._parents.get(type_id, [])
 
-    def owner(self, type_id: str, name: str, depth: int = 0) -> str:
-        """The type whose class declares the property in the export."""
-        if name in self.own(type_id) or depth > MAX_DEPTH:
-            return type_id
-        for parent in reversed(self.parents(type_id)):
-            if name in self._properties(self.by_id[parent]):
-                return self.owner(parent, name, depth + 1)
-        return type_id
+    def owner(self, type_id: str, name: str) -> str:
+        """The type whose class declares the property in the export. The parents of a compact
+        type are settled and acyclic, so the walk ends at a type that has it as its own."""
+        current, seen = type_id, set()
+        while name not in self.own(current) and current not in seen:
+            seen.add(current)
+            parent = next((parent for parent in reversed(self.parents(current))
+                           if name in self._properties(self.by_id[parent])), None)
+            if parent is None:
+                break
+            current = parent
+        return current
 
 
 def inherit_properties(object_types: List[Dict[str, Any]], compact: set) -> None:
@@ -328,7 +332,8 @@ def manifest_to_nodes(manifest: Dict[str, Any], *, package_id: str, version: str
     licence_text = str(manifest.get("license") or "").strip()
     if licence_text:
         # In Dublin Core's term (I44), for a reader that does not know op:manifest.
-        ontology_pairs.append((DCT + "license", IRI(licence_text) if re.match(r"^https?://\S+$", licence_text) else Literal(licence_text)))
+        writable = re.match(r"^https?://[^\s<>\"{}|\\^`]+$", licence_text)
+        ontology_pairs.append((DCT + "license", IRI(licence_text) if writable else Literal(licence_text)))
     for dependency in manifest.get("dependencies") or []:
         if isinstance(dependency, dict) and dependency.get("package_id") and dependency.get("version"):
             ontology_pairs.append((OWL + "imports", IRI(package_base(str(dependency["package_id"]), str(dependency["version"])).rstrip(":"))))
@@ -364,7 +369,8 @@ def manifest_to_nodes(manifest: Dict[str, Any], *, package_id: str, version: str
             class_pairs.append((OP + "primaryKey", Literal(str(item["primary_key"]))))
         properties = item.get("properties") if isinstance(item.get("properties"), dict) else {}
         own_properties = hierarchy.own(type_id)
-        if own_properties is not properties:
+        compact = bool(hierarchy.parents(type_id))
+        if compact:
             # Stated once, on the class that declares it (I52): the class names its parents and
             # writes only what it adds or changes, and a reader inherits the rest.
             for parent in hierarchy.parents(type_id):
@@ -460,7 +466,7 @@ def manifest_to_nodes(manifest: Dict[str, Any], *, package_id: str, version: str
                 link_shape.append((SH + "maxCount", _lit(1)))
             class_pairs.append((SH + "property", Node(link_shape)))
         class_pairs.append((OP + "position", _lit(position)))
-        class_pairs.append((OP + "item", _json_lit(item if own_properties is properties else {**item, "properties": own_properties})))
+        class_pairs.append((OP + "item", _json_lit({**item, "properties": own_properties} if compact else item)))
         nodes[class_iri] = Node(class_pairs)
 
     for position, link in enumerate(link_types):
@@ -1017,7 +1023,7 @@ def parse_turtle(text: str) -> List[Triple]:
 # Remote contexts this reader knows without fetching them (I53). schema.org's published context
 # (https://schema.org/docs/jsonldcontext.json) sets "@vocab" to "http://schema.org/".
 _KNOWN_CONTEXTS: Dict[str, Dict[str, Any]] = {
-    address: {"@vocab": "http://schema.org/", "schema": "http://schema.org/"}
+    address: {"@vocab": "http://schema.org/", "schema": "http://schema.org/", "id": "@id", "type": "@type"}
     for address in ("https://schema.org", "http://schema.org", "https://schema.org/docs/jsonldcontext.json",
                     "http://schema.org/docs/jsonldcontext.json", "https://schema.org/docs/jsonldcontext.jsonld")
 }
@@ -1130,6 +1136,10 @@ def parse_jsonld(text: str) -> List[Triple]:
         if depth > MAX_DEPTH:
             raise InterchangeError("Nesting is too deep")
         context = merged(context, item.get("@context")) if "@context" in item else context
+        # A term the context makes an alias of @id or @type, as schema.org's context does with
+        # `id` and `type` (I53), stands for that keyword.
+        item = {(context[key] if isinstance(context.get(key), str) and context[key] in ("@id", "@type") else key): value
+                for key, value in item.items()}
         subject: Union[IRI, BNode] = _node_ref(str(item["@id"]), context) if "@id" in item else fresh()
         for key, values in item.items():
             if key in ("@id", "@context"):
@@ -1173,7 +1183,10 @@ _RDFXML_NO_NODE = {RDF + name for name in ("RDF", "ID", "about", "parseType", "r
                                             "aboutEach", "aboutEachPrefix", "bagID")}
 
 
-_DOCTYPE = re.compile(r"\A(\ufeff?\s*(?:<\?xml[^>]*\?>)?\s*(?:<!--.*?-->\s*)*)<!DOCTYPE\s+[\w:.-]+\s*\[(.*?)\]\s*>", re.DOTALL)
+# Each part matches one way only (a comment's body cannot hold "-->", the subset's text cannot
+# hold "]" outside quotes), so a document that does not match fails in linear time.
+_COMMENT = r"<!--(?:[^-]|-(?!->))*-->"
+_DOCTYPE = re.compile(r"\A(\ufeff?\s*(?:<\?xml[^>]*\?>)?\s*(?:" + _COMMENT + r"\s*)*)<!DOCTYPE\s+[\w:.-]+\s*\[((?:[^\]\"']|\"[^\"]*\"|'[^']*')*)\]\s*>")
 _ENTITY = re.compile(r"<!ENTITY\s+([A-Za-z_][\w.-]*)\s+(?:\"([^\"]*)\"|'([^']*)')\s*>")
 _XML_PREDEFINED = {"amp", "lt", "gt", "quot", "apos"}
 MAX_ENTITIES = 1000
@@ -1193,7 +1206,7 @@ def _expand_prefix_entities(text: str) -> str:
     if not match:
         return text
     subset = match.group(2)
-    rest = re.sub(r"<!--.*?-->", "", subset, flags=re.DOTALL)
+    rest = re.sub(_COMMENT, "", subset)
     entities: Dict[str, str] = {}
     for declaration in _ENTITY.finditer(rest):
         name, value = declaration.group(1), declaration.group(2) if declaration.group(2) is not None else declaration.group(3)
@@ -1206,7 +1219,9 @@ def _expand_prefix_entities(text: str) -> str:
     references = re.compile(r"&(" + "|".join(re.escape(name) for name in sorted(entities, key=len, reverse=True)) + r");") if entities else None
     if references is None:
         return match.group(1) + body
-    parts = re.split(r"(<!\[CDATA\[.*?\]\]>)", body, flags=re.DOTALL)  # a CDATA section's text is literal
+    # A CDATA section's text is literal, and a comment's is not read: neither is expanded, and a
+    # CDATA marker inside a comment does not hide the references after it.
+    parts = re.split(r"(" + _COMMENT + r"|<!\[CDATA\[(?:[^\]]|\](?!\]>))*\]\]>)", body)
     size = len(match.group(1).encode("utf-8"))
     for index in range(0, len(parts), 2):
         size += len(parts[index].encode("utf-8")) + sum(len(entities[found.group(1)].encode("utf-8")) - len(found.group(0))
@@ -1419,6 +1434,11 @@ def _label(graph: _Graph, subject: Any, predicate: str) -> Optional[str]:
             if preferred(literal):
                 return literal.lexical
     return None
+
+
+def _is_true(term: Any) -> bool:
+    """A boolean annotation, as xsd:boolean or as the plain text many ontologies write."""
+    return isinstance(term, Literal) and term.lexical.strip().lower() in ("true", "1")
 
 
 def _name_of(graph: "_Graph", subject: Any) -> Optional[str]:
@@ -1775,8 +1795,7 @@ def triples_to_manifest(triples: List[Triple], *, package_id: str) -> ImportResu
         primary_key = _text(graph.one(iri, OP + "primaryKey"))
         if primary_key:
             entry["primary_key"] = primary_key
-        if _literal_value(graph.one(iri, OWL + "deprecated") or Literal("false", XSD + "boolean")) is True \
-                or OWL + "DeprecatedClass" in graph.types(iri):
+        if _is_true(graph.one(iri, OWL + "deprecated")) or OWL + "DeprecatedClass" in graph.types(iri):
             note("DEPRECATED_CLASS", iri, "The class is marked deprecated; an object type here has no such status, so it was imported as any other")
         new_types[iri] = entry
 
@@ -1887,8 +1906,7 @@ def triples_to_manifest(triples: List[Triple], *, package_id: str) -> ImportResu
             spec.update(json.loads(json.dumps(range_rules)))
             if OWL + "InverseFunctionalProperty" in graph.types(prop):
                 spec["unique"] = True  # I38
-            if _literal_value(graph.one(prop, OWL + "deprecated") or Literal("false", XSD + "boolean")) is True \
-                    or OWL + "DeprecatedProperty" in graph.types(prop):
+            if _is_true(graph.one(prop, OWL + "deprecated")) or OWL + "DeprecatedProperty" in graph.types(prop):
                 spec["status"] = "archived"  # I45: kept for old data, enforced on nothing
             property_specs[(target, name)] = spec
 
@@ -2427,45 +2445,61 @@ def _name_nested_nodes(triples: List[Triple]) -> List[Triple]:
 
     Structured data nests objects without identifiers: a Product's `offers` is an Offer with no
     @id. Such a node is named after the node that refers to it and the property it is under,
-    `<parent>.<property>`, numbered when one property holds several; a node no other refers to
-    is `node<n>` in reading order. The name is the same each time the same file is read, so a
-    reload updates the same record. Untyped blank nodes are left as they are.
+    `<parent>.<property>`, numbered when one property holds several or the node is an item of
+    an RDF list; a node no other refers to is `node<n>` in reading order. The name is the same
+    each time the same file is read, so a reload updates the same record. The IRI also carries
+    the outermost named node, so nodes under two parents of the same local name stay apart.
+    Untyped blank nodes, and those typed only with the model's own vocabulary, are left as they are.
     """
+    from urllib.parse import quote
+
     graph = _Graph(triples)
-    typed = [subject for subject in graph.by_subject if isinstance(subject, BNode)
-             and any(not kind.startswith((OWL, RDFS, RDF, SH, XSD, OP)) for kind in graph.types(subject) - SCHEMA_TYPES)]
+    typed = {subject for subject in graph.by_subject if isinstance(subject, BNode)
+             and any(not kind.startswith((OWL, RDFS, RDF, SH, XSD, OP)) for kind in graph.types(subject) - SCHEMA_TYPES)}
     if not typed:
         return triples
+    # Who refers to each blank node, and under which property. An item of an RDF list is
+    # placed under the property that holds the list, with its position.
     referrers: Dict[BNode, Tuple[Any, str, int]] = {}
     for subject, predicates in graph.by_subject.items():
         for predicate, values in predicates.items():
+            if predicate in (RDF + "first", RDF + "rest"):
+                continue
             nodes = [value for value in values if isinstance(value, BNode) and value in graph.by_subject]
             for position, value in enumerate(nodes):
-                if value not in referrers:
-                    referrers[value] = (subject, predicate, position + 1 if len(nodes) > 1 else 0)
-    names: Dict[BNode, str] = {}
+                if value in referrers:
+                    continue
+                if RDF + "first" in graph.by_subject.get(value, {}):
+                    cell, index, seen = value, 1, set()
+                    while isinstance(cell, BNode) and cell not in seen and index <= MAX_RECORDS:
+                        seen.add(cell)
+                        item = graph.one(cell, RDF + "first")
+                        if isinstance(item, BNode) and item not in referrers:
+                            referrers[item] = (subject, predicate, index)
+                        cell, index = graph.one(cell, RDF + "rest"), index + 1
+                    continue
+                referrers[value] = (subject, predicate, position + 1 if len(nodes) > 1 else 0)
+    names: Dict[BNode, Tuple[str, str]] = {}
     loose = [0]
 
-    def name(node: BNode, path: Tuple[BNode, ...]) -> str:
+    def name(node: BNode, path: Tuple[BNode, ...]) -> Tuple[str, str]:
+        """(the outermost named node's IRI, the dotted path from it)."""
         if node in names:
             return names[node]
         found = referrers.get(node)
         if found is None or node in path or len(path) > MAX_DEPTH:
             loose[0] += 1
-            names[node] = f"node{loose[0]}"
+            names[node] = ("", f"node{loose[0]}")
             return names[node]
         parent, predicate, position = found
-        if isinstance(parent, BNode):
-            head = name(parent, path + (node,))
-        else:
-            head = local_name(parent.value)
-        names[node] = f"{head}.{local_name(predicate)}" + (f".{position}" if position else "")
+        root, head = name(parent, path + (node,)) if isinstance(parent, BNode) else (parent.value, local_name(parent.value))
+        names[node] = (root, f"{head}.{local_name(predicate)}" + (f".{position}" if position else ""))
         return names[node]
 
     for node in sorted(typed, key=lambda term: term.label):
         name(node, ())
-    renamed = {node: IRI(NESTED_NODE + text) for node, text in names.items() if node in typed or any(
-        child in typed for child, (parent, _, _) in referrers.items() if parent == node)}
+    renamed = {node: IRI(f"{NESTED_NODE}{quote(root, safe='')}#{text}") for node, (root, text) in names.items()
+               if node in typed or any(child in typed for child, (parent, _, _) in referrers.items() if parent == node)}
 
     def swap(term: Term) -> Term:
         return renamed.get(term, term) if isinstance(term, BNode) else term

@@ -49,4 +49,9 @@ standard = [triple for triple in oi.parse_turtle(turtle) if not triple[1].value.
 again = next(item for item in oi.triples_to_manifest(standard, package_id="m").manifest["object_types"] if item["id"] == "Trade")
 check(again["properties"]["ticket"].get("status") == "archived", "and a reader of OWL alone gets it back", again["properties"]["ticket"])
 
+# Review fix: the plain-text form many ontologies write counts too.
+plain = oi.import_text(MODEL.replace("owl:deprecated true", 'owl:deprecated "true"'), "turtle", package_id="m").manifest
+check(next(item for item in plain["object_types"] if item["id"] == "Trade")["properties"]["ticket"].get("status") == "archived",
+      'owl:deprecated "true" as plain text is read')
+
 print(f"owl deprecated: {passed} checks passed")

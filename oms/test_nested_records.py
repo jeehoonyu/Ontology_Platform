@@ -61,4 +61,18 @@ check(set(linked["records"]) == {"Product", "Offer"}, "a restriction is not a re
 check(linked["links"] == {"offers": [{"source_id": "kettle", "target_id": "kettle.offers"}]}
       and linked["records"]["Offer"][0]["price"] == 29.99, "a link in the model connects parent and nested record", linked["links"])
 
+# Review fixes: nested objects under two parents of the same local name stay apart, and the
+# items of a list are named by their position under the property that holds the list.
+TWO = """@prefix s: <http://schema.org/> .
+<https://a.example/item#p1> a s:Product ; s:offers [ a s:Offer ; s:price "10" ] .
+<https://b.example/item#p1> a s:Product ; s:offers [ a s:Offer ; s:price "99" ] .
+"""
+offers = oi.triples_to_records(oi.parse_turtle(TWO))["records"]["Offer"]
+check(sorted(row["price"] for row in offers) == ["10", "99"], "two parents of the same local name keep their own nested records", offers)
+LIST = {"@context": "https://schema.org", "@id": "https://ex.org/L", "type": "ItemList",
+        "itemListElement": {"@list": [{"type": "ListItem", "position": 1}, {"type": "ListItem", "position": 2}]}}
+items = oi.triples_to_records(oi.parse_jsonld(json.dumps(LIST)))["records"]
+check([row["id"] for row in items["ListItem"]] == ["L.itemListElement.1", "L.itemListElement.2"],
+      "list items are named by position, and schema.org's `type` alias is read as @type", items)
+
 print(f"nested records: {passed} checks passed")

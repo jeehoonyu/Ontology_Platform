@@ -77,4 +77,13 @@ message = refused(flood)
 check(message and "expanded" in message and len(flood) < oi.MAX_INPUT_BYTES, "an expansion past the input limit is refused", message)
 check(refused('<!DOCTYPE rdf:RDF SYSTEM "http://example.org/x.dtd">\n' + BODY), "a document type with no internal subset is refused")
 
+# Review fixes: a run of comments with no DOCTYPE does not slow the reader (each part of the
+# pattern matches one way only), and a CDATA marker inside a comment hides nothing.
+import time  # noqa: E402
+started = time.monotonic()
+oi._expand_prefix_entities("<!-- a -- b -->" * 40 + "<rdf:RDF/>")
+check(time.monotonic() - started < 0.5, "forty comments and no DOCTYPE are read at once")
+hidden = document(body="<!-- <![CDATA[ -->\n" + BODY + "\n<!-- ]]> -->")
+check(oi.import_text(hidden, "rdfxml", package_id="fibo_like").manifest["object_types"], "a CDATA marker in a comment hides no reference")
+
 print(f"rdfxml entities: {passed} checks passed")

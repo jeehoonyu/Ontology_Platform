@@ -109,4 +109,16 @@ check(imported["validation"] == "PASS" and imported["import_report"]["files"] ==
 stored = client.get("/ontology-packages/orgs/versions/1.0.0/export").json()["version"]["manifest"]
 check(len(stored["link_types"]) == 1 and len(stored["object_types"]) == 2, "the version holds the whole model", stored["link_types"])
 
+# The import routes refuse a body past their ceiling before reading it.
+from app import body_limits  # noqa: E402
+
+check(body_limits.limit_for("/ontology-packages/orgs/versions/import-rdf") == 2 * oi.MAX_SET_BYTES + 65536
+      and body_limits.limit_for("/ontology-packages/orgs/versions") == 0, "only the import routes have a ceiling")
+with patch.object(body_limits, "_LIMITS", [(body_limits._LIMITS[0][0], 1000)]):
+    large = client.post("/ontology-packages/orgs/versions/import-rdf", json={"version": "9.0.0", "format": "turtle", "content": AGENTS * 5})
+    check(large.status_code == 413, "a body past the ceiling is refused with 413", large.text[:200])
+    small = client.post("/ontology-packages/orgs/versions/import-rdf", content=b'{"version": "9.0.0"}',
+                        headers={"content-type": "application/json"})
+    check(small.status_code == 422, "a body under it reaches the route", small.status_code)
+
 print(f"model file sets: {passed} checks passed")

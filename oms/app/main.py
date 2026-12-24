@@ -168,6 +168,8 @@ from .runtime import (
 )
 import uuid
 
+from . import body_limits
+
 if os.getenv("SKIP_CREATE_ALL", "0") != "1":
     models.Base.metadata.create_all(bind=engine)
     models_action.Base.metadata.create_all(bind=engine)
@@ -175,6 +177,7 @@ if os.getenv("SKIP_CREATE_ALL", "0") != "1":
 app = FastAPI(title="Ontology Artificial Intelligence Platform")
 production_auth.validate_auth_configuration()
 app.add_middleware(production_auth.ProductionAuthorizationMiddleware)
+app.add_middleware(body_limits.BodyLimitMiddleware)
 UI_DIR = Path(__file__).resolve().parent / "ui"
 REPO_ROOT = Path(__file__).resolve().parents[2]
 FRONTEND_DIST_DIR = REPO_ROOT / "frontend" / "dist"

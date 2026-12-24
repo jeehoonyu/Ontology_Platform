@@ -98,6 +98,8 @@ export function OntologyPackagePanel({ objectTypeId, objectTypeName, form, onFor
     for (const file of chosen) {
       const format = modelFileFormat(file.name);
       if (format === "jsonschema") {
+        // Nothing stays chosen, so the button cannot import an earlier file by mistake.
+        onForm((current) => ({ ...current, modelFileName: "", modelFileText: "", modelFiles: [] }));
         setStatus(`${file.name} is JSON Schema, which is imported one file at a time`);
         return;
       }
