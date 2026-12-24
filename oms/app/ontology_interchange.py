@@ -59,6 +59,7 @@ OWL = "http://www.w3.org/2002/07/owl#"
 XSD = "http://www.w3.org/2001/XMLSchema#"
 SH = "http://www.w3.org/ns/shacl#"
 SKOS = "http://www.w3.org/2004/02/skos/core#"
+DCT = "http://purl.org/dc/terms/"
 OP = "urn:ontology-platform:vocab:"
 
 PREFIXES: Dict[str, str] = {"rdf": RDF, "rdfs": RDFS, "owl": OWL, "xsd": XSD, "sh": SH, "op": OP}
@@ -237,6 +238,10 @@ def manifest_to_nodes(manifest: Dict[str, Any], *, package_id: str, version: str
         (RDFS + "label", Literal(package_id)),
         (OP + "manifest", _json_lit(rest)),
     ]
+    licence_text = str(manifest.get("license") or "").strip()
+    if licence_text:
+        # In Dublin Core's term (I44), for a reader that does not know op:manifest.
+        ontology_pairs.append((DCT + "license", IRI(licence_text) if re.match(r"^https?://\S+$", licence_text) else Literal(licence_text)))
     for dependency in manifest.get("dependencies") or []:
         if isinstance(dependency, dict) and dependency.get("package_id") and dependency.get("version"):
             ontology_pairs.append((OWL + "imports", IRI(package_base(str(dependency["package_id"]), str(dependency["version"])).rstrip(":"))))
@@ -1831,6 +1836,18 @@ def triples_to_manifest(triples: List[Triple], *, package_id: str) -> ImportResu
                         manifest["dependencies"].append(dependency)
                 else:
                     note("IMPORT_NOT_FOLLOWED", imported, "owl:imports of an ontology outside this platform is not fetched; import that file as its own package")
+        # The ontology's licence (I44), which the pitfall scan asks every package for, as Dublin
+        # Core or Creative Commons write it. A manifest this platform wrote keeps its own.
+        if not manifest.get("license"):
+            for predicate in (DCT + "license", DCT + "rights", "http://purl.org/dc/elements/1.1/rights",
+                              "http://creativecommons.org/ns#license", "https://schema.org/license", "http://schema.org/license"):
+                stated = graph.one(subject, predicate)
+                if isinstance(stated, IRI):
+                    manifest["license"] = stated.value
+                elif isinstance(stated, Literal) and stated.lexical.strip():
+                    manifest["license"] = stated.lexical.strip()
+                if manifest.get("license"):
+                    break
 
     skos = _skos_schemes(graph, manifest, own_subjects, notes)
     known = {OWL + "Class", RDFS + "Class", OWL + "DatatypeProperty", OWL + "ObjectProperty", OWL + "Ontology",
