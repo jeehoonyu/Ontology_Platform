@@ -63,6 +63,10 @@ and 357 are of classes FIBO uses but does not define; both are set aside and nam
 links, 514 are skipped and counted, where an end is an object of a subclass of the link's end
 type (decision D7) or was set aside.
 
+Those objects go back out with the installation's export (2.4 MB of Turtle, 1.3 s). Read back
+against the package's own Turtle export, they give the same 11,229 records, each with the same
+type and values, and the same 799 links (I65).
+
 ## How to repeat it
 
 Each repository is public. Clone only the paths named above, for example

@@ -2823,7 +2823,13 @@ def triples_to_records(triples: List[Triple], *, id_prefix: str = "", model: Opt
             for predicate, values in sorted(graph.by_subject[subject].items()):
                 if predicate == RDF_TYPE:
                     continue
-                key = _api_name(_property_local(predicate, owner), {"id", "_iri"}, "property")
+                local = _property_local(predicate, owner)
+                if local == "id" and len(values) == 1 and isinstance(values[0], Literal) \
+                        and values[0].lexical in (record["id"], _record_id(subject.value)):
+                    # The object's own id, as this platform's export writes it (I59): the
+                    # record's id already, not a second property (I65).
+                    continue
+                key = _api_name(local, {"id", "_iri"}, "property")
                 converted = []
                 for value in values:
                     if isinstance(value, Literal):
