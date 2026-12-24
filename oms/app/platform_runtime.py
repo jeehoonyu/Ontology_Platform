@@ -3041,9 +3041,31 @@ def create_job(body: JobCreate, principal: Principal = Depends(require_permissio
     return result
 
 
+def _checkpoint_without_values(checkpoint: Dict[str, Any]) -> Dict[str, Any]:
+    """A decision checkpoint as a job read shows it: each finding names its object, without the
+    object's property values.
+
+    The partitioned industrial decision keeps its findings in the job payload so a resumed
+    worker can carry on, and each finding holds the whole object it scored. Every job read
+    returned them, unmasked, to anyone who could see the job (R16 of GOAL_REPAIR_2026-08-23,
+    PLAN_MIDTERM P9). The decision run built from them is read through its masked routes."""
+    shown = dict(checkpoint)
+    for key in ("high_risk_findings", "representative_findings"):
+        if isinstance(shown.get(key), list):
+            shown[key] = [
+                {**finding, "object": {name: finding["object"].get(name) for name in ("id", "object_type_id", "project_id")
+                                       if name in finding["object"]}}
+                if isinstance(finding, dict) and isinstance(finding.get("object"), dict) else finding
+                for finding in shown[key]]
+    return shown
+
+
 def _job_dict(row: PlatformJob, db: Optional[Session] = None) -> Dict[str, Any]:
     result = {column: getattr(row, column) for column in ("id", "project_id", "job_type", "status", "actor", "subject_type", "subject_id", "payload", "result", "error", "attempt", "progress", "created_at", "updated_at", "started_at", "completed_at")}
     result["payload"] = {key: value for key, value in (row.payload or {}).items() if key != "__execution"}
+    checkpoint = result["payload"].get("industrial_decision_checkpoint")
+    if isinstance(checkpoint, dict):
+        result["payload"]["industrial_decision_checkpoint"] = _checkpoint_without_values(checkpoint)
     result["execution"] = _execution(row)
     for key in ("execution_strategy", "partition_execution", "strategy_fallback", "agent_task_graph"):
         if key in result["payload"]:
