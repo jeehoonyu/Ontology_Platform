@@ -112,6 +112,22 @@ export function modelFileFormat(fileName: string): ModelFileFormat {
   return "turtle";
 }
 
+/** One module of a modular ontology, imported with the others as one version (I50). */
+export interface ModelFile {
+  name: string;
+  format: Exclude<ModelFileFormat, "jsonschema">;
+  content: string;
+}
+
+export function importOntologyPackageFiles(packageId: string, version: string, files: ModelFile[],
+                                           individuals: boolean): Promise<ImportedVersion> {
+  return postJson<ImportedVersion>(`/ontology-packages/${encodeURIComponent(packageId)}/versions/import-rdf`, {
+    version,
+    files: files.map(({ format, content }) => ({ format, content })),
+    individuals_as_reference_data: individuals
+  });
+}
+
 export function importOntologyPackageVersion(packageId: string, version: string, format: ModelFileFormat, content: string,
                                              individuals: boolean): Promise<ImportedVersion> {
   return postJson<ImportedVersion>(`/ontology-packages/${encodeURIComponent(packageId)}/versions/import-rdf`, {

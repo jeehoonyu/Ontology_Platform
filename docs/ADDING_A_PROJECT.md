@@ -88,6 +88,15 @@ Without a terminal, the ontology manager's Governed Packages panel does the same
 create the package, choose the file and **Import file as** the version, read what the import
 reported, then **Publish** and **Install package** (I40).
 
+A model split over several files, such as FIBO, whose modules import one another, comes in as
+one version: give `--input` every file, or the folder that holds them (each `.ttl`, `.rdf`,
+`.owl`, `.xml` and `.jsonld` under it is read), or choose all the files at once in the panel.
+An `owl:imports` of a file in the set is followed; one outside it is reported (I50).
+
+```
+python oms/ontology_cli.py add-model --input fibo/FND --package fibo-fnd --version 1.0.0 --project markets --namespace fnd
+```
+
 Run it again with a new version to upgrade. A breaking change under the same major version is
 refused at publish (`--allow-breaking` to publish it anyway), and an install that would break
 stored objects is refused at the preview (`--allow-invalid-objects`). `--individuals` brings a

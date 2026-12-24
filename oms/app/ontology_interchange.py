@@ -1920,8 +1920,17 @@ def triples_to_manifest(triples: List[Triple], *, package_id: str) -> ImportResu
     manifest["object_types"].extend(new_types[iri] for iri in class_iris)
     manifest["link_types"].extend(links)
 
+    # An ontology read in the same set of files (I50), by its IRI or its version IRI.
+    imports_noted: set = set()
+    read_here = {iri.value.rstrip("/#") for subject in graph.subjects_of_type(OWL + "Ontology") if isinstance(subject, IRI)
+                 for iri in [subject, *graph.values(subject, OWL + "versionIRI")] if isinstance(iri, IRI)}
     for subject in graph.subjects_of_type(OWL + "Ontology"):
         for imported in graph.values(subject, OWL + "imports"):
+            if isinstance(imported, IRI) and imported.value.rstrip("/#") in read_here:
+                continue
+            if imported in imports_noted:
+                continue  # several modules import the same ontology: one note
+            imports_noted.add(imported)
             if isinstance(imported, IRI):
                 match = re.match(r"^urn:ontology-platform:package:([^:]+):([^:]+)$", imported.value)
                 if match:
@@ -1929,7 +1938,7 @@ def triples_to_manifest(triples: List[Triple], *, package_id: str) -> ImportResu
                     if dependency not in manifest["dependencies"]:
                         manifest["dependencies"].append(dependency)
                 else:
-                    note("IMPORT_NOT_FOLLOWED", imported, "owl:imports of an ontology outside this platform is not fetched; import that file as its own package")
+                    note("IMPORT_NOT_FOLLOWED", imported, "owl:imports of an ontology outside this platform is not fetched; import its file in the same set (I50), or as its own package")
         # The ontology's licence (I44), which the pitfall scan asks every package for, as Dublin
         # Core or Creative Commons write it. A manifest this platform wrote keeps its own.
         if not manifest.get("license"):
@@ -2751,6 +2760,42 @@ def individuals_as_reference_data(triples: List[Triple], result: ImportResult) -
     result.report["notes"] = notes
     result.report["reference_rows"] = total if blocks else 0
     return result
+
+
+MAX_FILES = 64
+MAX_SET_BYTES = 4 * MAX_INPUT_BYTES
+
+
+def import_texts(files: List[Tuple[str, str]], *, package_id: str, individuals: bool = False) -> ImportResult:
+    """Several files read as one model (I50): a modular ontology such as FIBO, whose modules
+    owl:import one another, arrives whole, with each owl:imports of a file in the set followed.
+
+    Each file is parsed alone, its blank nodes kept apart from the other files', and a statement
+    two files share is counted once. JSON Schema is imported one file at a time.
+    """
+    if not files:
+        raise InterchangeError("No file was given")
+    if len(files) > MAX_FILES:
+        raise InterchangeError(f"At most {MAX_FILES} files are imported together")
+    if sum(len(text.encode("utf-8")) for text, _ in files) > MAX_SET_BYTES:
+        raise InterchangeError(f"The files together are larger than {MAX_SET_BYTES} bytes")
+    if len(files) == 1:
+        return import_text(files[0][0], files[0][1], package_id=package_id, individuals=individuals)
+    if any(fmt == "jsonschema" for _, fmt in files):
+        raise InterchangeError("JSON Schema files are imported one at a time")
+    merged: Dict[Triple, None] = {}
+    for index, (text, fmt) in enumerate(files):
+        def scoped(term: Term) -> Term:
+            return BNode(f"f{index}.{term.label}") if isinstance(term, BNode) else term
+        try:
+            for subject, predicate, obj in parse(text, fmt):
+                merged.setdefault((scoped(subject), predicate, scoped(obj)), None)
+        except InterchangeError as exc:
+            raise InterchangeError(f"File {index + 1}: {exc}") from None
+    triples = list(merged)
+    result = triples_to_manifest(triples, package_id=package_id)
+    result.report["files"] = len(files)
+    return individuals_as_reference_data(triples, result) if individuals else result
 
 
 def import_text(text: str, fmt: str, *, package_id: str, individuals: bool = False) -> ImportResult:

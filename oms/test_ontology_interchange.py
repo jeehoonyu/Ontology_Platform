@@ -428,6 +428,6 @@ check(ontology_cli._rdf_format(Path("model.ttl"), None) == "turtle" and ontology
       and ontology_cli._rdf_format(Path("signal.schema.json"), None) == "jsonschema",
       "the CLI picks the syntax from the file extension")
 args = ontology_cli.build_parser().parse_args(["import-rdf", "--package", "p", "--version", "1.0.0", "--input", "x.ttl"])
-check(args.command == "import-rdf" and args.input == Path("x.ttl"), "import-rdf is a CLI command")
+check(args.command == "import-rdf" and args.input == [Path("x.ttl")], "import-rdf is a CLI command")
 
 print(f"ontology interchange: {passed} checks passed")

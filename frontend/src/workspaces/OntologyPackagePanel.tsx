@@ -4,6 +4,7 @@ import {
   captureOntologyPackageVersion,
   createOntologyPackage,
   getOntologyPackage,
+  importOntologyPackageFiles,
   importOntologyPackageVersion,
   installOntologyPackageVersion,
   listOntologyPackages,
@@ -11,6 +12,7 @@ import {
   modelFileFormat,
   publishOntologyPackageVersion,
   type ImportNote,
+  type ModelFile,
   type ModelFileFormat,
   type OntologyPackageSummary,
   type OntologyPackageVersionSummary,
@@ -42,6 +44,8 @@ export interface PackageForm {
   modelFileName: string;
   modelFileText: string;
   modelFormat: ModelFileFormat;
+  /** Or the modules of a modular ontology, chosen together and imported as one version (I50). */
+  modelFiles: ModelFile[];
   carryIndividuals: boolean;
 }
 
@@ -54,6 +58,7 @@ export const NEW_PACKAGE_FORM: PackageForm = {
   modelFileName: "",
   modelFileText: "",
   modelFormat: "turtle",
+  modelFiles: [],
   carryIndividuals: false
 };
 
@@ -78,11 +83,27 @@ export function OntologyPackagePanel({ objectTypeId, objectTypeName, form, onFor
   const setVersion = (value: string) => onForm((current) => ({ ...current, version: value }));
   const setNamespace = (value: string) => onForm((current) => ({ ...current, namespace: value }));
   const { modelFileName, modelFileText, modelFormat, carryIndividuals } = form;
+  const modelFiles = form.modelFiles ?? [];
 
-  async function chooseModelFile(file: File | undefined) {
-    if (!file) return;
-    const text = await file.text();
-    onForm((current) => ({ ...current, modelFileName: file.name, modelFileText: text, modelFormat: modelFileFormat(file.name) }));
+  async function chooseModelFiles(list: FileList | null) {
+    const chosen = Array.from(list ?? []);
+    if (!chosen.length) return;
+    if (chosen.length === 1) {
+      const [file] = chosen;
+      const text = await file.text();
+      onForm((current) => ({ ...current, modelFileName: file.name, modelFileText: text, modelFormat: modelFileFormat(file.name), modelFiles: [] }));
+      return;
+    }
+    const read: ModelFile[] = [];
+    for (const file of chosen) {
+      const format = modelFileFormat(file.name);
+      if (format === "jsonschema") {
+        setStatus(`${file.name} is JSON Schema, which is imported one file at a time`);
+        return;
+      }
+      read.push({ name: file.name, format, content: await file.text() });
+    }
+    onForm((current) => ({ ...current, modelFileName: `${read.length} files`, modelFileText: "", modelFiles: read }));
   }
 
   async function reload() {
@@ -156,18 +177,20 @@ export function OntologyPackagePanel({ objectTypeId, objectTypeName, form, onFor
                 <label>New version<input value={version} onChange={(event) => setVersion(event.target.value)} placeholder="1.0.0" /></label>
                 <button disabled={busy || !objectTypeId} onClick={() => run(() => captureOntologyPackageVersion(selectedPackageId, version, objectTypeId), `Captured ${version}`)}>Capture selected type</button>
                 <div className="package-import-form">
-                  <label>Model file<input type="file" accept=".ttl,.jsonld,.rdf,.owl,.xml,.json" onChange={(event) => void chooseModelFile(event.target.files?.[0])} /></label>
-                  <label>Format<select value={modelFormat} onChange={(event) => onForm((current) => ({ ...current, modelFormat: event.target.value as ModelFileFormat }))}>
+                  <label>Model file, or every module of one model<input type="file" multiple accept=".ttl,.jsonld,.rdf,.owl,.xml,.json" onChange={(event) => void chooseModelFiles(event.target.files)} /></label>
+                  <label>Format<select value={modelFormat} disabled={modelFiles.length > 1} onChange={(event) => onForm((current) => ({ ...current, modelFormat: event.target.value as ModelFileFormat }))}>
                     <option value="turtle">Turtle (OWL, SHACL, SKOS)</option>
                     <option value="rdfxml">RDF/XML (.owl, .rdf)</option>
                     <option value="jsonld">JSON-LD</option>
                     <option value="jsonschema">JSON Schema</option>
                   </select></label>
                   <label className="checkbox-field"><input type="checkbox" checked={carryIndividuals} onChange={(event) => onForm((current) => ({ ...current, carryIndividuals: event.target.checked }))} />Bring the file's individuals as reference data</label>
-                  <button disabled={busy || !modelFileText || !version} onClick={() => run(async () => {
-                    const imported = await importOntologyPackageVersion(selectedPackageId, version, modelFormat, modelFileText, carryIndividuals);
+                  <button disabled={busy || !(modelFileText || modelFiles.length) || !version} onClick={() => run(async () => {
+                    const imported = modelFiles.length > 1
+                      ? await importOntologyPackageFiles(selectedPackageId, version, modelFiles, carryIndividuals)
+                      : await importOntologyPackageVersion(selectedPackageId, version, modelFormat, modelFileText, carryIndividuals);
                     setImportNotes(imported.import_report?.notes ?? []);
-                  }, `Imported ${modelFileName || "the file"} as ${version}`)}>Import file as {version || "a version"}</button>
+                  }, `Imported ${modelFileName || "the file"} as ${version}`)}>Import {modelFiles.length > 1 ? `${modelFiles.length} files` : "file"} as {version || "a version"}</button>
                   {importNotes.length ? (
                     <ul className="package-import-notes" aria-label="What the import reported">
                       {groupNotes(importNotes).map(([code, notes]) => (
