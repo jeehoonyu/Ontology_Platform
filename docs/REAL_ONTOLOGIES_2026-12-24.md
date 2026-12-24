@@ -57,14 +57,14 @@ These notes remain, each for a reason in the file rather than a gap in the reade
 ## FIBO's individuals as objects
 
 With all of FIBO installed (no `--individuals`), `add-data` with every module as input loads its
-individuals as objects (I64): 11,599 records give 11,229 objects and 799 links in 42 seconds,
+individuals as objects (I64): 11,599 records give 11,237 objects and 799 links in 42 seconds,
 none failed. 13 records lack a value their type requires (a corporation without a legal name)
-and 357 are of classes FIBO uses but does not define; both are set aside and named. Of 1,313
-links, 514 are skipped and counted, where an end is an object of a subclass of the link's end
+and 349 are of classes FIBO uses but does not define; both are set aside and named. Of 1,308
+links, 509 are skipped and counted, where an end is an object of a subclass of the link's end
 type (decision D7) or was set aside.
 
 Those objects go back out with the installation's export (2.4 MB of Turtle, 1.3 s). Read back
-against the package's own Turtle export, they give the same 11,229 records, each with the same
+against the package's own Turtle export, they give the same 11,237 records, each with the same
 type and values, and the same 799 links (I65).
 
 ## How to repeat it

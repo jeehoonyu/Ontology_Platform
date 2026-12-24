@@ -91,4 +91,18 @@ check(time.monotonic() - started < 0.5, "forty comments and no DOCTYPE are read 
 hidden = document(body="<!-- <![CDATA[ -->\n" + BODY + "\n<!-- ]]> -->")
 check(oi.import_text(hidden, "rdfxml", package_id="fibo_like").manifest["object_types"], "a CDATA marker in a comment hides no reference")
 
+# Review of P46: the ceiling held each file, but a set of 500 files could each grow to it. The
+# files of one set now share one allowance: three files that grow by 9 MB each are refused
+# together, though each alone is read.
+nine = document(SUBSET + big, BODY.replace("<rdfs:label>legal person</rdfs:label>",
+                                           "".join("<rdfs:comment>&big;</rdfs:comment>" for _ in range(4500))))
+check(not refused(nine), "one file that grows by 9 MB is read")
+try:
+    oi.parse_files([(nine, "rdfxml")] * 3)
+    together = None
+except oi.InterchangeError as exc:
+    together = str(exc)
+check(together and "together" in together and "File 3" in together, "three of them in one set are refused", together)
+check(len(oi.parse_files([(nine, "rdfxml")] * 2)) > 0, "and two are read")
+
 print(f"rdfxml entities: {passed} checks passed")

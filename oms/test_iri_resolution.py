@@ -84,4 +84,20 @@ check(types == {"http://schema.org/Product"}, "JSON-LD: types still take @vocab"
 alone = oi.parse_jsonld(json.dumps({"@context": {"@vocab": "http://schema.org/"}, "@id": "kettle", "@type": "Product"}))
 check({subject.value for subject, _, _ in alone} == {"kettle"}, "JSON-LD with no @base keeps a relative id as it is", alone)
 
+# Review of P49: the dot-segment step copied the rest of the path at each segment, so one long
+# IRI under a base took seconds to minutes (a 4 KB RDF/XML file, through an entity, 17 s).
+import time  # noqa: E402
+started = time.perf_counter()
+for reference in ("http://h/" + "a/" * 640000, "http://h/" + "a/./" * 400000 + "/.", "x/../" * 400000 + ".."):
+    oi.resolve_iri("http://x/y/", reference)
+check(time.perf_counter() - started < 3, "a long IRI resolves in linear time", time.perf_counter() - started)
+# Text before a colon that is not a scheme is part of the path, not dropped: two such nodes
+# stay two.
+check(oi.resolve_iri("http://ex.org/d/", "a_b:c") == "http://ex.org/d/a_b:c"
+      and oi.resolve_iri("http://ex.org/d/", "x_y:c") == "http://ex.org/d/x_y:c", "a_b:c keeps its first segment")
+mixed = oi.parse_jsonld(json.dumps({"@context": {"@base": "http://ex.org/d/", "fnd": {"@id": "http://fibo.example/fnd/"}},
+                                    "@graph": [{"@id": "fnd:A", "http://ex.org/p": "1"}, {"@id": "other_x:A", "http://ex.org/p": "2"}]}))
+check({subject.value for subject, _, _ in mixed} == {"http://fibo.example/fnd/A", "http://ex.org/d/other_x:A"},
+      "a prefix given as a term definition expands, and an undeclared one stays apart", mixed)
+
 print(f"test_iri_resolution: {passed} checks passed")

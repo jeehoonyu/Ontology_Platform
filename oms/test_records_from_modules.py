@@ -17,7 +17,7 @@ installed failed in four ways, each fixed here and checked on a small model of t
 
 `add-data` also sets aside, and names, what would fail a whole file: individuals of classes the
 package did not install, and records without a value their type requires. All of FIBO's
-individuals now load: 11,229 objects and 799 links into the full FIBO package, none failed. A
+individuals now load: 11,237 objects and 799 links into the full FIBO package, none failed. A
 link whose end is an object of a subclass of the link's end type is still skipped and counted,
 since a link end takes objects of its own type only; whether it should take subtypes is
 decision D7.
@@ -121,6 +121,24 @@ with_rows = oi.import_texts([(MODEL_A + 'a:Both a a:Bank, a:Registry ; a:label "
 blocks = {block["object_type_id"]: sorted(row["id"] for row in block["rows"]) for block in with_rows.get("reference_data") or []}
 check("Both" in blocks.get("Bank", []) and "Both" in blocks.get("Registry", []), "a reference row stays in each of its classes", blocks)
 
+# Review of P47.
+# One value that is itself a list (an rdf:JSON array) is not "several values".
+json_model = MODEL_A + 'a:payload a owl:DatatypeProperty ; rdfs:domain a:Party ; rdfs:range <http://www.w3.org/1999/02/22-rdf-syntax-ns#JSON> .\n'
+json_data = '@prefix a: <https://z.example/> .\na:P1 a a:Party ; a:payload "[3, 1, 2]"^^<http://www.w3.org/1999/02/22-rdf-syntax-ns#JSON> .\n'
+held = oi.triples_to_records(oi.parse_turtle(json_data), model=oi.parse_turtle(json_model))
+check(held["records"]["Party"][0]["payload"] == [3, 1, 2] and not any(n["code"] == "SEVERAL_VALUES" for n in held["notes"]),
+      "a JSON array keeps all its items", held)
+# Of two unrelated classes, the one the model has a type for is chosen, whatever the names.
+other = '@prefix a: <https://z.example/> .\na:Acme a a:Party, <https://other.example/Agent> ; a:label "Acme" .\n'
+chosen = oi.triples_to_records(oi.parse_turtle(other), model=oi.parse_turtle(MODEL_A))["records"]
+check([row["id"] for row in chosen.get("Party", [])] == ["Acme"] and "Agent" not in chosen, "the model's class is chosen", chosen)
+# A link's target is matched on the type its record has: of Bank and Currency, Q's record is a
+# Bank (first by name), so no link row names it as a Currency, which would be skipped at load.
+linked = oi.triples_to_records(oi.parse_turtle(
+    '@prefix a: <https://z.example/> .\na:M a a:Party ; a:usesCurrency a:Q .\na:Q a a:Bank, a:Currency .\n'), model=oi.parse_turtle(MODEL_A))
+check(not linked["links"] and [row["id"] for row in linked["records"]["Bank"]] == ["Q"]
+      and any(n["code"] == "LINK_NOT_IN_MODEL" for n in linked["notes"]), "no link row for a type the record does not have", linked)
+
 # The route takes several data files, or one, not both.
 files = [{"format": "turtle", "content": DATA_1}, {"format": "turtle", "content": DATA_2}]
 model_files = [{"format": "turtle", "content": MODEL_A}, {"format": "turtle", "content": MODEL_B}]
@@ -156,6 +174,13 @@ check(not installed.get("failed"), "the two-module model installs", installed)
 loaded = cli("add-data", "--input", str(folder / "d1.ttl"), str(folder / "d2.ttl"), "--model", str(folder / "model"),
              "--project", "default", "--namespace", "fx")
 check(loaded["failed"] == 0, "nothing fails", loaded)
+kept_dir = folder / "kept"
+again = cli("add-data", "--input", str(folder / "d1.ttl"), str(folder / "d2.ttl"), "--model", str(folder / "model"),
+            "--project", "default", "--namespace", "fx", "--keep-records", str(kept_dir))
+aside = sorted(path.name for path in (kept_dir / "set_aside").glob("*.json"))
+check(aside == ["Currency_2.json", "Unknown.json"] and again["set_aside"] == str((kept_dir / "set_aside").resolve())
+      and [row["id"] for row in json.loads((kept_dir / "set_aside" / "Currency_2.json").read_text())] == ["fx:XXX"],
+      "with --keep-records what is set aside is kept beside the records, not deleted", (aside, again.get("set_aside")))
 check([item["file"] for item in loaded["skipped"]] == ["Unknown.json"], "the individual of a class not installed is set aside", loaded["skipped"])
 check(loaded["incomplete"] == [{"file": "Currency_2.json", "records": 1, "required": ["code", "id"], "ids": ["fx:XXX"]}],
       "the record without its required code is set aside and named", loaded["incomplete"])

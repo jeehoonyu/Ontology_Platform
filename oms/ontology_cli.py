@@ -277,7 +277,8 @@ def _add_data(args: argparse.Namespace) -> Dict[str, Any]:
     prefix = args.id_prefix if args.id_prefix else f"{args.namespace}:"
     if len(prefix) > 64:
         raise RuntimeError("The namespace is too long to be the id prefix; give --id-prefix (64 characters at most)")
-    if args.keep_records and args.keep_records.exists() and any(args.keep_records.glob("*.json")):
+    if args.keep_records and args.keep_records.exists() and (any(args.keep_records.glob("*.json"))
+                                                             or any(args.keep_records.glob("set_aside/*.json"))):
         raise RuntimeError(f"{args.keep_records} already holds record files, which would be loaded too; give an empty folder")
     with tempfile.TemporaryDirectory() as scratch:
         folder = args.keep_records or Path(scratch)
@@ -288,18 +289,22 @@ def _add_data(args: argparse.Namespace) -> Dict[str, Any]:
         # aside and reported, so the rest loads (I64). load-records alone still refuses them.
         query = parse.urlencode({"project_id": args.project})
         object_types = {row.get("id"): row for row in _call(args.base_url, "/object-types?" + query, args.token) if isinstance(row, dict)}
-        installed = set(object_types)
-        installed |= {row.get("id") for row in _call(args.base_url, "/link-types?" + query, args.token) if isinstance(row, dict)}
+        link_types = {row.get("id") for row in _call(args.base_url, "/link-types?" + query, args.token) if isinstance(row, dict)}
+        # What is set aside is moved, not deleted, into set_aside/ beside the records, so it can
+        # be loaded once its type is installed or its data fixed (kept with --keep-records).
+        aside = folder / "set_aside"
         skipped, incomplete = [], []
         for path in sorted(folder.glob("*.json")):
-            name = path.name[:-len(".links.json")] if path.name.endswith(".links.json") else path.name[:-len(".json")]
+            is_links = path.name.endswith(".links.json")
+            name = path.name[:-len(".links.json")] if is_links else path.name[:-len(".json")]
             target = f"{args.namespace}__{name}"
-            if target not in installed:
+            if target not in (link_types if is_links else object_types):
                 rows = json.loads(path.read_text(encoding="utf-8"))
+                aside.mkdir(exist_ok=True)
+                path.replace(aside / path.name)
                 skipped.append({"file": path.name, "records": len(rows) if isinstance(rows, list) else 0})
-                path.unlink()
                 continue
-            if path.name.endswith(".links.json") or target not in object_types:
+            if is_links:
                 continue
             # A record without a value the type requires would fail its whole file; such
             # records are set aside and named, and the rest of the file loads (I64).
@@ -310,9 +315,13 @@ def _add_data(args: argparse.Namespace) -> Dict[str, Any]:
             rows = json.loads(path.read_text(encoding="utf-8"))
             if not isinstance(rows, list):
                 continue
-            kept = [row for row in rows if not isinstance(row, dict) or all(row.get(prop) not in (None, "") for prop in required)]
-            if len(kept) < len(rows):
-                lacking = [row for row in rows if row not in kept]
+            kept, lacking = [], []
+            for row in rows:
+                complete = not isinstance(row, dict) or all(row.get(prop) not in (None, "") for prop in required)
+                (kept if complete else lacking).append(row)
+            if lacking:
+                aside.mkdir(exist_ok=True)
+                _atomic_write(aside / path.name, json.dumps(lacking, indent=2, sort_keys=True) + "\n")
                 incomplete.append({"file": path.name, "records": len(lacking), "required": required,
                                    "ids": [str(row.get("id")) for row in lacking[:10]]})
                 if kept:
@@ -321,11 +330,12 @@ def _add_data(args: argparse.Namespace) -> Dict[str, Any]:
                     path.unlink()
         if not any(folder.glob("*.json")):
             return {"counts": records["counts"], "link_counts": records["link_counts"], "notes": records["notes"],
-                    "skipped": skipped, "incomplete": incomplete, "loaded": [], "failed": 0}
+                    "skipped": skipped, "incomplete": incomplete,
+                    "set_aside": str(aside.resolve()) if args.keep_records and aside.exists() else None, "loaded": [], "failed": 0}
         loaded = _load_records(argparse.Namespace(base_url=args.base_url, token=args.token, records_dir=folder,
                                                   project=args.project, namespace=args.namespace))
     return {"counts": records["counts"], "link_counts": records["link_counts"], "notes": records["notes"], "skipped": skipped,
-            "incomplete": incomplete, **loaded}
+            "incomplete": incomplete, "set_aside": str(aside.resolve()) if args.keep_records and aside.exists() else None, **loaded}
 
 
 def _add_model(args: argparse.Namespace) -> Dict[str, Any]:
