@@ -3203,12 +3203,16 @@ def _definitions(document: Dict[str, Any]) -> Dict[str, Any]:
     for key in ("$defs", "definitions"):
         if isinstance(document.get(key), dict):
             found.update(document[key])
+    # An OpenAPI document's schemas (I73), so a service's API description is a model too.
+    components = document.get("components")
+    if isinstance(components, dict) and isinstance(components.get("schemas"), dict):
+        found.update(components["schemas"])
     return found
 
 
 def _ref_name(ref: Any) -> Optional[str]:
     if isinstance(ref, str):
-        match = re.match(r"^#/(?:\$defs|definitions)/(.+)$", ref)
+        match = re.match(r"^#/(?:\$defs|definitions|components/schemas)/(.+)$", ref)
         if match:
             return match.group(1).replace("~1", "/").replace("~0", "~")
     return None
@@ -3322,6 +3326,8 @@ def jsonschema_to_manifest(document: Dict[str, Any], *, package_id: str,
             layout[name] = entry_layout
         for raw_name, raw in (schema.get("properties") or {}).items():
             prop, nullable = resolve(raw)
+            # OpenAPI 3.0 writes "may be null" as `nullable: true` beside the type (I73).
+            nullable = nullable or (isinstance(prop, dict) and prop.get("nullable") is True)
             if not isinstance(prop, dict):
                 prop = {}
             target = _ref_name(prop.get("$ref"))

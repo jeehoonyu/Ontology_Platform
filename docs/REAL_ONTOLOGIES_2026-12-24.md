@@ -125,7 +125,9 @@ properties, 1,069 of the 1,072 read back from their export unchanged (Renovate's
 
 Every Pydantic model in the platform's own `oms/app` package (751 of them), as Pydantic 2 writes
 its JSON Schema (`model_json_schema()`), imports with the JSON Schema reader, and each one's
-Turtle export reads back to the same manifest.
+Turtle export reads back to the same manifest. The platform's whole OpenAPI description
+(`app.openapi()`, OpenAPI 3.1, 744 schemas, 1.9 MB) imports in 0.1 s as 744 types and 61 links
+(I73) and reads back from its 2.5 MB export unchanged.
 
 ## How to repeat it
 
