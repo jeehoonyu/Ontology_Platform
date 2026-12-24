@@ -478,7 +478,7 @@ def grade_logic(body: GradeLogicRequest, principal: Principal = Depends(require_
     # A stored run's results are read by no route; `GET /aip/evals/runs` returns its metrics. R16.
     mask = property_masking.for_principal(db, principal, project_ids=[fn.project_id])
     for case in body.cases:
-        run_result = runtime.execute_logic_blocks(db, logic_function=fn, inputs=case.inputs, mask=mask)
+        run_result = runtime.execute_logic_blocks(db, logic_function=fn, inputs=case.inputs, mask=mask, principal=principal)
         actual = {"outputs": run_result["outputs"], "proposed_actions": run_result["proposed_actions"]}
         graded = _grade_all([g if isinstance(g, dict) else g.dict() for g in case.graders], actual)
         total += graded["metrics"]["total"]

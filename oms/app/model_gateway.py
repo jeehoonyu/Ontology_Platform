@@ -476,3 +476,274 @@ def list_runs(project_id: Optional[str] = None, provider_id: Optional[str] = Non
         query = query.filter(ModelGatewayRun.provider_id == provider.id, ModelGatewayRun.project_id == provider.project_id)
     rows = query.order_by(ModelGatewayRun.created_at.desc()).limit(max(1, min(limit, 1000))).all()
     return {"runs": [_run_dict(row) for row in rows]}
+
+
+# ---------------------------------------------------------------------------
+# Tool calling (A1 of PLAN_AIP_ROUND_2026-12-25)
+#
+# An agent or a Logic block hands the gateway its messages and the ontology tools it may use;
+# the gateway sends OpenAI-style `tools`, runs each `tool_calls` entry through the caller's
+# executor (which runs the tool as the caller, see `ontology_tools`), and loops until the model
+# answers. Every loop is bounded: rounds, tool calls, and the bytes of each result and of all
+# results together. The run is recorded as `/models/gateway/infer` records one, without the
+# tool results themselves, which a reader of the project's runs may not be entitled to.
+# ---------------------------------------------------------------------------
+TOOL_LOOP_MAX_ROUNDS = 6
+TOOL_LOOP_MAX_CALLS = 20
+TOOL_RESULT_MAX_BYTES = 16_000
+TOOL_RESULTS_MAX_BYTES = 120_000
+
+
+def calls_out(provider: Optional[ModelGatewayProvider]) -> bool:
+    """Whether the provider sends requests to a model: active, not deterministic, and enabled."""
+    return bool(provider is not None and provider.status == "ACTIVE" and provider.provider_type != "deterministic"
+                and (provider.configuration or {}).get("external_calls_enabled"))
+
+
+def provider_model(provider: ModelGatewayProvider, requested: Optional[str] = None) -> Optional[str]:
+    """The model to ask: the one requested, else the provider's `configuration.default_model`,
+    else its first allowed model."""
+    if requested:
+        return requested
+    configured = (provider.configuration or {}).get("default_model")
+    if configured:
+        return str(configured)
+    allowed = provider.allowed_models or []
+    return str(allowed[0]) if allowed else None
+
+
+def tool_mask(db: Session, principal: Principal, provider: ModelGatewayProvider,
+              project_ids: List[str]) -> property_masking.PropertyMask:
+    """The mask tool results are read with before they reach the model. A provider that calls out
+    gets the uncleared mask even for a cleared caller, unless its policy sets
+    `allow_sensitive_context`: a sensitive value never leaves for a model by default."""
+    if provider.provider_type != "deterministic" and not bool((provider.policy or {}).get("allow_sensitive_context")):
+        return property_masking.uncleared(db, project_ids=project_ids)
+    return property_masking.for_principal(db, principal, project_ids=project_ids)
+
+
+def _chat_completion(provider: ModelGatewayProvider, payload: Dict[str, Any]) -> Dict[str, Any]:
+    """One POST to the provider's `/chat/completions`, with the adapter's guards."""
+    if not calls_out(provider):
+        raise RuntimeError("External model calls are disabled for this provider")
+    if not provider.base_url:
+        raise RuntimeError("Provider base_url is required")
+    token = os.getenv(provider.secret_ref) if provider.secret_ref else None
+    if not token:
+        raise RuntimeError("Configured provider secret reference is unavailable")
+    endpoint = provider.base_url.rstrip("/")
+    if not endpoint.endswith("/chat/completions"):
+        endpoint += "/chat/completions"
+    _validate_model_url(endpoint)
+    http_request = urllib.request.Request(
+        endpoint, data=json.dumps(payload).encode("utf-8"),
+        headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"}, method="POST",
+    )
+    timeout = max(1, min(int((provider.configuration or {}).get("timeout_seconds", 60)), 300))
+    max_response = int((provider.configuration or {}).get("max_response_bytes", 2_000_000))
+    try:
+        with urllib.request.build_opener(_SafeModelRedirectHandler()).open(http_request, timeout=timeout) as response:
+            raw = response.read(max_response + 1)
+    except (urllib.error.URLError, TimeoutError) as exc:
+        raise RuntimeError(f"Provider request failed: {exc}") from exc
+    if len(raw) > max_response:
+        raise RuntimeError("Provider response exceeds max_response_bytes")
+    try:
+        result = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise RuntimeError(f"Provider returned invalid JSON: {exc}") from exc
+    if not isinstance(result, dict):
+        raise RuntimeError("Provider returned an unexpected response")
+    return result
+
+
+def _add_usage(total: Dict[str, Any], usage: Any) -> None:
+    if isinstance(usage, dict):
+        for key, value in usage.items():
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                total[key] = total.get(key, 0) + value
+
+
+def run_tool_loop(
+    db: Session,
+    principal: Principal,
+    *,
+    provider_id: str,
+    project_id: str,
+    model_name: Optional[str],
+    messages: List[Dict[str, Any]],
+    tools: List[Dict[str, Any]],
+    execute: Any,
+    origin: str,
+    parameters: Optional[Dict[str, Any]] = None,
+    max_rounds: int = TOOL_LOOP_MAX_ROUNDS,
+    max_tool_calls: int = TOOL_LOOP_MAX_CALLS,
+    max_result_bytes: int = TOOL_RESULT_MAX_BYTES,
+    max_total_bytes: int = TOOL_RESULTS_MAX_BYTES,
+    sensitive_context: str = "masked",
+) -> Dict[str, Any]:
+    """Ask the provider, running the tools it calls through `execute(name, arguments)`, which
+    returns `{"result", "citations", "is_error"}` (`ontology_tools.execute`). Returns the final
+    content, the tool calls made, their citations and the gateway run id.
+
+    The provider must belong to `project_id` and the caller needs `execute` there. A
+    deterministic provider answers with no tool calls. Limits may be lowered, never raised.
+    """
+    from . import ontology_tools
+
+    provider = _provider_for(db, principal, provider_id, "execute")
+    if provider.project_id != project_id:
+        raise HTTPException(status_code=409, detail="Provider belongs to another project")
+    model = provider_model(provider, model_name)
+    if not model:
+        raise HTTPException(status_code=422, detail="No model named: set model_name or the provider's configuration.default_model")
+    max_rounds = max(1, min(int(max_rounds), TOOL_LOOP_MAX_ROUNDS))
+    max_tool_calls = max(0, min(int(max_tool_calls), TOOL_LOOP_MAX_CALLS))
+    max_result_bytes = max(256, min(int(max_result_bytes), TOOL_RESULT_MAX_BYTES))
+    max_total_bytes = max(256, min(int(max_total_bytes), TOOL_RESULTS_MAX_BYTES))
+    actor = semantic_scope.principal_id(principal)
+    request = GatewayInferenceRequest(
+        project_id=project_id, provider_id=provider.id, model_name=model,
+        messages=[GatewayMessage(role=item["role"], content=str(item.get("content") or "")) for item in messages],
+        parameters=dict(parameters or {}),
+    )
+    decision = _policy(provider, request)
+    decision["tools"] = sorted(tool["function"]["name"] for tool in tools)
+    decision["limits"] = {"max_rounds": max_rounds, "max_tool_calls": max_tool_calls,
+                          "max_result_bytes": max_result_bytes, "max_total_bytes": max_total_bytes}
+    decision["sensitive_context"] = sensitive_context
+    decision["origin"] = origin
+    now = int(time.time())
+    request_hash = hashlib.sha256(json.dumps({"request": request.model_dump(), "tools": decision["tools"],
+                                              "actor": actor, "origin": origin}, sort_keys=True, default=str)
+                                  .encode("utf-8")).hexdigest()
+    run = ModelGatewayRun(
+        id=f"model_run_{uuid.uuid4().hex}", project_id=project_id, provider_id=provider.id, model_name=model,
+        status="RUNNING", request_hash=request_hash, idempotency_key=None,
+        input_summary={"message_count": len(messages), "input_chars": decision["input_chars"],
+                       "ontology_object_count": 0, "tools": decision["tools"], "origin": origin},
+        output={}, usage={}, policy_decision=decision,
+        trace=[{"step": "policy", "status": decision["status"], "at": now}],
+        evidence=[], error=None, created_by=actor, created_at=now, completed_at=None,
+    )
+    db.add(run)
+    if decision["status"] != "ALLOW":
+        run.status = "DENIED"
+        run.error = "; ".join(decision["reasons"])
+        run.completed_at = int(time.time())
+        create_audit_log(db, actor=actor, event_type="model_gateway.inference.denied", subject_type="model_gateway_run",
+                         subject_id=run.id, payload={"project_id": project_id, "policy_decision": decision})
+        db.commit()
+        raise HTTPException(status_code=403, detail={"message": "Model gateway policy denied inference", "run_id": run.id,
+                                                     "policy_decision": decision})
+    calls: List[Dict[str, Any]] = []
+    citations: List[Dict[str, str]] = []
+    usage: Dict[str, Any] = {}
+    rounds = 0
+    stopped = "answered"
+    bytes_used = 0
+    try:
+        if provider.provider_type == "deterministic":
+            result = DeterministicAdapter().infer(provider, request, [])
+            content = result.get("content", "")
+            usage = result.get("usage") or {}
+            rounds = 1
+            run.trace = [*(run.trace or []), {"step": "provider", "status": "SUCCEEDED", "adapter": "deterministic",
+                                              "at": int(time.time())}]
+        else:
+            conversation: List[Dict[str, Any]] = [dict(item) for item in messages]
+            allowed = {key: value for key, value in (parameters or {}).items()
+                       if key in {"temperature", "max_tokens", "top_p", "seed"}}
+            content = ""
+            while True:
+                rounds += 1
+                payload: Dict[str, Any] = {"model": model, "messages": conversation, **allowed}
+                executed = len([call for call in calls if not call["skipped"]])
+                offer_tools = bool(tools) and executed < max_tool_calls and rounds < max_rounds
+                if offer_tools:
+                    payload["tools"] = tools
+                    payload["tool_choice"] = "auto"
+                response = _chat_completion(provider, payload)
+                _add_usage(usage, response.get("usage"))
+                choices = response.get("choices") or []
+                message = ((choices[0] if choices else {}) or {}).get("message") or {}
+                requested = message.get("tool_calls") if isinstance(message.get("tool_calls"), list) else []
+                run.trace = [*(run.trace or []), {"step": "provider", "round": rounds, "status": "SUCCEEDED",
+                                                  "request_id": response.get("id"), "tool_calls": len(requested),
+                                                  "finish_reason": (choices[0] if choices else {}).get("finish_reason"),
+                                                  "at": int(time.time())}]
+                if not requested or not offer_tools:
+                    content = message.get("content") or ""
+                    if requested:
+                        stopped = "max_rounds" if rounds >= max_rounds else "max_tool_calls"
+                    break
+                conversation.append({"role": "assistant", "content": message.get("content"), "tool_calls": requested})
+                for item in requested:
+                    call_id = str((item or {}).get("id") or f"call_{len(calls)}")
+                    function = (item or {}).get("function") or {}
+                    name = str(function.get("name") or "")
+                    raw_arguments = function.get("arguments")
+                    started = time.perf_counter()
+                    skipped = len([call for call in calls if not call["skipped"]]) >= max_tool_calls
+                    arguments: Any = None
+                    if skipped:
+                        outcome = {"result": {"error": "tool call limit reached for this run", "status": 429},
+                                   "citations": [], "is_error": True}
+                        stopped = "max_tool_calls"
+                    else:
+                        try:
+                            arguments = json.loads(raw_arguments) if isinstance(raw_arguments, str) else (raw_arguments or {})
+                        except json.JSONDecodeError:
+                            arguments = None
+                        if not isinstance(arguments, dict):
+                            outcome = {"result": {"error": "arguments are not a JSON object", "status": 422},
+                                       "citations": [], "is_error": True}
+                        else:
+                            outcome = execute(name, arguments)
+                    text = ontology_tools.compact(outcome["result"], max_result_bytes)
+                    if bytes_used + len(text.encode("utf-8")) > max_total_bytes:
+                        outcome = {"result": {"error": "tool result budget for this run is spent", "status": 429},
+                                   "citations": [], "is_error": True}
+                        text = ontology_tools.compact(outcome["result"], max_result_bytes)
+                        stopped = "max_result_bytes"
+                    bytes_used += len(text.encode("utf-8"))
+                    conversation.append({"role": "tool", "tool_call_id": call_id, "content": text})
+                    calls.append({"id": call_id, "name": name, "arguments": arguments, "result": outcome["result"],
+                                  "citations": outcome["citations"], "is_error": outcome["is_error"],
+                                  "skipped": skipped, "bytes": len(text.encode("utf-8")),
+                                  "duration_ms": max(1, round((time.perf_counter() - started) * 1000))})
+                    for citation in outcome["citations"]:
+                        if citation not in citations:
+                            citations.append(citation)
+        run.output = {"content": content, "citations": citations, "stopped": stopped, "rounds": rounds,
+                      "tool_calls": [{"id": call["id"], "name": call["name"], "arguments": call["arguments"],
+                                      "is_error": call["is_error"], "skipped": call["skipped"],
+                                      "citations": call["citations"], "bytes": call["bytes"]}
+                                     for call in calls]}
+        run.evidence = citations
+        run.usage = usage
+        run.status = "SUCCEEDED"
+        run.completed_at = int(time.time())
+        create_audit_log(db, actor=actor, event_type="model_gateway.inference.succeeded", subject_type="model_gateway_run",
+                         subject_id=run.id, payload={"project_id": project_id, "provider_id": provider.id,
+                                                     "model_name": model, "usage": usage, "tool_calls": len(calls),
+                                                     "rounds": rounds, "origin": origin})
+        db.commit()
+    except Exception as exc:
+        db.rollback()
+        db.add(run)
+        run.status = "FAILED"
+        run.error = str(exc)[:2000]
+        run.completed_at = int(time.time())
+        run.output = {"tool_calls": [{"id": call["id"], "name": call["name"], "is_error": call["is_error"]} for call in calls]}
+        run.trace = [*(run.trace or []), {"step": "provider", "status": "FAILED", "error_type": type(exc).__name__,
+                                          "at": int(time.time())}]
+        create_audit_log(db, actor=actor, event_type="model_gateway.inference.failed", subject_type="model_gateway_run",
+                         subject_id=run.id, payload={"project_id": project_id, "provider_id": provider.id,
+                                                     "error_type": type(exc).__name__, "origin": origin})
+        db.commit()
+        raise HTTPException(status_code=502, detail={"message": "Model provider inference failed", "run_id": run.id,
+                                                     "error": str(exc)}) from exc
+    return {"content": content, "tool_calls": calls, "citations": citations, "run_id": run.id, "rounds": rounds,
+            "stopped": stopped, "usage": usage, "provider_id": provider.id, "model_name": model,
+            "sensitive_context": sensitive_context}

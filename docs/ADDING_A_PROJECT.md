@@ -328,3 +328,73 @@ routes under `/api/v1`: `POST /object-sets/search`, `GET /objects/{type}/{id}`,
 `POST /object-sets/aggregate`, `POST /object-sets/search-around`, `POST /actions/execute` and
 `POST /ontology-functions/{id}/run`. `python oms/test_python_client.py` generates one for a
 small ontology and runs every call against the app.
+
+## Connect a language model
+
+Agents and the AIP Logic "Use LLM" block can ask a real model, which answers by calling five
+ontology tools as the person who asked (A1 of [PLAN_AIP_ROUND_2026-12-25](PLAN_AIP_ROUND_2026-12-25.md)).
+Any service that speaks the OpenAI chat-completions API works: a local Ollama or llama.cpp server,
+or a hosted one. Nothing calls out until an administrator creates a provider and enables it.
+
+1. Put the provider's key in the environment of the platform, for example
+   `export OLLAMA_KEY=ollama` (Ollama ignores the value, but a provider always names one). The
+   provider stores the variable's name, never the value.
+2. A model on your own machine or network is a private address, refused by default; allow it with
+   `MODEL_GATEWAY_ALLOW_PRIVATE_NETWORKS=true`. In production also list the hosts a provider may
+   reach in `MODEL_GATEWAY_ALLOWED_HOSTS` (comma-separated, `*` patterns).
+3. Create the provider in your project (`administer`):
+   `POST /models/gateway/providers` with `{"id": "local-llama", "project_id": "depot", "display_name": "Local Llama",
+   "provider_type": "openai_compatible", "base_url": "http://localhost:11434/v1", "secret_ref": "OLLAMA_KEY",
+   "allowed_models": ["llama3.1"], "configuration": {"external_calls_enabled": true, "default_model": "llama3.1"}}`.
+   Without `"external_calls_enabled": true` it is never called. Add `"agent_default": true` to
+   `configuration` for every agent in the project that names no provider of its own to use it.
+4. Point an agent at it: `PUT /aip/agents/{id}/tools` with the agent's tools and
+   `"model_provider_id": "local-llama"` (and `"model_name"` to override the default model).
+   `POST /aip/agents/{id}/invoke {"prompt": "Which shipments are late?"}` then answers in words,
+   with `citations` (the objects, functions and approval requests the tools used), `tool_calls`,
+   `proposed_actions` and `llm` (provider, model, `gateway_run_id`, rounds, why it stopped). An
+   agent with no provider, or one that does not call out, keeps its keyword selection.
+5. In Logic, a block `{"type": "llm", "provider_id": "local-llama", "model_name": "llama3.1",
+   "prompt": "$prompt", "tools": true}` asks the model; leave out `tools` for a plain completion, or
+   list the tool names it may call.
+
+The tools: `search_objects` (one type, equality filters, at most 50; without a type it lists the
+types and actions), `get_object`, `aggregate` (count, sum, avg, min, max, optionally grouped),
+`run_function` and `propose_action`. They run with the caller's project permissions, confined to
+the agent's or function's project and to the types and actions the agent names; another project's
+ids read as not found. A property marked `sensitive` goes to a model as `***`, even for a cleared
+caller, unless the provider's `policy` sets `"allow_sensitive_context": true`. `propose_action`
+never changes anything: it creates a pending approval request (`GET /approvals`), which a person
+decides with `POST /approvals/{id}/decision {"decision": "APPROVED"}` or `"REJECTED"`; an approved
+one runs through `POST /actions/execute` with its `approval_request_id`. An agent proposes only the
+actions it lists in `allowed_actions` or as action tools. Each answer is at most 6 model requests
+and 20 tool calls, each tool result at most 16 KB and all of them 120 KB; every answer is recorded
+in `GET /models/gateway/runs` without the tool results. `python oms/test_llm_tool_agents.py` runs
+all of this against a fake model server.
+
+## Use the MCP server
+
+`POST /mcp` speaks the Model Context Protocol (streamable HTTP, JSON responses) with the same five
+tools (A2), so Claude Code, Claude Desktop or any MCP client can work with a project's ontology.
+Give the client a project token (step 1 of the Python client, above): `project:depot:view` reads,
+and `project:depot:edit` also lets it propose actions. A token for one project never reads another;
+`?project_id=depot` on the URL confines a session to one project when a token holds several.
+
+For Claude Code:
+
+```bash
+claude mcp add --transport http ontology http://localhost:8000/mcp --header "Authorization: Bearer $TOKEN"
+```
+
+Or in a client's JSON configuration:
+
+```json
+{"mcpServers": {"ontology": {"type": "http", "url": "http://localhost:8000/mcp",
+                             "headers": {"Authorization": "Bearer <token>"}}}}
+```
+
+The server answers `initialize` (protocol `2025-06-18`), `ping`, `tools/list` and `tools/call`; a
+tool's refusal comes back as a result with `isError: true`, and a batch is refused. A browser page
+cannot call it from another site: an `Origin` header must be the server's own or listed in
+`MCP_ALLOWED_ORIGINS`. The older REST surface, `/mcp/tools` and `/mcp/tools/{name}/call`, is
+unchanged. `python oms/test_mcp_server.py` runs the protocol and the project boundary.

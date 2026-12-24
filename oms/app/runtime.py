@@ -4289,6 +4289,57 @@ def _deterministic_llm(block: Dict[str, Any], scope: Dict[str, Any]) -> Dict[str
     return {"mode": mode, "prompt": prompt, "response": response}
 
 
+def _gateway_llm(db: Session, block: Dict[str, Any], scope: Dict[str, Any], *, logic_function: models.LogicFunction,
+                 mask: Any, principal: Any) -> Dict[str, Any]:
+    """A "Use LLM" block that names `provider_id` (and `model_name`): the prompt goes to that model
+    gateway provider in the function's project (A1 of PLAN_AIP_ROUND_2026-12-25).
+
+    No tools unless the block asks with `tools: true` or a list of tool names; then the ontology
+    tools run as the caller, confined to the function's project. `propose_action` only stages an
+    approval request. A run with no caller, or no mask (one whose outputs become edits), is refused.
+    """
+    from . import model_gateway, ontology_tools
+
+    if principal is None or mask is None:
+        raise ValueError("A 'Use LLM' block that names a provider runs only for a calling user")
+    project_id = logic_function.project_id or "default"
+    prompt = str(resolve_value(block.get("prompt", "$prompt"), scope) or "")
+    requested = block.get("tools")
+    if requested is True:
+        names = sorted(ontology_tools.READ_TOOLS)
+    elif isinstance(requested, list):
+        names = sorted(ontology_tools.TOOL_NAMES & {str(name) for name in requested})
+    else:
+        names = []
+    provider = db.get(model_gateway.ModelGatewayProvider, str(block.get("provider_id")))
+    if provider is None or provider.project_id != project_id:
+        raise ValueError(f"Model gateway provider '{block.get('provider_id')}' not found")
+    tool_mask = model_gateway.tool_mask(db, principal, provider, [project_id])
+    ctx = ontology_tools.ToolContext(db=db, principal=principal, mask=tool_mask, projects={project_id},
+                                     origin=f"logic {logic_function.id}", allowed_tools=set(names))
+    messages = []
+    if block.get("system_prompt"):
+        messages.append({"role": "system", "content": str(block["system_prompt"])})
+    messages.append({"role": "user", "content": prompt})
+    outcome = model_gateway.run_tool_loop(
+        db, principal, provider_id=provider.id, project_id=project_id, model_name=block.get("model_name"),
+        messages=messages, tools=ontology_tools.openai_tools(names),
+        execute=lambda name, arguments: ontology_tools.execute(ctx, name, arguments),
+        origin=f"logic {logic_function.id}",
+        parameters={key: block[key] for key in ("temperature", "max_tokens", "top_p", "seed") if key in block},
+        sensitive_context="masked" if not tool_mask.empty else "none",
+    )
+    return {"mode": "provider", "prompt": prompt, "response": outcome["content"], "provider_id": outcome["provider_id"],
+            "model_name": outcome["model_name"], "gateway_run_id": outcome["run_id"], "rounds": outcome["rounds"],
+            "citations": outcome["citations"],
+            "tool_calls": [{"name": call["name"], "arguments": call["arguments"], "is_error": call["is_error"],
+                            "citations": call["citations"]} for call in outcome["tool_calls"]],
+            "proposals": [{"action_type_id": call["result"]["action_type_id"], "parameters": call["result"]["parameters"],
+                           "requires_approval": True, "approval_request_id": call["result"]["approval_request_id"],
+                           "proposed_by": "model"}
+                          for call in outcome["tool_calls"] if call["name"] == "propose_action" and not call["is_error"]]}
+
+
 def _exec_logic_block_list(
     db: Session,
     *,
@@ -4301,6 +4352,7 @@ def _exec_logic_block_list(
     loop_scope: Dict[str, Any],
     depth: int = 0,
     mask: Any = None,
+    principal: Any = None,
 ) -> None:
     for index, block in enumerate(blocks or []):
         block_type = block.get("type") or block.get("operation")
@@ -4364,7 +4416,11 @@ def _exec_logic_block_list(
             result = {key: value}
         # --- documented control flow & tool blocks ---
         elif block_type == "llm":
-            result = _deterministic_llm(block, scope)
+            if block.get("provider_id"):
+                result = _gateway_llm(db, block, scope, logic_function=logic_function, mask=mask, principal=principal)
+                proposed_actions.extend(result["proposals"])
+            else:
+                result = _deterministic_llm(block, scope)
             outputs[block.get("output", "llm")] = result
         elif block_type == "object_query":
             _logic_refuse(mask, block.get("object_type_id"), {"filter": _logic_filter_fields(block.get("filters", {}))})
@@ -4567,7 +4623,7 @@ def _exec_logic_block_list(
             branch = block.get("then", []) if condition_met else block.get("else", [])
             _exec_logic_block_list(
                 db, logic_function=logic_function, blocks=branch, inputs=inputs, outputs=outputs,
-                trace=trace, proposed_actions=proposed_actions, loop_scope=loop_scope, depth=depth + 1, mask=mask,
+                trace=trace, proposed_actions=proposed_actions, loop_scope=loop_scope, depth=depth + 1, mask=mask, principal=principal,
             )
             result = {"condition": condition_met, "branch": "then" if condition_met else "else"}
         elif block_type == "for_each":
@@ -4584,7 +4640,7 @@ def _exec_logic_block_list(
                 _exec_logic_block_list(
                     db, logic_function=logic_function, blocks=block.get("blocks", []), inputs=inputs,
                     outputs=outputs, trace=trace, proposed_actions=proposed_actions,
-                    loop_scope=nested_loop_scope, depth=depth + 1, mask=mask,
+                    loop_scope=nested_loop_scope, depth=depth + 1, mask=mask, principal=principal,
                 )
                 iterations += 1
             result = {"iterations": iterations, "item_var": item_var}
@@ -4624,8 +4680,13 @@ def execute_logic_blocks(
     logic_function: models.LogicFunction,
     inputs: Dict[str, Any],
     mask: Any = None,
+    principal: Any = None,
 ) -> Dict[str, Any]:
     """Run a logic function's blocks.
+
+    `principal` is the caller, for a "Use LLM" block that names a gateway provider: the provider
+    is asked as the caller, and its tools run as the caller. A run with no caller refuses such a
+    block rather than ask a model on nobody's behalf.
 
     `mask` is the caller's `property_masking.PropertyMask` when the run's outputs go back to a
     person (R16 of GOAL_REPAIR): the blocks that read objects mask what they return and refuse
@@ -4645,6 +4706,7 @@ def execute_logic_blocks(
         proposed_actions=proposed_actions,
         loop_scope={},
         mask=mask,
+        principal=principal,
     )
     return {"outputs": outputs, "trace": trace, "proposed_actions": proposed_actions}
 
