@@ -129,4 +129,21 @@ plain = oi.import_text(PREFIXES + "ex:A a owl:Class .\nex:p a owl:DatatypeProper
 check("RESTRICTIONS_READ_AS_SHAPES" not in [note["code"] for note in plain.report["notes"]]
       and plain.manifest["object_types"][0]["properties"]["p"]["required"] is False, "a model with no restrictions is unchanged")
 
+# --- The export states the same rules in OWL's own terms (I30) ------------------------------------------
+
+manifest = {"schema_version": 1, "package_id": "m", "object_types": [
+    {"id": "Equity", "display_name": "Equity", "primary_key": "isin",
+     "properties": {"isin": {"type": "string", "base_type": "string", "required": True},
+                    "tags": {"type": "array", "base_type": "array"},
+                    "old": {"type": "string", "base_type": "string", "required": True, "status": "archived"}}}]}
+exported = oi.export_manifest(manifest, package_id="m", version="1.0.0", fmt="turtle")
+triples = oi.parse_turtle(exported)
+functional = {t[0].value for t in triples if t[1].value == oi.RDF_TYPE and t[2] == oi.IRI(oi.OWL + "FunctionalProperty")}
+check(functional == {"urn:ontology-platform:package:m:1.0.0:Equity-isin", "urn:ontology-platform:package:m:1.0.0:Equity-old"},
+      "I30: a single-valued property is an owl:FunctionalProperty, an array is not", functional)
+owl_only = [t for t in triples if not t[1].value.startswith((oi.OP, oi.SH)) and not (isinstance(t[2], oi.IRI) and t[2].value.startswith(oi.SH))]
+read_back = oi.triples_to_manifest(owl_only, package_id="m").manifest["object_types"][0]["properties"]
+check(read_back["isin"]["required"] is True and read_back["old"]["required"] is False,
+      "a reader of the OWL alone, with no SHACL, still finds the required property, and not the archived one", read_back)
+
 print(f"owl restrictions: {passed} checks passed")

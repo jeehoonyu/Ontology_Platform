@@ -89,4 +89,4 @@ exception only if a comparison test shows a difference the design does not descr
 | P11 | Done: I26 | `test_exclusive_bounds.py` (21 checks) |
 | P12 | Done: I27 | `test_package_reference_data.py` (76 checks) |
 | P13 | Done: I28 | `test_pattern_flags.py` (27 checks) |
-| P14 | Done: I29 | `test_owl_restrictions.py` (12 checks) |
+| P14 | Done: I29, and I30 for the export | `test_owl_restrictions.py` (14 checks) |

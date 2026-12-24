@@ -254,7 +254,14 @@ def manifest_to_nodes(manifest: Dict[str, Any], *, package_id: str, version: str
             ]
             if spec.get("description"):
                 prop_pairs.append((RDFS + "comment", Literal(str(spec["description"]))))
+            if base_type != "array":
+                # The same facts the shape below states, in OWL's own terms, for tools that read
+                # OWL and not SHACL (I30): one value at most, and at least one if required.
+                prop_pairs.append((RDF_TYPE, IRI(OWL + "FunctionalProperty")))
             nodes[prop_iri] = Node(prop_pairs)
+            if spec.get("required") and str(spec.get("status", "")).lower() != "archived":
+                class_pairs.append((RDFS + "subClassOf", Node([(RDF_TYPE, IRI(OWL + "Restriction")), (OWL + "onProperty", IRI(prop_iri)),
+                                                               (OWL + "minCardinality", Literal("1", XSD + "nonNegativeInteger"))])))
             shape: List[Tuple[str, Any]] = [(SH + "path", IRI(prop_iri)), (SH + "datatype", IRI(datatype))]
             archived = str(spec.get("status", "")).lower() == "archived"
             if spec.get("required") and not archived:
@@ -1193,7 +1200,8 @@ def _restrictions_as_shapes(triples: List[Triple]) -> Tuple[List[Triple], List[D
     extra: List[Triple] = []
     read = 0
     for subject, predicates in list(graph.by_subject.items()):
-        if not isinstance(subject, IRI):
+        if not isinstance(subject, IRI) or OP + "item" in predicates:
+            # A class this platform wrote is taken whole from its `op:item`.
             continue
         # A defined class, `C owl:equivalentClass [ owl:intersectionOf ( N R ... ) ]`, is a
         # subclass of each member: its named classes become superclasses (so their properties
