@@ -64,11 +64,13 @@ def _comparable(left: Any, right: Any) -> Optional[Tuple[Any, Any]]:
 
 
 def _key(value: Any) -> Any:
+    """A value as a set member, with its kind, since Python takes True for 1 and 1.0 for 1."""
+    kind = "boolean" if isinstance(value, bool) else "number" if isinstance(value, (int, float)) else type(value).__name__
     try:
         hash(value)
-        return value
+        return kind, value
     except TypeError:
-        return repr(value)
+        return kind, repr(value)
 
 
 def failures(name: str, rule: str, values: Any, others: Any, other: str) -> List[str]:

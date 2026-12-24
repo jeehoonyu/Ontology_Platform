@@ -44,6 +44,16 @@ check(again["tickers"].get("min_length") == 2 and again["tickers"].get("max_leng
       and again["notes"].get("max_length") == 5 and not again["notes"].get("required"),
       "a SHACL reader gets the list's counts back as its lengths", {k: again[k] for k in ("tickers", "notes")})
 
+check(not again["notes"].get("required"), "an optional list does not come back required", again["notes"])
+optional_least = {**manifest, "object_types": [{**manifest["object_types"][0], "properties": {
+    **manifest["object_types"][0]["properties"], "notes": {"type": "array", "base_type": "array", "min_length": 2}}}]}
+plain = [t for t in oi.parse_turtle(oi.export_manifest(optional_least, package_id="lists", version="1.0.0", fmt="turtle"))
+         if not t[1].value.startswith(oi.OP)]
+check(not oi.triples_to_manifest(plain, package_id="lists").manifest["object_types"][0]["properties"]["notes"].get("required"),
+      "nor does an optional list with a least length, which SHACL's minCount would make required")
+owl_side = turtle[turtle.index("pkg:Basket-tickers\n"):][:600]
+check("xsd:minLength" not in owl_side and "xsd:maxLength" not in owl_side,
+      "the OWL data range leaves a list's lengths out, since its facets would bound each value's text", owl_side)
 schema = ontology_registry._json_property(manifest["object_types"][0]["properties"]["tickers"])
 check(schema.get("minItems") == 2 and schema.get("maxItems") == 10 and "minLength" not in schema,
       "the registry's JSON Schema states minItems and maxItems for a list", schema)

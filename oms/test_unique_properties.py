@@ -86,6 +86,25 @@ with SessionLocal() as db:
         check(exc.status_code == 422, "a batch that repeats a value in one transaction is refused")
     db.rollback()
 
+    # Updates earlier in the same transaction are changed rows, not new ones, and are held too.
+    a, b = db.get(models.ObjectInstance, "c1"), db.get(models.ObjectInstance, "c2")
+    object_writes.update_object(db, a, properties={"lei": "MOVED"}, actor="test", event_type="updated", source_type="test")
+    try:
+        object_writes.update_object(db, b, properties={"lei": "MOVED"}, actor="test", event_type="updated", source_type="test")
+        check(False, "a second update to a value an earlier update in the transaction set is refused")
+    except HTTPException as exc:
+        check(exc.status_code == 422, "a second update to a value an earlier update in the transaction set is refused")
+    db.rollback()
+    a = db.get(models.ObjectInstance, "c1")
+    object_writes.update_object(db, a, properties={"lei": "MOVED"}, actor="test", event_type="updated", source_type="test")
+    try:
+        object_writes.create_object(db, object_id="b3", object_type_id="company", project_id="default",
+                                    properties={"code": "b3", "lei": "MOVED"}, actor="test", event_type="created", source_type="test")
+        check(False, "and so is a create after such an update")
+    except HTTPException as exc:
+        check(exc.status_code == 422, "and so is a create after such an update")
+    db.rollback()
+
 # Stored duplicates, written before the rule, are counted.
 with SessionLocal() as db:
     for object_id in ("d1", "d2", "d3"):

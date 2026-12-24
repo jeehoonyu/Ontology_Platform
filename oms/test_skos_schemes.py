@@ -101,4 +101,29 @@ both = oi.import_text(mixed, "turtle", package_id="mixed").manifest
 check({item["id"] for item in both["object_types"]} == {"Company", "sectors"}, "OWL classes and SKOS schemes import side by side",
       [item["id"] for item in both["object_types"]])
 
+# Time that grows with the list: concepts joined by the scheme's hasTopConcept were each looked
+# up in every scheme's list. Comparisons are counted, as in test_interchange_scaling.
+def comparisons(size):
+    lines = ["@prefix skos: <http://www.w3.org/2004/02/skos/core#> .", "@prefix ex: <https://example.org/big#> .",
+             "ex:s a skos:ConceptScheme ; skos:hasTopConcept " + ", ".join(f"ex:c{i}" for i in range(size)) + " ."]
+    lines += [f'ex:c{i} a skos:Concept ; skos:prefLabel "C {i}" .' for i in range(size)]
+    triples = oi.parse_turtle("\n".join(lines))
+    counted = [0]
+    original = oi.IRI.__eq__
+
+    def counting(self, other):
+        counted[0] += 1
+        return original(self, other)
+
+    oi.IRI.__eq__ = counting
+    try:
+        oi.triples_to_manifest(triples, package_id="big")
+    finally:
+        oi.IRI.__eq__ = original
+    return counted[0] + 1
+
+
+small, large = comparisons(500), comparisons(1000)
+check(large < 3 * small, "reading twice the concepts takes less than three times the comparisons", (small, large))
+
 print(f"skos schemes: {passed} checks passed")

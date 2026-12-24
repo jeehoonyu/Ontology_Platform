@@ -194,13 +194,18 @@ def _term(base: str, *parts: str) -> str:
 
 
 def _owl_data_range(spec: Dict[str, Any], datatype: str) -> Optional[Node]:
-    """A property's enumeration or facets as an OWL 2 data range, or None when it has neither."""
+    """A property's enumeration or facets as an OWL 2 data range, or None when it has neither.
+
+    A list's length is how many values it holds, which a data range cannot say: its
+    xsd:minLength would bound each value's text, so a list's lengths are left out here."""
     if isinstance(spec.get("enum"), list) and spec["enum"] and all(not isinstance(value, (dict, list)) for value in spec["enum"]):
         return Node([(RDF_TYPE, IRI(RDFS + "Datatype")), (OWL + "oneOf", Collection([_lit(value) for value in spec["enum"]]))])
     facets = []
     for key, facet in (("minimum", "minInclusive"), ("maximum", "maxInclusive"), ("exclusive_minimum", "minExclusive"),
                        ("exclusive_maximum", "maxExclusive"), ("min_length", "minLength"), ("max_length", "maxLength")):
         value = spec.get(key)
+        if key in ("min_length", "max_length") and property_base_type(spec) == "array":
+            continue
         if isinstance(value, (int, float)) and not isinstance(value, bool):
             facets.append(Node([(XSD + facet, _lit(value))]))
     if isinstance(spec.get("pattern"), str) and spec["pattern"] and not spec.get("pattern_flags"):
@@ -307,9 +312,13 @@ def manifest_to_nodes(manifest: Dict[str, Any], *, package_id: str, version: str
             is_list = base_type == "array"
             # A list's length is how many values it holds, which SHACL counts with sh:minCount and
             # sh:maxCount; sh:minLength would test each value's text instead (I41).
-            least = int(spec["min_length"]) if is_list and isinstance(spec.get("min_length"), int) and spec["min_length"] > 1 else 0
-            if (spec.get("required") and not archived) or least:
-                shape.append((SH + "minCount", _lit(max(least, 1 if spec.get("required") and not archived else 0))))
+            # sh:minCount also means the value must be present, so an optional list's least length
+            # has no SHACL form; op:item carries it.
+            required_here = bool(spec.get("required")) and not archived
+            least = int(spec["min_length"]) if is_list and required_here and isinstance(spec.get("min_length"), int) \
+                and spec["min_length"] > 1 else 0
+            if required_here:
+                shape.append((SH + "minCount", _lit(max(least, 1))))
             if not is_list:
                 shape.append((SH + "maxCount", _lit(1)))
             elif isinstance(spec.get("max_length"), int) and spec["max_length"] > 1:
@@ -545,6 +554,7 @@ def export_manifest(manifest: Dict[str, Any], *, package_id: str, version: str, 
 
 
 _NCNAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_.\-]*$")
+_XML_FORBIDDEN = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff\ud800-\udfff]")
 
 
 def to_rdfxml(triples: List[Triple], *, base: Optional[str] = None) -> str:
@@ -596,6 +606,9 @@ def to_rdfxml(triples: List[Triple], *, base: Optional[str] = None) -> str:
                     extra = f" rdf:datatype={quoteattr(value.datatype)}"
                 else:
                     extra = ""
+                if _XML_FORBIDDEN.search(value.lexical):
+                    raise InterchangeError("A value holds a control character, which XML 1.0 cannot carry; "
+                                           "export this version as Turtle or JSON-LD instead")
                 body.append(f"    <{name}{extra}>{escape(value.lexical)}</{name}>")
             else:
                 body.append(f"    <{name} {node_attribute(value, 'resource')}/>")
@@ -1675,6 +1688,8 @@ def triples_to_manifest(triples: List[Triple], *, package_id: str) -> ImportResu
     parents: Dict[IRI, List[IRI]] = {iri: [parent for parent in graph.values(iri, RDFS + "subClassOf") if isinstance(parent, IRI) and parent in new_types]
                                      for iri in new_types}
 
+    cycles_noted: set = set()
+
     def ancestors(iri: IRI) -> List[IRI]:
         seen: List[IRI] = []
         visited: set = set()
@@ -1682,7 +1697,9 @@ def triples_to_manifest(triples: List[Triple], *, package_id: str) -> ImportResu
         while stack:
             parent = stack.pop()
             if parent == iri:
-                note("HIERARCHY_CYCLE", iri, "Class is its own ancestor through rdfs:subClassOf")
+                if iri not in cycles_noted:
+                    cycles_noted.add(iri)
+                    note("HIERARCHY_CYCLE", iri, "Class is its own ancestor through rdfs:subClassOf")
                 continue
             if parent in visited:
                 continue
@@ -1691,6 +1708,9 @@ def triples_to_manifest(triples: List[Triple], *, package_id: str) -> ImportResu
             stack.extend(parents.get(parent, []))
         return seen
 
+    names_of: Dict[Any, List[Tuple[Any, str]]] = {}
+    for (owner, named), name in property_names.items():
+        names_of.setdefault(named, []).append((owner, name))
     # SHACL's way of saying a property's values are unique (I38): a shape whose focus nodes are
     # the property's values (sh:targetObjectsOf) allows each at most one subject on the inverse path.
     for shape in graph.subjects_of_type(SH + "NodeShape"):
@@ -1702,8 +1722,8 @@ def triples_to_manifest(triples: List[Triple], *, package_id: str) -> ImportResu
                 if path is None or isinstance(path, IRI) or graph.one(path, SH + "inversePath") != prop \
                         or _number(graph.one(property_shape, SH + "maxCount")) != 1:
                     continue
-                for (owner, named), name in list(property_names.items()):
-                    if named == prop and (owner, name) in property_specs:
+                for owner, name in names_of.get(prop, []):
+                    if (owner, name) in property_specs:
                         property_specs[(owner, name)]["unique"] = True
 
     # Pair rules name another property by IRI; with every property named, they take its name (I33).
@@ -1844,13 +1864,18 @@ def _skos_schemes(graph: "_Graph", manifest: Dict[str, Any], own_subjects: set,
     if not schemes:
         return {}
     members: Dict[IRI, List[IRI]] = {scheme: [] for scheme in schemes}
+    # Each scheme's top concepts, read once rather than once per concept.
+    tops: Dict[Any, set] = {}
+    for scheme in schemes:
+        for concept in graph.values(scheme, SKOS + "hasTopConcept"):
+            tops.setdefault(concept, set()).add(scheme)
     homeless = 0
     for concept in sorted(graph.subjects_of_type(SKOS + "Concept"), key=lambda term: str(getattr(term, "value", term))):
         if not isinstance(concept, IRI) or concept in own_subjects:
             continue
         owners = {scheme for predicate in ("inScheme", "topConceptOf") for scheme in graph.values(concept, SKOS + predicate)
                   if scheme in members}
-        owners.update(scheme for scheme in schemes if concept in graph.values(scheme, SKOS + "hasTopConcept"))
+        owners.update(tops.get(concept, ()))
         if not owners:
             homeless += 1
         for scheme in owners:
@@ -2509,10 +2534,7 @@ def jsonschema_instances_to_records(document: Dict[str, Any], instances: Any, *,
 REFERENCE_ROW_LIMIT = 10_000
 
 
-def _not_skos_link(link: Any) -> bool:
-    """A reference between individuals that is not one SKOS's rows already carry (broader)."""
-    text = json.dumps(link, default=str)
-    return not any(word in text for word in ("broader", "narrower", "inScheme", "topConceptOf", "hasTopConcept"))
+_SKOS_LINKS = {"broader", "narrower", "inScheme", "topConceptOf", "hasTopConcept"}
 
 
 def individuals_as_reference_data(triples: List[Triple], result: ImportResult) -> ImportResult:
@@ -2570,7 +2592,8 @@ def individuals_as_reference_data(triples: List[Triple], result: ImportResult) -
                 kept.append(row)
             blocks.append({"object_type_id": type_id, "rows": kept})
             total += len(kept)
-    links = [link for link in records.get("links") or [] if not skos or _not_skos_link(link)]
+    # Links come keyed by the property's local name; SKOS's own are carried in the rows.
+    links = [name for name in records.get("links") or {} if not (skos and name in _SKOS_LINKS)]
     if links:
         notes.append({"code": "INDIVIDUAL_LINKS_NOT_CARRIED", "subject": "",
                       "message": "references between individuals are not reference data; load them with rdf-records after installing"})

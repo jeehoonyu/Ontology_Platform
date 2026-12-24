@@ -72,6 +72,13 @@ try:
 except oi.InterchangeError:
     check(True, "a predicate with no XML name is refused rather than written wrongly")
 
+control = {**manifest, "object_types": [{**manifest["object_types"][1], "description": "bell\x07 inside"}]}
+try:
+    oi.export_manifest(control, package_id="desk", version="1.0.0", fmt="rdfxml")
+    check(False, "a control character is refused")
+except oi.InterchangeError as exc:
+    check("control character" in str(exc), "a control character, which XML 1.0 cannot carry, is refused rather than written unreadably")
+
 # Through the route and the CLI.
 ok = client.post("/ontology-packages", json={"id": "desk", "organization_id": "default", "owning_project_id": "default", "display_name": "Desk"})
 check(ok.status_code == 201, "create a package", ok.text[:300])

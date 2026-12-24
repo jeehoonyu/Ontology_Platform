@@ -106,9 +106,9 @@ export interface ImportedVersion extends OntologyPackageVersionSummary {
 /** The format a model file's name suggests, as the CLI reads it (I25). */
 export function modelFileFormat(fileName: string): ModelFileFormat {
   const lower = fileName.toLowerCase();
-  if (lower.endsWith(".jsonld")) return "jsonld";
   if (lower.endsWith(".rdf") || lower.endsWith(".owl") || lower.endsWith(".xml")) return "rdfxml";
-  if (lower.endsWith(".json")) return "jsonschema";
+  if (lower.endsWith(".schema.json")) return "jsonschema";
+  if (lower.endsWith(".jsonld") || lower.endsWith(".json")) return "jsonld";
   return "turtle";
 }
 

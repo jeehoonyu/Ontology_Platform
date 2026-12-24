@@ -59,6 +59,8 @@ check(pp.failures("a", "less_than", [1, 2], [3, 4], "b") == [] and pp.failures("
       "lists: every value must be less than every other value")
 check(pp.failures("a", "equals", ["x", "y"], ["y", "x"], "b") == [] and pp.failures("a", "equals", "x", "y", "b"), "equals compares sets")
 check(pp.failures("a", "disjoint", ["x"], ["y"], "b") == [] and pp.failures("a", "disjoint", ["x", "y"], "y", "b"), "disjoint")
+check(pp.failures("a", "equals", True, 1, "b") and pp.failures("a", "disjoint", [True], [1], "b") == [],
+      "true and 1 are different values, though Python takes them as equal")
 check(pp.failures("a", "less_than", 5, None, "b") == [] and pp.failures("a", "less_than", None, 1, "b") == [],
       "a rule is checked only when both properties hold a value")
 

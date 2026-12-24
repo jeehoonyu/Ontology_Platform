@@ -114,3 +114,4 @@ exception only if a comparison test shows a difference the design does not descr
 | P24 | Done: I40; not opened in a browser here | typecheck, build, inert-controls and truncation audits |
 | P25 | Done: I41 | `test_list_lengths.py` (9 checks) |
 | P26 | Done: I42 | `test_rdfxml_writer.py` (9 checks) |
+| Review | A separate reviewer read P13 to P26 and found six defects; all six are fixed with tests: duplicates set by an earlier update in the same transaction (I38), control characters in RDF/XML (I42), list lengths in OWL data ranges and optional lists turned required (I41), SKOS and unique-shape lookups that grew with the square of the file (I34, I38), and the panel guessing `.json` differently from the CLI (I40) | the tests named in each item |

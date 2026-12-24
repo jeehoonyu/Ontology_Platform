@@ -179,15 +179,16 @@ def unique_errors(db: Session, object_type_id: str, schema: Dict[str, Any], prop
                   object_id: Optional[str]) -> List[str]:
     """A refusal for each `unique` property whose value another object of the type holds (I38).
 
-    Only a type that declares a unique property pays for this check. Objects added earlier in
-    the same transaction are flushed first, because the session does not flush on its own and
-    a batch that writes the same value twice must be refused like two separate writes."""
+    Only a type that declares a unique property pays for this check. Objects created or changed
+    earlier in the same transaction are flushed first, because the session does not flush on its
+    own and a batch that writes the same value twice must be refused like two separate writes.
+    A text or integer value is found through the database; another kind of value reads the type."""
     names = [name for name, spec in (schema or {}).items()
              if isinstance(spec, dict) and spec.get("unique") and str(spec.get("status", "active")).lower() == "active"
              and (properties or {}).get(name) is not None]
     if not names:
         return []
-    if any(isinstance(item, models.ObjectInstance) for item in db.new):
+    if any(isinstance(item, models.ObjectInstance) for item in (*db.new, *db.dirty)):
         db.flush()
     errors: List[str] = []
     for name in names:
