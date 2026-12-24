@@ -121,6 +121,12 @@ Since I72 an `allOf` composition is one type: the schemas give 14,269 types and 
 properties, 1,069 of the 1,072 read back from their export unchanged (Renovate's three export as
 15 MB of Turtle each, over the 5 MB a file may be), and 1,544 of the test files convert.
 
+## The platform's own Pydantic models
+
+Every Pydantic model in the platform's own `oms/app` package (751 of them), as Pydantic 2 writes
+its JSON Schema (`model_json_schema()`), imports with the JSON Schema reader, and each one's
+Turtle export reads back to the same manifest.
+
 ## How to repeat it
 
 Each repository is public. Clone only the paths named above, for example
