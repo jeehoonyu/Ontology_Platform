@@ -569,6 +569,13 @@ def create_object_type(obj: schemas.ObjectTypeCreate,
                        db: Session = Depends(get_db),
                        principal: production_auth.Principal = Depends(production_auth.require_permission("edit"))):
     semantic_scope.assert_project(db, principal, obj.project_id, "edit")
+    # The type's project is its column (decision D3): a second record naming another project
+    # would move it there unchecked, so it may only repeat the column.
+    named = semantic_scope.recorded_manager_project(obj.properties)
+    if named and named != (obj.project_id or "default"):
+        raise HTTPException(status_code=403, detail=(
+            f"properties.__manager.project_id names '{named}', but project_id is '{obj.project_id}'; "
+            f"name the project in project_id"))
     db_obj = db.query(models.ObjectType).filter(models.ObjectType.id == obj.id).first()
     if db_obj:
         raise HTTPException(status_code=400, detail="ObjectType already exists")

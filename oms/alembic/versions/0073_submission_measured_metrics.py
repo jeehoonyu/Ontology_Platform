@@ -12,16 +12,16 @@ a submission on data computed real metrics and kept none of them. `model_submiss
 An automatic check on a submission with only placeholder metrics now stays pending. The
 downgrade drops both columns.
 
-Revision ID: 0075_submission_measured_metrics
-Revises: 0070_legacy_automation_project
+Revision ID: 0073_submission_measured_metrics
+Revises: 0072_object_type_project_label
 """
 from __future__ import annotations
 
 import sqlalchemy as sa
 from alembic import op
 
-revision = "0075_submission_measured_metrics"
-down_revision = "0070_legacy_automation_project"
+revision = "0073_submission_measured_metrics"
+down_revision = "0072_object_type_project_label"
 branch_labels = None
 depends_on = None
 

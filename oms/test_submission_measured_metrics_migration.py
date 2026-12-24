@@ -1,4 +1,4 @@
-"""Model submissions gain `metrics_source` and `measured_evaluation` (migration 0075, D5).
+"""Model submissions gain `metrics_source` and `measured_evaluation` (migration 0073, D5).
 
 A row written before is marked "placeholder" (training made its metrics from a hash) and
 has no measurement. The upgrade applies twice; the downgrade drops both columns.
@@ -12,7 +12,7 @@ import tempfile
 from sqlalchemy import create_engine, inspect, text
 from tier_b_evidence import current_head
 
-PRIOR = "0070_legacy_automation_project"
+PRIOR = "0072_object_type_project_label"
 TABLE = "model_submissions"
 COLUMNS = ("metrics_source", "measured_evaluation")
 SEED = [

@@ -9,7 +9,7 @@ Tables:
 from .database import Base, get_db
 from . import models, models_action, production_auth, semantic_scope, tenancy
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import String, Integer, JSON, Boolean, Float, ForeignKey
+from sqlalchemy import String, Integer, JSON, Boolean, Float, ForeignKey, or_
 from sqlalchemy.orm import Mapped, mapped_column, Session
 from pydantic import BaseModel, ConfigDict, Field
 from typing import Optional, List, Any, Dict
@@ -111,8 +111,42 @@ class OntologyInterface(Base):
     properties: Mapped[dict] = mapped_column(JSON, default=dict)
     # list of interface ids this interface extends
     extends: Mapped[list] = mapped_column(JSON, default=list)
+    # The project the interface belongs to, or None for one every project shares, as every
+    # interface was before decision D2 (migration 0071).
+    project_id: Mapped[Optional[str]] = mapped_column(String, nullable=True, index=True)
     created_at: Mapped[int] = mapped_column(Integer)
     updated_at: Mapped[int] = mapped_column(Integer)
+
+
+def interface_for(db: Session, principal: production_auth.Principal, interface_id: str,
+                  permission: str = "view") -> "OntologyInterface":
+    """An interface the caller may use: a shared one (no project) for anyone the route admits,
+    a project's own for a caller with `permission` on that project (decision D2)."""
+    row = db.get(OntologyInterface, interface_id)
+    if not row:
+        raise HTTPException(status_code=404, detail=f"OntologyInterface '{interface_id}' not found")
+    if row.project_id:
+        semantic_scope.assert_project(db, principal, row.project_id, permission)
+    return row
+
+
+def visible_interfaces(db: Session, principal: production_auth.Principal, project_id: Optional[str] = None):
+    """The shared interfaces, with the project's own: of the one named, if the caller may view
+    it, else of every project the caller may view."""
+    projects = semantic_scope.visible_projects(db, principal, project_id, "view")
+    query = db.query(OntologyInterface)
+    shared = OntologyInterface.project_id.is_(None)
+    if projects is None:
+        return query
+    if not projects:
+        return query.filter(shared)
+    return query.filter(or_(shared, OntologyInterface.project_id.in_(sorted(projects))))
+
+
+def usable_from(interface: "OntologyInterface", project_id: Optional[str]) -> bool:
+    """Whether something of `project_id` (None for a shared interface) may build on the
+    interface: a shared interface serves every project, a project's own serves only it."""
+    return not interface.project_id or interface.project_id == project_id
 
 
 # ---------------------------------------------------------------------------
@@ -166,6 +200,8 @@ class OntologyInterfaceCreate(BaseModel):
     description: Optional[str] = None
     properties: Dict[str, InterfacePropertySpec] = Field(default_factory=dict)
     extends: List[str] = Field(default_factory=list)
+    # Empty for an interface every project shares; a project id for that project's own (D2).
+    project_id: Optional[str] = Field(default=None, max_length=200)
 
 
 class OntologyInterfaceRead(BaseModel):
@@ -176,6 +212,7 @@ class OntologyInterfaceRead(BaseModel):
     description: Optional[str] = None
     properties: Dict[str, Any]
     extends: List[str]
+    project_id: Optional[str] = None
     created_at: int
     updated_at: int
 
@@ -440,15 +477,25 @@ def create_interface(
     db: Session = Depends(get_db),
     principal: production_auth.Principal = Depends(production_auth.require_permission("edit")),
 ):
+    project_id = body.project_id or None
+    if project_id:
+        semantic_scope.assert_project(db, principal, project_id, "edit")
     iface_id = body.id or uuid.uuid4().hex
     existing = db.query(OntologyInterface).filter(OntologyInterface.id == iface_id).first()
     if existing:
         raise HTTPException(status_code=400, detail="OntologyInterface already exists")
 
-    # Validate extends references
+    # Validate extends references: each parent must be one the caller may read, and one this
+    # interface's project may use -- a shared interface extends only shared ones (D2).
     for parent_id in body.extends:
-        if not db.query(OntologyInterface).filter(OntologyInterface.id == parent_id).first():
+        if not db.get(OntologyInterface, parent_id):
             raise HTTPException(status_code=404, detail=f"Parent interface '{parent_id}' not found")
+        parent = interface_for(db, principal, parent_id, "view")
+        if not usable_from(parent, project_id):
+            raise HTTPException(status_code=422, detail=(
+                f"Parent interface '{parent_id}' belongs to project '{parent.project_id}'; "
+                + ("a shared interface may extend only shared ones" if not project_id
+                   else f"an interface of '{project_id}' may extend only shared ones and its own project's")))
 
     # Validate property base types
     for prop_name, spec in body.properties.items():
@@ -466,6 +513,7 @@ def create_interface(
         description=body.description,
         properties=props_dict,
         extends=body.extends,
+        project_id=project_id,
         created_at=now,
         updated_at=now,
     )
@@ -476,7 +524,7 @@ def create_interface(
         event_type="ontology.interface.created",
         subject_type="ontology_interface",
         subject_id=iface_id,
-        payload={"display_name": body.display_name, "property_count": len(body.properties)},
+        payload={"display_name": body.display_name, "property_count": len(body.properties), "project_id": project_id},
     ))
     db.commit()
     db.refresh(row)
@@ -484,16 +532,23 @@ def create_interface(
 
 
 @router.get("/interfaces", response_model=List[OntologyInterfaceRead])
-def list_interfaces(db: Session = Depends(get_db)):
-    return db.query(OntologyInterface).order_by(OntologyInterface.display_name).all()
+def list_interfaces(
+    project_id: Optional[str] = Query(default=None, max_length=200),
+    db: Session = Depends(get_db),
+    principal: production_auth.Principal = Depends(production_auth.require_permission("view")),
+):
+    """The shared interfaces and the projects' own the caller may view; with `project_id`, the
+    shared ones and that project's (decision D2)."""
+    return visible_interfaces(db, principal, project_id).order_by(OntologyInterface.display_name, OntologyInterface.id).all()
 
 
 @router.get("/interfaces/{interface_id}", response_model=OntologyInterfaceRead)
-def get_interface(interface_id: str, db: Session = Depends(get_db)):
-    row = db.query(OntologyInterface).filter(OntologyInterface.id == interface_id).first()
-    if not row:
-        raise HTTPException(status_code=404, detail=f"OntologyInterface '{interface_id}' not found")
-    return row
+def get_interface(
+    interface_id: str,
+    db: Session = Depends(get_db),
+    principal: production_auth.Principal = Depends(production_auth.require_permission("view")),
+):
+    return interface_for(db, principal, interface_id, "view")
 
 
 @router.get("/interfaces/{interface_id}/implementers")
@@ -504,9 +559,7 @@ def list_interface_implementers(
         production_auth.require_permission("view")),
 ) -> Dict[str, Any]:
     """Return object_type ids whose 'properties' JSON contains all interface property names."""
-    iface = db.query(OntologyInterface).filter(OntologyInterface.id == interface_id).first()
-    if not iface:
-        raise HTTPException(status_code=404, detail=f"OntologyInterface '{interface_id}' not found")
+    iface = interface_for(db, principal, interface_id, "view")
 
     required_names = set((iface.properties or {}).keys())
 
@@ -536,9 +589,7 @@ def check_object_type_conformance(
         production_auth.require_permission("view")),
 ):
     """Check whether an object type fully satisfies the interface's required properties."""
-    iface = db.query(OntologyInterface).filter(OntologyInterface.id == interface_id).first()
-    if not iface:
-        raise HTTPException(status_code=404, detail=f"OntologyInterface '{interface_id}' not found")
+    iface = interface_for(db, principal, interface_id, "view")
 
     # The reply names which properties are missing and what types were declared, so an
     # unscoped lookup answered "describe this object type" for any project.

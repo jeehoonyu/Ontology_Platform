@@ -3400,7 +3400,8 @@ def apply_action_mutations(
         existing = db.query(models.ObjectInstance).filter(models.ObjectInstance.id == str(object_id)).first()
         if not existing and not mutation.get("create_if_missing"):
             raise ValueError(f"ObjectInstance '{object_id}' not found")
-        if existing and existing.project_id != object_type.project_id:
+        if existing and existing.project_id not in semantic_scope.instance_projects(
+                object_type, semantic_scope.object_type_project(object_type)):
             raise ValueError(f"ObjectInstance '{object_id}' belongs to another project")
         # The mutation names a type and validates against it; an object of another type
         # with the id would take this type's properties and keep its own type.

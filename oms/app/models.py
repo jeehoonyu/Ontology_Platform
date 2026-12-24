@@ -23,6 +23,18 @@ class ObjectType(Base):
     updated_at: Mapped[int] = mapped_column(Integer)
 
 
+@event.listens_for(ObjectType, "before_insert")
+@event.listens_for(ObjectType, "before_update")
+def _settle_object_type_project(mapper, connection, target) -> None:
+    """Every write settles the type's second record of its project (decision D3)."""
+    from . import semantic_scope  # it imports this module
+    project_id, properties, _conflict = semantic_scope.settle_manager_project(target.project_id, target.properties)
+    if properties is not target.properties:
+        target.properties = properties
+    if project_id != target.project_id:
+        target.project_id = project_id
+
+
 class LinkType(Base):
     """
     Semantic relationship between two object types.

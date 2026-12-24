@@ -89,6 +89,29 @@ def recorded_manager_project(properties) -> str:
     return str(manager.get("project_id") or "") if isinstance(manager, dict) else ""
 
 
+def settle_manager_project(project_id, properties):
+    """The column and properties an object type is stored with once its second record of the
+    project, `properties["__manager"]["project_id"]`, is settled (decision D3): the column
+    takes it where the column still says "default", and the record is dropped where it now
+    agrees. Where the two name different projects, both are kept as they are, for an operator
+    to settle: dropping either would lose what one record says. Returns (project_id,
+    properties, conflict). Migration 0072 applies the same rule to stored rows."""
+    manager = properties.get("__manager") if isinstance(properties, dict) else None
+    if not isinstance(manager, dict) or "project_id" not in manager:
+        return project_id, properties, False
+    label = recorded_manager_project(properties)
+    column = str(project_id or "")
+    if label and label != column and column not in ("", "default"):
+        return project_id, properties, True
+    if label and label != "default" and column in ("", "default"):
+        project_id = label
+    rest = {key: value for key, value in manager.items() if key != "project_id"}
+    settled = {key: value for key, value in properties.items() if key != "__manager"}
+    if rest:
+        settled["__manager"] = rest
+    return project_id or "default", settled, False
+
+
 def asset_project(asset) -> str:
     """The project owning a dataset, from the two places this schema records it (T11).
 

@@ -87,6 +87,12 @@ db.commit()
 types = {row.id: row for row in db.query(models.ObjectType).all()}
 check(semantic_scope.object_type_project(types["Pump"]) == "plant_a", "the column wins over the second record")
 check(semantic_scope.object_type_project(types["Valve"]) == "plant_b", "a column never set yields to the second record")
+# D3: a write settles the second record. Valve's column said "default", so it takes the
+# record's project and the record goes; Pump's two records disagree, so both stay.
+check(types["Valve"].project_id == "plant_b" and "__manager" not in types["Valve"].properties,
+      "D3: a column never set takes the second record's project, which is dropped", types["Valve"].properties)
+check(types["Pump"].properties.get("__manager") == {"project_id": "plant_b"}, "D3: disagreeing records both stay",
+      types["Pump"].properties)
 check(semantic_scope.object_type_project(types["Gauge"]) == "plant_a", "a type with one record has that project")
 check(semantic_scope.object_type_projects(db, ["Pump", "Valve", "Gauge"]) == {"Pump": "plant_a", "Valve": "plant_b", "Gauge": "plant_a"},
       "the batched read gives the same answers")
@@ -120,7 +126,18 @@ def edit(type_id, properties, expect):
 edit("Gauge", {"tag": {"type": "string"}, "__manager": {"project_id": "plant_c"}}, 403)
 edit("Gauge", {"tag": {"type": "string"}, "__manager": {"project_id": "plant_a"}}, 200)
 edit("Gauge", {"tag": {"type": "string"}, "note": {"type": "string"}}, 200)
-edit("Valve", {"tag": {"type": "string"}}, 403)   # dropping its only record would move it to "default"
+# Valve's column holds its project since D3, so an edit without the second record keeps it there.
+edit("Valve", {"tag": {"type": "string"}}, 200)
 edit("Valve", {"tag": {"type": "string"}, "__manager": {"project_id": "plant_b"}, "note": {"type": "string"}}, 200)
+db = SessionLocal()
+valve = db.get(models.ObjectType, "Valve")
+check(valve.project_id == "plant_b" and "__manager" not in (valve.properties or {}), "and an agreeing record is not stored again",
+      valve.properties)
+gauge = db.get(models.ObjectType, "Gauge")
+check("__manager" not in (gauge.properties or {}), "an edit that names the type's own project stores no second record", gauge.properties)
+db.close()
+check(semantic_scope.settle_manager_project("default", {"__manager": {"project_id": "p", "primary_key": "k"}})
+      == ("p", {"__manager": {"primary_key": "k"}}, False), "the rest of __manager stays")
+check(semantic_scope.settle_manager_project("q", {"__manager": {"project_id": "p"}})[2] is True, "a disagreement is reported")
 
 print(f"object type project reads: {passed} checks passed")
