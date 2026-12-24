@@ -226,6 +226,18 @@ def _evaluate_health(db: Session, body: OntologyHealthRequest) -> tuple[List[Dic
     typed_schemas = 0
     now = _now()
     profiles, viewed, governed = _type_facts(db, sorted(type_ids))
+    # Types a package installed (I61). A shared vocabulary such as schema.org installs hundreds
+    # of types a project never fills; each one had three warnings of its own, so a project of
+    # 15,000 sound objects scored 0. An empty type from a package is counted in one note instead.
+    from .ontology_packages import OntologyPackageResource
+
+    from_package: set = set()
+    ordered_ids = sorted(type_ids)
+    for start in range(0, len(ordered_ids), 500):
+        from_package.update(value for (value,) in db.query(OntologyPackageResource.resource_id).filter(
+            OntologyPackageResource.target_project_id == body.project_id, OntologyPackageResource.resource_type == "object_type",
+            OntologyPackageResource.resource_id.in_(ordered_ids[start:start + 500])))
+    unused_package_types: List[str] = []
 
     type_findings: Dict[str, List[Dict[str, Any]]] = {}
 
@@ -365,6 +377,9 @@ def _evaluate_health(db: Session, body: OntologyHealthRequest) -> tuple[List[Dic
                      resource_id=object_type.id, object_type_id=object_type.id, title="Objects have not been refreshed",
                      detail=f"{stale_count} of {object_count} objects exceed the freshness threshold.",
                      recommendation="Inspect the producing pipeline, connector, or schedule.", count=stale_count)
+        if not object_count and object_type.id in from_package:
+            unused_package_types.append(object_type.id)
+            return
         if not object_count:
             _finding(findings, code="NO_RUNTIME_OBJECTS", severity="WARN", category="materialization", resource_type="object_type",
                      resource_id=object_type.id, object_type_id=object_type.id, title="Object type has no hydrated objects",
@@ -403,6 +418,13 @@ def _evaluate_health(db: Session, body: OntologyHealthRequest) -> tuple[List[Dic
         if object_type.id not in type_findings:
             evaluate_type(object_type, iter(()))
         findings.extend(type_findings[object_type.id])
+    if unused_package_types:
+        _finding(findings, code="PACKAGE_TYPES_UNUSED", severity="INFO", category="materialization", resource_type="project",
+                 resource_id=body.project_id, title="Installed types with no objects yet",
+                 detail=f"{len(unused_package_types)} type(s) a package installed hold no objects: "
+                        + ", ".join(unused_package_types[:10]) + (" and more" if len(unused_package_types) > 10 else ""),
+                 recommendation="Nothing to do unless the project means to use them; load data into the ones it needs.",
+                 count=len(unused_package_types))
 
     link_types = db.query(models.LinkType).filter(models.LinkType.project_id == body.project_id).all()
     scoped_links = [link for link in link_types if not body.object_type_id or link.source_object_type_id in type_ids or link.target_object_type_id in type_ids]
