@@ -47,22 +47,23 @@ def seed():
         target_field="price", feature_fields=["sqft"], input_asset_id=None,
         created_at=now, updated_at=now,
     ))
-    # submissions with stored metrics
+    # submissions with stored metrics, marked measured: training's placeholders keep an
+    # automatic check pending (test_model_release_measured_metrics.py covers that)
     db.add(modeling.ModelSubmission(
         id="sub_good", objective_id="obj_clf", algorithm="xgb",
-        metrics={"accuracy": 0.90, "auc": 0.93}, released=False, created_at=now,
+        metrics={"accuracy": 0.90, "auc": 0.93}, released=False, created_at=now, metrics_source="measured",
     ))
     db.add(modeling.ModelSubmission(
         id="sub_bad", objective_id="obj_clf", algorithm="logreg",
-        metrics={"accuracy": 0.82, "auc": 0.80}, released=False, created_at=now,
+        metrics={"accuracy": 0.82, "auc": 0.80}, released=False, created_at=now, metrics_source="measured",
     ))
     db.add(modeling.ModelSubmission(
         id="sub_manual", objective_id="obj_clf", algorithm="rf",
-        metrics={"accuracy": 0.91, "auc": 0.94}, released=False, created_at=now,
+        metrics={"accuracy": 0.91, "auc": 0.94}, released=False, created_at=now, metrics_source="measured",
     ))
     db.add(modeling.ModelSubmission(
         id="sub_reg", objective_id="obj_reg", algorithm="linreg",
-        metrics={"r2": 0.95}, released=False, created_at=now,
+        metrics={"r2": 0.95}, released=False, created_at=now, metrics_source="measured",
     ))
     db.commit()
     db.close()
