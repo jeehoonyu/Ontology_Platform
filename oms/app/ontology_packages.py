@@ -1348,12 +1348,7 @@ def _records_model(files: List[Tuple[str, str]]) -> Tuple[Any, Any, Any]:
         if key in _RECORDS_MODELS:
             _RECORDS_MODELS.move_to_end(key)
             return _RECORDS_MODELS[key]
-    triples = ontology_interchange.parse_files(files)
-    try:
-        read = ontology_interchange.triples_to_manifest(triples, package_id="records")
-        entry = (triples, read.manifest, read.class_ids or {})
-    except ontology_interchange.InterchangeError:
-        entry = (triples, {"object_types": [], "link_types": []}, {})
+    entry = ontology_interchange.read_records_model(ontology_interchange.parse_files(files))
     with _RECORDS_MODELS_LOCK:
         _RECORDS_MODELS[key] = entry
         while len(_RECORDS_MODELS) > _RECORDS_MODELS_KEPT:

@@ -290,8 +290,9 @@ def _link_term(base: str, link_id: str, type_ids: Any) -> str:
     """A link type's IRI: the package base and its id, unless an object type has the same id
     (JSON Schema's `env` property of type `env`, as 107 of SchemaStore's schemas have), when
     one IRI would be both a class and a property and the class would be lost on reading it back
-    (I70). Then it is `link.<id>`; a dot is in no type or property id, so it meets nothing."""
-    return base + ("link." + link_id if link_id in type_ids else link_id)
+    (I70). Then it is `_link.<id>`. No type or property id starts with `_`, and a reference
+    row's IRI is `<type id>.<key>`, so it meets nothing."""
+    return base + ("_link." + link_id if link_id in type_ids else link_id)
 
 
 def _owl_data_range(spec: Dict[str, Any], datatype: str) -> Optional[Node]:
@@ -2524,6 +2525,8 @@ def _stored_keys(graph: _Graph) -> List[str]:
 
 def _property_local(iri: str, type_id: str) -> str:
     name = local_name(iri)
+    if iri.startswith("urn:ontology-platform:package:") and name.startswith("_link."):
+        return name[len("_link."):]  # a link written under its own IRI (I70) holds its id
     prefix = f"{type_id}-"
     if type_id and name.startswith(prefix):
         return name[len(prefix):]
@@ -2829,8 +2832,8 @@ def _model_link_index(triples: List[Triple], graph: "_Graph",
     by_name: Dict[str, List[IRI]] = {}
     for subject in graph.subjects_of_type(OWL + "ObjectProperty", RDF + "Property"):
         if isinstance(subject, IRI):
-            # A link this platform wrote under `link.<id>` (I70) is found by its id.
-            by_name.setdefault(re.sub(r"^link\.", "", local_name(subject.value)), []).append(subject)
+            # A link this platform wrote under `_link.<id>` (I70) is found by its id.
+            by_name.setdefault(re.sub(r"^_link\.", "", local_name(subject.value)), []).append(subject)
     declared_inverse_of: Dict[Any, List[IRI]] = {}
     for other, predicates in graph.by_subject.items():
         if isinstance(other, IRI):
@@ -2924,6 +2927,34 @@ def _name_nested_nodes(triples: List[Triple]) -> List[Triple]:
     return [(swap(subject), predicate, swap(obj)) for subject, predicate, obj in triples]
 
 
+_SCHEMA_KINDS = {OWL + "Class", RDFS + "Class", OWL + "ObjectProperty", OWL + "DatatypeProperty", RDF + "Property",
+                 OWL + "Restriction", OWL + "Ontology", SH + "NodeShape", SH + "PropertyShape"}
+_SCHEMA_PREDICATES = {RDFS + "subClassOf", RDFS + "domain", RDFS + "range", RDFS + "subPropertyOf", OWL + "inverseOf",
+                      SH + "property", SH + "targetClass"}
+
+
+def _declares_schema(triples: List[Triple]) -> bool:
+    """Whether data also says something about the model: a class, a property, a shape."""
+    return any(predicate.value in _SCHEMA_PREDICATES
+               or (predicate.value == RDF_TYPE and isinstance(obj, IRI) and obj.value in _SCHEMA_KINDS)
+               for _, predicate, obj in triples)
+
+
+def read_records_model(model: List[Triple]) -> Tuple[List[Triple], Optional[Dict[str, Any]], Optional[Dict[str, str]]]:
+    """A model for `triples_to_records`, read ahead so a caller can keep it (I69): its
+    statements with schema.org's two namespaces as one, as `triples_to_records` reads them,
+    and the manifest and class ids they give, or None where they give none. `triples_to_records`
+    reads the model again with the data when the data says something about the model itself."""
+    same = [tuple(IRI(_same_schema(term.value)) if isinstance(term, IRI) else term for term in triple) for triple in model]
+    if not same:
+        return same, None, None  # type: ignore[return-value]
+    try:
+        result = triples_to_manifest(same, package_id="records")  # type: ignore[arg-type]
+    except InterchangeError:
+        return same, None, None  # type: ignore[return-value]
+    return same, result.manifest, result.class_ids or {}  # type: ignore[return-value]
+
+
 def triples_to_records(triples: List[Triple], *, id_prefix: str = "", model: Optional[List[Triple]] = None,
                        manifest: Optional[Dict[str, Any]] = None, class_ids: Optional[Dict[str, str]] = None,
                        as_objects: bool = True, several_out: Optional[set] = None) -> Dict[str, Any]:
@@ -2950,7 +2981,9 @@ def triples_to_records(triples: List[Triple], *, id_prefix: str = "", model: Opt
     # The model, read once: its links name the link rows, and its type ids name the record
     # classes, so a record lands on the type the model gave its class even where two classes
     # share a local name (I64). A class the model has no type for is named as before.
-    if manifest is None or class_ids is None:
+    if manifest is None or class_ids is None or (model and _declares_schema(triples)):
+        # A manifest read ahead from the model alone (`read_records_model`) is the model's
+        # unless the data adds to it; then the two are read together, as without one.
         try:
             model_result: Optional[ImportResult] = triples_to_manifest(schema_triples, package_id="records")
         except InterchangeError:
@@ -3360,16 +3393,32 @@ def jsonschema_to_manifest(document: Dict[str, Any], *, package_id: str,
 # nested object becomes a link row alone.
 
 
+def _reads_as_document(instances: Dict[str, Any], root: Dict[str, Any], layout: Dict[str, Dict[str, Any]],
+                       by_type: Dict[str, str]) -> bool:
+    """Whether an object is one document of the root rather than instances by type (I71).
+
+    It is a document when it has a key the root declares, as a value or a nested object, and a
+    key the root declares that holds what the root says it holds (a value, or an object where
+    the root has a link) is not read as a type, though a definition has its name. An object
+    whose keys are all types holding lists, and none of them the root's, is instances by type."""
+    declared = set(root["properties"]) | set(root["links"])
+    own = [key for key in instances if key in declared]
+    if not own:
+        return False
+    def as_type(key: str) -> bool:
+        return (key in layout or key in by_type) and isinstance(instances[key], list) and key not in root["properties"] \
+            and not (key in root["links"] and root["links"][key][2])
+    return not all(as_type(key) for key in instances)
+
+
 def _document_root(document: Dict[str, Any], layout: Dict[str, Dict[str, Any]]) -> Optional[str]:
     """The definition a whole document is an instance of: the schema's root object, or the
     definition its root names with `$ref` (`{"$ref": "#/definitions/config"}`)."""
     if _is_object_schema(document) and str(document.get("title") or "records") in layout:
         return str(document.get("title") or "records")
-    reference = document.get("$ref")
-    if isinstance(reference, str):
-        match = re.match(r"^#/(?:definitions|\$defs)/([^/]+)$", reference)
-        if match and match.group(1) in layout:
-            return match.group(1)
+    name = _ref_name(document.get("$ref"))
+    if name is not None and name in layout:
+        return name
     return None
 
 
@@ -3384,9 +3433,8 @@ def jsonschema_instances_to_records(document: Dict[str, Any], instances: Any, *,
         if root is None or root not in layout:
             raise InterchangeError("A list of instances needs a schema whose root is an object; otherwise send {type: [instances]}")
         batches = [(root, instances)]
-    elif isinstance(instances, dict) and _document_root(document, layout) \
-            and any(key in layout[str(_document_root(document, layout))]["properties"] for key in instances) \
-            and not all((key in layout or key in by_type) and isinstance(rows, list) for key, rows in instances.items()):
+    elif isinstance(instances, dict) and _document_root(document, layout) and _reads_as_document(
+            instances, layout[str(_document_root(document, layout))], layout, by_type):
         # One document of the schema itself, as a configuration file is (SchemaStore's 1,702
         # test files are each one): its root object is the one instance (I71). It is taken for
         # one when it has a key the root declares; an object whose every key names a type and

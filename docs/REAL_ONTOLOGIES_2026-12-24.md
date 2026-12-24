@@ -114,7 +114,7 @@ type and a link shared an id; since I70 all 1,072 do.
 
 Its test files (`src/test`, 1,702 documents, each one configuration file of one schema) were
 turned into records with their schema: 12 converted, because one document was taken for a map of
-types; since I71, 1,420 of the 1,693 that are JSON do, as 13,386 records and 18,109 links. The
+types; since I71, 1,463 of the 1,693 that are JSON do, as 13,598 records and 18,278 links. The
 others have a root of `allOf`, `anyOf` or `oneOf`, or use only keys the root does not declare.
 
 ## How to repeat it

@@ -170,11 +170,35 @@ restricted = {"format": "turtle", "id_prefix": "", "model": two,
 first = client.post("/ontology-packages/rdf/records", json=restricted)
 check(first.status_code == 200 and first.json()["links"] == {"q": [{"source_id": "c1", "target_id": "d1"}]},
       "two model files' anonymous restrictions stay apart", first.text[:400])
-from app import ontology_packages  # noqa: E402
-cached = len(ontology_packages._RECORDS_MODELS)
-second = client.post("/ontology-packages/rdf/records", json=restricted)
-check(second.json() == first.json() and len(ontology_packages._RECORDS_MODELS) == cached,
-      "the same model files are read once and give the same records", (cached, len(ontology_packages._RECORDS_MODELS)))
+from unittest.mock import patch as mock_patch  # noqa: E402
+with mock_patch.object(oi, "read_records_model", wraps=oi.read_records_model) as reads:
+    second = client.post("/ontology-packages/rdf/records", json=restricted)
+check(second.json() == first.json() and reads.call_count == 0,
+      "the same model files are read once and give the same records", reads.call_count)
+# Review of P52: a manifest read ahead from the model is the model's only; data that declares
+# a link of its own, or a model whose extension names schema.org by http, still gets its links.
+declared = dict(restricted, content="@prefix e: <https://e.example/> .\n@prefix owl: <http://www.w3.org/2002/07/owl#> .\n"
+                "@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n"
+                "e:likes a owl:ObjectProperty ; rdfs:domain e:A ; rdfs:range e:B .\ne:a1 a e:A ; e:likes e:b1 .\ne:b1 a e:B .\n")
+check(client.post("/ontology-packages/rdf/records", json=declared).json()["links"].get("likes") == [{"source_id": "a1", "target_id": "b1"}],
+      "a link the data declares is read with the model", None)
+SDO = """@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+<https://schema.org/Person> a rdfs:Class . <https://schema.org/Organization> a rdfs:Class .
+"""
+EXT = """@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+<https://x.example/worksAt> a <http://www.w3.org/1999/02/22-rdf-syntax-ns#Property> ;
+  rdfs:domain <http://schema.org/Person> ; rdfs:range <http://schema.org/Organization> .
+"""
+mixed = client.post("/ontology-packages/rdf/records", json={
+    "format": "turtle", "model": [{"format": "turtle", "content": SDO}, {"format": "turtle", "content": EXT}],
+    "content": "<https://x.example/a> a <http://schema.org/Person> ; <https://x.example/worksAt> <https://x.example/o> .\n"
+               "<https://x.example/o> a <http://schema.org/Organization> .\n"}).json()
+check(mixed["links"] == {"worksAt": [{"source_id": "a", "target_id": "o"}]}, "schema.org's http and https are one in a model read ahead",
+      mixed["links"])
+own_schema = declared["content"] + "e:A a owl:Class .\ne:B a owl:Class .\n"
+empty_model = client.post("/ontology-packages/rdf/records", json=dict(declared, content=own_schema,
+                                                                      model=[{"format": "turtle", "content": "# nothing\n"}])).json()
+check(empty_model["links"].get("likes") == [{"source_id": "a1", "target_id": "b1"}], "an empty model leaves the data's own", empty_model["links"])
 
 # The route takes several data files, or one, not both.
 files = [{"format": "turtle", "content": DATA_1}, {"format": "turtle", "content": DATA_2}]
