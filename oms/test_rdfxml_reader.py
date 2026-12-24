@@ -267,7 +267,7 @@ check(records.status_code == 200 and records.json()["records"]["Equity"][0]["tic
       "and the record conversion reads its individuals", records.text[:400])
 check(ontology_cli._rdf_format(Path("model.owl"), None, reading=True) == "rdfxml"
       and ontology_cli._rdf_format(Path("model.rdf"), None, reading=True) == "rdfxml"
-      and ontology_cli._rdf_format(Path("model.owl"), None) == "turtle",
-      "the CLI reads .owl and .rdf as RDF/XML, and never writes it")
+      and ontology_cli._rdf_format(Path("model.owl"), None) == "rdfxml",
+      "the CLI reads .owl and .rdf as RDF/XML, and since I42 writes it too")
 
 print(f"rdfxml reader: {passed} checks passed")

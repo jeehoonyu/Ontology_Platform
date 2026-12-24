@@ -1207,14 +1207,15 @@ def export_package_version(package_id: str, version: str, principal: Principal =
 # JSON-LD, and a version made from such a file. The mapping lives in ontology_interchange.
 
 @router.get("/ontology-packages/{package_id}/versions/{version}/export/rdf")
-def export_package_version_rdf(package_id: str, version: str, format: str = Query("turtle", pattern="^(turtle|jsonld)$"),
+def export_package_version_rdf(package_id: str, version: str, format: str = Query("turtle", pattern="^(turtle|jsonld|rdfxml)$"),
                                principal: Principal = Depends(require_permission("export")), db: Session = Depends(get_db)):
     package = _package(db, package_id)
     tenancy.assert_project_permission(db, principal, package.owning_project_id, "export")
     row = _version(db, package_id, version)
     content = ontology_interchange.export_manifest(row.manifest or {}, package_id=package_id, version=version, fmt=format)
     return {
-        "format": format, "media_type": "text/turtle" if format == "turtle" else "application/ld+json",
+        "format": format,
+        "media_type": {"turtle": "text/turtle", "jsonld": "application/ld+json", "rdfxml": "application/rdf+xml"}[format],
         "package_id": package_id, "version": version, "checksum": row.checksum,
         "base_iri": ontology_interchange.package_base(package_id, version), "content": content,
     }

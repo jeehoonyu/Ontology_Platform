@@ -285,7 +285,7 @@ captured = ok(client.post("/ontology-packages/equities/versions/capture", json={
 exported = ok(client.get("/ontology-packages/equities/versions/1.0.0/export/rdf?format=turtle"), "export it as Turtle")
 check(exported["checksum"] == captured["checksum"] and exported["media_type"] == "text/turtle" and "sh:NodeShape" in exported["content"],
       "the export names the version's checksum and carries shapes", {k: v for k, v in exported.items() if k != "content"})
-ok(client.get("/ontology-packages/equities/versions/1.0.0/export/rdf?format=rdfxml"), "an unknown format is refused", 422)
+ok(client.get("/ontology-packages/equities/versions/1.0.0/export/rdf?format=ntriples"), "an unknown format is refused", 422)
 
 ok(client.post("/ontology-packages", json={"id": "equities_copy", "organization_id": "acme", "owning_project_id": "research",
                                            "display_name": "Equities (from Turtle)"}), "create target package", 201)

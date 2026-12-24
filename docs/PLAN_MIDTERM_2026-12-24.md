@@ -59,6 +59,7 @@ the order below; the rest stays in this document with its state.
 | P23 | **Value rules in OWL terms (I39).** Added 24 December. The export stated rules in SHACL only. | Protégé and OWL reasoners see the same rules as SHACL tools. | `test_owl_datatype_ranges.py`, on the OWL triples alone. | No |
 | P24 | **Import a model file from the screen (I40).** Added 24 December. Only the CLI could bring a file in. | Someone without a terminal adds another project's model. | Typecheck, build and the UI audits; no browser run here. | No |
 | P25 | **List lengths and the registry's JSON Schema (I41).** Added 24 December. A list's length was exported with the wrong SHACL meaning and dropped by two imports. | Item counts on lists survive every format. | `test_list_lengths.py`. | No |
+| P26 | **Write RDF/XML (I42).** Added 24 December. The export wrote Turtle and JSON-LD only. | Tools that read only RDF/XML take the platform's models. | `test_rdfxml_writer.py`, statement for statement against Turtle. | No |
 
 Order and why: P1 and P2 come first because they finish what the 22 December goal started:
 projects that depend on each other, and upgrades that say what they change. P3 is already
@@ -112,3 +113,4 @@ exception only if a comparison test shows a difference the design does not descr
 | P23 | Done: I39 | `test_owl_datatype_ranges.py` (12 checks) |
 | P24 | Done: I40; not opened in a browser here | typecheck, build, inert-controls and truncation audits |
 | P25 | Done: I41 | `test_list_lengths.py` (9 checks) |
+| P26 | Done: I42 | `test_rdfxml_writer.py` (9 checks) |

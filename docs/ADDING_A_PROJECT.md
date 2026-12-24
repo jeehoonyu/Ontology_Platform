@@ -37,7 +37,7 @@ like a name (`name`, `title`, `label`, `prefLabel` and so on) if it has one, els
 
 Turtle, RDF/XML (`.owl`, `.rdf`, as Protégé saves) and JSON-LD are read. A JSON-LD file must
 carry its context inline; a remote context is never fetched, and an RDF/XML file with a DOCTYPE
-is refused. The export writes Turtle or JSON-LD and states each rule in both SHACL and OWL
+is refused. The export writes Turtle, JSON-LD or RDF/XML and states each rule in both SHACL and OWL
 terms, so either kind of tool reads it.
 
 ## A project that has JSON Schema instead

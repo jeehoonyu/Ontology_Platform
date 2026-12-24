@@ -539,7 +539,69 @@ def export_manifest(manifest: Dict[str, Any], *, package_id: str, version: str, 
         return to_turtle(nodes, base=base)
     if fmt == "jsonld":
         return to_jsonld(nodes)
-    raise InterchangeError("format must be 'turtle' or 'jsonld'")
+    if fmt == "rdfxml":
+        return to_rdfxml(_TurtleParser(to_turtle(nodes, base=base)).parse(), base=base)
+    raise InterchangeError("format must be 'turtle', 'jsonld' or 'rdfxml'")
+
+
+_NCNAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_.\-]*$")
+
+
+def to_rdfxml(triples: List[Triple], *, base: Optional[str] = None) -> str:
+    """RDF/XML, the syntax every OWL 2 tool must read (I42).
+
+    Each subject is one `rdf:Description`, a blank node named by `rdf:nodeID`, and each
+    statement one property element: `rdf:resource` or `rdf:nodeID` for a node, text with
+    `rdf:datatype` or `xml:lang` for a literal. Lists stay as their rdf:first and rdf:rest
+    statements, which every reader takes. A predicate whose name cannot be an XML element
+    name cannot be written in this syntax, and is refused."""
+    from xml.sax.saxutils import escape, quoteattr
+
+    namespaces = dict(PREFIXES)
+    namespaces["skos"] = SKOS
+    if base:
+        namespaces["pkg"] = base
+    by_namespace = sorted(namespaces.items(), key=lambda item: -len(item[1]))
+
+    def qname(iri: str) -> str:
+        for prefix, namespace in by_namespace:
+            if iri.startswith(namespace) and _NCNAME.match(iri[len(namespace):]):
+                return f"{prefix}:{iri[len(namespace):]}"
+        cut = max(iri.rfind("#"), iri.rfind("/"))
+        local = iri[cut + 1:]
+        if cut < 0 or not _NCNAME.match(local):
+            raise InterchangeError(f"The predicate {iri} cannot be written as RDF/XML")
+        prefix = f"ns{len(namespaces)}"
+        namespaces[prefix] = iri[:cut + 1]
+        by_namespace.insert(0, (prefix, iri[:cut + 1]))
+        return f"{prefix}:{local}"
+
+    def node_attribute(term: Any, kind: str) -> str:
+        if isinstance(term, BNode):
+            return f"rdf:nodeID={quoteattr(re.sub(r'[^A-Za-z0-9_]', '_', 'b' + term.label))}"
+        return f"rdf:{kind}={quoteattr(term.value)}"
+
+    subjects: Dict[Any, List[Tuple[IRI, Term]]] = {}
+    for subject, predicate, value in triples:
+        subjects.setdefault(subject, []).append((predicate, value))
+    body: List[str] = []
+    for subject, statements in subjects.items():
+        body.append(f"  <rdf:Description {node_attribute(subject, 'about')}>")
+        for predicate, value in statements:
+            name = qname(predicate.value)
+            if isinstance(value, Literal):
+                if value.language:
+                    extra = f" xml:lang={quoteattr(value.language)}"
+                elif value.datatype and value.datatype != XSD + "string":
+                    extra = f" rdf:datatype={quoteattr(value.datatype)}"
+                else:
+                    extra = ""
+                body.append(f"    <{name}{extra}>{escape(value.lexical)}</{name}>")
+            else:
+                body.append(f"    <{name} {node_attribute(value, 'resource')}/>")
+        body.append("  </rdf:Description>")
+    declarations = " ".join(f"xmlns:{prefix}={quoteattr(namespace)}" for prefix, namespace in sorted(namespaces.items()))
+    return '<?xml version="1.0" encoding="utf-8"?>\n' + f"<rdf:RDF {declarations}>\n" + "\n".join(body) + "\n</rdf:RDF>\n"
 
 
 # ---------------------------------------------------------------------------

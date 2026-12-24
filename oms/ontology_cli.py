@@ -157,10 +157,10 @@ def build_parser() -> argparse.ArgumentParser:
     sdk.add_argument("--language", required=True, choices=["typescript", "python"])
     sdk.add_argument("--output-dir", required=True, type=Path)
 
-    export_rdf = commands.add_parser("export-rdf", help="Write a package version as OWL 2 + SHACL (Turtle or JSON-LD)")
+    export_rdf = commands.add_parser("export-rdf", help="Write a package version as OWL 2 + SHACL (Turtle, JSON-LD or RDF/XML)")
     export_rdf.add_argument("--package", required=True)
     export_rdf.add_argument("--version", required=True)
-    export_rdf.add_argument("--format", choices=["turtle", "jsonld"])
+    export_rdf.add_argument("--format", choices=["turtle", "jsonld", "rdfxml"])
     export_rdf.add_argument("--output", required=True, type=Path)
 
     import_rdf = commands.add_parser("import-rdf", help="Create a package version from an OWL/RDFS/SHACL file or a JSON Schema")
@@ -213,8 +213,8 @@ def _rdf_format(path: Path, explicit: str | None, reading: bool = False) -> str:
     name = path.name.lower()
     if name.endswith(".schema.json"):
         return "jsonschema"
-    if reading and path.suffix.lower() in (".rdf", ".owl", ".xml"):
-        # RDF/XML is read, not written: an export is Turtle or JSON-LD.
+    if path.suffix.lower() in (".rdf", ".owl", ".xml"):
+        # RDF/XML, read since I25 and written since I42.
         return "rdfxml"
     return "jsonld" if path.suffix.lower() in (".jsonld", ".json") else "turtle"
 
