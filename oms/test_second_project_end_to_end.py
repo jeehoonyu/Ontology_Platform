@@ -104,8 +104,11 @@ check(sum(1 for note in model_import.report["notes"] if note["code"] == "KEY_ADD
 own_id = oi.triples_to_manifest(oi.parse(MODEL.replace("lg:code a owl", "lg:id a owl:DatatypeProperty ; rdfs:domain lg:Warehouse ; rdfs:range xsd:string .\nlg:code a owl"), "turtle"),
                                 package_id="logistics")
 own_types = {row["id"]: row for row in own_id.manifest["object_types"]}
-check(own_types["Warehouse"]["primary_key"] is None and any(note["code"] == "NO_PRIMARY_KEY" for note in own_id.report["notes"]),
-      "a class that already has a property `id` keeps it as it is, and the report asks for a key", own_id.report["notes"])
+# Since I62 the class's own `id`, which is not its key, is `id_2` (the records reader's name for
+# its values), and `id` is the key the local name fills, as for any class with no key.
+check(own_types["Warehouse"]["primary_key"] == "id" and "id_2" in own_types["Warehouse"]["properties"]
+      and any(note["code"] == "PROPERTY_RENAMED" for note in own_id.report["notes"]),
+      "a class that already has a property `id` gets the key all the same, its own `id` renamed and reported", own_id.report["notes"])
 
 converted = oi.triples_to_records(oi.parse(DATA, "turtle"))
 check(converted["links"] == {"storedAt": [{"source_id": "s1", "target_id": "yvr"}, {"source_id": "s2", "target_id": "icn"}]},

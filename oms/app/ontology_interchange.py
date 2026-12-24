@@ -2194,12 +2194,22 @@ def triples_to_manifest(triples: List[Triple], *, package_id: str) -> ImportResu
             # triples_to_records writes carry it as `id`, the IRI's local name, so a class
             # with no declared key gets that property as its key: an installed type then
             # has a key, and a record's `id` lands in it.
-            if "id" not in entry["properties"]:
-                entry["properties"]["id"] = {"type": "string", "base_type": "string", "required": True}
-                entry["primary_key"] = "id"
-                note("KEY_ADDED", iri, "No key was declared; added property `id` (the individual's local name) as the primary key")
-            else:
-                note("NO_PRIMARY_KEY", iri, "No key was declared and the class already has a property `id`; set a primary key after import")
+            if "id" in entry["properties"]:
+                # The ontology's own `id` that is not the class's key (QUDT's qudt:id) is `id_2`,
+                # the name the records reader has always given its values, so the key below is
+                # free for the individual's local name and those values still load (I62).
+                renamed = _api_name("id", set(entry["properties"]), "property")
+                entry["properties"] = {(renamed if name == "id" else name): spec for name, spec in entry["properties"].items()}
+                for spec in entry["properties"].values():
+                    for rule in ("less_than", "less_than_or_equals", "equals", "disjoint"):
+                        if isinstance(spec, dict) and spec.get(rule) == "id":
+                            spec[rule] = renamed
+                if entry.get("title_key") == "id":
+                    entry["title_key"] = renamed
+                note("PROPERTY_RENAMED", iri, f"The class's own property `id` is not its key; it is `{renamed}`, and `id` holds the individual's local name")
+            entry["properties"]["id"] = {"type": "string", "base_type": "string", "required": True}
+            entry["primary_key"] = "id"
+            note("KEY_ADDED", iri, "No key was declared; added property `id` (the individual's local name) as the primary key")
         if not entry.get("title_key"):
             title_key, guessed = choose_title_key(entry["properties"], entry.get("primary_key"))
             if title_key:
