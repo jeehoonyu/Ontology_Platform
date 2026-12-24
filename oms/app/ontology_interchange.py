@@ -211,6 +211,18 @@ def manifest_to_nodes(manifest: Dict[str, Any], *, package_id: str, version: str
         if isinstance(dependency, dict) and dependency.get("package_id") and dependency.get("version"):
             ontology_pairs.append((OWL + "imports", IRI(package_base(str(dependency["package_id"]), str(dependency["version"])).rstrip(":"))))
     nodes[base.rstrip(":")] = Node(ontology_pairs)
+    dependency_versions = {str(dependency["package_id"]): str(dependency["version"])
+                           for dependency in manifest.get("dependencies") or []
+                           if isinstance(dependency, dict) and dependency.get("package_id") and dependency.get("version")}
+
+    def type_iri(reference: Any) -> str:
+        # A dependency's type, `<package_id>:<type_id>` (I22), is that package version's IRI for it.
+        text = str(reference or "")
+        if ":" in text:
+            dependency, type_id = text.rsplit(":", 1)
+            if dependency in dependency_versions:
+                return package_base(dependency, dependency_versions[dependency]) + type_id
+        return _term(base, text)
 
     for position, item in enumerate(object_types):
         type_id = str(item.get("id", ""))
@@ -263,7 +275,7 @@ def manifest_to_nodes(manifest: Dict[str, Any], *, package_id: str, version: str
                 cardinality = str(link.get("cardinality") or "MANY_TO_MANY")
                 link_shape: List[Tuple[str, Any]] = [
                     (SH + "path", IRI(_term(base, str(link.get("id", ""))))),
-                    (SH + "class", IRI(_term(base, str(link.get("target_object_type_id", ""))))),
+                    (SH + "class", IRI(type_iri(link.get("target_object_type_id", "")))),
                 ]
                 if cardinality in {"MANY_TO_ONE", "ONE_TO_ONE"}:
                     link_shape.append((SH + "maxCount", _lit(1)))
@@ -278,8 +290,8 @@ def manifest_to_nodes(manifest: Dict[str, Any], *, package_id: str, version: str
         pairs: List[Tuple[str, Any]] = [
             (RDF_TYPE, IRI(OWL + "ObjectProperty")),
             (RDFS + "label", Literal(str(link.get("display_name") or link.get("id", "")))),
-            (RDFS + "domain", IRI(_term(base, str(link.get("source_object_type_id", ""))))),
-            (RDFS + "range", IRI(_term(base, str(link.get("target_object_type_id", ""))))),
+            (RDFS + "domain", IRI(type_iri(link.get("source_object_type_id", "")))),
+            (RDFS + "range", IRI(type_iri(link.get("target_object_type_id", "")))),
         ]
         if cardinality in {"MANY_TO_ONE", "ONE_TO_ONE"}:
             pairs.append((RDF_TYPE, IRI(OWL + "FunctionalProperty")))
@@ -1046,6 +1058,24 @@ def triples_to_manifest(triples: List[Triple], *, package_id: str) -> ImportResu
             entry["primary_key"] = primary_key
         new_types[iri] = entry
 
+    def dependency_type(iri: Any) -> Optional[str]:
+        """`<package_id>:<version>:<type_id>` for another platform package's type IRI, else None."""
+        if not isinstance(iri, IRI):
+            return None
+        match = re.match(r"^urn:ontology-platform:package:([^:]+):([^:]+):([A-Za-z][A-Za-z0-9_]*)$", iri.value)
+        if not match or match.group(1) == package_id:
+            return None
+        return f"{match.group(1)}:{match.group(2)}:{match.group(3)}"
+
+    def end_id(term: Any) -> str:
+        if term in new_types:
+            return class_ids[term]
+        package, version, type_id = str(dependency_type(term)).split(":")
+        dependency = {"package_id": package, "version": version}
+        if dependency not in manifest["dependencies"]:
+            manifest["dependencies"].append(dependency)
+        return f"{package}:{type_id}"
+
     def domains(prop: Any) -> List[IRI]:
         found: List[IRI] = []
         for domain in graph.values(prop, RDFS + "domain"):
@@ -1110,8 +1140,13 @@ def triples_to_manifest(triples: List[Triple], *, package_id: str) -> ImportResu
         for subject, predicates in graph.by_subject.items():
             if prop in predicates.get(OWL + "inverseOf", []):
                 inverse_seen.add(subject)
-        sources = [domain for domain in domains(prop) if domain in new_types]
-        targets = [rng for rng in graph.values(prop, RDFS + "range") if isinstance(rng, IRI) and rng in new_types]
+        # An end may be another platform package's type, named by that version's IRI: it
+        # becomes `<package_id>:<type_id>` and the package a dependency (I22).
+        sources = [domain for domain in domains(prop) if domain in new_types or dependency_type(domain)]
+        targets = [rng for rng in graph.values(prop, RDFS + "range") if isinstance(rng, IRI)
+                   and (rng in new_types or dependency_type(rng))]
+        if not any(end in new_types for end in sources + targets):
+            sources, targets = [], []
         if (not sources or not targets) and any(domain in own_subjects for domain in domains(prop)):
             continue
         if not sources or not targets:
@@ -1124,10 +1159,11 @@ def triples_to_manifest(triples: List[Triple], *, package_id: str) -> ImportResu
                        else "ONE_TO_MANY" if inverse_functional else "MANY_TO_MANY")
         for source in sources:
             for target in targets:
-                link_id = _api_name(local_name(prop.value) if len(sources) * len(targets) == 1 else f"{local_name(prop.value)}_{class_ids[source]}_{class_ids[target]}", link_ids, "link")
+                source_id, target_id = end_id(source), end_id(target)
+                link_id = _api_name(local_name(prop.value) if len(sources) * len(targets) == 1 else f"{local_name(prop.value)}_{local_name(source_id)}_{local_name(target_id)}", link_ids, "link")
                 link = {"id": link_id, "display_name": _label(graph, prop, RDFS + "label") or local_name(prop.value),
                         "description": _label(graph, prop, RDFS + "comment"),
-                        "source_object_type_id": class_ids[source], "target_object_type_id": class_ids[target],
+                        "source_object_type_id": source_id, "target_object_type_id": target_id,
                         "cardinality": cardinality}
                 links.append(link)
                 link_by_prop.setdefault(prop, link)
