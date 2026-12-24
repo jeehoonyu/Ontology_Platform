@@ -101,6 +101,13 @@ check(first["objects"] == 2 and first["next_after"] and rest["objects"] == 1 and
       "pages follow in id order", (first["next_after"], rest["objects"]))
 check(client.get("/ontology-package-installations/nowhere/export/rdf").status_code == 404, "an unknown installation is not found")
 
+# I60: add-data does rdf-records and load-records in one step; a reload updates, not duplicates.
+again = cli("add-data", "--input", str(folder / "data.ttl"), "--model", str(folder / "model.ttl"),
+            "--project", "default", "--namespace", "tr", "--id-prefix", "desk1:")
+check(again["failed"] == 0 and again["counts"] == {"Desk": 1, "Trade": 2} and sum(item["objects_created"] for item in again["loaded"]) == 0
+      and sum(item["links_created"] for item in again["loaded"]) == 0, "add-data loads in one step, and a reload creates nothing twice", again)
+check(client.get(f"/ontology-package-installations/{installation_id}/export/rdf").json()["objects"] == 3, "still three objects")
+
 from app import production_auth  # noqa: E402
 
 viewer = production_auth.Principal("vic", "Vic", "vic@example.test", ["viewer"], ["view"], organization_id="default", project_ids=["default"])

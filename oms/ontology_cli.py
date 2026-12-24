@@ -186,6 +186,17 @@ def build_parser() -> argparse.ArgumentParser:
     load_records.add_argument("--records-dir", required=True, type=Path)
     load_records.add_argument("--project", required=True)
     load_records.add_argument("--namespace", required=True, help="The namespace the package was installed under")
+    add_data = commands.add_parser(
+        "add-data",
+        help="Bring an RDF data file into a project in one step: its records and links, then the load (I60)")
+    add_data.add_argument("--input", required=True, type=Path)
+    add_data.add_argument("--format", choices=["turtle", "jsonld", "rdfxml"])
+    add_data.add_argument("--model", type=Path, nargs="+", default=[],
+                          help="the model's files or folder, when the data file holds no model")
+    add_data.add_argument("--project", required=True)
+    add_data.add_argument("--namespace", required=True, help="The namespace the package was installed under")
+    add_data.add_argument("--id-prefix", default="", help="Prefix for every object id (default: the namespace and a colon)")
+    add_data.add_argument("--keep-records", type=Path, help="a folder to keep the record files in")
     add_model = commands.add_parser(
         "add-model",
         help="Steps 1 to 5 of docs/ADDING_A_PROJECT.md in one: create the package if it is new, import the file "
@@ -256,6 +267,21 @@ def _import_body(args: argparse.Namespace) -> Dict[str, Any]:
     else:
         body["files"] = [{"format": _rdf_format(path, args.format, reading=True), "content": path.read_text(encoding="utf-8")} for path in paths]
     return body
+
+
+def _add_data(args: argparse.Namespace) -> Dict[str, Any]:
+    """rdf-records, then load-records, through the same routes (I60). The records are written to
+    a temporary folder unless `--keep-records` names one."""
+    prefix = args.id_prefix if args.id_prefix else f"{args.namespace}:"
+    with tempfile.TemporaryDirectory() as scratch:
+        folder = args.keep_records or Path(scratch)
+        records = execute(argparse.Namespace(command="rdf-records", base_url=args.base_url, token=args.token, input=args.input,
+                                             format=args.format, output_dir=folder, id_prefix=prefix, model=args.model))
+        if not records["files"]:
+            return {"records": records, "loaded": [], "failed": 0}
+        loaded = _load_records(argparse.Namespace(base_url=args.base_url, token=args.token, records_dir=folder,
+                                                  project=args.project, namespace=args.namespace))
+    return {"counts": records["counts"], "link_counts": records["link_counts"], "notes": records["notes"], **loaded}
 
 
 def _add_model(args: argparse.Namespace) -> Dict[str, Any]:
@@ -357,6 +383,8 @@ def execute(args: argparse.Namespace) -> Dict[str, Any]:
         return {"counts": result["counts"], "link_counts": result.get("link_counts", {}), "files": written, "notes": result["notes"]}
     if args.command == "load-records":
         return _load_records(args)
+    if args.command == "add-data":
+        return _add_data(args)
     if args.command == "json-records":
         result = _call(args.base_url, "/ontology-packages/json/records", args.token,
                        {"schema": json.loads(args.schema.read_text(encoding="utf-8")),

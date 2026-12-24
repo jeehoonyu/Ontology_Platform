@@ -102,7 +102,14 @@ refused at publish (`--allow-breaking` to publish it anyway), and an install tha
 stored objects is refused at the preview (`--allow-invalid-objects`). `--individuals` brings a
 code list's individuals as reference data, and a SKOS concept scheme's concepts likewise.
 
-Once the package is installed, these commands bring a file's data in:
+Once the package is installed, one command brings a file's data in (I60):
+
+```
+python oms/ontology_cli.py add-data --input logistics.ttl --project depot --namespace lg
+```
+
+It writes the records (ids prefixed with the namespace, or `--id-prefix`) and loads them; give
+`--model` when the data file holds no model. The same two steps, one at a time:
 
 ```
 python oms/ontology_cli.py rdf-records --input logistics.ttl --output-dir records/ --id-prefix depot:
