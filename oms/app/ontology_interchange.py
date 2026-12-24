@@ -3282,7 +3282,17 @@ def _flatten_all_of(schema: Any, definitions: Dict[str, Any], depth: int = 0, se
     This is how JSON Schema writes one type extending another (`allOf: [{$ref: Base},
     {properties: ...}]`), and how 81 of SchemaStore's schemas write their root. A part that is
     not an object (a condition, a `not`) adds no property. Each definition is flattened once
-    (`memo`), so a schema whose parts share definitions costs what its definitions do."""
+    (`memo`), so a schema whose parts share definitions costs what its definitions do.
+
+    An object schema that names a definition with `$ref` beside properties of its own
+    (`{"$ref": "#/definitions/configuration", "properties": {"pulls": ...}}`, as 28 of
+    SchemaStore's schemas write 215 times) is read as both, as JSON Schema 2019-09 and later
+    read it, so the referenced definition's properties are not lost (I78)."""
+    if isinstance(schema, dict) and isinstance(schema.get("$ref"), str) and isinstance(schema.get("properties"), dict) \
+            and depth <= MAX_DEPTH:
+        parts = schema.get("allOf") if isinstance(schema.get("allOf"), list) else []
+        schema = {**{key: value for key, value in schema.items() if key not in ("$ref", "allOf")},
+                  "allOf": [{"$ref": schema["$ref"]}, *parts]}
     if not isinstance(schema, dict) or not isinstance(schema.get("allOf"), list) or depth > MAX_DEPTH:
         return schema
     seen = set() if seen is None else seen
