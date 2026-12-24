@@ -398,3 +398,39 @@ tool's refusal comes back as a result with `isError: true`, and a batch is refus
 cannot call it from another site: an `Origin` header must be the server's own or listed in
 `MCP_ALLOWED_ORIGINS`. The older REST surface, `/mcp/tools` and `/mcp/tools/{name}/call`, is
 unchanged. `python oms/test_mcp_server.py` runs the protocol and the project boundary.
+## Search by meaning: an embedding model
+
+Search and AIP Assist's content sources match words as spelled until the project names an
+embedding model (A7 of [PLAN_AIP_ROUND_2026-12-25](PLAN_AIP_ROUND_2026-12-25.md)). An
+administrator adds a model gateway provider in the project whose configuration names
+`embedding_model`; nothing is called until its `external_calls_enabled` is true.
+
+```json
+POST /models/gateway/providers
+{"id": "depot-embed", "project_id": "depot", "display_name": "Local embeddings",
+ "provider_type": "local_http", "base_url": "http://localhost:11434/v1", "secret_ref": "OLLAMA_TOKEN",
+ "allowed_models": ["nomic-embed-text"],
+ "configuration": {"external_calls_enabled": true, "embedding_model": "nomic-embed-text",
+                   "embedding_batch_size": 32, "embedding_max_input_chars": 8000}}
+```
+
+With Ollama, `ollama pull nomic-embed-text` on your own machine serves it at
+`/v1/embeddings`; any OpenAI-compatible `/embeddings` endpoint works the same way. Ollama
+ignores the token, but the variable named by `secret_ref` must be set (any value); its value
+is never stored or returned. A server on your own machine or network also needs
+`MODEL_GATEWAY_ALLOW_PRIVATE_NETWORKS=true`, and `MODEL_GATEWAY_ALLOWED_HOSTS` must name its
+host where that list is set (always in production).
+
+Then:
+
+- `GET /search?mode=semantic&project_id=depot&q=automobile` ranks the project's object types,
+  objects and readable content-source passages by similarity (at most 200 of each kind, in id
+  order). It finds "Delivery truck 7" though no word matches. Without `mode` search is the
+  substring search it was. Sensitive properties are never sent to the model.
+- Content sources in the project are embedded by the model when ingested, and retrieval,
+  suggestions and `query-with-sources` rank by cosine similarity. Change the provider or the
+  model and the passages are embedded again at the next retrieval.
+- If the model cannot be reached, content sources fall back to the old scoring (the ingest log
+  says why) and semantic search answers 503.
+
+`python oms/test_semantic_search.py` runs all of this against a fake embedding server.

@@ -332,6 +332,157 @@ def _adapter(provider: ModelGatewayProvider) -> ModelAdapter:
     return OpenAICompatibleAdapter()
 
 
+# ---------------------------------------------------------------------------
+# Embeddings (A7 of PLAN_AIP_ROUND_2026-12-25)
+#
+# A provider serves embeddings when its configuration names `embedding_model`. The
+# deterministic provider answers with the hashed bag of tokens content sources have
+# always used; an OpenAI-compatible or local HTTP provider is called at `POST /embeddings`
+# under the same URL guard, secret handling and `external_calls_enabled` switch as chat.
+# ---------------------------------------------------------------------------
+
+EMBED_TEXTS_MAX = 2048            # texts one embed() call accepts
+EMBED_BATCH_DEFAULT = 32          # texts per HTTP request, unless the provider sets embedding_batch_size
+EMBED_BATCH_MAX = 256
+EMBED_INPUT_CHARS_DEFAULT = 8000  # each text is cut to this, unless the provider sets embedding_max_input_chars
+EMBED_INPUT_CHARS_MAX = 32000
+EMBED_DIMENSIONS_MAX = 8192
+EMBED_RESPONSE_BYTES_MAX = 64 * 1024 * 1024
+
+
+class EmbeddingUnavailable(RuntimeError):
+    """The provider cannot embed now: disabled, misconfigured, refused or unreachable."""
+
+
+def embedding_model_of(provider: ModelGatewayProvider) -> Optional[str]:
+    model = (provider.configuration or {}).get("embedding_model")
+    return model.strip() if isinstance(model, str) and model.strip() else None
+
+
+def embedding_key(provider: ModelGatewayProvider, model_name: str) -> str:
+    """What produced a stored vector: a change of provider, model or endpoint changes it."""
+    endpoint = hashlib.sha256((provider.base_url or "").encode("utf-8")).hexdigest()[:12]
+    return f"{provider.id}|{provider.provider_type}|{model_name}|{endpoint}"
+
+
+def embedding_provider_for_project(db: Session, project_id: Optional[str]):
+    """The project's embedding provider and model, or None: the first ACTIVE provider, by id,
+    whose configuration names `embedding_model`."""
+    if not project_id:
+        return None
+    return embedding_providers_for_projects(db, [project_id]).get(project_id)
+
+
+def embedding_providers_for_projects(db: Session, project_ids) -> Dict[str, tuple]:
+    """embedding_provider_for_project for many projects, in one statement per 500 projects."""
+    wanted = sorted({project_id for project_id in project_ids if project_id})
+    found: Dict[str, tuple] = {}
+    for start in range(0, len(wanted), 500):
+        rows = (db.query(ModelGatewayProvider)
+                .filter(ModelGatewayProvider.project_id.in_(wanted[start:start + 500]),
+                        ModelGatewayProvider.status == "ACTIVE")
+                .order_by(ModelGatewayProvider.project_id, ModelGatewayProvider.id).limit(5000).all())
+        for row in rows:
+            model = embedding_model_of(row)
+            if model and row.project_id not in found:
+                found[row.project_id] = (row, model)
+    return found
+
+
+def _embed_caps(provider: ModelGatewayProvider) -> tuple:
+    configuration = provider.configuration or {}
+    try:
+        batch = int(configuration.get("embedding_batch_size", EMBED_BATCH_DEFAULT))
+    except (TypeError, ValueError):
+        batch = EMBED_BATCH_DEFAULT
+    try:
+        chars = int(configuration.get("embedding_max_input_chars", EMBED_INPUT_CHARS_DEFAULT))
+    except (TypeError, ValueError):
+        chars = EMBED_INPUT_CHARS_DEFAULT
+    return max(1, min(batch, EMBED_BATCH_MAX)), max(1, min(chars, EMBED_INPUT_CHARS_MAX))
+
+
+def _deterministic_embed(texts: List[str]) -> List[List[float]]:
+    from .aip_content_sources import _embed as hashed_bag  # the hashed bag content sources always used
+
+    return [hashed_bag(text) for text in texts]
+
+
+def _openai_compatible_embed(provider: ModelGatewayProvider, model_name: str, texts: List[str], batch: int) -> List[List[float]]:
+    if not bool((provider.configuration or {}).get("external_calls_enabled")):
+        raise EmbeddingUnavailable("External model calls are disabled for this provider")
+    if not provider.base_url:
+        raise EmbeddingUnavailable("Provider base_url is required")
+    secret_name = provider.secret_ref or ""
+    token = os.getenv(secret_name) if secret_name else None
+    if not token:
+        raise EmbeddingUnavailable("Configured provider secret reference is unavailable")
+    endpoint = provider.base_url.rstrip("/")
+    if endpoint.endswith("/chat/completions"):
+        endpoint = endpoint[: -len("/chat/completions")]
+    if not endpoint.endswith("/embeddings"):
+        endpoint += "/embeddings"
+    try:
+        _validate_model_url(endpoint)
+    except RuntimeError as exc:
+        raise EmbeddingUnavailable(str(exc)) from exc
+    timeout = max(1, min(int((provider.configuration or {}).get("timeout_seconds", 60)), 300))
+    vectors: List[List[float]] = []
+    dimensions: Optional[int] = None
+    for start in range(0, len(texts), batch):
+        part = texts[start:start + batch]
+        http_request = urllib.request.Request(
+            endpoint,
+            data=json.dumps({"model": model_name, "input": part}).encode("utf-8"),
+            headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.build_opener(_SafeModelRedirectHandler()).open(http_request, timeout=timeout) as response:
+                raw = response.read(EMBED_RESPONSE_BYTES_MAX + 1)
+            if len(raw) > EMBED_RESPONSE_BYTES_MAX:
+                raise EmbeddingUnavailable("Embedding response is larger than the gateway accepts")
+            result = json.loads(raw.decode("utf-8"))
+        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, UnicodeDecodeError, RuntimeError) as exc:
+            if isinstance(exc, EmbeddingUnavailable):
+                raise
+            # The reason names no secret: the token is only ever in the request header.
+            raise EmbeddingUnavailable(f"Embedding request failed: {type(exc).__name__}") from exc
+        data = result.get("data") if isinstance(result, dict) else None
+        if not isinstance(data, list) or len(data) != len(part):
+            raise EmbeddingUnavailable("Embedding response does not hold one vector per input")
+        ordered = sorted(data, key=lambda item: item.get("index", 0) if isinstance(item, dict) else 0)
+        for item in ordered:
+            vector = item.get("embedding") if isinstance(item, dict) else None
+            if (not isinstance(vector, list) or not vector or len(vector) > EMBED_DIMENSIONS_MAX
+                    or not all(isinstance(value, (int, float)) and not isinstance(value, bool) for value in vector)):
+                raise EmbeddingUnavailable("Embedding response holds a vector the gateway cannot use")
+            if dimensions is None:
+                dimensions = len(vector)
+            elif len(vector) != dimensions:
+                raise EmbeddingUnavailable("Embedding response mixes vector dimensions")
+            vectors.append([float(value) for value in vector])
+    return vectors
+
+
+def embed(provider: ModelGatewayProvider, model_name: str, texts: List[str]) -> List[List[float]]:
+    """One vector per text, through the provider. Raises EmbeddingUnavailable; never returns the secret."""
+    if provider.status != "ACTIVE":
+        raise EmbeddingUnavailable("Provider is not active")
+    allowed_models = set(provider.allowed_models or [])
+    if allowed_models and model_name not in allowed_models:
+        raise EmbeddingUnavailable("Requested embedding model is not in the provider allowlist")
+    if len(texts) > EMBED_TEXTS_MAX:
+        raise EmbeddingUnavailable(f"{len(texts)} texts to embed; the gateway embeds at most {EMBED_TEXTS_MAX} per call")
+    if not texts:
+        return []
+    batch, max_chars = _embed_caps(provider)
+    cut = [(text or "")[:max_chars] for text in texts]
+    if provider.provider_type == "deterministic":
+        return _deterministic_embed(cut)
+    return _openai_compatible_embed(provider, model_name, cut, batch)
+
+
 @router.get("/models/gateway/catalog")
 @router.get("/api/v1/models/gateway/catalog")
 def gateway_catalog():

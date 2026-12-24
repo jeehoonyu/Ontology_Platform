@@ -1173,10 +1173,17 @@ def search_query(body: SearchRequest, db: Session = Depends(get_db),
 
 @router.get("/search")
 def search_get(q: str = "", kind: List[str] = Query(default=[]), limit: int = Query(25, ge=1, le=250),
+               mode: Literal["substring", "semantic"] = "substring", project_id: Optional[str] = None,
                db: Session = Depends(get_db),
                principal: production_auth.Principal = Depends(production_auth.require_permission("view"))):
     """`count` is the rows returned; `total` and `counts` are every match, counted before the cut.
-    `kind` repeats (`?kind=dataset&kind=object`), and a kind search does not answer is a 422."""
+    `kind` repeats (`?kind=dataset&kind=object`), and a kind search does not answer is a 422.
+    `mode=semantic` with `project_id` ranks that project's object types, objects and readable
+    content-source passages by the project's embedding model (app/semantic_search.py)."""
+    if mode == "semantic":
+        from . import semantic_search
+
+        return semantic_search.search(db, principal, q, kind, limit, project_id)
     return _search(db, q, kind, limit, False, principal, ensure_ops=True)
 
 
