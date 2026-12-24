@@ -129,8 +129,17 @@ equities model. Publish the shared model as its own package, declare it as a dep
 name its types as `<package_id>:<type_id>` in link ends and action mutations:
 `{"source_object_type_id": "Signal", "target_object_type_id": "equities:Ticker"}`. Install the
 shared package first; the link then joins `sig__Signal` to `eq__Ticker` in the same project.
+(OWL files may be Turtle, JSON-LD or RDF/XML, the format Protégé saves by default: `import-rdf --input model.owl`.)
 A model written in OWL does the same by naming the other package's type by its IRI,
 `urn:ontology-platform:package:equities:1.0.0:Ticker`, which this platform's own export writes.
+
+A shared model can also bring the few rows every project needs, such as the exchanges a
+market model knows. Put them in the version as
+`"reference_data": [{"object_type_id": "Exchange", "rows": [{"code": "XNYS", "name": "NYSE"}]}]`;
+the type must declare a primary key. They install with the types, as `<namespace>__Exchange.XNYS`,
+and follow the version on upgrade and rollback. A code list published in OWL can bring its
+individuals as these rows: `import-rdf --individuals`. Larger data still goes through a pipeline or
+`load-records`.
 
 ## Upgrading
 

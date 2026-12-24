@@ -21,6 +21,7 @@ import json
 import re
 import time
 import uuid
+from types import SimpleNamespace
 from typing import Optional, List, Any, Dict
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -165,6 +166,10 @@ class PropertySpec(BaseModel):
     description: Optional[str] = None
     minimum: Optional[float] = None
     maximum: Optional[float] = None
+    # Strict bounds, as SHACL's sh:minExclusive / sh:maxExclusive and JSON Schema's
+    # exclusiveMinimum / exclusiveMaximum state them (I26).
+    exclusive_minimum: Optional[float] = None
+    exclusive_maximum: Optional[float] = None
     min_length: Optional[int] = Field(default=None, ge=0)
     max_length: Optional[int] = Field(default=None, ge=0)
     pattern: Optional[str] = None
@@ -252,6 +257,10 @@ class ObjectTypePropertyCreate(BaseModel):
     shared_property_type_id: Optional[str] = None
     minimum: Optional[float] = None
     maximum: Optional[float] = None
+    # Strict bounds, as SHACL's sh:minExclusive / sh:maxExclusive and JSON Schema's
+    # exclusiveMinimum / exclusiveMaximum state them (I26).
+    exclusive_minimum: Optional[float] = None
+    exclusive_maximum: Optional[float] = None
     min_length: Optional[int] = Field(default=None, ge=0)
     max_length: Optional[int] = Field(default=None, ge=0)
     pattern: Optional[str] = None
@@ -274,6 +283,10 @@ class ObjectTypePropertyPatch(BaseModel):
     shared_property_type_id: Optional[str] = None
     minimum: Optional[float] = None
     maximum: Optional[float] = None
+    # Strict bounds, as SHACL's sh:minExclusive / sh:maxExclusive and JSON Schema's
+    # exclusiveMinimum / exclusiveMaximum state them (I26).
+    exclusive_minimum: Optional[float] = None
+    exclusive_maximum: Optional[float] = None
     min_length: Optional[int] = Field(default=None, ge=0)
     max_length: Optional[int] = Field(default=None, ge=0)
     pattern: Optional[str] = None
@@ -476,6 +489,8 @@ def _property_rows(obj_type: models.ObjectType, profile: Optional[ObjectTypeProf
                 "description": spec.get("description") if isinstance(spec, dict) else None,
                 "minimum": spec.get("minimum") if isinstance(spec, dict) else None,
                 "maximum": spec.get("maximum") if isinstance(spec, dict) else None,
+                "exclusive_minimum": spec.get("exclusive_minimum") if isinstance(spec, dict) else None,
+                "exclusive_maximum": spec.get("exclusive_maximum") if isinstance(spec, dict) else None,
                 "min_length": spec.get("min_length") if isinstance(spec, dict) else None,
                 "max_length": spec.get("max_length") if isinstance(spec, dict) else None,
                 "pattern": spec.get("pattern") if isinstance(spec, dict) else None,
@@ -503,6 +518,8 @@ def _property_rows(obj_type: models.ObjectType, profile: Optional[ObjectTypeProf
             "description": (spec or {}).get("description") if isinstance(spec, dict) else None,
             "minimum": (spec or {}).get("minimum") if isinstance(spec, dict) else None,
             "maximum": (spec or {}).get("maximum") if isinstance(spec, dict) else None,
+            "exclusive_minimum": (spec or {}).get("exclusive_minimum") if isinstance(spec, dict) else None,
+            "exclusive_maximum": (spec or {}).get("exclusive_maximum") if isinstance(spec, dict) else None,
             "min_length": (spec or {}).get("min_length") if isinstance(spec, dict) else None,
             "max_length": (spec or {}).get("max_length") if isinstance(spec, dict) else None,
             "pattern": (spec or {}).get("pattern") if isinstance(spec, dict) else None,
@@ -646,6 +663,11 @@ def _validate_property_constraints(name: str, spec: Dict[str, Any]) -> None:
     errors: List[str] = []
     if spec.get("minimum") is not None and spec.get("maximum") is not None and spec["minimum"] > spec["maximum"]:
         errors.append(f"Property '{name}' minimum cannot exceed maximum")
+    lows = [spec[key] for key in ("minimum", "exclusive_minimum") if spec.get(key) is not None]
+    highs = [spec[key] for key in ("maximum", "exclusive_maximum") if spec.get(key) is not None]
+    if (spec.get("exclusive_minimum") is not None or spec.get("exclusive_maximum") is not None) and lows and highs \
+            and max(lows) >= min(highs):
+        errors.append(f"Property '{name}' has bounds that no value can meet")
     if spec.get("min_length") is not None and spec.get("max_length") is not None and spec["min_length"] > spec["max_length"]:
         errors.append(f"Property '{name}' min_length cannot exceed max_length")
     enum_values = spec.get("enum") or []
@@ -1229,7 +1251,8 @@ def add_object_type_property(object_type_id: str, body: ObjectTypePropertyCreate
         render_hint=body.render_hint,
         shared_property_type_id=body.shared_property_type_id,
         constraints={
-            "minimum": body.minimum, "maximum": body.maximum, "min_length": body.min_length,
+            "minimum": body.minimum, "maximum": body.maximum,
+            "exclusive_minimum": body.exclusive_minimum, "exclusive_maximum": body.exclusive_maximum, "min_length": body.min_length,
             "max_length": body.max_length, "pattern": body.pattern, "enum": body.enum,
             "unit": body.unit, "geometry_type": body.geometry_type,
         },
@@ -1307,7 +1330,8 @@ def update_object_type_property(object_type_id: str, property_name: str, body: O
         shared_property_type_id=shared_property_type_id,
         constraints={
             key: patch[key] if key in patch else existing.get(key)
-            for key in ("minimum", "maximum", "min_length", "max_length", "pattern", "enum", "unit", "geometry_type")
+            for key in ("minimum", "maximum", "exclusive_minimum", "exclusive_maximum", "min_length", "max_length",
+                        "pattern", "enum", "unit", "geometry_type")
         },
         profile_backed=profile_backed,
     )
@@ -1989,11 +2013,10 @@ def undo_action_log(log_id: str, actor: str = "system", db: Session = Depends(ge
 # ---------------------------------------------------------------------------
 # Object-type EDIT / DELETE
 # ---------------------------------------------------------------------------
-def _owning_project(properties) -> str:
-    """The project a `__manager` blob names, read the way its consumers read it."""
-    manager = (properties or {}).get("__manager")
-    manager = manager if isinstance(manager, dict) else {}
-    return str(manager.get("project_id") or "default")
+def _owning_project(column: Optional[str], properties) -> str:
+    """The project a type with this column and these properties belongs to, by the one rule
+    every reader uses (`semantic_scope.object_type_project`, T11)."""
+    return semantic_scope.object_type_project(SimpleNamespace(project_id=column, properties=properties or {}))
 
 
 @router.put("/ontology/object-types/{object_type_id}")
@@ -2015,13 +2038,21 @@ def update_object_type(object_type_id: str, body: ObjectTypeUpdate, db: Session 
         # main uses it to refuse cross-project automation references. Replacing
         # `properties` wholesale could therefore re-home a type and defeat a check
         # in another module, which scoping the read alone does not prevent.
-        before = _owning_project(obj_type.properties)
-        after = _owning_project(body.properties)
+        before = _owning_project(obj_type.project_id, obj_type.properties)
+        after = _owning_project(obj_type.project_id, body.properties)
         if after != before:
             raise HTTPException(
                 status_code=403,
                 detail=(f"an object type's owning project is not editable here "
                         f"('{before}' -> '{after}'); it decides who may reference it"))
+        # Nor may new properties make the second record name another project than the one
+        # the type belongs to: that disagreement is what T11 removes on the read side.
+        named = semantic_scope.recorded_manager_project(body.properties)
+        if named and named != before:
+            raise HTTPException(
+                status_code=403,
+                detail=(f"properties.__manager.project_id names '{named}', but the type belongs to "
+                        f"'{before}'; leave it out or name '{before}'"))
         obj_type.properties = body.properties
     obj_type.updated_at = _now()
     _audit(db, principal.id, "ontology.object_type.updated", "object_type", object_type_id,

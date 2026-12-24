@@ -393,6 +393,19 @@ def _alert_dict(alert: AlertEvent) -> Dict[str, Any]:
     }
 
 
+# The keys a linked-object reference keeps. A runbook step can hand `create_incident_inline` a
+# whole query result (`"$objects.objects"`), with every property value; stored as it came, the
+# incident routes then served those values, sensitive ones included, to anyone who could read
+# the incident (R16 of GOAL_REPAIR_2026-08-23, PLAN_MIDTERM P9). An incident links objects; it
+# does not copy them.
+_OBJECT_REFERENCE_KEYS = ("object_type_id", "object_id", "id", "relationship", "role")
+
+
+def _object_refs(linked_objects: Any) -> List[Dict[str, Any]]:
+    return [{key: ref[key] for key in _OBJECT_REFERENCE_KEYS if key in ref}
+            for ref in linked_objects or [] if isinstance(ref, dict)]
+
+
 def _incident_dict(incident: Incident) -> Dict[str, Any]:
     return {
         "id": incident.id,
@@ -402,7 +415,7 @@ def _incident_dict(incident: Incident) -> Dict[str, Any]:
         "severity": incident.severity,
         "status": incident.status,
         "owner": incident.owner,
-        "linked_objects": incident.linked_objects or [],
+        "linked_objects": _object_refs(incident.linked_objects),
         "alert_ids": incident.alert_ids or [],
         "approval_ids": incident.approval_ids or [],
         "runbook_execution_ids": incident.runbook_execution_ids or [],
@@ -693,6 +706,7 @@ def create_incident_inline(
     project_id: str = "default",
 ) -> Incident:
     _ensure_tables(db)
+    linked_objects = _object_refs(linked_objects)
     object_ids = [ref.get("object_id") or ref.get("id") for ref in linked_objects or []]
     objects = _rows_by_id(db, models.ObjectInstance, object_ids)
     for object_id in object_ids:
