@@ -699,6 +699,105 @@ def export_manifest(manifest: Dict[str, Any], *, package_id: str, version: str, 
     raise InterchangeError("format must be 'turtle', 'jsonld' or 'rdfxml'")
 
 
+def _record_id(iri: str) -> str:
+    """A record's id: the IRI's local name, and for an object this platform exported (I59)
+    the object id it was written from, percent-decoding undone."""
+    if iri.startswith("urn:ontology-platform:package:") and ":object#" in iri:
+        from urllib.parse import unquote
+
+        return unquote(iri.split(":object#", 1)[1])
+    return local_name(iri)
+
+
+def _fits_datatype(value: Any, base_type: str) -> bool:
+    import math
+
+    if base_type == "boolean":
+        return isinstance(value, bool)
+    if base_type in ("byte", "short", "integer", "long"):
+        return isinstance(value, int) and not isinstance(value, bool)
+    if base_type in ("float", "double", "decimal", "number"):
+        return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+    if base_type == "date":
+        return isinstance(value, str) and bool(re.match(r"^-?\d{4,}-\d{2}-\d{2}$", value))
+    if base_type == "timestamp":
+        return isinstance(value, str) and bool(re.match(r"^-?\d{4,}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})?$", value))
+    return True
+
+
+def object_iri(package_id: str, version: str, object_id: str) -> str:
+    """An installed object's IRI in its package's data (I59). Its local name, after the `#`, is
+    the object id, so the records reader gives the same id back."""
+    from urllib.parse import quote
+
+    return f"{package_base(package_id, version)}object#{quote(object_id, safe=":/@!$&'()*+,;=._~-")}"
+
+
+def export_objects(manifest: Dict[str, Any], *, package_id: str, version: str, namespace: str,
+                   objects: List[Tuple[str, str, Dict[str, Any]]], links: List[Tuple[str, str, str]], fmt: str) -> str:
+    """Objects of an installed package as RDF individuals of its classes (I59).
+
+    `objects` is (object id, installed type id, properties) and `links` (installed link type id,
+    source id, target id). Each object is an individual of its type's class, each declared
+    property a statement with the property's datatype, under the IRI the model's export gives
+    the property, and each link a statement of the link's property. The model's export and this
+    one together are what another RDF tool, or this platform's records reader, needs.
+    """
+    base = package_base(package_id, version)
+    object_types = [item for item in manifest.get("object_types") or [] if isinstance(item, dict)]
+    by_type = {str(item.get("id")): item for item in object_types}
+    hierarchy = _Hierarchy(object_types)
+    prefix = f"{namespace}__"
+    nodes: Dict[str, Node] = {}
+    for object_id, installed_type, properties in objects:
+        type_id = installed_type[len(prefix):] if installed_type.startswith(prefix) else installed_type
+        item = by_type.get(type_id)
+        if item is None:
+            continue
+        declared = item.get("properties") if isinstance(item.get("properties"), dict) else {}
+        pairs: List[Tuple[str, Any]] = [(RDF_TYPE, IRI(_term(base, type_id)))]
+        for name in sorted(properties or {}):
+            if name not in declared or str(name).startswith("__"):
+                continue
+            base_type = property_base_type(declared[name])
+            predicate = _term(base, hierarchy.owner(type_id, name), name)
+            value = properties[name]
+            if value is None:
+                continue
+            if base_type in ("json", "array"):
+                # The model's export gives these rdf:JSON, and one JSON value keeps a list whole,
+                # a list of one and an empty list included.
+                pairs.append((predicate, _json_lit(value)))
+            elif _fits_datatype(value, base_type):
+                if isinstance(value, bool):
+                    pairs.append((predicate, _lit(value)))
+                elif base_type == "decimal" and isinstance(value, float):
+                    from decimal import Decimal
+
+                    pairs.append((predicate, Literal(format(Decimal(repr(value)), "f"), datatype_for(base_type))))
+                elif base_type == "string":
+                    pairs.append((predicate, Literal(str(value))))
+                else:
+                    pairs.append((predicate, Literal(str(value), datatype_for(base_type))))
+            else:
+                # A stored value its type does not allow is kept as text, not written as a
+                # literal of the datatype that other tools would reject.
+                pairs.append((predicate, Literal(str(value))))
+        nodes[object_iri(package_id, version, object_id)] = Node(pairs)
+    for link_type, source, target in links:
+        link_id = link_type[len(prefix):] if link_type.startswith(prefix) else link_type
+        subject = object_iri(package_id, version, source)
+        if subject in nodes:
+            nodes[subject].pairs.append((_term(base, link_id), IRI(object_iri(package_id, version, target))))
+    if fmt == "turtle":
+        return to_turtle(nodes, base=base)
+    if fmt == "jsonld":
+        return to_jsonld(nodes, base=base)
+    if fmt == "rdfxml":
+        return to_rdfxml(_TurtleParser(to_turtle(nodes, base=base)).parse(), base=base)
+    raise InterchangeError("format must be 'turtle', 'jsonld' or 'rdfxml'")
+
+
 _NCNAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_.\-]*$")
 _XML_FORBIDDEN = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff\ud800-\udfff]")
 
@@ -1635,6 +1734,7 @@ def _restrictions_as_shapes(triples: List[Triple]) -> Tuple[List[Triple], List[D
     notes: List[Dict[str, str]] = []
     gathered: Dict[Tuple[IRI, IRI], Dict[str, Any]] = {}
     extra: List[Triple] = []
+    inverse_links: set = set()
     read = 0
     for subject, predicates in list(graph.by_subject.items()):
         if not isinstance(subject, IRI) or OP + "item" in predicates:
@@ -1656,6 +1756,16 @@ def _restrictions_as_shapes(triples: List[Triple]) -> Tuple[List[Triple], List[D
             if not isinstance(restriction, BNode) or OWL + "Restriction" not in graph.types(restriction):
                 continue
             on_property = graph.one(restriction, OWL + "onProperty")
+            inverse = graph.one(on_property, OWL + "inverseOf") if isinstance(on_property, BNode) else None
+            filler = next((value for predicate in ("someValuesFrom", "allValuesFrom", "onClass")
+                           if isinstance(value := graph.one(restriction, OWL + predicate), IRI)), None)
+            if isinstance(inverse, IRI) and filler is not None and OWL + "DatatypeProperty" not in graph.types(inverse) \
+                    and graph.types(filler) & {OWL + "Class", RDFS + "Class"}:
+                # `C ⊑ ∃ inverse(P).F`: some F has P to each C (I56). The link F to C is what this
+                # says that a link can hold; how many there are has no form on F, so none is set.
+                inverse_links.add((filler, inverse, subject))
+                read += 1
+                continue
             if not isinstance(on_property, IRI):
                 notes.append({"code": "RESTRICTION_NOT_CARRIED", "subject": subject.value,
                               "message": "an owl:Restriction on an inverse or anonymous property has no property here"})
@@ -1706,6 +1816,12 @@ def _restrictions_as_shapes(triples: List[Triple]) -> Tuple[List[Triple], List[D
             is_datatype = (filler.value.startswith(XSD) or filler.value in (RDFS + "Literal", RDF_LANG_STRING)
                            or RDFS + "Datatype" in graph.types(filler))
             extra.append((path, IRI(SH + ("datatype" if is_datatype else "class")), filler))
+    for counter, (source, on_property, target) in enumerate(sorted(inverse_links, key=lambda item: tuple(term.value for term in item)), 1):
+        if (source, on_property) in gathered:
+            continue  # the source class already restricts the property itself
+        shape, path = BNode(f"inverse_restriction_shape_{counter}"), BNode(f"inverse_restriction_{counter}")
+        extra.extend([(shape, IRI(RDF_TYPE), IRI(SH + "NodeShape")), (shape, IRI(SH + "targetClass"), source),
+                      (shape, IRI(SH + "property"), path), (path, IRI(SH + "path"), on_property), (path, IRI(SH + "class"), target)])
     if read:
         notes.append({"code": "RESTRICTIONS_READ_AS_SHAPES", "subject": "",
                       "message": f"{read} owl:Restriction(s) were read as the SHACL property shapes they correspond to"})
@@ -1981,6 +2097,11 @@ def triples_to_manifest(triples: List[Triple], *, package_id: str) -> ImportResu
                 _apply_property_shape(graph, target, property_shape, new_types, class_ids, property_specs,
                                       property_names, links, link_ids, link_by_prop, note, names_by_owner, pair_rules)
 
+    # A property the OWL reading left without ends may have one from a shape or a restriction;
+    # it is then not reported as having none.
+    shaped = {key[0].value for key in link_by_prop if isinstance(key, tuple)}
+    notes[:] = [item for item in notes if not (item["code"] == "NO_ENDPOINTS" and item["subject"] in shaped)]
+
     # Subclasses inherit their superclasses' properties (RDFS: a domain applies to every subclass).
     parents: Dict[IRI, List[IRI]] = {iri: [parent for parent in graph.values(iri, RDFS + "subClassOf") if isinstance(parent, IRI) and parent in new_types]
                                      for iri in new_types}
@@ -2073,12 +2194,22 @@ def triples_to_manifest(triples: List[Triple], *, package_id: str) -> ImportResu
             # triples_to_records writes carry it as `id`, the IRI's local name, so a class
             # with no declared key gets that property as its key: an installed type then
             # has a key, and a record's `id` lands in it.
-            if "id" not in entry["properties"]:
-                entry["properties"]["id"] = {"type": "string", "base_type": "string", "required": True}
-                entry["primary_key"] = "id"
-                note("KEY_ADDED", iri, "No key was declared; added property `id` (the individual's local name) as the primary key")
-            else:
-                note("NO_PRIMARY_KEY", iri, "No key was declared and the class already has a property `id`; set a primary key after import")
+            if "id" in entry["properties"]:
+                # The ontology's own `id` that is not the class's key (QUDT's qudt:id) is `id_2`,
+                # the name the records reader has always given its values, so the key below is
+                # free for the individual's local name and those values still load (I62).
+                renamed = _api_name("id", set(entry["properties"]), "property")
+                entry["properties"] = {(renamed if name == "id" else name): spec for name, spec in entry["properties"].items()}
+                for spec in entry["properties"].values():
+                    for rule in ("less_than", "less_than_or_equals", "equals", "disjoint"):
+                        if isinstance(spec, dict) and spec.get(rule) == "id":
+                            spec[rule] = renamed
+                if entry.get("title_key") == "id":
+                    entry["title_key"] = renamed
+                note("PROPERTY_RENAMED", iri, f"The class's own property `id` is not its key; it is `{renamed}`, and `id` holds the individual's local name")
+            entry["properties"]["id"] = {"type": "string", "base_type": "string", "required": True}
+            entry["primary_key"] = "id"
+            note("KEY_ADDED", iri, "No key was declared; added property `id` (the individual's local name) as the primary key")
         if not entry.get("title_key"):
             title_key, guessed = choose_title_key(entry["properties"], entry.get("primary_key"))
             if title_key:
@@ -2264,7 +2395,13 @@ def _stored_keys(graph: _Graph) -> List[str]:
 def _property_local(iri: str, type_id: str) -> str:
     name = local_name(iri)
     prefix = f"{type_id}-"
-    return name[len(prefix):] if type_id and name.startswith(prefix) else name
+    if type_id and name.startswith(prefix):
+        return name[len(prefix):]
+    if iri.startswith("urn:ontology-platform:package:") and "-" in name:
+        # A property this platform wrote on the class that declares it (I52), `<Type>-<name>`:
+        # a subclass's individual holds it under its own name (I59).
+        return name.split("-", 1)[1]
+    return name
 
 
 def _runtime_type(base_type: str) -> str:
@@ -2430,10 +2567,15 @@ MAX_RECORDS = 50000
 ID_PREFIX_PATTERN = re.compile(r"^[A-Za-z0-9_.:-]{0,64}$")
 
 
+def _same_schema(iri: str) -> str:
+    """schema.org under one namespace: its context says http://, its current release https://."""
+    return "http://schema.org/" + iri[len("https://schema.org/"):] if iri.startswith("https://schema.org/") else iri
+
+
 def _model_link_index(triples: List[Triple], graph: "_Graph") -> Dict[Tuple[str, str, str], Tuple[str, bool]]:
     """(property IRI, source class name, target class name) -> (link type id, reversed).
 
-    Read from the model in the same file, so a link record names the link type the schema
+    Read from the model given with the data, so a link record names the link type the schema
     import made: the inverse of an imported property maps onto that link type with its ends
     swapped. A file with no model in it gives an empty index.
     """
@@ -2441,23 +2583,32 @@ def _model_link_index(triples: List[Triple], graph: "_Graph") -> Dict[Tuple[str,
         manifest = triples_to_manifest(triples, package_id="records").manifest
     except InterchangeError:
         return {}
-    by_endpoints: Dict[Tuple[str, str], List[str]] = {}
-    for link in manifest.get("link_types", []):
-        by_endpoints.setdefault((link["source_object_type_id"], link["target_object_type_id"]), []).append(link["id"])
+    # Each property by its local name, read once (a link's id is the name, or the name followed
+    # by its two ends when the property gives several links).
+    by_name: Dict[str, List[IRI]] = {}
+    for subject in graph.subjects_of_type(OWL + "ObjectProperty", RDF + "Property"):
+        if isinstance(subject, IRI):
+            by_name.setdefault(local_name(subject.value), []).append(subject)
+    declared_inverse_of: Dict[Any, List[IRI]] = {}
+    for other, predicates in graph.by_subject.items():
+        if isinstance(other, IRI):
+            for named in predicates.get(OWL + "inverseOf", []):
+                declared_inverse_of.setdefault(named, []).append(other)
     index: Dict[Tuple[str, str, str], Tuple[str, bool]] = {}
-    for (source, target), link_ids in by_endpoints.items():
-        for link_id in link_ids:
-            for subject in graph.subjects_of_type(OWL + "ObjectProperty", RDF + "Property"):
-                if not isinstance(subject, IRI):
+    for link in manifest.get("link_types", []):
+        link_id, source, target = link["id"], link["source_object_type_id"], link["target_object_type_id"]
+        suffix = f"_{source}_{target}"
+        core = re.sub(r"_\d+$", "", link_id)  # a number _api_name added to keep ids apart
+        names = list(dict.fromkeys([link_id, core] + ([core[:-len(suffix)]] if core.endswith(suffix) else [])))
+        for name in names:
+            for subject in by_name.get(name, []):
+                if name not in (link_id, core) and not link_id.startswith(f"{name}{suffix}"):
                     continue
-                name = local_name(subject.value)
-                if link_id == name or link_id.startswith(f"{name}_{source}_{target}"):
-                    index.setdefault((subject.value, source, target), (link_id, False))
-                    inverses = [value for value in graph.values(subject, OWL + "inverseOf") if isinstance(value, IRI)]
-                    inverses += [other for other, predicates in graph.by_subject.items()
-                                 if isinstance(other, IRI) and subject in predicates.get(OWL + "inverseOf", [])]
-                    for inverse in inverses:
-                        index.setdefault((inverse.value, target, source), (link_id, True))
+                index.setdefault((_same_schema(subject.value), source, target), (link_id, False))
+                inverses = [value for value in graph.values(subject, OWL + "inverseOf") if isinstance(value, IRI)]
+                inverses += declared_inverse_of.get(subject, [])
+                for inverse in inverses:
+                    index.setdefault((_same_schema(inverse.value), target, source), (link_id, True))
     return index
 
 
@@ -2531,11 +2682,27 @@ def _name_nested_nodes(triples: List[Triple]) -> List[Triple]:
     return [(swap(subject), predicate, swap(obj)) for subject, predicate, obj in triples]
 
 
-def triples_to_records(triples: List[Triple], *, id_prefix: str = "") -> Dict[str, Any]:
+def triples_to_records(triples: List[Triple], *, id_prefix: str = "", model: Optional[List[Triple]] = None) -> Dict[str, Any]:
+    """The individuals of `triples` as records, and the references between them as link rows.
+
+    `model`, when given, is the model the data was written against, read from its own files
+    (I57): its links name the link rows and its hierarchy lets a subclass's individual use a
+    superclass's link. Its own individuals are not records.
+    """
     if not ID_PREFIX_PATTERN.match(id_prefix or ""):
         raise InterchangeError("id_prefix may hold up to 64 letters, digits, '_', '.', ':' or '-'")
-    triples = _name_nested_nodes(triples)
+    # schema.org's two namespaces read as one (its context says http, its release https), in the
+    # data and the model alike, so classes, hierarchy and links meet whichever one each uses.
+    def same(term: Term) -> Term:
+        return IRI(_same_schema(term.value)) if isinstance(term, IRI) else term
+
+    triples = [(same(subject), same(predicate), same(obj)) for subject, predicate, obj in _name_nested_nodes(triples)]
     graph = _Graph(triples)
+    if model:
+        schema_triples = [(same(subject), same(predicate), same(obj)) for subject, predicate, obj in list(model)] + triples
+        schema_graph = _Graph(schema_triples)
+    else:
+        schema_triples, schema_graph = triples, graph
     class_iris = {subject for subject in graph.subjects_of_type(OWL + "Class", RDFS + "Class") if isinstance(subject, IRI)}
     taken: set = set()
     class_names: Dict[str, str] = {}
@@ -2558,7 +2725,7 @@ def triples_to_records(triples: List[Triple], *, id_prefix: str = "") -> Dict[st
     ids: Dict[IRI, str] = {}
     used_ids: set = set()
     for subject in sorted(individuals, key=lambda term: term.value):
-        base = f"{id_prefix}{local_name(subject.value)}"
+        base = f"{id_prefix}{_record_id(subject.value)}"
         candidate, suffix = base, 2
         while candidate in used_ids:
             candidate, suffix = f"{base}_{suffix}", suffix + 1
@@ -2567,21 +2734,22 @@ def triples_to_records(triples: List[Triple], *, id_prefix: str = "") -> Dict[st
                           "message": f"Another individual already has the id {base!r}; this one is {candidate!r}"})
         used_ids.add(candidate)
         ids[subject] = candidate
-    link_index = _model_link_index(triples, graph)
+    link_index = _model_link_index(schema_triples, schema_graph)
 
     def with_ancestors(type_iri: str) -> List[str]:
         # An individual typed with a subclass takes part in its superclasses' links.
-        names, seen, stack = [], set(), [type_iri]
+        names, seen, stack = [], set(), [_same_schema(type_iri)]
         while stack:
             current = stack.pop(0)
             if current in seen:
                 continue
             seen.add(current)
             names.append(class_name(current))
-            stack.extend(parent.value for parent in graph.values(IRI(current), RDFS + "subClassOf") if isinstance(parent, IRI))
+            stack.extend(parent.value for parent in schema_graph.values(IRI(current), RDFS + "subClassOf") if isinstance(parent, IRI))
         return names
 
     def find_link(predicate: str, source_type: str, target_type: str) -> Optional[Tuple[str, bool]]:
+        predicate = _same_schema(predicate)
         for source in with_ancestors(source_type):
             for target in with_ancestors(target_type):
                 found = link_index.get((predicate, source, target))
@@ -2983,13 +3151,29 @@ def individuals_as_reference_data(triples: List[Triple], result: ImportResult) -
             continue
         declared = set(item.get("properties") or {})
         kept, seen, dropped = [], set(), set()
+        several: Dict[str, List[str]] = {}
         for row in rows:
             values = {name: value for name, value in row.items() if name in declared}
             dropped.update(name for name in row if name not in declared and not name.startswith("_") and name != "id")
+            for name, value in list(values.items()):
+                spec = item["properties"].get(name) or {}
+                if isinstance(value, list) and property_base_type(spec) != "array" and name != key:
+                    # A property that holds one value, given several (FIBO gives a currency two
+                    # numeric codes): the first in order is kept and the rest reported (I58).
+                    if not value:
+                        values.pop(name)
+                        continue
+                    values[name] = sorted(value, key=str)[0]
+                    if len(value) > 1:
+                        several.setdefault(name, []).append(str(row.get("id")))
             if values.get(key) in (None, "") or str(values[key]) in seen:
                 continue
             seen.add(str(values[key]))
             kept.append(values)
+        for name, holders in sorted(several.items()):
+            notes.append({"code": "SEVERAL_VALUES", "subject": class_name,
+                          "message": f"{len(holders)} individual(s) ({', '.join(holders[:5])}) give several values of {name}, "
+                                     "which holds one; the first in order was kept"})
         if dropped:
             notes.append({"code": "VALUES_NOT_CARRIED", "subject": class_name,
                           "message": f"values of {', '.join(sorted(dropped))}, which {class_name} does not declare, were left out"})

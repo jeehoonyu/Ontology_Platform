@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import Integer, JSON, String, UniqueConstraint, func
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
-from . import models, models_action, ontology_core, ontology_interchange, ontology_package_diff, ontology_pitfalls, pattern_rules, property_pairs, semantic_scope, tenancy
+from . import models, models_action, ontology_core, ontology_interchange, ontology_package_diff, ontology_pitfalls, pattern_rules, property_masking, property_pairs, semantic_scope, tenancy
 from .database import Base, get_db
 from .production_auth import Principal, require_permission
 
@@ -313,6 +313,7 @@ def _type_primary_key(item: Dict[str, Any]) -> Optional[str]:
 
 
 def _reference_data_issues(manifest: Dict[str, Any], object_types: List[Any]) -> List[Dict[str, str]]:
+    from .runtime import validate_object_properties
     """Reference data (I24): rows of this package's own types that install with them.
 
     `reference_data` is a list of `{"object_type_id": <a type of this package>, "rows": [...]}`.
@@ -363,6 +364,13 @@ def _reference_data_issues(manifest: Dict[str, Any], object_types: List[Any]) ->
             unknown = sorted(set(row) - properties)
             if unknown:
                 issues.append({"severity": "ERROR", "path": row_path, "message": f"Properties not on '{type_id}': {', '.join(unknown)}"})
+                continue
+            # The checks install makes on each row, made here, so that a row install would
+            # refuse is found when the version is validated, with its place (I58).
+            # A null value installs (it is left unset), so it is not held against the row here.
+            for message in [text for text in validate_object_properties(None, row, schema=item.get("properties") or {})
+                            if "got NoneType" not in text][:5]:
+                issues.append({"severity": "ERROR", "path": row_path, "message": f"Primary key '{value}': {message}"})
     if total > REFERENCE_ROW_LIMIT:
         issues.append({"severity": "ERROR", "path": "reference_data",
                        "message": f"{total} rows; a package carries at most {REFERENCE_ROW_LIMIT}. Load larger data with a pipeline"})
@@ -1233,6 +1241,70 @@ def export_package_version_rdf(package_id: str, version: str, format: str = Quer
     }
 
 
+MAX_EXPORT_OBJECTS = 50000
+
+
+@router.get("/ontology-package-installations/{installation_id}/export/rdf")
+def export_installation_objects_rdf(installation_id: str, format: str = Query("turtle", pattern="^(turtle|jsonld|rdfxml)$"),
+                                    limit: int = Query(10000, ge=1, le=MAX_EXPORT_OBJECTS), after: str = Query(""),
+                                    principal: Principal = Depends(require_permission("export")), db: Session = Depends(get_db)):
+    """The objects and links of an installed package, as RDF individuals of its classes (I59).
+
+    The counterpart of `rdf/records`: what a project holds under a package's types goes back out
+    in the package's own vocabulary, for another RDF tool or another platform. One page of
+    objects in id order, after `after`; `next_after` names the next page while there is one.
+    """
+    installation = db.query(OntologyPackageInstallation).filter(OntologyPackageInstallation.id == installation_id).first()
+    if installation is None:
+        raise HTTPException(status_code=404, detail="Installation not found")
+    tenancy.assert_project_permission(db, principal, installation.target_project_id, "export")
+    if installation.status != "ACTIVE":
+        raise HTTPException(status_code=409, detail="Only an active installation is exported")
+    row = db.query(OntologyPackageVersion).filter(OntologyPackageVersion.id == installation.package_version_id).first()
+    if row is None:
+        raise HTTPException(status_code=404, detail="The installed version is gone")
+    manifest = row.manifest or {}
+    type_ids = [_resource_id(installation.namespace, str(item.get("id"))) for item in manifest.get("object_types") or []
+                if isinstance(item, dict)]
+    link_ids = [_resource_id(installation.namespace, str(item.get("id"))) for item in manifest.get("link_types") or []
+                if isinstance(item, dict)]
+    query = db.query(models.ObjectInstance).filter(
+        models.ObjectInstance.project_id == installation.target_project_id,
+        models.ObjectInstance.object_type_id.in_(type_ids),
+        models.ObjectInstance.is_active.is_(True))
+    if after:
+        query = query.filter(models.ObjectInstance.id > after)
+    page = query.order_by(models.ObjectInstance.id).limit(limit + 1).all()
+    more = len(page) > limit
+    page = page[:limit]
+    ids = [item.id for item in page]
+    links: List[tuple] = []
+    links_cut = False
+    for start in range(0, len(ids), 500):
+        chunk = (db.query(models.LinkInstance.link_type_id, models.LinkInstance.source_object_id, models.LinkInstance.target_object_id)
+                     .filter(models.LinkInstance.project_id == installation.target_project_id,
+                             models.LinkInstance.link_type_id.in_(link_ids),
+                             models.LinkInstance.source_object_id.in_(ids[start:start + 500]))
+                     .order_by(models.LinkInstance.id).limit(MAX_EXPORT_OBJECTS + 1).all())
+        links_cut = links_cut or len(chunk) > MAX_EXPORT_OBJECTS
+        links.extend(chunk[:MAX_EXPORT_OBJECTS])
+    mask = property_masking.for_principal(db, principal, project_ids=[installation.target_project_id], object_type_ids=type_ids)
+    try:
+        content = ontology_interchange.export_objects(
+            manifest, package_id=installation.package_id, version=installation.version, namespace=installation.namespace,
+            # A value the caller may not see is left out of the file (a masked placeholder would
+            # not be a value of the property's datatype).
+            objects=[(item.id, item.object_type_id, {name: value for name, value in (item.properties or {}).items()
+                                                     if not mask.is_masked(item.object_type_id, name)}) for item in page],
+            links=[tuple(link) for link in links], fmt=format)
+    except ontology_interchange.InterchangeError as exc:
+        raise HTTPException(status_code=422, detail={"message": f"These objects cannot be written as {format}; try another format",
+                                                     "error": str(exc)[:500]})
+    return {"format": format, "installation_id": installation.id, "package_id": installation.package_id,
+            "version": installation.version, "objects": len(page), "links": len(links), "links_cut": links_cut,
+            "next_after": page[-1].id if more and page else None, "content": content}
+
+
 @router.post("/ontology-packages/{package_id}/versions/import-rdf", status_code=201)
 def import_package_version_rdf(package_id: str, body: PackageRdfImport, principal: Principal = Depends(require_permission("edit")), db: Session = Depends(get_db)):
     package = _package(db, package_id)
@@ -1261,6 +1333,9 @@ class RdfRecordsRequest(BaseModel):
     # Object ids are unique across the whole platform, so a second project loading the
     # same individuals gives its records a prefix (its install namespace, say).
     id_prefix: str = Field(default="", max_length=64)
+    # The model the data was written against, from its own files (I57), so references become
+    # link rows of that model's link types. Nothing in it becomes a record.
+    model: List[PackageRdfFile] = Field(default_factory=list, max_length=ontology_interchange.MAX_FILES)
 
 
 class JsonRecordsRequest(BaseModel):
@@ -1296,8 +1371,15 @@ def rdf_records(body: RdfRecordsRequest, principal: Principal = Depends(require_
     between individuals also come back as `links`, one list of `source_id`/`target_id` rows
     per link type of the file's model, for a pipeline's `link_objects` step.
     """
+    if sum(len(item.content) for item in body.model) > ontology_interchange.MAX_SET_BYTES:
+        raise HTTPException(status_code=413, detail="The model files together are larger than the input limit")
     try:
+        model = None
+        if body.model:
+            model = []
+            for item in body.model:
+                model.extend(ontology_interchange.parse(item.content, item.format))
         return ontology_interchange.triples_to_records(ontology_interchange.parse(body.content, body.format),
-                                                       id_prefix=body.id_prefix)
+                                                       id_prefix=body.id_prefix, model=model)
     except (ontology_interchange.InterchangeError, ValueError, RecursionError) as exc:
         raise HTTPException(status_code=422, detail={"message": "The file could not be read as " + body.format, "error": str(exc)[:500]})

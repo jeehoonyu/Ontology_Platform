@@ -1,0 +1,61 @@
+# Published ontologies, imported as they are (24 December 2026)
+
+PLAN_MIDTERM_2026-12-24 tested the importer on five published ontologies, read from their
+publishers' own repositories, not on files written for the tests. Each defect found this way is a
+row of GOAL_ONTOLOGY_INTERCHANGE_2026-12-22 (I48 to I62) with a test of its own; the files
+themselves are not kept in this repository.
+
+## What each one gives
+
+Measured on 24 December with `import_texts(..., individuals=True)`, then exported as Turtle and
+read back. "Round trip" means the manifest read back equals the manifest imported, reference
+data included.
+
+| Ontology | Source (repository, path) | Files | Size | Read in | Types | Links | Properties | Reference rows | Turtle export | Round trip |
+|---|---|---|---|---|---|---|---|---|---|---|
+| W3C/OGC SOSA | w3c/sdw, `ssn/rdf/sosa.ttl` | 1 | 0.03 MB | 0.01 s | 15 | 28 | 20 | 1 | 0.04 MB | exact |
+| W3C/OGC SSN with SOSA | w3c/sdw, `ssn/integrated/s*.ttl` | 5 | 0.14 MB | 0.06 s | 86 | 97 | 92 | 8 | 0.17 MB | exact |
+| EDM Council FIBO, FND and BE | edmcouncil/fibo, `FND/` and `BE/` (RDF/XML) | 107 | 2.46 MB | 0.72 s | 658 | 533 | 1,006 | 1,149 | 1.24 MB | exact |
+| schema.org 29.2 | schemaorg/schemaorg, `data/releases/29.2/schemaorg-current-https.ttl` | 1 | 1.07 MB | 0.59 s | 907 | 1,952 | 22,057 | 518 | 3.05 MB | exact |
+| QUDT schema and units | qudt/qudt-public-repo, `src/main/rdf/schema/SCHEMA_QUDT.ttl`, `SCHEMA_QUDT-DATATYPE.ttl`, `vocab/unit/VOCAB_QUDT-UNITS-ALL.ttl` | 3 | 3.42 MB | 1.77 s | 228 | 100 | 3,214 | 3,673 | 2.24 MB | exact |
+
+Before this round, SOSA arrived with no link (I48), no FIBO file could be read (I49) and FIBO's
+modules lost their links one file at a time (I50, I55), schema.org's data types became object types
+(I51) and its export was 20 MB that could not be read back (I52), FIBO's reference rows failed at
+install (I58) and 52 of QUDT's classes had no key (I62).
+
+## Through the whole platform
+
+Through the routes, in a SQLite test database, with `ontology_cli.py`:
+
+- schema.org: `add-model` (import, validate, publish, install of 907 types) takes 3.7 s. Then 5,000
+  product pages, as web pages write them (`"@context": "https://schema.org"`, nested offers and
+  sellers), go in with `rdf-records --model` and `load-records` (I53, I54, I57): 15,000 objects and
+  10,000 links in about 15 s, and the health run over them takes 0.9 s. With 300 pages loaded the
+  run scores 76 of 100, its warnings being the three types in use with no object view or policy (I61).
+- FIBO FND and BE: `add-model --individuals` with the two folders installs 658 types and 1,149
+  reference rows in 3.7 s.
+- QUDT schema and units: `add-model --individuals` installs 228 types and 3,673 units in 8 s.
+
+## What the reports still say, and why
+
+These notes remain, each for a reason in the file rather than a gap in the reader:
+
+- `IMPORT_NOT_FOLLOWED` and `CLASS_NOT_IMPORTED`: FIBO imports OMG's Commons ontologies, which
+  live in another repository; adding their files to the set removes both.
+- `NO_ENDPOINTS` and `NO_DOMAIN`: properties declared with no domain or range and used in no
+  restriction, or with `owl:Thing` as their domain; no class can be chosen for them.
+- `DEPRECATED_CLASS`: SSN's older terms are marked `owl:deprecated`; a type here has no such status.
+- `SEVERAL_VALUES`: a currency with two ISO numeric codes, a unit with two UDUNITS codes; the first
+  in order is kept.
+- `DATA_RANGE_DROPPED`: schema.org lets many properties hold text or an object; the link is kept.
+
+## How to repeat it
+
+Each repository is public. Clone only the paths named above, for example
+
+```
+git clone --depth 1 --filter=blob:none --sparse https://github.com/edmcouncil/fibo
+git -C fibo sparse-checkout set FND BE
+python oms/ontology_cli.py add-model --input fibo/FND fibo/BE --package fibo --version 1.0.0 --project markets --namespace fibo --individuals
+```
