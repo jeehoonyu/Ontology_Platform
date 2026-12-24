@@ -10,26 +10,35 @@ installed into whichever project needs it. I6 of
 
 | In the file | Becomes |
 | --- | --- |
-| `owl:Class` or `rdfs:Class` | an object type; `rdfs:label` (English or untagged first) is its display name, `rdfs:comment` its description |
+| `owl:Class` or `rdfs:Class` | an object type; `rdfs:label` (English or untagged first) is its display name, `rdfs:comment` its description (else `skos:definition` or Dublin Core's description) |
 | `owl:DatatypeProperty`, or any property whose `rdfs:range` is a datatype | a property of each class in its `rdfs:domain` (an `owl:unionOf` domain gives it to each member); the XML Schema range picks the base type |
-| `rdfs:subClassOf` | the subclass also receives its superclasses' properties |
+| a range such as `xsd:integer[> 0]` (`owl:onDatatype` with `owl:withRestrictions`), `owl:oneOf` over literals, or a named `rdfs:Datatype` defined by either | the property's bounds, lengths, pattern or allowed values (I35) |
+| `rdfs:subClassOf` | the subclass also receives its superclasses' properties, and its key |
+| `owl:Restriction` on a class (`owl:minCardinality`, `owl:cardinality`, `owl:someValuesFrom`, `owl:maxCardinality 1`), also inside an `owl:equivalentClass` intersection | required and single-valued properties, read as the SHACL shapes below would be (I29) |
+| `owl:hasKey` with one property | the type's primary key (I36) |
+| `owl:InverseFunctionalProperty` on a data property | the property is unique across the type's objects (I38) |
 | `owl:ObjectProperty` with a domain and range among the classes | a link type; `owl:FunctionalProperty` makes it many-to-one, `owl:InverseFunctionalProperty` one-to-many, both one-to-one; an `owl:inverseOf` pair becomes one link |
-| `sh:NodeShape` with `sh:targetClass` | value rules on that class's properties: `sh:minCount 1` (required), `sh:minInclusive` / `sh:maxInclusive`, `sh:minLength` / `sh:maxLength`, `sh:pattern`, `sh:in`; a shape may declare a property OWL never mentioned; `sh:class` declares a link |
+| `sh:NodeShape` with `sh:targetClass` | value rules on that class's properties: `sh:minCount` / `sh:maxCount`, `sh:minInclusive` / `sh:maxInclusive`, `sh:minExclusive` / `sh:maxExclusive`, `sh:minLength` / `sh:maxLength`, `sh:pattern` with `sh:flags`, `sh:in`, and `sh:lessThan`, `sh:lessThanOrEquals`, `sh:equals`, `sh:disjoint` against another property; on a list, the counts are its length. A shape may declare a property OWL never mentioned; `sh:class` declares a link |
+| `sh:NodeShape` with `sh:targetObjectsOf` and `sh:maxCount 1` on the inverse path | the property is unique (I38) |
+| `skos:ConceptScheme` and its `skos:Concept`s | an object type per scheme, keyed by the concept's local name, with `prefLabel`, `notation`, `altLabels`, `definition` and `broader` (I34) |
+| typed individuals, including SKOS concepts | with `--individuals` (or the package panel's checkbox), the type's reference data, installed with it (I27) |
 
 Whatever has no place in a package is listed in the import report instead of dropped
-silently: a property with no domain, an unknown datatype, an exclusive bound (rules here
-are inclusive), `sh:flags`, a sequence or inverse path, `owl:imports` of a file outside
-this platform (import that file as its own package), and individuals, which are data and
-belong in a pipeline after the package is installed (step 6 below).
+silently: a property with no domain, an unknown datatype, a sequence or complex path, a
+compound `owl:hasKey`, two classes declared equivalent (both arrive as types), a property's
+transitivity or symmetry, an XML Schema facet such as `totalDigits`, `owl:imports` of a file
+outside this platform (import that file as its own package), and individuals not brought as
+reference data, which are data for a pipeline after the package is installed (step 6 below).
 
-OWL has no notion of a key: an individual is named by its IRI. A class that declares no key
-(no `op:primaryKey`) is given a required `id` property as its key, which the records in step 6
-fill with each individual's local name; the report says `KEY_ADDED`. Each class also gets a
-title key, the property lists show for an object: one named like a name (`name`, `title`,
-`label`, `prefLabel` and so on) if it has one, else the key.
+A class with no key (no `owl:hasKey`, no `op:primaryKey`) is given a required `id` property as
+its key, which the records in step 6 fill with each individual's local name; the report says
+`KEY_ADDED`. Each class also gets a title key, the property lists show for an object: one named
+like a name (`name`, `title`, `label`, `prefLabel` and so on) if it has one, else the key.
 
-Turtle and JSON-LD are both read. A JSON-LD file must carry its context inline; a remote
-context is never fetched.
+Turtle, RDF/XML (`.owl`, `.rdf`, as Protégé saves) and JSON-LD are read. A JSON-LD file must
+carry its context inline; a remote context is never fetched, and an RDF/XML file with a DOCTYPE
+is refused. The export writes Turtle or JSON-LD and states each rule in both SHACL and OWL
+terms, so either kind of tool reads it.
 
 ## A project that has JSON Schema instead
 
@@ -44,12 +53,14 @@ same format. Import it with `--format jsonschema`, or name the file `*.schema.js
 | a property whose `$ref` is an enum or scalar definition | that definition, read into the property |
 | `type` with `format: date` / `date-time` | the `date` / `timestamp` base type; `number` is `double` |
 | `required`; `anyOf` with `{"type": "null"}` (Pydantic's `Optional`) | required, unless nullable |
-| `enum`, `const`, `minimum`, `maximum`, `minLength`, `maxLength`, `pattern` | the property's value rules |
+| `enum`, `const`, `minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum`, `minLength`, `maxLength`, `pattern`, `minItems`, `maxItems` | the property's value rules |
 
 JSON Schema has no notion of a key, so a required `id`, `<type>Id`, `<type>_id`, `key`,
 `code` or `symbol` is taken as the primary key and the report says so; change it before
-publishing if it is wrong. A type with none of these is given a required `id` as its key. `exclusiveMinimum`, `exclusiveMaximum`, `multipleOf` and array
-sizes have no manifest form and are reported.
+publishing if it is wrong. A type with none of these is given a required `id` as its key.
+`exclusiveMinimum` and `exclusiveMaximum` (draft 4's boolean form too) are carried, and an
+array's `minItems` and `maxItems` are its length. `multipleOf`, `uniqueItems` and a `format`
+other than a date or a date-time have no form here and are reported.
 
 The data comes the same way. `python oms/ontology_cli.py json-records --schema signal.schema.json --input signals.json --output-dir records/`
 (or `POST /ontology-packages/json/records {"schema": ..., "instances": [...]}`) reads JSON as
@@ -69,6 +80,10 @@ and prints what each step did.
 ```
 python oms/ontology_cli.py add-model --input logistics.ttl --package logistics --version 1.0.0 --project depot --namespace lg
 ```
+
+Without a terminal, the ontology manager's Governed Packages panel does the same: pick or
+create the package, choose the file and **Import file as** the version, read what the import
+reported, then **Publish** and **Install package** (I40).
 
 Run it again with a new version to upgrade. A breaking change under the same major version is
 refused at publish (`--allow-breaking` to publish it anyway), and an install that would break
