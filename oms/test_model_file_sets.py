@@ -91,6 +91,7 @@ folder = Path(tmpdir.name) / "modules"
 (folder / "Agents.ttl").write_text(AGENTS)
 (folder / "nested" / "Organizations.ttl").write_text(ORGANIZATIONS)
 (folder / "README.md").write_text("not a model")
+(folder / "catalog-v001.xml").write_text('<?xml version="1.0"?><catalog prefer="public" xmlns="urn:oasis:names:tc:entity:xmlns:xml:catalog"/>')
 
 
 def through_app(base_url, path, token=None, payload=None):
@@ -104,7 +105,7 @@ with patch("ontology_cli._call", side_effect=through_app):
     imported = ontology_cli.execute(ontology_cli.build_parser().parse_args(
         ["import-rdf", "--package", "orgs", "--version", "1.0.0", "--input", str(folder)]))
 check(imported["validation"] == "PASS" and imported["import_report"]["files"] == 2,
-      "the CLI reads every model file under a folder and imports them as one version", imported["import_report"].get("files"))
+      "the CLI reads every model file under a folder, not Protégé's XML catalog, and imports them as one version", imported["import_report"].get("files"))
 stored = client.get("/ontology-packages/orgs/versions/1.0.0/export").json()["version"]["manifest"]
 check(len(stored["link_types"]) == 1 and len(stored["object_types"]) == 2, "the version holds the whole model", stored["link_types"])
 

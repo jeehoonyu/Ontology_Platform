@@ -224,12 +224,21 @@ def _rdf_format(path: Path, explicit: str | None, reading: bool = False) -> str:
 MODEL_SUFFIXES = (".ttl", ".rdf", ".owl", ".xml", ".jsonld")
 
 
+def _is_rdfxml(path: Path) -> bool:
+    """Whether an .xml file in a folder is RDF: Protégé keeps an XML catalog (catalog-v001.xml)
+    beside the ontology, which is not a model."""
+    with path.open("r", encoding="utf-8", errors="replace") as handle:
+        head = handle.read(4096)
+    return "http://www.w3.org/1999/02/22-rdf-syntax-ns#" in head
+
+
 def _model_files(inputs: List[Path]) -> List[Path]:
     """The files named, with a folder standing for every model file under it (I50)."""
     found: List[Path] = []
     for item in inputs:
         if item.is_dir():
-            found.extend(sorted(path for path in item.rglob("*") if path.is_file() and path.suffix.lower() in MODEL_SUFFIXES))
+            found.extend(sorted(path for path in item.rglob("*") if path.is_file() and path.suffix.lower() in MODEL_SUFFIXES
+                                and (path.suffix.lower() != ".xml" or _is_rdfxml(path))))
         else:
             found.append(item)
     if not found:
