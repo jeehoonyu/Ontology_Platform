@@ -8,7 +8,9 @@ is a link to each class, and a union of datatypes whose values one base type hol
 plain, HTML and LaTeX strings) is a property of that type. `sh:xone` is read alike. A union
 mixing classes and datatypes, or text and numbers, is still reported (30 of QUDT's, 25 of them
 its `NumericTypeUnion`, which allows text as well as numbers). A shape that is also the class it
-targets, as QUDT writes them, is now read once rather than twice. A list may now be named by
+targets, as QUDT writes them, is now read once rather than twice. `sh:hasValue` on a property
+that holds one value here (no `sh:maxCount` above 1, so 14 of QUDT's 16, the literal ones) is that value,
+required and the only one allowed. A list may now be named by
 an IRI, as QUDT names its unions, not only be a blank node.
 
   python oms/test_shacl_unions.py
@@ -43,7 +45,9 @@ q:Unit a sh:NodeShape ; sh:targetClass q:Unit ;
   sh:property [ sh:path q:scale ; sh:xone ( [ sh:datatype xsd:int ] [ sh:datatype xsd:double ] ) ; sh:maxCount 1 ] ;
   sh:property [ sh:path q:description ; sh:or q:TextUnion ; sh:maxCount 1 ] ;
   sh:property [ sh:path q:informativeReference ; sh:or ( [ sh:datatype xsd:anyURI ] [ sh:class q:Citation ] ) ] ;
-  sh:property [ sh:path q:bound ; sh:or ( [ sh:datatype xsd:string ] [ sh:datatype xsd:decimal ] ) ; sh:maxCount 1 ] .
+  sh:property [ sh:path q:bound ; sh:or ( [ sh:datatype xsd:string ] [ sh:datatype xsd:decimal ] ) ; sh:maxCount 1 ] ;
+  sh:property [ sh:path q:abbreviation ; sh:datatype xsd:string ; sh:hasValue "SI32" ; sh:maxCount 1 ] ;
+  sh:property [ sh:path q:tag ; sh:datatype xsd:string ; sh:hasValue "unit" ; sh:maxCount 3 ] .
 """
 result = oi.import_text(SHAPES, "turtle", package_id="units")
 manifest = result.manifest
@@ -57,8 +61,10 @@ check(unit["properties"]["scale"]["base_type"] == "double", "sh:xone of int or d
 check(unit["properties"]["description"]["base_type"] == "string", "a named union of three kinds of text is text",
       unit["properties"]["description"])
 notes = [(note["subject"], note["message"]) for note in result.report["notes"] if note["code"] == "CONSTRAINT_NOT_CARRIED"]
-check(sorted(subject.rsplit("/", 1)[1] for subject, _ in notes) == ["bound", "informativeReference"],
-      "a union of text and a number, or of a datatype and a class, is still reported", notes)
+check(sorted(subject.rsplit("/", 1)[1] for subject, _ in notes) == ["bound", "informativeReference", "tag"],
+      "a union of text and a number, or of a datatype and a class, is still reported, and so is a fixed value among several", notes)
+check(unit["properties"]["abbreviation"].get("enum") == ["SI32"] and unit["properties"]["abbreviation"]["required"],
+      "a fixed value of a one-value property is required and the only one allowed", unit["properties"]["abbreviation"])
 check("informativeReference" not in {link["id"] for link in manifest["link_types"]},
       "and a mixed union makes no link", manifest["link_types"])
 

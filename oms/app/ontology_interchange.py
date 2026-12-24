@@ -2707,6 +2707,16 @@ def _apply_value_shape(graph: "_Graph", target: IRI, path: IRI, property_shape: 
     members = graph.one(property_shape, SH + "in")
     if members is not None:
         spec["enum"] = [_literal_value(item) for item in graph.items(members)]
+    fixed = graph.one(property_shape, SH + "hasValue")
+    has_value_carried = False
+    if isinstance(fixed, Literal) and spec.get("base_type") != "array" and members is None:
+        # A property that holds one value here (no sh:maxCount above 1) and must hold this one
+        # (QUDT gives each of its datatypes a fixed abbreviation, `sh:hasValue "SI32"`): that
+        # value is required and is the only one allowed (I67). Of a list it says only that one
+        # of the values is this, which nothing here states, so it is still reported.
+        spec["enum"] = [_literal_value(fixed)]
+        spec["required"] = True
+        has_value_carried = True
     for key, predicate in _PAIR_PREDICATES.items():
         # Read once every property is named (I33): the other property may come later.
         for other in graph.values(property_shape, SH + predicate):
@@ -2715,7 +2725,8 @@ def _apply_value_shape(graph: "_Graph", target: IRI, path: IRI, property_shape: 
             else:
                 note("CONSTRAINT_NOT_CARRIED", path, f"sh:{predicate} names no property here; not imported")
     for predicate in ("node", "or", "and", "xone", "not", "qualifiedValueShape", "hasValue", "languageIn", "uniqueLang", "nodeKind"):
-        if predicate != union_carried and graph.one(property_shape, SH + predicate) is not None:
+        if predicate != union_carried and not (predicate == "hasValue" and has_value_carried) \
+                and graph.one(property_shape, SH + predicate) is not None:
             note("CONSTRAINT_NOT_CARRIED", path, f"sh:{predicate} has no manifest form; not imported")
 
 

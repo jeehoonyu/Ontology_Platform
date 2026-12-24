@@ -61,7 +61,7 @@ files, 0.36 MB). It imports in 0.2 s as 256 types, 134 links and 6,167 propertie
 export reads back to the same manifest. Of its 53 `sh:or` unions, 23 are carried (I67): unions of
 classes as a link to each, and unions of kinds of text as text. The other 30 are reported; 25 of
 them are `qudt:NumericTypeUnion`, which allows text as well as numbers, so no one type here holds
-its values.
+its values. Of its 16 fixed values (`sh:hasValue`), the 14 that are text are carried.
 
 ## FIBO's individuals as objects
 
