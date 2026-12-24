@@ -1328,8 +1328,10 @@ def import_package_version_rdf(package_id: str, body: PackageRdfImport, principa
 
 
 class RdfRecordsRequest(BaseModel):
-    format: Literal["turtle", "jsonld", "rdfxml"]
-    content: str = Field(min_length=1, max_length=ontology_interchange.MAX_INPUT_BYTES)
+    format: Literal["turtle", "jsonld", "rdfxml"] = "turtle"
+    content: str = Field(default="", max_length=ontology_interchange.MAX_INPUT_BYTES)
+    # Or several data files read as one (I64), as a model's individuals spread over its modules.
+    files: List[PackageRdfFile] = Field(default_factory=list, max_length=ontology_interchange.MAX_FILES)
     # Object ids are unique across the whole platform, so a second project loading the
     # same individuals gives its records a prefix (its install namespace, say).
     id_prefix: str = Field(default="", max_length=64)
@@ -1371,6 +1373,8 @@ def rdf_records(body: RdfRecordsRequest, principal: Principal = Depends(require_
     between individuals also come back as `links`, one list of `source_id`/`target_id` rows
     per link type of the file's model, for a pipeline's `link_objects` step.
     """
+    if bool(body.content) == bool(body.files):
+        raise HTTPException(status_code=422, detail="Give either content or files, not both")
     if sum(len(item.content) for item in body.model) > ontology_interchange.MAX_SET_BYTES:
         raise HTTPException(status_code=413, detail="The model files together are larger than the input limit")
     try:
@@ -1379,7 +1383,8 @@ def rdf_records(body: RdfRecordsRequest, principal: Principal = Depends(require_
             model = []
             for item in body.model:
                 model.extend(ontology_interchange.parse(item.content, item.format))
-        return ontology_interchange.triples_to_records(ontology_interchange.parse(body.content, body.format),
-                                                       id_prefix=body.id_prefix, model=model)
+        data = (ontology_interchange.parse_files([(item.content, item.format) for item in body.files]) if body.files
+                else ontology_interchange.parse(body.content, body.format))
+        return ontology_interchange.triples_to_records(data, id_prefix=body.id_prefix, model=model)
     except (ontology_interchange.InterchangeError, ValueError, RecursionError) as exc:
         raise HTTPException(status_code=422, detail={"message": "The file could not be read as " + body.format, "error": str(exc)[:500]})

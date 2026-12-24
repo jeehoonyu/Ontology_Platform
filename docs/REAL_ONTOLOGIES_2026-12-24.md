@@ -16,6 +16,7 @@ data included.
 | W3C/OGC SOSA | w3c/sdw, `ssn/rdf/sosa.ttl` | 1 | 0.03 MB | 0.01 s | 15 | 28 | 20 | 1 | 0.04 MB | exact |
 | W3C/OGC SSN with SOSA | w3c/sdw, `ssn/integrated/s*.ttl` | 5 | 0.14 MB | 0.06 s | 86 | 97 | 92 | 8 | 0.17 MB | exact |
 | EDM Council FIBO, FND and BE | edmcouncil/fibo, `FND/` and `BE/` (RDF/XML) | 107 | 2.46 MB | 0.72 s | 658 | 533 | 1,006 | 1,149 | 1.24 MB | exact |
+| EDM Council FIBO, all domains | edmcouncil/fibo, every module (191 RDF/XML files, `Metadata*`, `All*` and `About*` left out) | 191 | 12.12 MB | 6.0 s | 3,061 | 2,179 | 12,242 | none (12,706 individuals, over the 10,000 a package carries) | 4.36 MB | exact |
 | schema.org 29.2 | schemaorg/schemaorg, `data/releases/29.2/schemaorg-current-https.ttl` | 1 | 1.07 MB | 0.59 s | 907 | 1,952 | 22,057 | 518 | 3.05 MB | exact |
 | QUDT schema and units | qudt/qudt-public-repo, `src/main/rdf/schema/SCHEMA_QUDT.ttl`, `SCHEMA_QUDT-DATATYPE.ttl`, `vocab/unit/VOCAB_QUDT-UNITS-ALL.ttl` | 3 | 3.42 MB | 1.77 s | 228 | 100 | 3,214 | 3,673 | 2.24 MB | exact |
 
@@ -35,6 +36,9 @@ Through the routes, in a SQLite test database, with `ontology_cli.py`:
   run scores 76 of 100, its warnings being the three types in use with no object view or policy (I61).
 - FIBO FND and BE: `add-model --individuals` with the two folders installs 658 types and 1,149
   reference rows in 3.7 s.
+- FIBO in full has 12,706 individuals, more than the 10,000 rows a package version carries, so
+  the import reports TOO_MANY_INDIVIDUALS and carries none; `add-data` loads them as records into
+  the installed types instead.
 - QUDT schema and units: `add-model --individuals` installs 228 types and 3,673 units in 8 s.
 
 ## What the reports still say, and why
@@ -49,6 +53,28 @@ These notes remain, each for a reason in the file rather than a gap in the reade
 - `SEVERAL_VALUES`: a currency with two ISO numeric codes, a unit with two UDUNITS codes; the first
   in order is kept.
 - `DATA_RANGE_DROPPED`: schema.org lets many properties hold text or an object; the link is kept.
+
+## QUDT's SHACL schema
+
+QUDT also publishes its schema as SHACL shapes with no OWL (`src/main/rdf/schema/shacl`, four
+files, 0.36 MB). It imports in 0.2 s as 256 types, 134 links and 6,167 properties, and its Turtle
+export reads back to the same manifest. Of its 53 `sh:or` unions, 23 are carried (I67): unions of
+classes as a link to each, and unions of kinds of text as text. The other 30 are reported; 25 of
+them are `qudt:NumericTypeUnion`, which allows text as well as numbers, so no one type here holds
+its values. Of its 16 fixed values (`sh:hasValue`), the 14 that are text are carried.
+
+## FIBO's individuals as objects
+
+With all of FIBO installed (no `--individuals`), `add-data` with every module as input loads its
+individuals as objects (I64): 11,599 records give 11,237 objects and 799 links in 42 seconds,
+none failed. 13 records lack a value their type requires (a corporation without a legal name)
+and 349 are of classes FIBO uses but does not define; both are set aside and named. Of 1,308
+links, 509 are skipped and counted, where an end is an object of a subclass of the link's end
+type (decision D7) or was set aside.
+
+Those objects go back out with the installation's export (2.4 MB of Turtle, 1.3 s). Read back
+against the package's own Turtle export, they give the same 11,237 records, each with the same
+type and values, and the same 799 links (I65).
 
 ## How to repeat it
 

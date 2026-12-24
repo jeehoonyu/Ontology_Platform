@@ -46,6 +46,7 @@ caller chose.
 """
 from __future__ import annotations
 
+import contextvars
 import hashlib
 import json
 import re
@@ -980,11 +981,7 @@ class _TurtleParser:
         return self.triples
 
     def resolve(self, iri: str) -> str:
-        if self.base and not re.match(r"^[A-Za-z][A-Za-z0-9+.\-]*:", iri):
-            if iri.startswith("#"):
-                return self.base.split("#", 1)[0] + iri
-            return self.base.rsplit("/", 1)[0] + "/" + iri if "/" in self.base else self.base + iri
-        return iri
+        return resolve_iri(self.base, iri) if self.base else iri
 
     def statement(self) -> None:
         kind, _ = self.peek()
@@ -1128,6 +1125,99 @@ _KNOWN_CONTEXTS: Dict[str, Dict[str, Any]] = {
 }
 
 
+_SCHEME = re.compile(r"^[A-Za-z][A-Za-z0-9+.\-]*:")
+_IRI_PARTS = re.compile(r"^(?:([^:/?#]+):)?(?://([^/?#]*))?([^?#]*)(?:\?([^#]*))?(?:#(.*))?$", re.S)
+
+
+def _remove_dot_segments(path: str) -> str:
+    """RFC 3986 section 5.2.4, walked with an index rather than by copying the rest of the path
+    at each step, which a long crafted IRI turned into minutes of CPU. Each output entry is a
+    segment with its leading slash, so removing the last segment is one pop."""
+    if "." not in path:
+        return path
+    output: List[str] = []
+    i, n = 0, len(path)
+    while i < n:
+        if path.startswith("../", i):
+            i += 3
+        elif path.startswith("./", i):
+            i += 2
+        elif path.startswith("/./", i):
+            i += 2
+        elif path.startswith("/.", i) and i + 2 == n:
+            i += 1
+            path, n = path[:i] + "/", i + 1  # "/." at the end becomes "/"; only at the end, so once
+        elif path.startswith("/../", i):
+            i += 3
+            if output:
+                output.pop()
+        elif path.startswith("/..", i) and i + 3 == n:
+            if output:
+                output.pop()
+            path, n, i = "/", 1, 0  # likewise once, at the end
+        elif n - i <= 2 and path[i:] in (".", ".."):
+            i = n
+        else:
+            end = path.find("/", i + 1 if path[i] == "/" else i)
+            end = n if end < 0 else end
+            output.append(path[i:end])
+            i = end
+    return "".join(output)
+
+
+def resolve_iri(base: Optional[str], reference: str) -> str:
+    """A relative reference resolved against a base IRI, by RFC 3986 section 5.2 (I66).
+
+    Every scheme is resolved alike, so a `urn:`, `tag:` or `file:` base works as `http:` does
+    (Python's urljoin leaves schemes it does not know unresolved). With no base, or an absolute
+    reference, the reference is returned as it is."""
+    if not base:
+        return reference
+    if _SCHEME.match(reference):
+        return _join_parts(*_strict(reference))
+    scheme, authority, path, query, fragment = _IRI_PARTS.match(base).groups()
+    r_scheme, r_authority, r_path, r_query, r_fragment = _IRI_PARTS.match(reference).groups()
+    if r_scheme is not None:
+        # Text before a colon that is no scheme (`a_b:c`, a prefix nobody declared) is not cut
+        # off: it is kept as the start of a relative path, as urljoin kept it.
+        r_path = f"{r_scheme}:{r_path}" if r_authority is None else r_path
+        if r_authority is not None:
+            return reference
+    if r_authority is not None:
+        authority, path, query = r_authority, _remove_dot_segments(r_path), r_query
+    elif r_path == "":
+        query = r_query if r_query is not None else query
+    else:
+        if r_path.startswith("/"):
+            path = _remove_dot_segments(r_path)
+        else:
+            if authority is not None and path == "":
+                merged = "/" + r_path
+            else:
+                merged = path[:path.rfind("/") + 1] + r_path
+            path = _remove_dot_segments(merged)
+        query = r_query
+    return _join_parts(scheme, authority, path, query, r_fragment)
+
+
+def _strict(reference: str) -> Tuple[Optional[str], ...]:
+    scheme, authority, path, query, fragment = _IRI_PARTS.match(reference).groups()
+    return scheme, authority, _remove_dot_segments(path), query, fragment
+
+
+def _join_parts(scheme: Optional[str], authority: Optional[str], path: str, query: Optional[str], fragment: Optional[str]) -> str:
+    """RFC 3986 section 5.3."""
+    text = f"{scheme}:" if scheme is not None else ""
+    if authority is not None:
+        text += "//" + authority
+    text += path
+    if query is not None:
+        text += "?" + query
+    if fragment is not None:
+        text += "#" + fragment
+    return text
+
+
 def parse_jsonld(text: str) -> List[Triple]:
     if len(text.encode("utf-8")) > MAX_INPUT_BYTES:
         raise InterchangeError("Input is larger than 5 MB")
@@ -1229,7 +1319,16 @@ def parse_jsonld(text: str) -> List[Triple]:
     def _node_ref(value: str, context: Dict[str, Any]) -> Union[IRI, BNode]:
         if value.startswith("_:"):
             return BNode("u" + value[2:])
-        return IRI(expand(value, context))
+        # A node's id is a compact IRI, an absolute one, or relative to the document's @base
+        # (I66); @vocab names properties and types, not nodes.
+        prefix, sep, local = value.partition(":")
+        if sep and not local.startswith("//") and prefix in context:
+            # A prefix is a term that maps to an IRI, written out or as a term definition.
+            target = context[prefix].get("@id") if isinstance(context[prefix], dict) else context[prefix]
+            if isinstance(target, str):
+                return IRI(target + local)
+        base = context.get("@base")
+        return IRI(resolve_iri(base, value) if isinstance(base, str) and base else value)
 
     def node(item: Dict[str, Any], context: Dict[str, Any], depth: int) -> Union[IRI, BNode]:
         if depth > MAX_DEPTH:
@@ -1289,6 +1388,11 @@ _DOCTYPE = re.compile(r"\A(\ufeff?\s*(?:<\?xml[^>]*\?>)?\s*(?:" + _COMMENT + r"\
 _ENTITY = re.compile(r"<!ENTITY\s+([A-Za-z_][\w.-]*)\s+(?:\"([^\"]*)\"|'([^']*)')\s*>")
 _XML_PREDEFINED = {"amp", "lt", "gt", "quot", "apos"}
 MAX_ENTITIES = 1000
+# The file itself is held to MAX_INPUT_BYTES; its namespace abbreviations may lengthen it to four
+# times that, the size a set of files may reach (I63). FIBO's list of the world's markets, 4.75 MB
+# as published, is about 6 MB expanded. Each value is plain text of 2,000 characters at most and
+# refers to nothing, so the growth stays linear in the file.
+MAX_EXPANDED_BYTES = 4 * 5 * 1024 * 1024
 
 
 def _expand_prefix_entities(text: str) -> str:
@@ -1326,8 +1430,15 @@ def _expand_prefix_entities(text: str) -> str:
         size += len(parts[index].encode("utf-8")) + sum(len(entities[found.group(1)].encode("utf-8")) - len(found.group(0))
                                                         for found in references.finditer(parts[index]))
     size += sum(len(parts[index].encode("utf-8")) for index in range(1, len(parts), 2))
-    if size > MAX_INPUT_BYTES:
-        raise InterchangeError(f"Input is larger than {MAX_INPUT_BYTES} bytes once its entities are expanded")
+    if size > MAX_EXPANDED_BYTES:
+        raise InterchangeError(f"Input is larger than {MAX_EXPANDED_BYTES} bytes once its entities are expanded")
+    budget = _EXPANSION_BUDGET.get()
+    if budget is not None:
+        # The files of one set share one allowance for growth, so 500 files cannot each grow
+        # to the ceiling.
+        budget[0] -= max(0, size - len(text.encode("utf-8")))
+        if budget[0] < 0:
+            raise InterchangeError(f"The files together grow by more than {MAX_EXPANDED_BYTES} bytes once their entities are expanded")
     for index in range(0, len(parts), 2):
         parts[index] = references.sub(lambda found: entities[found.group(1)], parts[index])
     return match.group(1) + "".join(parts)
@@ -1344,7 +1455,6 @@ def parse_rdfxml(text: str) -> List[Triple]:
     declaration is refused rather than expanded, because the caller chooses the file.
     """
     import xml.etree.ElementTree as ElementTree
-    from urllib.parse import urljoin
 
     if len(text.encode("utf-8")) > MAX_INPUT_BYTES:
         raise InterchangeError(f"Input is larger than {MAX_INPUT_BYTES} bytes")
@@ -1374,11 +1484,11 @@ def parse_rdfxml(text: str) -> List[Triple]:
         return BNode(f"x{counter[0]}")
 
     def resolve(base: Optional[str], reference: str) -> IRI:
-        return IRI(urljoin(base, reference) if base else reference)
+        return IRI(resolve_iri(base, reference) if base else reference)
 
     def scope(element: Any, base: Optional[str], lang: Optional[str]) -> Tuple[Optional[str], Optional[str]]:
         if XML_NS + "base" in element.attrib:
-            base = urljoin(base, element.attrib[XML_NS + "base"]) if base else element.attrib[XML_NS + "base"]
+            base = resolve_iri(base, element.attrib[XML_NS + "base"]) if base else element.attrib[XML_NS + "base"]
         if XML_NS + "lang" in element.attrib:
             lang = element.attrib[XML_NS + "lang"].lower() or None
         return base, lang
@@ -1512,7 +1622,10 @@ class _Graph:
     def items(self, head: Term) -> List[Term]:
         out: List[Term] = []
         seen = set()
-        while isinstance(head, BNode) and head not in seen:
+        # A list is usually a blank node, but may be named (QUDT names its unions, as
+        # `qudt:TextTypeUnion`, and refers to them from many shapes) (I67).
+        while (isinstance(head, BNode) or (isinstance(head, IRI) and head.value != RDF_NIL
+                                           and self.one(head, RDF_FIRST) is not None)) and head not in seen:
             seen.add(head)
             first = self.one(head, RDF_FIRST)
             if first is not None:
@@ -1691,6 +1804,9 @@ class ImportResult:
     report: Dict[str, Any]
     # The SKOS concept schemes read as object types (I34): type id -> (scheme, its concepts).
     skos: Optional[Dict[str, Tuple[IRI, List[IRI]]]] = None
+    # Each imported class's IRI and the object type id it became (I64), so records name their
+    # classes as the model does even where two classes share a local name.
+    class_ids: Optional[Dict[str, str]] = None
 
 
 TITLE_CANDIDATES = ("name", "title", "label", "displayName", "display_name", "prefLabel", "fullName", "full_name")
@@ -2090,7 +2206,9 @@ def triples_to_manifest(triples: List[Triple], *, package_id: str) -> ImportResu
         targets = [target for target in graph.values(shape, SH + "targetClass") if isinstance(target, IRI)]
         if isinstance(shape, IRI) and shape in new_types:
             targets.append(shape)
-        for target in targets:
+        # A shape that is also the class it targets (`q:Unit a sh:NodeShape ; sh:targetClass
+        # q:Unit`, as QUDT writes) is read once, not twice.
+        for target in dict.fromkeys(targets):
             if target not in new_types:
                 continue
             for property_shape in graph.values(shape, SH + "property"):
@@ -2289,7 +2407,8 @@ def triples_to_manifest(triples: List[Triple], *, package_id: str) -> ImportResu
         manifest.pop("dependencies")
         if any(key == "dependencies" for key in _stored_keys(graph)):
             manifest["dependencies"] = []
-    return ImportResult(manifest, report, skos or None)
+    return ImportResult(manifest, report, skos or None,
+                        {iri.value: type_id for iri, type_id in class_ids.items() if isinstance(iri, IRI)})
 
 
 # ---------------------------------------------------------------------------
@@ -2444,33 +2563,84 @@ def _apply_property_shape(graph: _Graph, target: IRI, property_shape: Term, new_
         status = None
     target_class = graph.one(property_shape, SH + "class")
     max_count = _number(graph.one(property_shape, SH + "maxCount"))
+    # sh:or (or sh:xone) of alternatives that each name only a class, or only a datatype (I67):
+    # QUDT writes `sh:or ([sh:class qudt:Datatype] [sh:class qudt:EnumeratedValue])` and
+    # `sh:or ([sh:datatype xsd:integer] [sh:datatype xsd:decimal])`. Classes give a link to
+    # each; datatypes give the one base type that holds every alternative's values. Any other
+    # union is reported as before.
+    union_classes: List[IRI] = []
+    union_type: Optional[str] = None
+    union_carried = None
+    if target_class is None and graph.one(property_shape, SH + "datatype") is None:
+        for keyword in ("or", "xone"):
+            head = graph.one(property_shape, SH + keyword)
+            if head is None:
+                continue
+            alternatives = graph.items(head)
+            classes = [graph.one(item, SH + "class") for item in alternatives]
+            datatypes = [graph.one(item, SH + "datatype") for item in alternatives]
+            if alternatives and all(isinstance(item, IRI) for item in classes) and not any(datatypes):
+                union_classes, union_carried = [item for item in classes if isinstance(item, IRI)], keyword
+            elif alternatives and all(isinstance(item, IRI) for item in datatypes) and not any(classes):
+                bases = [base_type_for(item.value) or "string" for item in datatypes if isinstance(item, IRI)]
+                runtime = {_runtime_type(base) for base in bases}
+                if len(set(bases)) == 1:
+                    union_type = bases[0]
+                elif runtime == {"string"}:
+                    union_type = "string"
+                elif runtime <= {"integer", "number"}:
+                    union_type = "decimal" if "decimal" in bases or not ({"float", "double"} & set(bases)) else "double"
+                if union_type is not None:
+                    union_carried = keyword
+            break
+    if union_classes:
+        for alternative in union_classes:
+            if alternative not in new_types:
+                note("CLASS_NOT_IMPORTED", path, f"sh:class {alternative.value} is not a class in this file")
+                continue
+            _link_for_class(graph, target, path, alternative, max_count, class_ids, links, link_ids, link_by_prop)
+        return
     if isinstance(target_class, IRI):
         if target_class not in new_types:
             note("CLASS_NOT_IMPORTED", path, f"sh:class {target_class.value} is not a class in this file")
             return
-        source_id, target_id = class_ids[target], class_ids[target_class]
-        existing = link_by_prop.get((path, source_id, target_id))  # type: ignore[call-overload]
-        first = link_by_prop.get(path)
-        if existing is None and first is not None and first["source_object_type_id"] == source_id \
-                and _is_subclass(graph, target_class, first["target_object_type_id"], class_ids):
-            existing = first  # the same class narrowing the property's range: one link
-        if existing is None:
-            # A link for each class that a shape or a restriction gives the property (I55): a
-            # subclass's restriction is its own link, since a link here joins exact types.
-            plain = local_name(path.value)
-            link_id = _api_name(plain if first is None else f"{plain}_{source_id}_{target_id}", link_ids, "link")
-            existing = {"id": link_id, "display_name": _name_of(graph, path) or plain,
-                        "description": _description(graph, path),
-                        "source_object_type_id": source_id, "target_object_type_id": target_id,
-                        "cardinality": "MANY_TO_ONE" if max_count == 1 else "MANY_TO_MANY"}
-            links.append(existing)
-            link_by_prop.setdefault(path, existing)
-            link_by_prop[(path, source_id, target_id)] = existing  # type: ignore[index]
-        elif max_count == 1 and existing["cardinality"] == "MANY_TO_MANY":
-            existing["cardinality"] = "MANY_TO_ONE"
-        elif max_count == 1 and existing["cardinality"] == "ONE_TO_MANY":
-            existing["cardinality"] = "ONE_TO_ONE"
+        _link_for_class(graph, target, path, target_class, max_count, class_ids, links, link_ids, link_by_prop)
         return
+    _apply_value_shape(graph, target, path, property_shape, status, max_count, union_type, union_carried, new_types,
+                       class_ids, property_specs, property_names, note, names_by_owner, pair_rules)
+
+
+def _link_for_class(graph: "_Graph", target: IRI, path: IRI, target_class: IRI, max_count: Any, class_ids: Dict[IRI, str],
+                    links: List[Dict[str, Any]], link_ids: set, link_by_prop: Dict[Any, Dict[str, Any]]) -> None:
+    source_id, target_id = class_ids[target], class_ids[target_class]
+    existing = link_by_prop.get((path, source_id, target_id))  # type: ignore[call-overload]
+    first = link_by_prop.get(path)
+    if existing is None and first is not None and first["source_object_type_id"] == source_id \
+            and _is_subclass(graph, target_class, first["target_object_type_id"], class_ids):
+        existing = first  # the same class narrowing the property's range: one link
+    if existing is None:
+        # A link for each class that a shape or a restriction gives the property (I55): a
+        # subclass's restriction is its own link, since a link here joins exact types.
+        plain = local_name(path.value)
+        link_id = _api_name(plain if first is None else f"{plain}_{source_id}_{target_id}", link_ids, "link")
+        existing = {"id": link_id, "display_name": _name_of(graph, path) or plain,
+                    "description": _description(graph, path),
+                    "source_object_type_id": source_id, "target_object_type_id": target_id,
+                    "cardinality": "MANY_TO_ONE" if max_count == 1 else "MANY_TO_MANY"}
+        links.append(existing)
+        link_by_prop.setdefault(path, existing)
+        link_by_prop[(path, source_id, target_id)] = existing  # type: ignore[index]
+    elif max_count == 1 and existing["cardinality"] == "MANY_TO_MANY":
+        existing["cardinality"] = "MANY_TO_ONE"
+    elif max_count == 1 and existing["cardinality"] == "ONE_TO_MANY":
+        existing["cardinality"] = "ONE_TO_ONE"
+
+
+def _apply_value_shape(graph: "_Graph", target: IRI, path: IRI, property_shape: Term, status: Optional[str], max_count: Any,
+                       union_type: Optional[str], union_carried: Optional[str], new_types: Dict[IRI, Dict[str, Any]],
+                       class_ids: Dict[IRI, str], property_specs: Dict[Tuple[IRI, str], Dict[str, Any]],
+                       property_names: Dict[Tuple[IRI, IRI], str], note, names_by_owner: Optional[Dict[Any, set]],
+                       pair_rules: Optional[List[Tuple[IRI, IRI, str, IRI]]]) -> None:
     name = property_names.get((target, path))
     if name is None:
         if names_by_owner is None:
@@ -2493,6 +2663,9 @@ def _apply_property_shape(graph: _Graph, target: IRI, property_shape: Term, new_
             base_type = "string"
         spec["base_type"] = base_type
         spec["type"] = _runtime_type(base_type)
+    elif union_type is not None:
+        spec["base_type"] = union_type
+        spec["type"] = _runtime_type(union_type)
     many_json = max_count is None and isinstance(datatype, IRI) and datatype.value == RDF_JSON and spec.get("base_type") == "json"
     if (max_count is not None and max_count > 1) or many_json:
         spec["base_type"] = "array"
@@ -2534,6 +2707,16 @@ def _apply_property_shape(graph: _Graph, target: IRI, property_shape: Term, new_
     members = graph.one(property_shape, SH + "in")
     if members is not None:
         spec["enum"] = [_literal_value(item) for item in graph.items(members)]
+    fixed = graph.one(property_shape, SH + "hasValue")
+    has_value_carried = False
+    if isinstance(fixed, Literal) and spec.get("base_type") != "array" and members is None:
+        # A property that holds one value here (no sh:maxCount above 1) and must hold this one
+        # (QUDT gives each of its datatypes a fixed abbreviation, `sh:hasValue "SI32"`): that
+        # value is required and is the only one allowed (I67). Of a list it says only that one
+        # of the values is this, which nothing here states, so it is still reported.
+        spec["enum"] = [_literal_value(fixed)]
+        spec["required"] = True
+        has_value_carried = True
     for key, predicate in _PAIR_PREDICATES.items():
         # Read once every property is named (I33): the other property may come later.
         for other in graph.values(property_shape, SH + predicate):
@@ -2542,7 +2725,8 @@ def _apply_property_shape(graph: _Graph, target: IRI, property_shape: Term, new_
             else:
                 note("CONSTRAINT_NOT_CARRIED", path, f"sh:{predicate} names no property here; not imported")
     for predicate in ("node", "or", "and", "xone", "not", "qualifiedValueShape", "hasValue", "languageIn", "uniqueLang", "nodeKind"):
-        if graph.one(property_shape, SH + predicate) is not None:
+        if predicate != union_carried and not (predicate == "hasValue" and has_value_carried) \
+                and graph.one(property_shape, SH + predicate) is not None:
             note("CONSTRAINT_NOT_CARRIED", path, f"sh:{predicate} has no manifest form; not imported")
 
 
@@ -2572,17 +2756,19 @@ def _same_schema(iri: str) -> str:
     return "http://schema.org/" + iri[len("https://schema.org/"):] if iri.startswith("https://schema.org/") else iri
 
 
-def _model_link_index(triples: List[Triple], graph: "_Graph") -> Dict[Tuple[str, str, str], Tuple[str, bool]]:
+def _model_link_index(triples: List[Triple], graph: "_Graph",
+                      manifest: Optional[Dict[str, Any]] = None) -> Dict[Tuple[str, str, str], Tuple[str, bool]]:
     """(property IRI, source class name, target class name) -> (link type id, reversed).
 
     Read from the model given with the data, so a link record names the link type the schema
     import made: the inverse of an imported property maps onto that link type with its ends
     swapped. A file with no model in it gives an empty index.
     """
-    try:
-        manifest = triples_to_manifest(triples, package_id="records").manifest
-    except InterchangeError:
-        return {}
+    if manifest is None:
+        try:
+            manifest = triples_to_manifest(triples, package_id="records").manifest
+        except InterchangeError:
+            return {}
     # Each property by its local name, read once (a link's id is the name, or the name followed
     # by its two ends when the property gives several links).
     by_name: Dict[str, List[IRI]] = {}
@@ -2682,7 +2868,9 @@ def _name_nested_nodes(triples: List[Triple]) -> List[Triple]:
     return [(swap(subject), predicate, swap(obj)) for subject, predicate, obj in triples]
 
 
-def triples_to_records(triples: List[Triple], *, id_prefix: str = "", model: Optional[List[Triple]] = None) -> Dict[str, Any]:
+def triples_to_records(triples: List[Triple], *, id_prefix: str = "", model: Optional[List[Triple]] = None,
+                       manifest: Optional[Dict[str, Any]] = None, class_ids: Optional[Dict[str, str]] = None,
+                       as_objects: bool = True, several_out: Optional[set] = None) -> Dict[str, Any]:
     """The individuals of `triples` as records, and the references between them as link rows.
 
     `model`, when given, is the model the data was written against, read from its own files
@@ -2703,19 +2891,33 @@ def triples_to_records(triples: List[Triple], *, id_prefix: str = "", model: Opt
         schema_graph = _Graph(schema_triples)
     else:
         schema_triples, schema_graph = triples, graph
+    # The model, read once: its links name the link rows, and its type ids name the record
+    # classes, so a record lands on the type the model gave its class even where two classes
+    # share a local name (I64). A class the model has no type for is named as before.
+    if manifest is None or class_ids is None or model:
+        try:
+            model_result: Optional[ImportResult] = triples_to_manifest(schema_triples, package_id="records")
+        except InterchangeError:
+            model_result = None
+        if model_result is not None:
+            manifest, class_ids = model_result.manifest, model_result.class_ids
+    known = {_same_schema(iri): type_id for iri, type_id in (class_ids or {}).items()}
     class_iris = {subject for subject in graph.subjects_of_type(OWL + "Class", RDFS + "Class") if isinstance(subject, IRI)}
-    taken: set = set()
-    class_names: Dict[str, str] = {}
+    taken: set = set(known.values())
+    class_names: Dict[str, str] = dict(known)
 
     def class_name(iri: str) -> str:
         if iri not in class_names:
             class_names[iri] = _api_name(local_name(iri), taken, "Type")
         return class_names[iri]
 
-    for iri in sorted(class_iris, key=lambda term: term.value):
-        class_name(iri.value)
     individuals = [subject for subject in graph.by_subject if isinstance(subject, IRI)
                    and (graph.types(subject) - SCHEMA_TYPES) and subject not in class_iris]
+    # Classes are named in IRI order, as a model names them, whether the data declares them or
+    # only uses them; naming them as individuals meet them could swap two that share a name (I64).
+    used = {kind for subject in individuals for kind in graph.types(subject) - SCHEMA_TYPES}
+    for iri in sorted({term.value for term in class_iris} | used):
+        class_name(iri)
     if len(individuals) > MAX_RECORDS:
         raise InterchangeError(f"More than {MAX_RECORDS} individuals; split the file")
     notes = []
@@ -2734,9 +2936,17 @@ def triples_to_records(triples: List[Triple], *, id_prefix: str = "", model: Opt
                           "message": f"Another individual already has the id {base!r}; this one is {candidate!r}"})
         used_ids.add(candidate)
         ids[subject] = candidate
-    link_index = _model_link_index(schema_triples, schema_graph)
+    # `manifest`, when the caller has just read the same triples as a model, saves reading them twice.
+    link_index = _model_link_index(schema_triples, schema_graph, manifest)
+
+    ancestry: Dict[str, List[str]] = {}
 
     def with_ancestors(type_iri: str) -> List[str]:
+        if type_iri not in ancestry:
+            ancestry[type_iri] = _ancestors(type_iri)
+        return ancestry[type_iri]
+
+    def _ancestors(type_iri: str) -> List[str]:
         # An individual typed with a subclass takes part in its superclasses' links.
         names, seen, stack = [], set(), [_same_schema(type_iri)]
         while stack:
@@ -2756,20 +2966,52 @@ def triples_to_records(triples: List[Triple], *, id_prefix: str = "", model: Opt
                 if found is not None:
                     return found
         return None
+    several_types: List[str] = []
+    several_values: set = several_out if several_out is not None else set()
+
+    def _one_type(kinds: List[str], subject: IRI) -> List[str]:
+        """An object here has one type, so an individual of several classes gives one record (I64):
+        of the classes it is typed with, the most specific (no other of them is its subclass),
+        and of several such one the model has a type for before one it has not (an individual
+        FIBO also types with another ontology's class lands on FIBO's), then the first by name;
+        the others are reported."""
+        if len(kinds) < 2:
+            return kinds
+        named = {kind: set(with_ancestors(kind)[1:]) for kind in kinds}
+        specific = [kind for kind in kinds if not any(class_name(kind) in named[other] for other in kinds if other != kind)]
+        chosen = sorted(specific or kinds, key=lambda kind: (class_name(kind) not in model_types, class_name(kind)))[:1]
+        if len(specific) > 1:
+            several_types.append(f"{ids[subject]} ({', '.join(sorted(class_name(kind) for kind in specific))})")
+        return chosen
+
+    model_types = {item["id"] for item in (manifest or {}).get("object_types") or []}
+    # Each individual's types, chosen once, so a link's target is matched on the type its own
+    # record has, not on a type it was not given.
+    typed: Dict[IRI, List[str]] = {}
+    for subject in sorted(individuals, key=lambda term: term.value):
+        kinds = sorted(graph.types(subject) - SCHEMA_TYPES)
+        # Reference data keeps a row in each class (a code list's entry may be in two); an
+        # object has one type.
+        typed[subject] = _one_type(kinds, subject) if as_objects else kinds
     records: Dict[str, List[Dict[str, Any]]] = {}
     links: Dict[str, List[Dict[str, Any]]] = {}
     link_seen: set = set()
     unmatched_links: Dict[str, int] = {}
     untyped_values = 0
     for subject in sorted(individuals, key=lambda term: term.value):
-        types = sorted(graph.types(subject) - SCHEMA_TYPES)
-        for type_iri in types:
+        for type_iri in typed[subject]:
             owner = class_name(type_iri)
             record: Dict[str, Any] = {"id": ids[subject], "_iri": subject.value}
             for predicate, values in sorted(graph.by_subject[subject].items()):
                 if predicate == RDF_TYPE:
                     continue
-                key = _api_name(_property_local(predicate, owner), {"id", "_iri"}, "property")
+                local = _property_local(predicate, owner)
+                if local == "id" and len(values) == 1 and isinstance(values[0], Literal) \
+                        and values[0].lexical in (record["id"], _record_id(subject.value)):
+                    # The object's own id, as this platform's export writes it (I59): the
+                    # record's id already, not a second property (I65).
+                    continue
+                key = _api_name(local, {"id", "_iri"}, "property")
                 converted = []
                 for value in values:
                     if isinstance(value, Literal):
@@ -2777,7 +3019,7 @@ def triples_to_records(triples: List[Triple], *, id_prefix: str = "", model: Opt
                     elif isinstance(value, IRI):
                         converted.append(ids.get(value, value.value))
                         if value in ids:
-                            matches = [found for target_type in sorted(graph.types(value) - SCHEMA_TYPES)
+                            matches = [found for target_type in typed[value]
                                        if (found := find_link(predicate, type_iri, target_type)) is not None]
                             if not matches:
                                 unmatched_links[predicate] = unmatched_links.get(predicate, 0) + 1
@@ -2790,7 +3032,37 @@ def triples_to_records(triples: List[Triple], *, id_prefix: str = "", model: Opt
                     else:
                         untyped_values += 1
                 record[key] = converted[0] if len(converted) == 1 else converted
+                if len(converted) > 1:
+                    # Several values, as opposed to one value that is itself a list (an rdf:JSON
+                    # array): only these are cut to one below.
+                    several_values.add((owner, record["id"], key))
             records.setdefault(owner, []).append(record)
+    if as_objects and manifest:
+        # A property the model gives one value, given several in the data (FIBO gives a
+        # currency two numeric codes): the first in order is kept, as for reference data
+        # (I58), so the record loads; the holders are reported (I64).
+        declared = {item["id"]: item.get("properties") or {} for item in manifest.get("object_types") or []}
+        for owner, rows in sorted(records.items()):
+            specs, key = declared.get(owner) or {}, next((item.get("primary_key") for item in manifest.get("object_types") or []
+                                                         if item["id"] == owner), None)
+            several: Dict[str, List[str]] = {}
+            for row in rows:
+                for name, value in list(row.items()):
+                    if ((owner, row.get("id"), name) in several_values and name in specs and name != key
+                            and property_base_type(specs[name]) != "array"):
+                        if not value:
+                            row.pop(name)
+                            continue
+                        row[name] = sorted(value, key=str)[0]
+                        several.setdefault(name, []).append(str(row.get("id")))
+            for name, holders in sorted(several.items()):
+                notes.append({"code": "SEVERAL_VALUES", "subject": owner,
+                              "message": f"{len(holders)} individual(s) ({', '.join(holders[:5])}) give several values of {name}, "
+                                         "which holds one; the first in order was kept"})
+    if several_types:
+        notes.append({"code": "SEVERAL_TYPES", "subject": "",
+                      "message": f"{len(several_types)} individual(s) are of several unrelated classes, and an object here has one type; "
+                                 f"each became a record of the first by name: {', '.join(several_types[:5])}"})
     if untyped_values:
         notes.append({"code": "BLANK_NODE_VALUES", "subject": "", "message": f"{untyped_values} value(s) were blank nodes, which have no record form; left out"})
     for predicate, count in sorted(unmatched_links.items()):
@@ -3134,7 +3406,9 @@ def individuals_as_reference_data(triples: List[Triple], result: ImportResult) -
     manifest = result.manifest
     if manifest.get("reference_data"):
         return result
-    records = triples_to_records(triples)
+    several_values: set = set()
+    records = triples_to_records(triples, manifest=manifest, class_ids=result.class_ids, as_objects=False,
+                                 several_out=several_values)
     types = {item["id"]: item for item in manifest.get("object_types") or []}
     notes = [note for note in result.report.get("notes") or [] if note.get("code") != "INDIVIDUALS_SKIPPED"]
     blocks: List[Dict[str, Any]] = []
@@ -3157,7 +3431,7 @@ def individuals_as_reference_data(triples: List[Triple], result: ImportResult) -
             dropped.update(name for name in row if name not in declared and not name.startswith("_") and name != "id")
             for name, value in list(values.items()):
                 spec = item["properties"].get(name) or {}
-                if isinstance(value, list) and property_base_type(spec) != "array" and name != key:
+                if (class_name, row.get("id"), name) in several_values and property_base_type(spec) != "array" and name != key:
                     # A property that holds one value, given several (FIBO gives a currency two
                     # numeric codes): the first in order is kept and the rest reported (I58).
                     if not value:
@@ -3213,6 +3487,32 @@ MAX_FILES = 500  # FIBO in full is a few hundred modules
 MAX_SET_BYTES = 4 * MAX_INPUT_BYTES
 
 
+_EXPANSION_BUDGET: "contextvars.ContextVar[Optional[List[int]]]" = contextvars.ContextVar("expansion_budget", default=None)
+
+
+def parse_files(files: List[Tuple[str, str]]) -> List[Triple]:
+    """Several RDF files as one graph (I50): each file's blank nodes kept apart from the other
+    files', and a statement two files share counted once."""
+    if len(files) > MAX_FILES:
+        raise InterchangeError(f"At most {MAX_FILES} files are read together")
+    if sum(len(text.encode("utf-8")) for text, _ in files) > MAX_SET_BYTES:
+        raise InterchangeError(f"The files together are larger than {MAX_SET_BYTES} bytes")
+    merged: Dict[Triple, None] = {}
+    token = _EXPANSION_BUDGET.set([MAX_EXPANDED_BYTES])
+    try:
+        for index, (text, fmt) in enumerate(files):
+            def scoped(term: Term) -> Term:
+                return BNode(f"f{index}.{term.label}") if isinstance(term, BNode) else term
+            try:
+                for subject, predicate, obj in parse(text, fmt):
+                    merged.setdefault((scoped(subject), predicate, scoped(obj)), None)
+            except InterchangeError as exc:
+                raise InterchangeError(f"File {index + 1}: {exc}") from None
+    finally:
+        _EXPANSION_BUDGET.reset(token)
+    return list(merged)
+
+
 def import_texts(files: List[Tuple[str, str]], *, package_id: str, individuals: bool = False) -> ImportResult:
     """Several files read as one model (I50): a modular ontology such as FIBO, whose modules
     owl:import one another, arrives whole, with each owl:imports of a file in the set followed.
@@ -3230,16 +3530,7 @@ def import_texts(files: List[Tuple[str, str]], *, package_id: str, individuals: 
         return import_text(files[0][0], files[0][1], package_id=package_id, individuals=individuals)
     if any(fmt == "jsonschema" for _, fmt in files):
         raise InterchangeError("JSON Schema files are imported one at a time")
-    merged: Dict[Triple, None] = {}
-    for index, (text, fmt) in enumerate(files):
-        def scoped(term: Term) -> Term:
-            return BNode(f"f{index}.{term.label}") if isinstance(term, BNode) else term
-        try:
-            for subject, predicate, obj in parse(text, fmt):
-                merged.setdefault((scoped(subject), predicate, scoped(obj)), None)
-        except InterchangeError as exc:
-            raise InterchangeError(f"File {index + 1}: {exc}") from None
-    triples = list(merged)
+    triples = parse_files(files)
     result = triples_to_manifest(triples, package_id=package_id)
     result.report["files"] = len(files)
     return individuals_as_reference_data(triples, result) if individuals else result

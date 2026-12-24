@@ -87,6 +87,8 @@ back = oi.triples_to_records(oi.parse_turtle(exported["content"]), model=oi.pars
 trades = {row["id"]: row for row in back["records"]["Trade"]}
 check(trades["desk1:t1"]["tradeDate"] == "2026-12-24" and trades["desk1:t1"]["quantity"] == 100 and trades["desk1:t1"]["settled"] is True
       and trades["desk1:t2"]["price"] == 99.5, "read back with the model, each value keeps its datatype and its object its id", trades)
+check(all(set(row) <= {"id", "_iri", "tradeDate", "quantity", "price", "settled", "bookedBy"} for row in trades.values()),
+      "I65: the id the export writes as a property is read back as the record's id, not as id_2", trades)
 check(back["records"]["Desk"][0]["name"] == "Rates desk", "a property declared on a superclass is read back under its own name",
       back["records"]["Desk"])
 check(back["links"] == {"bookedBy": [{"source_id": "desk1:t1", "target_id": "desk1:rates"}, {"source_id": "desk1:t2", "target_id": "desk1:rates"}]},
