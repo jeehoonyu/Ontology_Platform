@@ -10,6 +10,11 @@ the order below; the rest stays in this document with its state.
 
 ## Where things stand
 
+At the end of 24 December (UTC 12:37), P1 to P62 are on master through release PRs 70, 73,
+77 and 81; P7 and P8 wait for decisions D5 and D6, and D2 to D9 wait for Jeehoon. The list
+below is how things stood when the plan was written, kept as its starting point.
+
+
 - Interchange (GOAL_ONTOLOGY_INTERCHANGE I1 to I21) is met. A model in OWL 2 + SHACL or
   JSON Schema becomes a package. A package installs into a project under a namespace. The
   model's data becomes objects and links, and an upgrade is checked against stored data.
@@ -194,6 +199,7 @@ exception only if a comparison test shows a difference the design does not descr
 | P60 | Done: I77 | `test_jsonschema_documents.py` (19 checks); SchemaStore import and round trip unchanged (1,072 and 1,069), 10 more types |
 | Review 9 (P59 and P60) | Done: 4 defects fixed. A root named like a definition merged with it (now `<name>_root`); the records route capped package ids at 100 characters where packages allow 120; an enum of several kinds took 1 and 0 for true and false; such an enum exported with `type: object`, which no value meets | `test_jsonschema_documents.py` (23 checks) |
 | P61 | Done: I78 | `test_jsonschema_all_of.py` (17 checks); SchemaStore 1,072 import and 1,069 round trip, 221 more properties; 751 Pydantic models and the platform's OpenAPI round-trip exactly |
+| Review 10 (P61) | Done: no defect. Two minor effects, the same as for `allOf` before it: two definitions that each name the other beside their own properties merge in the order read, and a chain deeper than 64 merges partly | `test_jsonschema_all_of.py` (17 checks) |
 | P62 | Done | `test_ontology_health.py` and the four health bounds tests; FIBO with its 11,237 objects: score 0, `sound_share` 0.8996 |
 | Review | A separate reviewer read P13 to P26 and found six defects; all six are fixed with tests: duplicates set by an earlier update in the same transaction (I38), control characters in RDF/XML (I42), list lengths in OWL data ranges and optional lists turned required (I41), SKOS and unique-shape lookups that grew with the square of the file (I34, I38), and the panel guessing `.json` differently from the CLI (I40) | the tests named in each item |
 | Review 2 | A separate reviewer read P27 to P38 and found six defects; all are fixed with tests: a run of comments before an RDF/XML root that made the DOCTYPE pattern take exponential time (I49), a CDATA marker in a comment that stopped entity expansion (I49), nested objects of two parents with the same local name merged into one record (I54), a licence that is not a writable IRI breaking the Turtle and RDF/XML export (I44), a key inherited down more than 64 levels naming an undeclared property and a type with no properties key gaining one (I52). Also from the review: list items named by position, schema.org's `id` and `type` aliases, plain-text `owl:deprecated \"true\"`, a body ceiling on the import routes (`app/body_limits.py`), and the panel no longer keeping a stale file | the tests named in each item; `test_model_file_sets.py` for the ceiling |
