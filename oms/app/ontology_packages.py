@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import Integer, JSON, String, UniqueConstraint, func
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
-from . import models, models_action, ontology_core, ontology_interchange, ontology_package_diff, ontology_pitfalls, semantic_scope, tenancy
+from . import models, models_action, ontology_core, ontology_interchange, ontology_package_diff, ontology_pitfalls, pattern_rules, property_pairs, semantic_scope, tenancy
 from .database import Base, get_db
 from .production_auth import Principal, require_permission
 
@@ -218,10 +218,15 @@ def _validate_manifest(db: Session, manifest: Dict[str, Any]) -> Dict[str, Any]:
             pattern = spec.get("pattern")
             if pattern:
                 try:
-                    re.compile(str(pattern))
+                    pattern_rules.compile_pattern(pattern, spec.get("pattern_flags"))
                 except re.error:
                     issues.append({"severity": "ERROR", "path": f"object_types[{index}].properties.{name}.pattern",
                                    "message": "Pattern is not a valid regular expression"})
+                except ValueError as exc:
+                    issues.append({"severity": "ERROR", "path": f"object_types[{index}].properties.{name}.pattern_flags",
+                                   "message": str(exc)})
+            for message in property_pairs.declaration_errors(name, spec, properties):
+                issues.append({"severity": "ERROR", "path": f"object_types[{index}].properties.{name}", "message": message})
         title_key = row.get("title_key")
         if title_key is not None and (not isinstance(title_key, str) or title_key not in properties):
             issues.append({"severity": "ERROR", "path": f"object_types[{index}].title_key", "message": "Title key must reference a declared property"})
@@ -1202,14 +1207,15 @@ def export_package_version(package_id: str, version: str, principal: Principal =
 # JSON-LD, and a version made from such a file. The mapping lives in ontology_interchange.
 
 @router.get("/ontology-packages/{package_id}/versions/{version}/export/rdf")
-def export_package_version_rdf(package_id: str, version: str, format: str = Query("turtle", pattern="^(turtle|jsonld)$"),
+def export_package_version_rdf(package_id: str, version: str, format: str = Query("turtle", pattern="^(turtle|jsonld|rdfxml)$"),
                                principal: Principal = Depends(require_permission("export")), db: Session = Depends(get_db)):
     package = _package(db, package_id)
     tenancy.assert_project_permission(db, principal, package.owning_project_id, "export")
     row = _version(db, package_id, version)
     content = ontology_interchange.export_manifest(row.manifest or {}, package_id=package_id, version=version, fmt=format)
     return {
-        "format": format, "media_type": "text/turtle" if format == "turtle" else "application/ld+json",
+        "format": format,
+        "media_type": {"turtle": "text/turtle", "jsonld": "application/ld+json", "rdfxml": "application/rdf+xml"}[format],
         "package_id": package_id, "version": version, "checksum": row.checksum,
         "base_iri": ontology_interchange.package_base(package_id, version), "content": content,
     }

@@ -4,10 +4,14 @@ import {
   captureOntologyPackageVersion,
   createOntologyPackage,
   getOntologyPackage,
+  importOntologyPackageVersion,
   installOntologyPackageVersion,
   listOntologyPackages,
   listTenancyProjects,
+  modelFileFormat,
   publishOntologyPackageVersion,
+  type ImportNote,
+  type ModelFileFormat,
   type OntologyPackageSummary,
   type OntologyPackageVersionSummary,
   type TenancyProject
@@ -34,6 +38,11 @@ export interface PackageForm {
   targetProjectId: string;
   version: string;
   namespace: string;
+  /** A model file chosen to import as the new version (OWL, SHACL, RDF/XML or JSON Schema). */
+  modelFileName: string;
+  modelFileText: string;
+  modelFormat: ModelFileFormat;
+  carryIndividuals: boolean;
 }
 
 export const NEW_PACKAGE_FORM: PackageForm = {
@@ -41,7 +50,11 @@ export const NEW_PACKAGE_FORM: PackageForm = {
   projectId: "",
   targetProjectId: "",
   version: "1.0.0",
-  namespace: "operations"
+  namespace: "operations",
+  modelFileName: "",
+  modelFileText: "",
+  modelFormat: "turtle",
+  carryIndividuals: false
 };
 
 interface OntologyPackagePanelProps {
@@ -57,12 +70,20 @@ export function OntologyPackagePanel({ objectTypeId, objectTypeName, form, onFor
   const [detail, setDetail] = useState<OntologyPackageSummary | null>(null);
   const [status, setStatus] = useState("");
   const [busy, setBusy] = useState(false);
+  const [importNotes, setImportNotes] = useState<ImportNote[]>([]);
   const { selectedPackageId, projectId, targetProjectId, version, namespace } = form;
   const setSelectedPackageId = (value: string) => onForm((current) => ({ ...current, selectedPackageId: value }));
   const setProjectId = (value: string) => onForm((current) => ({ ...current, projectId: value }));
   const setTargetProjectId = (value: string) => onForm((current) => ({ ...current, targetProjectId: value }));
   const setVersion = (value: string) => onForm((current) => ({ ...current, version: value }));
   const setNamespace = (value: string) => onForm((current) => ({ ...current, namespace: value }));
+  const { modelFileName, modelFileText, modelFormat, carryIndividuals } = form;
+
+  async function chooseModelFile(file: File | undefined) {
+    if (!file) return;
+    const text = await file.text();
+    onForm((current) => ({ ...current, modelFileName: file.name, modelFileText: text, modelFormat: modelFileFormat(file.name) }));
+  }
 
   async function reload() {
     const nextProjects = await listTenancyProjects();
@@ -134,6 +155,27 @@ export function OntologyPackagePanel({ objectTypeId, objectTypeName, form, onFor
                 <div className="package-summary-row"><StatusBadge value={detail?.status || "LOADING"} intent={intentOf(LIFECYCLE, detail?.status || "LOADING")} /><span>{detail?.version_count || 0} versions</span><span>{detail?.active_installations || 0} installs</span></div>
                 <label>New version<input value={version} onChange={(event) => setVersion(event.target.value)} placeholder="1.0.0" /></label>
                 <button disabled={busy || !objectTypeId} onClick={() => run(() => captureOntologyPackageVersion(selectedPackageId, version, objectTypeId), `Captured ${version}`)}>Capture selected type</button>
+                <div className="package-import-form">
+                  <label>Model file<input type="file" accept=".ttl,.jsonld,.rdf,.owl,.xml,.json" onChange={(event) => void chooseModelFile(event.target.files?.[0])} /></label>
+                  <label>Format<select value={modelFormat} onChange={(event) => onForm((current) => ({ ...current, modelFormat: event.target.value as ModelFileFormat }))}>
+                    <option value="turtle">Turtle (OWL, SHACL, SKOS)</option>
+                    <option value="rdfxml">RDF/XML (.owl, .rdf)</option>
+                    <option value="jsonld">JSON-LD</option>
+                    <option value="jsonschema">JSON Schema</option>
+                  </select></label>
+                  <label className="checkbox-field"><input type="checkbox" checked={carryIndividuals} onChange={(event) => onForm((current) => ({ ...current, carryIndividuals: event.target.checked }))} />Bring the file's individuals as reference data</label>
+                  <button disabled={busy || !modelFileText || !version} onClick={() => run(async () => {
+                    const imported = await importOntologyPackageVersion(selectedPackageId, version, modelFormat, modelFileText, carryIndividuals);
+                    setImportNotes(imported.import_report?.notes ?? []);
+                  }, `Imported ${modelFileName || "the file"} as ${version}`)}>Import file as {version || "a version"}</button>
+                  {importNotes.length ? (
+                    <ul className="package-import-notes" aria-label="What the import reported">
+                      {groupNotes(importNotes).map(([code, notes]) => (
+                        <li key={code}><strong>{code}</strong> {notes.length > 1 ? `(${notes.length}) ` : ""}{notes[0].message}</li>
+                      ))}
+                    </ul>
+                  ) : null}
+                </div>
                 {latestDraft ? <PackageVersionRow version={latestDraft} actionLabel="Publish" disabled={busy} onAction={() => run(() => publishOntologyPackageVersion(selectedPackageId, latestDraft), `Published ${latestDraft.version}`)} /> : null}
                 {publishedVersion ? (
                   <div className="package-install-form">
@@ -150,6 +192,13 @@ export function OntologyPackagePanel({ objectTypeId, objectTypeName, form, onFor
       </div>
     </Panel>
   );
+}
+
+/** The import's notes by kind: one line per code, with how many there were and the first one's words. */
+function groupNotes(notes: ImportNote[]): Array<[string, ImportNote[]]> {
+  const grouped = new Map<string, ImportNote[]>();
+  for (const item of notes) grouped.set(item.code, [...(grouped.get(item.code) ?? []), item]);
+  return [...grouped.entries()];
 }
 
 function PackageVersionRow({ version, actionLabel, disabled, onAction }: { version: OntologyPackageVersionSummary; actionLabel: string; disabled: boolean; onAction: () => void }) {

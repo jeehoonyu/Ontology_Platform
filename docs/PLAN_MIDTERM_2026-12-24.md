@@ -46,6 +46,20 @@ the order below; the rest stays in this document with its state.
 | P10 | **Read RDF/XML (I25).** Added 24 December. OWL 2 requires a conformant tool to read RDF/XML, and Protégé saves it by default; the reader took only Turtle and JSON-LD. | An ontology published as `.owl` or `.rdf` imports without converting it first. | `test_rdfxml_reader.py`: the same model in Turtle and RDF/XML gives the same graph and manifest. | No |
 | P11 | **Strict bounds (I26).** Added 24 December. An import dropped SHACL's and JSON Schema's exclusive bounds, so "a price above zero" admitted zero. | A shared model's rules survive the import exactly. | `test_exclusive_bounds.py` across writes, health, exports, imports and diff. | No |
 | P12 | **A code list in OWL arrives with its rows (I27).** Added 24 December. An import skipped every individual, so a currency list needed a second load. | Opting in turns the file's individuals into the package's reference data. | `test_package_reference_data.py`. | No |
+| P13 | **Pattern flags (I28).** Added 24 December. An import dropped `sh:flags`, so a case-insensitive rule became case-sensitive. | A shared model's text rules survive the import exactly. | `test_pattern_flags.py`. | No |
+| P14 | **OWL restrictions (I29).** Added 24 December. Protégé states cardinality with `owl:Restriction`; the importer read only SHACL, so such a model arrived with nothing required. | Ontologies written in Protégé keep their required properties and one-to-one links. | `test_owl_restrictions.py`, in Turtle and RDF/XML. | No |
+| P15 | **Add a model with one command (I31).** Added 24 December. Bringing another project's model in took five calls. | The second and third projects come in with `add-model`. | `test_add_model.py`, through the app. | No |
+| P16 | **Large models (I32).** Added 24 December. A 1,500-class model took 14 seconds to read. | Industry ontologies of thousands of classes can be imported. | `test_interchange_scaling.py` counts comparisons. | No |
+| P17 | **Rules between two properties (I33).** Added 24 December. SHACL's sh:lessThan and its three siblings were dropped, and nothing here could say that an end follows a start. | Date ranges, valid-from and valid-to, and similar rules hold on every write and are counted on stored data. | `test_property_pairs.py`. | No |
+| P18 | **SKOS code lists (I34).** Added 24 December. A code list in SKOS imported as nothing. | Currency, country and sector lists published in SKOS arrive as types with their rows. | `test_skos_schemes.py`, through `add-model`. | No |
+| P19 | **OWL datatype restrictions (I35).** Added 24 December. Protégé's `xsd:integer[> 0]` and enumerated ranges arrived as plain text, silently. | A model's value rules arrive with it whichever of OWL or SHACL states them. | `test_owl_datatype_ranges.py`. | No |
+| P20 | **OWL keys (I36).** Added 24 December. owl:hasKey was ignored both ways. | A model's identifying property arrives as the type's key. | `test_owl_keys.py`. | No |
+| P21 | **Honest import reports (I37).** Added 24 December. Equivalent classes and property characteristics were dropped silently, and two property kinds were miscounted as data. | An import report lists everything the file said that did not arrive. | `test_import_reports.py`. | No |
+| P22 | **Unique properties (I38).** Added 24 December. An LEI or ISIN could be held by two objects. | Identifiers stay identifiers on every write path. | `test_unique_properties.py`, including a batch in one transaction. | No |
+| P23 | **Value rules in OWL terms (I39).** Added 24 December. The export stated rules in SHACL only. | Protégé and OWL reasoners see the same rules as SHACL tools. | `test_owl_datatype_ranges.py`, on the OWL triples alone. | No |
+| P24 | **Import a model file from the screen (I40).** Added 24 December. Only the CLI could bring a file in. | Someone without a terminal adds another project's model. | Typecheck, build and the UI audits; no browser run here. | No |
+| P25 | **List lengths and the registry's JSON Schema (I41).** Added 24 December. A list's length was exported with the wrong SHACL meaning and dropped by two imports. | Item counts on lists survive every format. | `test_list_lengths.py`. | No |
+| P26 | **Write RDF/XML (I42).** Added 24 December. The export wrote Turtle and JSON-LD only. | Tools that read only RDF/XML take the platform's models. | `test_rdfxml_writer.py`, statement for statement against Turtle. | No |
 
 Order and why: P1 and P2 come first because they finish what the 22 December goal started:
 projects that depend on each other, and upgrades that say what they change. P3 is already
@@ -86,3 +100,18 @@ exception only if a comparison test shows a difference the design does not descr
 | P10 | Done: I25 | `test_rdfxml_reader.py` (23 checks) |
 | P11 | Done: I26 | `test_exclusive_bounds.py` (21 checks) |
 | P12 | Done: I27 | `test_package_reference_data.py` (76 checks) |
+| P13 | Done: I28 | `test_pattern_flags.py` (27 checks) |
+| P14 | Done: I29, and I30 for the export | `test_owl_restrictions.py` (14 checks) |
+| P15 | Done: I31 | `test_add_model.py` (10 checks) |
+| P16 | Done: I32; the export of a large model is still over the 5 MB import limit (noted under Limits) | `test_interchange_scaling.py` (7 checks) |
+| P17 | Done: I33. The property editor's constraint panel now sets strict bounds, pattern flags and the four pair rules (typechecked and built; not opened in a browser here) | `test_property_pairs.py` (46 checks) |
+| P18 | Done: I34 | `test_skos_schemes.py` (9 checks) |
+| P19 | Done: I35 | `test_owl_datatype_ranges.py` (10 checks) |
+| P20 | Done: I36 | `test_owl_keys.py` (7 checks) |
+| P21 | Done: I37 | `test_import_reports.py` (7 checks) |
+| P22 | Done: I38, also read and written as SHACL's inverse-path idiom | `test_unique_properties.py` (23 checks) |
+| P23 | Done: I39 | `test_owl_datatype_ranges.py` (12 checks) |
+| P24 | Done: I40; not opened in a browser here | typecheck, build, inert-controls and truncation audits |
+| P25 | Done: I41 | `test_list_lengths.py` (9 checks) |
+| P26 | Done: I42 | `test_rdfxml_writer.py` (9 checks) |
+| Review | A separate reviewer read P13 to P26 and found six defects; all six are fixed with tests: duplicates set by an earlier update in the same transaction (I38), control characters in RDF/XML (I42), list lengths in OWL data ranges and optional lists turned required (I41), SKOS and unique-shape lookups that grew with the square of the file (I34, I38), and the panel guessing `.json` differently from the CLI (I40) | the tests named in each item |

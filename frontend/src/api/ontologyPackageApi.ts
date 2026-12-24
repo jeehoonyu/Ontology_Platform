@@ -90,3 +90,34 @@ export function installOntologyPackageVersion(packageId: string, version: string
     namespace
   });
 }
+
+export type ModelFileFormat = "turtle" | "jsonld" | "rdfxml" | "jsonschema";
+
+export interface ImportNote {
+  code: string;
+  subject?: string;
+  message: string;
+}
+
+export interface ImportedVersion extends OntologyPackageVersionSummary {
+  import_report?: { notes?: ImportNote[]; object_types?: number; link_types?: number; reference_rows?: number };
+}
+
+/** The format a model file's name suggests, as the CLI reads it (I25). */
+export function modelFileFormat(fileName: string): ModelFileFormat {
+  const lower = fileName.toLowerCase();
+  if (lower.endsWith(".rdf") || lower.endsWith(".owl") || lower.endsWith(".xml")) return "rdfxml";
+  if (lower.endsWith(".schema.json")) return "jsonschema";
+  if (lower.endsWith(".jsonld") || lower.endsWith(".json")) return "jsonld";
+  return "turtle";
+}
+
+export function importOntologyPackageVersion(packageId: string, version: string, format: ModelFileFormat, content: string,
+                                             individuals: boolean): Promise<ImportedVersion> {
+  return postJson<ImportedVersion>(`/ontology-packages/${encodeURIComponent(packageId)}/versions/import-rdf`, {
+    version,
+    format,
+    content,
+    individuals_as_reference_data: individuals
+  });
+}
