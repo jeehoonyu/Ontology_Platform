@@ -53,7 +53,7 @@ def upgrade() -> None:
     if sa.inspect(bind).has_table(DELIVERIES):
         return
     op.create_table(
-        DELIVERIES,
+        "wh_deliveries",
         sa.Column("id", sa.String(), primary_key=True),
         sa.Column("project_id", sa.String(), nullable=False, server_default="default"),
         sa.Column("webhook_id", sa.String(), sa.ForeignKey("wh_webhooks.id"), nullable=False),
