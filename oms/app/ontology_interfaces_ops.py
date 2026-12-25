@@ -24,7 +24,7 @@ from .database import Base, get_db
 from . import models, models_action, ontology_interfaces, production_auth, property_masking, semantic_scope, tenancy
 from .ontology_interfaces import OntologyInterface, SharedPropertyType, VALID_BASE_TYPES  # noqa: F401  (read-only reuse)
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import String, Integer, JSON, Boolean, Float, ForeignKey, or_
+from sqlalchemy import String, Integer, JSON, Boolean, Float, ForeignKey, or_, true
 from sqlalchemy.orm import Mapped, mapped_column, Session
 from pydantic import BaseModel, ConfigDict, Field
 from typing import Optional, List, Any, Dict
@@ -756,16 +756,12 @@ def query_objects(
         object_type_ids_searched.append(impl.object_type_id)
         mappings = impl.property_mappings or {}
 
-        instance_query = db.query(models.ObjectInstance).filter(
-            models.ObjectInstance.object_type_id == impl.object_type_id
-        )
         # Instances carry their own project. An object type readable in one
         # project must not surface rows another project wrote against it.
-        if allowed_projects is not None:
-            instance_query = instance_query.filter(
-                models.ObjectInstance.project_id.in_(allowed_projects)
-            )
-        instances = instance_query.all()
+        instances = db.query(models.ObjectInstance).filter(
+            models.ObjectInstance.object_type_id == impl.object_type_id,
+            true() if allowed_projects is None else models.ObjectInstance.project_id.in_(allowed_projects),
+        ).all()
 
         for inst in instances:
             inst_props = inst.properties or {}

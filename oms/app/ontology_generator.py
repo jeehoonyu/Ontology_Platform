@@ -473,7 +473,6 @@ def _apply_draft(db: Session, row: OntologyGeneratorDraft, body: ApplyRequest, *
         }
         for prop in included
     }
-    object_properties["__manager"] = {"project_id": project_id}
     obj_type = db.get(models.ObjectType, object_type_id)
     if obj_type:
         if obj_type.project_id != project_id:

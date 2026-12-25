@@ -75,6 +75,9 @@ class SharedPropertyType(Base):
     base_type: Mapped[str] = mapped_column(String)  # string/integer/double/boolean/date/timestamp/geo
     description: Mapped[Optional[str]] = mapped_column(String, nullable=True)
     constraints: Mapped[dict] = mapped_column(JSON, default=dict)
+    # Empty for a shared property type every project may apply, as every one was before
+    # migration 0077; a project id for that project's own (C1, as interfaces in D2).
+    project_id: Mapped[Optional[str]] = mapped_column(String, nullable=True, index=True)
     created_at: Mapped[int] = mapped_column(Integer)
 
 
@@ -143,9 +146,35 @@ def visible_interfaces(db: Session, principal: production_auth.Principal, projec
     return query.filter(or_(shared, OntologyInterface.project_id.in_(sorted(projects))))
 
 
-def usable_from(interface: "OntologyInterface", project_id: Optional[str]) -> bool:
-    """Whether something of `project_id` (None for a shared interface) may build on the
-    interface: a shared interface serves every project, a project's own serves only it."""
+def shared_property_type_for(db: Session, principal: production_auth.Principal, spt_id: str,
+                             permission: str = "view") -> "SharedPropertyType":
+    """A shared property type the caller may use: one with no project for anyone the route
+    admits, a project's own for a caller with `permission` on that project (C1)."""
+    row = db.get(SharedPropertyType, spt_id)
+    if not row:
+        raise HTTPException(status_code=404, detail=f"SharedPropertyType '{spt_id}' not found")
+    if row.project_id:
+        semantic_scope.assert_project(db, principal, row.project_id, permission)
+    return row
+
+
+def visible_shared_property_types(db: Session, principal: production_auth.Principal,
+                                  project_id: Optional[str] = None):
+    """The shared property types with no project, with the project's own: of the one named, if
+    the caller may view it, else of every project the caller may view."""
+    projects = semantic_scope.visible_projects(db, principal, project_id, "view")
+    query = db.query(SharedPropertyType)
+    shared = SharedPropertyType.project_id.is_(None)
+    if projects is None:
+        return query
+    if not projects:
+        return query.filter(shared)
+    return query.filter(or_(shared, SharedPropertyType.project_id.in_(sorted(projects))))
+
+
+def usable_from(interface, project_id: Optional[str]) -> bool:
+    """Whether something of `project_id` may build on an interface or a shared property type:
+    one with no project serves every project, a project's own serves only it."""
     return not interface.project_id or interface.project_id == project_id
 
 
@@ -159,6 +188,8 @@ class SharedPropertyTypeCreate(BaseModel):
     base_type: str
     description: Optional[str] = None
     constraints: Dict[str, Any] = Field(default_factory=dict)
+    # Empty for a property type every project shares; a project id for that project's own (C1).
+    project_id: Optional[str] = Field(default=None, max_length=200)
 
 
 class SharedPropertyTypeRead(BaseModel):
@@ -169,6 +200,7 @@ class SharedPropertyTypeRead(BaseModel):
     base_type: str
     description: Optional[str] = None
     constraints: Dict[str, Any]
+    project_id: Optional[str] = None
     created_at: int
 
 
@@ -248,9 +280,11 @@ def create_shared_property_type(
             status_code=422,
             detail=f"base_type must be one of {sorted(VALID_BASE_TYPES)}",
         )
+    if body.project_id:
+        semantic_scope.assert_project(db, principal, body.project_id, "edit")
     spt_id = body.id or uuid.uuid4().hex
-    existing = db.query(SharedPropertyType).filter(SharedPropertyType.id == spt_id).first()
-    if existing:
+    # An id is one namespace across projects, so a taken id is refused whoever holds it.
+    if db.get(SharedPropertyType, spt_id) is not None:
         raise HTTPException(status_code=400, detail="SharedPropertyType already exists")
 
     row = SharedPropertyType(
@@ -259,6 +293,7 @@ def create_shared_property_type(
         base_type=body.base_type,
         description=body.description,
         constraints=body.constraints,
+        project_id=body.project_id or None,
         created_at=int(time.time()),
     )
     db.add(row)
@@ -276,8 +311,13 @@ def create_shared_property_type(
 
 
 @router.get("/shared-property-types", response_model=List[SharedPropertyTypeRead])
-def list_shared_property_types(db: Session = Depends(get_db)):
-    return db.query(SharedPropertyType).order_by(SharedPropertyType.display_name).all()
+def list_shared_property_types(
+    project_id: Optional[str] = None,
+    db: Session = Depends(get_db),
+    principal: production_auth.Principal = Depends(production_auth.require_permission("view")),
+):
+    return visible_shared_property_types(db, principal, project_id).order_by(
+        SharedPropertyType.display_name).all()
 
 
 # ---------------------------------------------------------------------------
@@ -301,9 +341,7 @@ def apply_shared_property_type(
     ObjectType.properties[property_name] and is LOCKED so it tracks the governed
     definition rather than a free-form per-object override.
     """
-    spt = db.query(SharedPropertyType).filter(SharedPropertyType.id == spt_id).first()
-    if not spt:
-        raise HTTPException(status_code=404, detail=f"SharedPropertyType '{spt_id}' not found")
+    spt = shared_property_type_for(db, principal, spt_id)
 
     # `object_type_id` arrives in the request body. The router's `edit` permission is a
     # tier check -- `require_permission` calls `principal.allows(...)` with no project
@@ -311,6 +349,11 @@ def apply_shared_property_type(
     # with `edit` in their own project rewrote another project's property schema and marked
     # it locked. T2 of GOAL_TENANCY_2026-08-27.
     ot = semantic_scope.object_type_for(db, principal, body.object_type_id, "edit")
+    if not usable_from(spt, semantic_scope.object_type_project(ot)):
+        raise HTTPException(
+            status_code=422,
+            detail=f"Shared property type '{spt_id}' belongs to project '{spt.project_id}' "
+                   f"and cannot be applied to a type of another project")
 
     # Reject re-applying to a property that is already locked by another SPT.
     existing = db.query(SptApplication).filter(
@@ -389,9 +432,7 @@ def detach_shared_property_type(
     property. Unlocks the property (clears the lock flag + shared linkage) but
     leaves the materialized metadata in place so the property is not lost.
     """
-    spt = db.query(SharedPropertyType).filter(SharedPropertyType.id == spt_id).first()
-    if not spt:
-        raise HTTPException(status_code=404, detail=f"SharedPropertyType '{spt_id}' not found")
+    spt = shared_property_type_for(db, principal, spt_id)
 
     # The object type is checked before the application is looked up: in the other order a
     # 404 or 403 told any caller whether another project's property was locked to this type.
@@ -456,9 +497,7 @@ def list_shared_property_type_consumers(
     A shared property type is shared by every project, so its consumers are other projects'
     object types; each is listed only to a caller who could read that type directly.
     """
-    spt = db.query(SharedPropertyType).filter(SharedPropertyType.id == spt_id).first()
-    if not spt:
-        raise HTTPException(status_code=404, detail=f"SharedPropertyType '{spt_id}' not found")
+    spt = shared_property_type_for(db, principal, spt_id)
     query = db.query(SptApplication).filter(SptApplication.shared_property_type_id == spt_id)
     projects = tenancy.accessible_project_ids(db, semantic_scope.effective_principal(principal), "view")
     if projects is not None:
