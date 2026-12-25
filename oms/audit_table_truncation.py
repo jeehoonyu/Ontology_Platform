@@ -689,6 +689,15 @@ DELIBERATE_CUTS: Dict[str, str] = {
         "the twenty most recent places kept in this browser, every list the recents keep passing through "
         "one cap; an older one is forgotten, not hidden, and the sidebar says how many of the twenty it "
         "shows and shows them all on request",
+    "cut:AssistChat.tsx::earlierOf::turns":
+        "the earlier turns sent to the model beside a new question, the last six; every turn stays drawn "
+        "in the conversation, so nothing a person reads is cut",
+    "cut:AssistChat.tsx::earlierOf::turn.text":
+        "each earlier turn's text as sent to the model, its first 1,500 characters; the conversation draws "
+        "every turn whole, so nothing a person reads is cut",
+    "cut:assistApi.ts::listModelAgents::agents":
+        "a batch of agents whose tool configuration is read at once; every batch is read in turn, so every "
+        "agent reaches the picker",
 }
 
 # Filters of a hidden set that draw nothing. Each is declared here with the reason,
@@ -1342,6 +1351,14 @@ WINDOWS: Dict[str, Dict[str, Any]] = {
         "screen": "workspaces/PipelineBuilder.tsx",
         "state": {"gap": "Pipeline Outputs draws the 5 builds the canvas loads, with nothing said"}},
     # --- not applicable: nothing a person reads as a set -----------------------------------------------------
+    "assist-pending-approvals": {
+        "claims": ["request:api/assistApi.ts::listPendingApprovals::GET /approvals::limit"],
+        "screen": "components/shell/AssistChat.tsx",
+        "state": {"na": "read only to learn whether the caller may decide the proposals the turn just made, the newest pending approvals; no row of the list is drawn"}},
+    "agent-default-provider": {
+        "claims": ["cap:aip_agents._agent_provider::.limit(50)"],
+        "screen": "components/shell/AssistChat.tsx",
+        "state": {"na": "a lookup for the project's default model provider among its first 50 active providers by id; the answer is one provider, not a list anyone reads"}},
     "alert-evaluation": {
         "claims": ["request:api/opsApi.ts::evaluateAlerts::POST /ops/alerts/evaluate::limit"],
         "screen": "workspaces/OpsWorkspace.tsx",

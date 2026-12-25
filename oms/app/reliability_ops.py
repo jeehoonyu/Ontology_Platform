@@ -99,6 +99,9 @@ class ReliabilitySnapshot(Base):
     snapshot_type: Mapped[str] = mapped_column(String, index=True)
     status: Mapped[str] = mapped_column(String, default="PASS", index=True)
     metrics: Mapped[dict] = mapped_column(JSON, default=dict)
+    # The project the summary was asked for; empty for a summary across every project the
+    # caller views, which `metrics["projects"]` then lists (migration 0077, C1).
+    project_id: Mapped[Optional[str]] = mapped_column(String, nullable=True, index=True)
     created_at: Mapped[int] = mapped_column(Integer)
 
 
@@ -768,10 +771,16 @@ def run_backfill(backfill_id: str, body: BackfillRunRequest = BackfillRunRequest
 
 
 @router.get("/reliability/summary")
-def reliability_summary(db: Session = Depends(get_db), principal: production_auth.Principal = _caller()):
-    """Counts and recent runs from the projects the caller views, not every tenant's."""
+def reliability_summary(project_id: Optional[str] = None, db: Session = Depends(get_db),
+                        principal: production_auth.Principal = _caller()):
+    """Counts and recent runs from the projects the caller views, not every tenant's, or from
+    the one project named."""
     _ensure_tables(db)
-    projects = _viewable(db, principal)
+    if project_id:
+        _reachable(db, principal, project_id, "view", "project")
+        projects: Optional[set] = {project_id}
+    else:
+        projects = _viewable(db, principal)
 
     def scoped(model):
         return _in_projects(db.query(model), model.project_id, projects)
@@ -789,7 +798,9 @@ def reliability_summary(db: Session = Depends(get_db), principal: production_aut
             "latest_contract_status": dict(status_counts),
             "backfills": scoped(BackfillPlan).count(),
             "lineage_impact_runs": scoped(LineageImpactRun).count(),
+            "projects": sorted(projects) if projects is not None else "all",
         },
+        project_id=project_id or None,
         created_at=_now(),
     )
     # The lists are built before the commit, which expires every run, plan and impact loaded

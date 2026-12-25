@@ -3,7 +3,7 @@ import re
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
 from fastapi import HTTPException
-from sqlalchemy import or_
+from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
 from . import models, object_writes
@@ -1016,7 +1016,14 @@ def sentinel_summary(db: Session, *, projects: Optional[Set[str]] = None, mask: 
         query = db.query(models.ObjectInstance).filter(models.ObjectInstance.object_type_id == object_type_id)
         return query if projects is None else query.filter(models.ObjectInstance.project_id.in_(projects))
 
-    counts = {object_type_id: of_type(object_type_id).count() for object_type_id in SENTINEL_OBJECT_TYPES}
+    # Every type's count from one grouped statement, in place of one count per type
+    # (ten statements of one shape, K10). Inactive objects count, as they did.
+    grouped = db.query(models.ObjectInstance.object_type_id, func.count(models.ObjectInstance.id)).filter(
+        models.ObjectInstance.object_type_id.in_(list(SENTINEL_OBJECT_TYPES)))
+    if projects is not None:
+        grouped = grouped.filter(models.ObjectInstance.project_id.in_(projects))
+    found = dict(grouped.group_by(models.ObjectInstance.object_type_id).all())
+    counts = {object_type_id: int(found.get(object_type_id, 0)) for object_type_id in SENTINEL_OBJECT_TYPES}
     open_cases = []
     for item in of_type("sentinel_case").all():
         props = _object_payload(item, mask)["properties"]

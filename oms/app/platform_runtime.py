@@ -2810,8 +2810,12 @@ def _require_job_lease(db: Session, row: PlatformJob, token: str) -> PlatformJob
     return lease
 
 
-def _release_job_lease(db: Session, job_id: str) -> None:
-    lease = _lease_for_job(db, job_id)
+def _release_job_lease(db: Session, job_id: str, lease: Optional[PlatformJobLease] = None) -> None:
+    """Delete a job's lease. A caller that has just read and checked it passes it in,
+    rather than paying for the same read again (R13: `run-next` read one job's lease
+    eight times in a request)."""
+    if lease is None or lease.job_id != job_id:
+        lease = _lease_for_job(db, job_id)
     if lease:
         db.delete(lease)
 
@@ -3060,7 +3064,18 @@ def _checkpoint_without_values(checkpoint: Dict[str, Any]) -> Dict[str, Any]:
     return shown
 
 
-def _job_dict(row: PlatformJob, db: Optional[Session] = None) -> Dict[str, Any]:
+_LEASE_UNREAD = object()
+
+
+def _lease_view(lease: Optional[PlatformJobLease]) -> Optional[Dict[str, Any]]:
+    return None if not lease else {"worker_id": lease.worker_id, "claimed_at": lease.claimed_at,
+                                   "heartbeat_at": lease.heartbeat_at, "expires_at": lease.expires_at}
+
+
+def _job_dict(row: PlatformJob, db: Optional[Session] = None, lease: Any = _LEASE_UNREAD) -> Dict[str, Any]:
+    """A job as the API returns it. `lease` is the lease's view when the caller already
+    knows it -- the one it just wrote, or None for one it just released -- so the
+    response does not re-read what this request decided."""
     result = {column: getattr(row, column) for column in ("id", "project_id", "job_type", "status", "actor", "subject_type", "subject_id", "payload", "result", "error", "attempt", "progress", "created_at", "updated_at", "started_at", "completed_at")}
     result["payload"] = {key: value for key, value in (row.payload or {}).items() if key != "__execution"}
     checkpoint = result["payload"].get("industrial_decision_checkpoint")
@@ -3071,8 +3086,7 @@ def _job_dict(row: PlatformJob, db: Optional[Session] = None) -> Dict[str, Any]:
         if key in result["payload"]:
             result[key] = result["payload"][key]
     if db:
-        lease = _lease_for_job(db, row.id)
-        result["lease"] = None if not lease else {"worker_id": lease.worker_id, "claimed_at": lease.claimed_at, "heartbeat_at": lease.heartbeat_at, "expires_at": lease.expires_at}
+        result["lease"] = _lease_view(_lease_for_job(db, row.id)) if lease is _LEASE_UNREAD else lease
         result["dependencies"] = [
             {"id": dependency.id, "job_type": dependency.job_type, "status": dependency.status}
             for dependency in _dependency_rows(db, row)
@@ -3224,8 +3238,9 @@ def heartbeat_job(job_id: str, body: JobHeartbeatRequest, principal: Principal =
     _job_event(db, row, "job.progress", {"progress": body.progress, "message": body.message, "metrics": body.metrics})
     from . import runtime_observability
     runtime_observability.record_job_progress(db, row, body.message, body.metrics)
+    written = _lease_view(lease)
     db.commit()
-    return _job_dict(row, db)
+    return _job_dict(row, db, lease=written)
 
 
 @router.post("/jobs/{job_id}/complete")
@@ -3245,11 +3260,11 @@ def complete_job(job_id: str, body: JobCompleteRequest, principal: Principal = D
     _job_event(db, row, "job.succeeded", {"worker_id": lease.worker_id, "duration_seconds": max(0, now - (row.started_at or now))})
     from . import runtime_observability
     runtime_observability.record_job_terminal(db, row, "SUCCEEDED", body.result)
-    _release_job_lease(db, row.id)
+    _release_job_lease(db, row.id, lease)
     _audit(db, principal.id, "job.succeeded", "platform_job", row.id, {"job_type": row.job_type, "attempt": row.attempt})
     _release_blocked_jobs(db)
     db.commit()
-    return _job_dict(row, db)
+    return _job_dict(row, db, lease=None)  # released above, in this transaction
 
 
 @router.post("/jobs/{job_id}/fail")

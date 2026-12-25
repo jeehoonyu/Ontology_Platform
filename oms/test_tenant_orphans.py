@@ -52,11 +52,11 @@ check("ArtifactRevision" not in orphans,
 check("ObjectInstance" not in orphans,
       "a table carrying project_id outright is never untenanted", "ObjectInstance")
 
-# A table a route serves that no read can scope, because there is nothing to scope it to.
-# SlateApp opened this census, then ContourAnalysis, GisDisplay, VtxGraph and VtxTemplate
-# stood in; they have a project now, so a table still in that state stands in.
-check("ReliabilitySnapshot" in orphans, "ReliabilitySnapshot is still counted -- the census still finds debt",
-      "ReliabilitySnapshot")
+# SlateApp opened this census, then ContourAnalysis, GisDisplay, VtxGraph, VtxTemplate and
+# ReliabilitySnapshot stood in as a table a route serves with nothing to scope it to. The last
+# two, ReliabilitySnapshot and SharedPropertyType, gained a project in migration 0077 (C1 of
+# PLAN_AIP_ROUND_2026-12-25), so the census finds no such table now.
+check(not orphans, "no table holds tenant work without recording its tenant", sorted(orphans))
 # Repaired since: these carry a project now, or reach one through their parent, so the
 # census must stop counting them.
 for named in ("NotepadDocument", "NptTemplate", "FusWorkbook", "AtmAutomation", "AtmRun", "AtmDependency",
@@ -65,7 +65,8 @@ for named in ("NotepadDocument", "NptTemplate", "FusWorkbook", "AtmAutomation", 
               "AcsSource", "AcsVisibility", "AcsChunk", "AcsIngestLog",
               "DevopsProduct", "ProductRelease", "ProductRequirement", "AIPThread", "McpProposal",
               "DataQualityContract", "DataQualityRun", "LineageImpactRun", "BackfillPlan",
-              "ApWorkflow", "ApWorkflowStep", "EventSubscription", "ComputeModule", "ContourAnalysis", "GisDisplay", "VtxControlPanel", "VtxGraph", "VtxTemplate", "AgentToolConfig", "AgentToolRun"):
+              "ApWorkflow", "ApWorkflowStep", "EventSubscription", "ComputeModule", "ContourAnalysis", "GisDisplay", "VtxControlPanel", "VtxGraph", "VtxTemplate", "AgentToolConfig", "AgentToolRun",
+              "ReliabilitySnapshot", "SharedPropertyType"):
     check(named not in orphans, f"{named} has a project and is no longer counted", named)
 
 # A tenant can be recorded under a role-qualified name. A package belongs to the project

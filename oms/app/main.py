@@ -73,6 +73,7 @@ from . import (
     classification_ops,
     autopilot_ops,
     mcp_tools,
+    mcp_server,
     decision_intelligence,
     modelops,
     audit_ops,
@@ -317,6 +318,7 @@ for _ext_module in (
     classification_ops,
     autopilot_ops,
     mcp_tools,
+    mcp_server,
     decision_intelligence,
     modelops,
     audit_ops,
@@ -2642,7 +2644,7 @@ def run_logic_function(
     try:
         # The run goes back to its caller, and no route reads it back but a backup. R16.
         result = execute_logic_blocks(db, logic_function=logic, inputs=request.inputs,
-                                      mask=_object_mask(db, principal, logic.project_id))
+                                      mask=_object_mask(db, principal, logic.project_id), principal=principal)
         status = "ACTION_PROPOSED" if result["proposed_actions"] else "SUCCESS"
         db_model = models.LogicRun(
             id=run_id,

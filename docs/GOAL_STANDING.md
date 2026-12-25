@@ -159,6 +159,7 @@ never regress. A regression is a build failure, not a discussion.
 | Spatial viewport latency at 10M | `oms/measure_read_path_bounds.py` | 59.9 ms, ceiling 250 ms — on the realistic fixture |
 | Spatial radius latency at 10M | `oms/measure_read_path_bounds.py` | 50.2 ms over 5,461 matches |
 | Application writes bypassing the geo-bounds listener | `oms/audit_query_bounds.py` | 0, ceiling 0 |
+| Unbounded reads on write paths (mutating routes and the helpers they call) | `oms/audit_query_bounds.py` | 23, ceiling 23 (26 when first measured, 2026-12-25) |
 | Data surfaces receiving ontology specs | `oms/audit_extensibility.py` | 3 of 3, floor 3, unwired ceiling 0 |
 | Tables reaching a database only via the baseline | `oms/test_schema_identity.py` | 0 of 271, ceiling 0 |
 | Tier B gates with current provenanced evidence | `oms/validate_tier_b_evidence.py` | 5 of 10 at head 0041 — 5 PASS, 2 STALE, 3 MISSING |

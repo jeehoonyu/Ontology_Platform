@@ -22,13 +22,21 @@ CRITIC CORRECTIONS honored:
     keyword/embedding blend weights (0.6 / 0.4) are an IMPLEMENTATION CHOICE and are
     flagged as such in code (see _hybrid_score), not presented as documented fact.
   - Deterministic hash embeddings mirror the approach already in aip_document.py.
+
+Model embeddings (A7 of PLAN_AIP_ROUND_2026-12-25): when the source's project has an
+embedding provider in the model gateway (an ACTIVE provider whose configuration names
+`embedding_model`), chunks are embedded through the gateway, stored in the same JSON
+column as {"key", "vector"}, and retrieval ranks by cosine similarity alone. The key
+records provider, model and endpoint; a chunk whose key differs from the project's
+current one is embedded again before it is ranked. Without such a provider, or when the
+provider cannot embed, everything below behaves exactly as before.
 """
 
 from .database import Base, get_db
-from . import models, models_action, production_auth, semantic_scope, tenancy
+from . import model_gateway, models, models_action, production_auth, semantic_scope, tenancy
 from .production_auth import Principal
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import String, Integer, JSON, Boolean, Float, ForeignKey
+from sqlalchemy import String, Integer, JSON, Boolean, Float, ForeignKey, select
 from sqlalchemy.orm import Mapped, mapped_column, Session
 from pydantic import BaseModel, ConfigDict, Field
 from typing import Optional, List, Any, Dict
@@ -94,6 +102,98 @@ def _hybrid_score(query: str, chunk_text: str, chunk_embedding: List[float]) -> 
     kw = _keyword_score(q_tokens, set(_tokens(chunk_text)))
     emb = _cosine(_embed(query), chunk_embedding or [])
     return round(KEYWORD_WEIGHT * kw + EMBEDDING_WEIGHT * emb, 6)
+
+
+# --- Model embeddings through the gateway (A7) ------------------------------
+
+REEMBED_CHUNKS_MAX = model_gateway.EMBED_TEXTS_MAX  # chunks one request embeds again; the rest wait for the next
+
+
+class _ModelSpec:
+    """A project's embedding provider, and the query's vector under it, for one request.
+
+    `principal` is whom a read embeds for: with one, every call goes through
+    `model_gateway.embed_as` (needs `execute` for a provider that calls out, and is recorded as
+    a run). Ingestion, a write route, embeds without one, as it did."""
+
+    def __init__(self, provider, model: str, key: str, query_vector: Optional[List[float]] = None,
+                 principal: Any = None):
+        self.provider, self.model, self.key, self.query_vector = provider, model, key, query_vector
+        self.principal = principal
+
+    def embed(self, db: Session, texts: List[str], purpose: str) -> List[List[float]]:
+        if self.principal is None:
+            return model_gateway.embed(self.provider, self.model, texts)
+        return model_gateway.embed_as(db, self.principal, self.provider, self.model, texts, purpose)
+
+
+def _model_specs(db: Session, project_ids, query: Optional[str], principal: Any = None) -> Dict[str, _ModelSpec]:
+    """The projects with a usable embedding provider. With a query, a project whose provider
+    cannot embed it is left out, so its sources rank as they always did; so is one whose
+    provider the caller may not have called (`model_gateway.may_embed`)."""
+    specs: Dict[str, _ModelSpec] = {}
+    for project_id, (provider, model) in model_gateway.embedding_providers_for_projects(db, project_ids).items():
+        if principal is not None and not model_gateway.may_embed(db, principal, provider):
+            continue
+        spec = _ModelSpec(provider, model, model_gateway.embedding_key(provider, model), principal=principal)
+        if query is not None:
+            try:
+                spec.query_vector = spec.embed(db, [query], "content_source_query")[0]
+            except model_gateway.EmbeddingUnavailable:
+                continue
+        specs[project_id] = spec
+    return specs
+
+
+def _model_vector(embedding: Any, key: str) -> Optional[List[float]]:
+    if isinstance(embedding, dict) and embedding.get("key") == key and isinstance(embedding.get("vector"), list):
+        return embedding["vector"]
+    return None
+
+
+def _chunk_score(query: str, spec: Optional[_ModelSpec], text: str, embedding: Any) -> float:
+    """Cosine similarity under the project's model when the chunk holds its vector; otherwise
+    today's hybrid score on the hashed bag (computed again if the chunk holds another model's)."""
+    if spec is not None and spec.query_vector is not None:
+        vector = _model_vector(embedding, spec.key)
+        if vector is not None:
+            return round(_cosine(spec.query_vector, vector), 6)
+    return _hybrid_score(query, text, embedding if isinstance(embedding, list) else _embed(text))
+
+
+def _refresh_embeddings(db: Session, spec: _ModelSpec, source_ids: List[str]) -> int:
+    """Embed again, under the project's current model, the chunks a provider or model change left
+    behind. Bounded by REEMBED_CHUNKS_MAX per request; returns how many were written.
+
+    The new vectors are written and committed in a short transaction of their own, so the read
+    routes that call this commit nothing of their request's session."""
+    stale: List[Any] = []
+    for start in range(0, len(source_ids), 500):
+        result = db.execute(select(AcsChunk.id, AcsChunk.text, AcsChunk.embedding)
+                            .where(AcsChunk.source_id.in_(source_ids[start:start + 500]))
+                            .execution_options(yield_per=500))
+        try:
+            for chunk in result:
+                if _model_vector(chunk.embedding, spec.key) is None:
+                    stale.append((chunk.id, chunk.text))
+                    if len(stale) >= REEMBED_CHUNKS_MAX:
+                        break
+        finally:
+            result.close()  # a cursor left open would hold the database while the vectors are written
+        if len(stale) >= REEMBED_CHUNKS_MAX:
+            break
+    if not stale:
+        return 0
+    try:
+        vectors = spec.embed(db, [text for _, text in stale], "content_source_reembed")
+    except model_gateway.EmbeddingUnavailable:
+        return 0
+    with Session(bind=db.get_bind()) as writer:
+        writer.bulk_update_mappings(AcsChunk, [
+            {"id": chunk_id, "embedding": {"key": spec.key, "vector": vector}}
+            for (chunk_id, _), vector in zip(stale, vectors)])
+        writer.commit()
+    return len(stale)
 
 
 def _chunk_markdown(text: str) -> List[Dict[str, Any]]:
@@ -304,7 +404,21 @@ def _ingest_source(db: Session, source: AcsSource, content: str, event_type: str
         db.add(log)
         return {"status": "FAILED", "chunk_count": 0, "error_detail": log.error_detail}
 
-    for c in parsed:
+    embeddings: List[Any] = [_embed(c["text"]) for c in parsed]
+    embedding_note: Optional[str] = None
+    spec = _model_specs(db, [source.project_id], None).get(source.project_id) if source.project_id else None
+    if spec is not None:
+        # The project's embedding model, through the gateway; if it cannot embed, the chunks keep
+        # the hashed bag and the next retrieval embeds them again.
+        try:
+            vectors: List[List[float]] = []
+            texts = [c["text"] for c in parsed]
+            for start in range(0, len(texts), model_gateway.EMBED_TEXTS_MAX):
+                vectors.extend(model_gateway.embed(spec.provider, spec.model, texts[start:start + model_gateway.EMBED_TEXTS_MAX]))
+            embeddings = [{"key": spec.key, "vector": vector} for vector in vectors]
+        except model_gateway.EmbeddingUnavailable as exc:
+            embedding_note = f"embedding provider unavailable, hashed embeddings kept: {exc}"[:500]
+    for c, embedding in zip(parsed, embeddings):
         db.add(AcsChunk(
             id=uuid.uuid4().hex,
             source_id=source.id,
@@ -312,7 +426,7 @@ def _ingest_source(db: Session, source: AcsSource, content: str, event_type: str
             section_title=c["section_title"],
             text=c["text"],
             sequence_index=c["sequence_index"],
-            embedding=_embed(c["text"]),
+            embedding=embedding,
             created_at=now,
         ))
     source.ingestion_status = "INGESTED"
@@ -321,9 +435,12 @@ def _ingest_source(db: Session, source: AcsSource, content: str, event_type: str
     source.updated_at = now
     db.add(AcsIngestLog(
         id=uuid.uuid4().hex, source_id=source.id, event_type=event_type,
-        chunk_count=len(parsed), status="INGESTED", error_detail=None, created_at=now,
+        chunk_count=len(parsed), status="INGESTED", error_detail=embedding_note, created_at=now,
     ))
-    return {"status": "INGESTED", "chunk_count": len(parsed)}
+    summary = {"status": "INGESTED", "chunk_count": len(parsed)}
+    if spec is not None:
+        summary["embedding"] = "hashed" if embedding_note else "model"
+    return summary
 
 
 def _authorize_source(db: Session, principal: Principal, src: AcsSource, permission: str) -> None:
@@ -373,11 +490,11 @@ def _is_in_scope(db: Session, source_id: str, scope_context: Optional[str]) -> b
     return scope_context is not None and scope_context in (vis.resource_ids or [])
 
 
-def _retrieve(db: Session, source_id: str, query: str, k: int) -> List[Dict[str, Any]]:
+def _retrieve(db: Session, source_id: str, query: str, k: int, spec: Optional[_ModelSpec] = None) -> List[Dict[str, Any]]:
     chunks = db.query(AcsChunk).filter(AcsChunk.source_id == source_id).all()
     scored = []
     for ch in chunks:
-        score = _hybrid_score(query, ch.text, ch.embedding or [])
+        score = _chunk_score(query, spec, ch.text, ch.embedding or [])
         scored.append({
             "chunk_id": ch.id,
             "source_id": ch.source_id,
@@ -457,7 +574,7 @@ def suggest_sources(prompt: str = Query(...), scope_context: Optional[str] = Que
     # streamed columns, in place of a visibility query and every chunk row per source. Each source
     # keeps the chunk `_retrieve(k=1)` would return: highest score, then lowest sequence index.
     sources = (_viewable_sources(db, principal).filter(AcsSource.ingestion_status == "INGESTED")
-               .with_entities(AcsSource.id, AcsSource.display_name).all())
+               .with_entities(AcsSource.id, AcsSource.display_name, AcsSource.project_id).all())
     source_ids = [src.id for src in sources]
     visibility: Dict[str, Any] = {}
     for start in range(0, len(source_ids), 500):
@@ -473,13 +590,18 @@ def suggest_sources(prompt: str = Query(...), scope_context: Optional[str] = Que
 
     shown = [src for src in sources if in_scope(src.id)]
     shown_ids = [src.id for src in shown]
+    specs = _model_specs(db, {src.project_id for src in shown}, prompt, principal)
+    project_of = {src.id: src.project_id for src in shown}
+    for project_id, spec in specs.items():
+        _refresh_embeddings(db, spec, [src.id for src in shown if src.project_id == project_id])
     best: Dict[str, Any] = {}
     for start in range(0, len(shown_ids), 500):
         for chunk in (db.query(AcsChunk.source_id, AcsChunk.heading_path, AcsChunk.text,
                                AcsChunk.sequence_index, AcsChunk.embedding)
                       .filter(AcsChunk.source_id.in_(shown_ids[start:start + 500]))
                       .yield_per(500)):
-            key = (-_hybrid_score(prompt, chunk.text, chunk.embedding or []), chunk.sequence_index)
+            key = (-_chunk_score(prompt, specs.get(project_of.get(chunk.source_id)), chunk.text, chunk.embedding or []),
+                   chunk.sequence_index)
             if chunk.source_id not in best or key < best[chunk.source_id][0]:
                 best[chunk.source_id] = (key, chunk.heading_path)
     results = []
@@ -655,7 +777,10 @@ def retrieve(source_id: str, body: RetrieveRequest, db: Session = Depends(get_db
     src = source_for(db, principal, source_id, "view")
     if not _is_in_scope(db, source_id, body.scope_context):
         return {"source_id": source_id, "in_scope": False, "results": [], "count": 0}
-    results = _retrieve(db, source_id, body.query, body.k)
+    spec = _model_specs(db, [src.project_id], body.query, principal).get(src.project_id) if src.project_id else None
+    if spec is not None:
+        _refresh_embeddings(db, spec, [src.id])
+    results = _retrieve(db, source_id, body.query, body.k, spec)
     return {
         "source_id": source_id,
         "in_scope": True,
@@ -678,12 +803,13 @@ def query_with_sources(body: QueryWithSourcesRequest, db: Session = Depends(get_
         sources = _viewable_sources(db, principal).filter(AcsSource.ingestion_status == "INGESTED").all()
 
     collected: List[Dict[str, Any]] = []
-    for src in sources:
-        if src.ingestion_status != "INGESTED":
-            continue
-        if not _is_in_scope(db, src.id, body.scope_context):
-            continue
-        for r in _retrieve(db, src.id, body.prompt, body.k):
+    shown = [src for src in sources
+             if src.ingestion_status == "INGESTED" and _is_in_scope(db, src.id, body.scope_context)]
+    specs = _model_specs(db, {src.project_id for src in shown}, body.prompt, principal)
+    for project_id, spec in specs.items():
+        _refresh_embeddings(db, spec, [src.id for src in shown if src.project_id == project_id])
+    for src in shown:
+        for r in _retrieve(db, src.id, body.prompt, body.k, specs.get(src.project_id)):
             collected.append(r)
 
     collected.sort(key=lambda r: (-r["score"], r["source_id"], r["sequence_index"]))

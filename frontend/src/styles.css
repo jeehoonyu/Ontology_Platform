@@ -5863,6 +5863,103 @@ pre {
   outline-offset: calc(-1 * var(--focus-width));
 }
 
+/* AIP Assist's chat mode (A5): the agent picker, the conversation scrolling where the matches do, and a
+   card per proposed action. */
+.assist-picker {
+  display: flex;
+  align-items: center;
+  gap: calc(2 * var(--space));
+}
+
+.assist-picker select {
+  flex: 1;
+  min-width: 0;
+}
+
+.assist-log {
+  display: grid;
+  flex: 1 1 0;
+  align-content: start;
+  gap: calc(3 * var(--space));
+  min-height: 7.5rem;
+  overflow: auto;
+}
+
+.assist-log:focus-visible {
+  outline: var(--focus-width) solid var(--focus-color);
+  outline-offset: calc(-1 * var(--focus-width));
+}
+
+.assist-turn {
+  display: grid;
+  gap: var(--space);
+  padding: calc(2 * var(--space));
+  border-radius: var(--radius);
+}
+
+.assist-turn p {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.assist-turn-user {
+  background: var(--surface-container);
+}
+
+.assist-note {
+  color: var(--text-muted);
+  font-size: var(--font-size-small);
+}
+
+.assist-cites {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space) calc(3 * var(--space));
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--font-size-small);
+}
+
+.assist-proposal {
+  display: grid;
+  gap: var(--space);
+  padding: calc(2 * var(--space));
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius);
+}
+
+.assist-proposal h3 {
+  margin: 0;
+  font-size: var(--font-size-medium);
+}
+
+.assist-proposal code,
+.assist-params {
+  overflow-wrap: anywhere;
+  font-family: var(--font-family-mono);
+  font-size: var(--font-size-small);
+}
+
+/* The whole of a proposal's parameters, scrolled in place rather than cut. */
+.assist-params {
+  max-height: 240px;
+  overflow: auto;
+  white-space: pre-wrap;
+}
+
+.assist-decide {
+  display: flex;
+  gap: calc(2 * var(--space));
+}
+
+.assist-field textarea {
+  flex: 1;
+  min-width: 0;
+  resize: vertical;
+}
+
 /* The narrow menu's directory (GOAL_HOME H7): every app by category. */
 .shell-directory {
   display: grid;

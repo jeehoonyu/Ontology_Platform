@@ -203,6 +203,69 @@ and follow the version on upgrade and rollback. A code list published in OWL can
 individuals as these rows: `import-rdf --individuals`. Larger data still goes through a pipeline or
 `load-records`.
 
+## Being told when something happens: webhooks
+
+A project that should react to this platform -- a trading module that wants a signal the moment
+an action applies, rather than polling -- receives a **live webhook**: a signed HTTP POST,
+retried until it lands (A3 of [PLAN_AIP_ROUND_2026-12-25](PLAN_AIP_ROUND_2026-12-25.md)).
+
+1. Choose a secret and give it to both sides. On this platform it lives only in the
+   environment, as `WEBHOOK_SECRET_<NAME>` (for example `WEBHOOK_SECRET_TRADING`); the webhook
+   stores the variable's name, never the value, and the API never returns it.
+2. Create the webhook in your project (`edit`):
+   `POST /connections/webhooks` with `{"project_id": "trading", "display_name": "Trading module",
+   "mode": "side_effect", "live": true, "url": "https://trading.example.net/hooks/ontology",
+   "secret_ref": "WEBHOOK_SECRET_TRADING"}`. `POST /connections/webhooks/{id}/ping` sends a
+   `webhook.ping` to check the receiver.
+3. Say what it hears: an action type's side effect `{"type": "webhook", "webhook_id": "<id>"}`
+   sends `action.applied` when the action applies; an event subscription with
+   `"target": {"type": "webhook", "webhook_id": "<id>"}` sends each matching event as it is
+   written, named by its event type (for example `pipeline.failed`).
+
+Every delivery is a JSON body `{"id", "event", "project_id", "webhook_id", "created_at", "data"}`
+with these headers:
+
+| Header | Holds |
+| --- | --- |
+| `X-Ontology-Event` | the event type, as in the body |
+| `X-Ontology-Delivery` | the delivery id; the same on every retry, so deduplicate on it |
+| `X-Ontology-Timestamp` | seconds since the epoch when this attempt was signed |
+| `X-Ontology-Signature` | `sha256=` and the hex HMAC-SHA256, keyed by the secret, of `<timestamp>.<raw body>` |
+
+Verify before you trust it, on the raw bytes as received (not re-serialised JSON), and refuse
+an old timestamp so a captured request cannot be replayed:
+
+```python
+import hashlib, hmac, time
+
+def verify(secret: str, headers, raw_body: bytes, tolerance_seconds: int = 300) -> bool:
+    timestamp = headers["X-Ontology-Timestamp"]
+    if abs(time.time() - int(timestamp)) > tolerance_seconds:
+        return False
+    expected = "sha256=" + hmac.new(secret.encode(), timestamp.encode() + b"." + raw_body,
+                                    hashlib.sha256).hexdigest()
+    return hmac.compare_digest(expected, headers.get("X-Ontology-Signature", ""))
+```
+
+Answer any 2xx once the event is stored. Anything else -- another status, a redirect, a
+timeout -- is retried after 30 s, 60 s, 120 s, ... (at most an hour apart) up to
+`WEBHOOK_MAX_ATTEMPTS` (5), then the delivery is dead-lettered.
+`GET /connections/webhooks/{id}/deliveries?status=dead_letter` (`view`) lists deliveries with
+every attempt; `POST .../deliveries/{delivery_id}/redeliver` (`edit`) sends a dead letter again.
+The first attempt is made inside the request that caused it; retries are made by a worker with
+the `webhook.deliver` capability (`POST /connections/webhooks/workers/run-next`).
+
+Where deliveries may go: in production only `https` URLs whose host matches
+`WEBHOOK_ALLOWED_HOSTS` (comma-separated, `*` patterns; empty allows none), and nowhere that
+resolves to an address that is not globally routable (private, loopback, link-local, the shared
+`100.64.0.0/10` range, reserved and the like) unless `WEBHOOK_ALLOW_PRIVATE_NETWORKS=true`
+(for a receiver on the same machine or network in development). The connection is made to an
+address checked as it connects, so a name cannot pass the check and then resolve elsewhere;
+behind a forward proxy (`HTTP(S)_PROXY`) the proxy resolves the name, so restrict the proxy's own
+egress there. An attempt is over within `WEBHOOK_TIMEOUT_SECONDS` (10) in all, and at most
+`WEBHOOK_MAX_RESPONSE_BYTES` (256 KB) of the answer is read. A webhook without `live` is
+unchanged: it answers from its stored mock response and sends nothing.
+
 ## Upgrading
 
 Publish the new model as a new version and install it under the same namespace. Give it a
@@ -227,3 +290,174 @@ travels as an annotation in this platform's own `op:` vocabulary, which other re
 model, and `python oms/test_second_project_end_to_end.py` runs all ten, on a hand-written
 logistics model, into two projects side by side, then an upgrade, then a Pydantic-shaped
 signal model with its JSON data.
+
+## Use the Python client
+
+Once the types are installed, the other project reads and changes them from Python with one
+generated file that needs nothing but the standard library (A6 of
+[PLAN_AIP_ROUND_2026-12-25](PLAN_AIP_ROUND_2026-12-25.md)).
+
+1. Give the project a token. An administrator creates a service account and a token scoped to
+   the project: `POST /admin/service-accounts {"id": "depot-bot", "display_name": "Depot bot", "organization_id": "<org>"}`,
+   then `POST /admin/tokens {"principal_type": "service_account", "principal_id": "depot-bot", "scopes": ["project:depot:view", "project:depot:execute"]}`.
+   The answer's `token` is shown once. Leave out `execute` for a client that only reads.
+2. Generate the client with that token:
+   `curl -s -X POST http://localhost:8000/api/v1/osdk/generate-client -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" -d '{"language": "python", "project_id": "depot"}' | python -c "import json,sys; open('ontology_client.py','w').write(json.load(sys.stdin)['python_client'])"`.
+   The file covers the types, links, actions and functions the token sees in that project;
+   another project's never appear in it. Generate it again after the ontology changes.
+3. Use it:
+
+```python
+from ontology_client import Client, ClientError
+
+client = Client("http://localhost:8000", token=TOKEN, project_id="depot")
+page = client.shipment.where(status="open", weight={"gt": 10}).fetch_page(page_size=50)
+for shipment in page:
+    print(shipment.object_id, shipment.weight)
+more = client.shipment.where(status="open").fetch_page(50, page.next_page_token)  # None on the last page
+one = client.shipment.get("shp-1")            # by object id
+trucks = one.links("carried_by")              # the objects at the other end of a link type
+total = client.shipment.aggregate("sum", "weight")   # count, sum, avg, min, max
+try:
+    client.apply_action_close_shipment(shipment_id="shp-1")
+except ClientError as exc:                    # exc.status 403 when the token may not execute
+    print(exc.status, exc.detail)
+client.run_function_open_count()              # an ontology function's output
+```
+
+Each object type is a property of `Client` named after its id, objects come back as a typed
+dataclass per type, each action is `apply_action_<id>` and each function `run_function_<id>`.
+An id or property that is not a Python name is renamed (`weight-kg` becomes `weight_kg`, `class`
+becomes `class_`) and the original is kept for the calls. The client calls the platform's own
+routes under `/api/v1`: `POST /object-sets/search`, `GET /objects/{type}/{id}`,
+`POST /object-sets/aggregate`, `POST /object-sets/search-around`, `POST /actions/execute` and
+`POST /ontology-functions/{id}/run`. `python oms/test_python_client.py` generates one for a
+small ontology and runs every call against the app.
+
+## Connect a language model
+
+Agents and the AIP Logic "Use LLM" block can ask a real model, which answers by calling five
+ontology tools as the person who asked (A1 of [PLAN_AIP_ROUND_2026-12-25](PLAN_AIP_ROUND_2026-12-25.md)).
+Any service that speaks the OpenAI chat-completions API works: a local Ollama or llama.cpp server,
+or a hosted one. Nothing calls out until an administrator creates a provider and enables it.
+
+1. Put the provider's key in the environment of the platform, for example
+   `export OLLAMA_KEY=ollama` (Ollama ignores the value, but a provider always names one). The
+   provider stores the variable's name, never the value.
+2. A model on your own machine or network is a private address, refused by default; allow it with
+   `MODEL_GATEWAY_ALLOW_PRIVATE_NETWORKS=true`. Without it only globally routable addresses are
+   reached, and each connection goes to an address checked as it connects (through a forward
+   proxy, the proxy resolves the name). In production also list the hosts a provider may
+   reach in `MODEL_GATEWAY_ALLOWED_HOSTS` (comma-separated, `*` patterns).
+3. Create the provider in your project (`administer`):
+   `POST /models/gateway/providers` with `{"id": "local-llama", "project_id": "depot", "display_name": "Local Llama",
+   "provider_type": "openai_compatible", "base_url": "http://localhost:11434/v1", "secret_ref": "OLLAMA_KEY",
+   "allowed_models": ["llama3.1"], "configuration": {"external_calls_enabled": true, "default_model": "llama3.1"}}`.
+   Without `"external_calls_enabled": true` it is never called. Add `"agent_default": true` to
+   `configuration` for every agent in the project that names no provider of its own to use it.
+4. Point an agent at it: `PUT /aip/agents/{id}/tools` with the agent's tools and
+   `"model_provider_id": "local-llama"` (and `"model_name"` to override the default model).
+   `POST /aip/agents/{id}/invoke {"prompt": "Which shipments are late?"}` then answers in words,
+   with `citations` (the objects, functions and approval requests the tools used), `tool_calls`,
+   `proposed_actions` and `llm` (provider, model, `gateway_run_id`, rounds, why it stopped). An
+   agent with no provider, or one that does not call out, keeps its keyword selection.
+5. In Logic, a block `{"type": "llm", "provider_id": "local-llama", "model_name": "llama3.1",
+   "prompt": "$prompt", "tools": true}` asks the model; leave out `tools` for a plain completion, or
+   list the tool names it may call.
+
+The tools: `search_objects` (one type, equality filters, at most 50; without a type it lists the
+types and actions), `get_object`, `aggregate` (count, sum, avg, min, max, optionally grouped),
+`run_function` and `propose_action`. They run with the caller's project permissions, confined to
+the agent's or function's project and to the types and actions the agent names; another project's
+ids read as not found. A property marked `sensitive` goes to a model as `***`, even for a cleared
+caller, unless the provider's `policy` sets `"allow_sensitive_context": true`. `propose_action`
+never changes anything: it creates a pending approval request (`GET /approvals`), which a person
+decides with `POST /approvals/{id}/decision {"decision": "APPROVED"}` or `"REJECTED"`; an approved
+one runs through `POST /actions/execute` with its `approval_request_id`. An agent proposes only the
+actions it lists in `allowed_actions` or as action tools. Each answer is at most 6 model requests
+and 20 tool calls, each tool result at most 16 KB and all of them 120 KB; every answer is recorded
+in `GET /models/gateway/runs` without the tool results. `python oms/test_llm_tool_agents.py` runs
+all of this against a fake model server.
+
+## Bring your own prediction model
+
+Training (`POST /modeling/objectives/{id}/train`, `execute`) may name an HTTP endpoint instead
+of fitting here: `{"training_dataset_id": "...", "model_endpoint": "https://models.example.com/predict",
+"secret_ref": "MODEL_ENDPOINT_SECRET_DEPOT"}`. The endpoint is sent `{"records": [...]}` and
+answers `{"predictions": [...]}`. Its token, if it needs one, is the value of an environment
+variable whose name starts `MODEL_ENDPOINT_SECRET_` (upper case); any other name is refused at
+training, on project import and at every call, so a submission cannot send another of the
+server's variables (a database URL, a provider key) to an address its author chose. The URL
+follows the model gateway's rules above.
+
+## Use the MCP server
+
+`POST /mcp` speaks the Model Context Protocol (streamable HTTP, JSON responses) with the same five
+tools (A2), so Claude Code, Claude Desktop or any MCP client can work with a project's ontology.
+Give the client a project token (step 1 of the Python client, above): `project:depot:view` reads,
+and `project:depot:edit` also lets it propose actions. A token for one project never reads another;
+`?project_id=depot` on the URL confines a session to one project when a token holds several.
+
+For Claude Code:
+
+```bash
+claude mcp add --transport http ontology http://localhost:8000/mcp --header "Authorization: Bearer $TOKEN"
+```
+
+Or in a client's JSON configuration:
+
+```json
+{"mcpServers": {"ontology": {"type": "http", "url": "http://localhost:8000/mcp",
+                             "headers": {"Authorization": "Bearer <token>"}}}}
+```
+
+The server answers `initialize` (protocol `2025-06-18`), `ping`, `tools/list` and `tools/call`; a
+tool's refusal comes back as a result with `isError: true`, and a batch is refused. A browser page
+cannot call it from another site, even by re-pointing its own name at this server (DNS
+rebinding): an `Origin` header must be a loopback origin (`localhost`, `127.0.0.1`, `[::1]`, any
+port) or listed in `MCP_ALLOWED_ORIGINS` (`scheme://host[:port]`, comma separated), and the
+`Host` header must be a loopback host, the host of `PUBLIC_BASE_URL`, or listed in
+`MCP_ALLOWED_HOSTS` (host names, comma separated). A server reached under any other name answers
+403 until that name is set in one of the two. The older REST surface, `/mcp/tools` and `/mcp/tools/{name}/call`, is
+unchanged. `python oms/test_mcp_server.py` runs the protocol and the project boundary.
+## Search by meaning: an embedding model
+
+Search and AIP Assist's content sources match words as spelled until the project names an
+embedding model (A7 of [PLAN_AIP_ROUND_2026-12-25](PLAN_AIP_ROUND_2026-12-25.md)). An
+administrator adds a model gateway provider in the project whose configuration names
+`embedding_model`; nothing is called until its `external_calls_enabled` is true.
+
+```json
+POST /models/gateway/providers
+{"id": "depot-embed", "project_id": "depot", "display_name": "Local embeddings",
+ "provider_type": "local_http", "base_url": "http://localhost:11434/v1", "secret_ref": "OLLAMA_TOKEN",
+ "allowed_models": ["nomic-embed-text"],
+ "configuration": {"external_calls_enabled": true, "embedding_model": "nomic-embed-text",
+                   "embedding_batch_size": 32, "embedding_max_input_chars": 8000}}
+```
+
+With Ollama, `ollama pull nomic-embed-text` on your own machine serves it at
+`/v1/embeddings`; any OpenAI-compatible `/embeddings` endpoint works the same way. Ollama
+ignores the token, but the variable named by `secret_ref` must be set (any value); its value
+is never stored or returned. A server on your own machine or network also needs
+`MODEL_GATEWAY_ALLOW_PRIVATE_NETWORKS=true`, and `MODEL_GATEWAY_ALLOWED_HOSTS` must name its
+host where that list is set (always in production).
+
+Then:
+
+- `GET /search?mode=semantic&project_id=depot&q=automobile` ranks the project's object types,
+  objects and readable content-source passages by similarity (at most 200 of each kind, in id
+  order). It finds "Delivery truck 7" though no word matches. Without `mode` search is the
+  substring search it was. Sensitive properties are never sent to the model.
+- Content sources in the project are embedded by the model when ingested, and retrieval,
+  suggestions and `query-with-sources` rank by cosine similarity. Change the provider or the
+  model and the passages are embedded again at the next retrieval.
+- If the model cannot be reached, content sources fall back to the old scoring (the ingest log
+  says why) and semantic search answers 503.
+- Calling the model is running it, so it needs `execute` in the project (the deterministic
+  provider, which calls nothing, excepted). A caller with only `view` (or `edit`) gets 403 from
+  `mode=semantic`, and their content-source reads use the old scoring and embed nothing. Every
+  call made for a caller is recorded as a model gateway run (`input_summary.kind: "embedding"`),
+  and passages embedded again during a read are saved in a short transaction of their own.
+
+`python oms/test_semantic_search.py` runs all of this against a fake embedding server.

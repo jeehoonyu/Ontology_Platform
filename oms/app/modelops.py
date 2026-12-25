@@ -3,6 +3,8 @@ Local deterministic ModelOps monitoring layer.
 
 This module connects the existing Modeling lifecycle to operational monitoring:
 prediction logs, drift checks, quality checks, and a compact summary API.
+A monitor bound to a deployment predicts with that deployment's submission's model (a local
+fit, a bring-your-own endpoint, or the stand-in for a submission without one; plan A4).
 """
 from __future__ import annotations
 
@@ -676,7 +678,8 @@ def run_monitor(monitor_id: str, body: ModelMonitorRunRequest, db: Session = Dep
         deployment = _get_deployment(db, monitor.deployment_id)
         if deployment.project_id != monitor.project_id or deployment.objective_id != monitor.objective_id:
             raise HTTPException(status_code=409, detail="Model monitor deployment belongs to another project or objective")
-        predictions = _predict_records(current_records, objective)
+        # The deployment's own model predicts (plan A4), not the objective's stand-in.
+        predictions = _predict_records(current_records, objective, deployment.submission)
         for row, prediction in zip(current_records, predictions):
             row[monitor.prediction_field] = prediction
     else:

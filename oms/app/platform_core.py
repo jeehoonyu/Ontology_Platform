@@ -1067,6 +1067,23 @@ def _subscription_for(db: Session, principal: production_auth.Principal, subscri
     return sub
 
 
+def _check_webhook_target(db: Session, target: Dict[str, Any], project_id: str) -> None:
+    """A target `{"type": "webhook", "webhook_id": ...}` must name a webhook of the same project.
+    One with no `webhook_id` is accepted as before and only read by `evaluate`.
+    When that webhook is live, matching events are pushed to it as they are written (A3);
+    otherwise the subscription is read by `evaluate`, as before."""
+    if not isinstance(target, dict) or target.get("type") != "webhook":
+        return
+    from . import webhooks_ops
+    webhook_id = webhooks_ops.subscription_webhook_id(target)
+    if webhook_id is None:
+        return  # names no webhook of ours: pull only, as before
+    hook = db.query(webhooks_ops.WhWebhook).filter(
+        webhooks_ops.WhWebhook.id == webhook_id, webhooks_ops.WhWebhook.project_id == project_id).first()
+    if hook is None:
+        raise HTTPException(status_code=422, detail="The target webhook must belong to the subscription's project")
+
+
 @router.post("/events/subscriptions", status_code=201)
 def create_event_subscription(body: EventSubscriptionCreate, db: Session = Depends(get_db),
                               principal: production_auth.Principal = Depends(production_auth.require_permission("edit"))):
@@ -1076,6 +1093,7 @@ def create_event_subscription(body: EventSubscriptionCreate, db: Session = Depen
     sub_id = body.id or _new_id("event_sub")
     if db.get(EventSubscription, sub_id):
         raise HTTPException(status_code=400, detail="EventSubscription already exists")
+    _check_webhook_target(db, body.target, body.project_id)
     now = _now()
     row = EventSubscription(
         id=sub_id,
@@ -1155,10 +1173,17 @@ def search_query(body: SearchRequest, db: Session = Depends(get_db),
 
 @router.get("/search")
 def search_get(q: str = "", kind: List[str] = Query(default=[]), limit: int = Query(25, ge=1, le=250),
+               mode: Literal["substring", "semantic"] = "substring", project_id: Optional[str] = None,
                db: Session = Depends(get_db),
                principal: production_auth.Principal = Depends(production_auth.require_permission("view"))):
     """`count` is the rows returned; `total` and `counts` are every match, counted before the cut.
-    `kind` repeats (`?kind=dataset&kind=object`), and a kind search does not answer is a 422."""
+    `kind` repeats (`?kind=dataset&kind=object`), and a kind search does not answer is a 422.
+    `mode=semantic` with `project_id` ranks that project's object types, objects and readable
+    content-source passages by the project's embedding model (app/semantic_search.py)."""
+    if mode == "semantic":
+        from . import semantic_search
+
+        return semantic_search.search(db, principal, q, kind, limit, project_id)
     return _search(db, q, kind, limit, False, principal, ensure_ops=True)
 
 
