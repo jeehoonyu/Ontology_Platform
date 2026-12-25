@@ -1,21 +1,21 @@
 {
   "provenance": {
     "migration_head": "0077_spt_snapshot_project",
-    "bundle_source_hash": "bd3ee0630514c4293af718e2278d49549ea245ecacb738d8b4a0b08ef0b6ec57",
+    "bundle_source_hash": "1feff7386eb5352d0003a78533da2f41312cf381d7c7bb7d983b60bd8cb6fdb8",
     "dependencies": {
       "digest": "ee8e34dc1c9065f1",
       "closure": 45
     },
-    "recorded_at": "2026-12-25T02:31:46Z",
+    "recorded_at": "2026-12-25T04:12:23Z",
     "stale_after": "migration head"
   },
   "known_failing": {},
   "note": "One outcome per viewport per test from a full browser run. A test that ran here may not become skipped; new tests and deletions are reported, not gated.",
   "viewports": {
     "desktop-1280": {
-      "failed": 3,
+      "failed": 0,
       "flaky": 0,
-      "ran": 528,
+      "ran": 531,
       "skipped": 5
     },
     "laptop-1366": {
