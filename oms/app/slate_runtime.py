@@ -19,7 +19,7 @@ from sqlalchemy.orm import Session
 from pydantic import BaseModel, Field
 
 from .database import get_db
-from . import models, models_action, production_auth, property_masking, runtime, apps, semantic_scope, templating
+from . import models, models_action, production_auth, property_masking, runtime, apps, semantic_scope, session_pins, templating
 
 router = APIRouter(tags=["slate_runtime"])
 
@@ -70,7 +70,7 @@ def _readable_type(db: Session, principal: Any, type_id: Any) -> Optional[models
     """
     if not isinstance(type_id, str) or not type_id:
         return None
-    object_type = db.get(models.ObjectType, type_id)
+    object_type = session_pins.get(db, models.ObjectType, type_id)
     if object_type is None:
         return None
     readable = semantic_scope.visible_projects(db, principal)

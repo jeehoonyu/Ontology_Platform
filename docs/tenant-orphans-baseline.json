@@ -1,10 +1,10 @@
 {
   "provenance": {
-    "recorded_at": "2026-12-14T00:13:21Z",
+    "recorded_at": "2026-12-25T00:40:57Z",
     "stale_after": "recomputed each run"
   },
   "note": "Ratchet. Tables holding tenant work that record no tenant, directly or through any parent. A read of one cannot be scoped and no accessor can be written for it, so this is the cause the unscoped-read census measures the symptom of. The substrate split is a judgement recorded in docs/tenancy-substrate.json, not a derivation.",
   "substrate_reference": 34,
-  "tables_reference": 272,
-  "tenant_orphan_ceiling": 5
+  "tables_reference": 273,
+  "tenant_orphan_ceiling": 0
 }

@@ -1,8 +1,8 @@
 {
   "provenance": {
-    "recorded_at": "2026-12-24T15:11:14Z",
+    "recorded_at": "2026-12-25T01:53:29Z",
     "stale_after": "migration head",
-    "migration_head": "0073_submission_measured_metrics"
+    "migration_head": "0077_spt_snapshot_project"
   },
   "note": "Per-request database round-trips. Written by oms/audit_request_cost.py --write-baseline.",
   "repeat_ceiling": 6,
@@ -437,6 +437,11 @@
       "queries": 1,
       "worst_repeat": 0
     },
+    "/mcp": {
+      "distinct_shapes": 0,
+      "queries": 0,
+      "worst_repeat": 0
+    },
     "/mcp/context": {
       "distinct_shapes": 19,
       "queries": 19,
@@ -649,12 +654,12 @@
     },
     "/project/readiness": {
       "distinct_shapes": 29,
-      "queries": 35,
+      "queries": 36,
       "worst_repeat": 4
     },
     "/project/validate": {
       "distinct_shapes": 162,
-      "queries": 168,
+      "queries": 169,
       "worst_repeat": 4
     },
     "/projects": {
@@ -734,8 +739,8 @@
     },
     "/system/migrations": {
       "distinct_shapes": 3,
-      "queries": 3,
-      "worst_repeat": 0
+      "queries": 4,
+      "worst_repeat": 2
     },
     "/system/schema-health": {
       "distinct_shapes": 1,
@@ -789,7 +794,7 @@
     },
     "/ui-state/validation": {
       "distinct_shapes": 162,
-      "queries": 168,
+      "queries": 169,
       "worst_repeat": 4
     },
     "/ui-state/walkthrough": {
@@ -820,6 +825,341 @@
     "/workspace": {
       "distinct_shapes": 0,
       "queries": 0,
+      "worst_repeat": 0
+    },
+    "POST /actions/execute": {
+      "distinct_shapes": 2,
+      "queries": 2,
+      "worst_repeat": 0
+    },
+    "POST /admin/enrollments": {
+      "distinct_shapes": 1,
+      "queries": 1,
+      "worst_repeat": 0
+    },
+    "POST /admin/groups": {
+      "distinct_shapes": 1,
+      "queries": 1,
+      "worst_repeat": 0
+    },
+    "POST /admin/service-accounts": {
+      "distinct_shapes": 1,
+      "queries": 1,
+      "worst_repeat": 0
+    },
+    "POST /admin/users": {
+      "distinct_shapes": 5,
+      "queries": 5,
+      "worst_repeat": 0
+    },
+    "POST /apps/carbon": {
+      "distinct_shapes": 7,
+      "queries": 7,
+      "worst_repeat": 0
+    },
+    "POST /apps/slate": {
+      "distinct_shapes": 7,
+      "queries": 7,
+      "worst_repeat": 0
+    },
+    "POST /apps/workshop": {
+      "distinct_shapes": 7,
+      "queries": 7,
+      "worst_repeat": 0
+    },
+    "POST /automations": {
+      "distinct_shapes": 7,
+      "queries": 7,
+      "worst_repeat": 0
+    },
+    "POST /autopilot/workflows": {
+      "distinct_shapes": 3,
+      "queries": 3,
+      "worst_repeat": 0
+    },
+    "POST /checkpoints": {
+      "distinct_shapes": 3,
+      "queries": 3,
+      "worst_repeat": 0
+    },
+    "POST /code-repositories": {
+      "distinct_shapes": 8,
+      "queries": 8,
+      "worst_repeat": 0
+    },
+    "POST /code-workbooks": {
+      "distinct_shapes": 7,
+      "queries": 7,
+      "worst_repeat": 0
+    },
+    "POST /code-workspaces": {
+      "distinct_shapes": 7,
+      "queries": 7,
+      "worst_repeat": 0
+    },
+    "POST /compute-modules": {
+      "distinct_shapes": 7,
+      "queries": 7,
+      "worst_repeat": 0
+    },
+    "POST /decision/scenarios": {
+      "distinct_shapes": 18,
+      "queries": 26,
+      "worst_repeat": 2
+    },
+    "POST /devops/products": {
+      "distinct_shapes": 7,
+      "queries": 7,
+      "worst_repeat": 0
+    },
+    "POST /devtools/compute-modules": {
+      "distinct_shapes": 7,
+      "queries": 7,
+      "worst_repeat": 0
+    },
+    "POST /events/publish": {
+      "distinct_shapes": 19,
+      "queries": 35,
+      "worst_repeat": 3
+    },
+    "POST /events/subscriptions": {
+      "distinct_shapes": 17,
+      "queries": 18,
+      "worst_repeat": 2
+    },
+    "POST /fusion/workbooks": {
+      "distinct_shapes": 7,
+      "queries": 7,
+      "worst_repeat": 0
+    },
+    "POST /gis/displays": {
+      "distinct_shapes": 8,
+      "queries": 8,
+      "worst_repeat": 0
+    },
+    "POST /governance/scan": {
+      "distinct_shapes": 14,
+      "queries": 22,
+      "worst_repeat": 2
+    },
+    "POST /imports/csv": {
+      "distinct_shapes": 19,
+      "queries": 35,
+      "worst_repeat": 3
+    },
+    "POST /imports/files": {
+      "distinct_shapes": 19,
+      "queries": 35,
+      "worst_repeat": 3
+    },
+    "POST /imports/json": {
+      "distinct_shapes": 19,
+      "queries": 35,
+      "worst_repeat": 3
+    },
+    "POST /interfaces": {
+      "distinct_shapes": 7,
+      "queries": 7,
+      "worst_repeat": 0
+    },
+    "POST /investigations": {
+      "distinct_shapes": 23,
+      "queries": 31,
+      "worst_repeat": 2
+    },
+    "POST /jobs": {
+      "distinct_shapes": 12,
+      "queries": 12,
+      "worst_repeat": 0
+    },
+    "POST /jobs/claim": {
+      "distinct_shapes": 15,
+      "queries": 17,
+      "worst_repeat": 2
+    },
+    "POST /marking-categories": {
+      "distinct_shapes": 7,
+      "queries": 7,
+      "worst_repeat": 0
+    },
+    "POST /markings": {
+      "distinct_shapes": 8,
+      "queries": 8,
+      "worst_repeat": 0
+    },
+    "POST /notepad/documents": {
+      "distinct_shapes": 7,
+      "queries": 7,
+      "worst_repeat": 0
+    },
+    "POST /notepad/templates": {
+      "distinct_shapes": 7,
+      "queries": 7,
+      "worst_repeat": 0
+    },
+    "POST /observability/monitoring-views": {
+      "distinct_shapes": 7,
+      "queries": 7,
+      "worst_repeat": 0
+    },
+    "POST /observability/traces": {
+      "distinct_shapes": 7,
+      "queries": 7,
+      "worst_repeat": 0
+    },
+    "POST /ontology-functions": {
+      "distinct_shapes": 7,
+      "queries": 7,
+      "worst_repeat": 0
+    },
+    "POST /ontology/branches": {
+      "distinct_shapes": 3,
+      "queries": 3,
+      "worst_repeat": 0
+    },
+    "POST /ontology/change-sets": {
+      "distinct_shapes": 14,
+      "queries": 16,
+      "worst_repeat": 2
+    },
+    "POST /ontology/validate-api-name": {
+      "distinct_shapes": 0,
+      "queries": 0,
+      "worst_repeat": 0
+    },
+    "POST /ops/alert-rules": {
+      "distinct_shapes": 15,
+      "queries": 15,
+      "worst_repeat": 0
+    },
+    "POST /ops/incidents": {
+      "distinct_shapes": 17,
+      "queries": 33,
+      "worst_repeat": 3
+    },
+    "POST /ops/runbooks": {
+      "distinct_shapes": 15,
+      "queries": 15,
+      "worst_repeat": 0
+    },
+    "POST /osdk/generate": {
+      "distinct_shapes": 5,
+      "queries": 5,
+      "worst_repeat": 0
+    },
+    "POST /osdk/generate-client": {
+      "distinct_shapes": 4,
+      "queries": 5,
+      "worst_repeat": 2
+    },
+    "POST /outbound-applications": {
+      "distinct_shapes": 7,
+      "queries": 7,
+      "worst_repeat": 0
+    },
+    "POST /pipeline-builder/graphs": {
+      "distinct_shapes": 3,
+      "queries": 3,
+      "worst_repeat": 0
+    },
+    "POST /pipeline-builder/workers/run-next": {
+      "distinct_shapes": 55,
+      "queries": 88,
+      "scale": {
+        "queries": [
+          88,
+          88
+        ],
+        "rows": [
+          25,
+          250
+        ]
+      },
+      "worst_repeat": 5
+    },
+    "POST /policies": {
+      "distinct_shapes": 17,
+      "queries": 18,
+      "worst_repeat": 2
+    },
+    "POST /policies/evaluate": {
+      "distinct_shapes": 21,
+      "queries": 37,
+      "worst_repeat": 3
+    },
+    "POST /policies/simulate": {
+      "distinct_shapes": 12,
+      "queries": 12,
+      "worst_repeat": 0
+    },
+    "POST /projects": {
+      "distinct_shapes": 3,
+      "queries": 3,
+      "worst_repeat": 0
+    },
+    "POST /reliability/backfills": {
+      "distinct_shapes": 12,
+      "queries": 12,
+      "worst_repeat": 0
+    },
+    "POST /restricted-views": {
+      "distinct_shapes": 3,
+      "queries": 3,
+      "worst_repeat": 0
+    },
+    "POST /retention-policies": {
+      "distinct_shapes": 3,
+      "queries": 3,
+      "worst_repeat": 0
+    },
+    "POST /retention-policies/enforce": {
+      "distinct_shapes": 1,
+      "queries": 1,
+      "worst_repeat": 0
+    },
+    "POST /roles": {
+      "distinct_shapes": 3,
+      "queries": 3,
+      "worst_repeat": 0
+    },
+    "POST /scheduler/generate-cron": {
+      "distinct_shapes": 0,
+      "queries": 0,
+      "worst_repeat": 0
+    },
+    "POST /schedules/evaluate-trigger": {
+      "distinct_shapes": 0,
+      "queries": 0,
+      "worst_repeat": 0
+    },
+    "POST /search/query": {
+      "distinct_shapes": 24,
+      "queries": 24,
+      "worst_repeat": 0
+    },
+    "POST /security/access-decision": {
+      "distinct_shapes": 2,
+      "queries": 2,
+      "worst_repeat": 0
+    },
+    "POST /tenancy/bootstrap": {
+      "distinct_shapes": 3,
+      "queries": 5,
+      "worst_repeat": 2
+    },
+    "POST /threads": {
+      "distinct_shapes": 6,
+      "queries": 6,
+      "worst_repeat": 0
+    },
+    "POST /vertex/graphs": {
+      "distinct_shapes": 7,
+      "queries": 7,
+      "worst_repeat": 0
+    },
+    "POST /vertex/templates": {
+      "distinct_shapes": 7,
+      "queries": 7,
       "worst_repeat": 0
     }
   }

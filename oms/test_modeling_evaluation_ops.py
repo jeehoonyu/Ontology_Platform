@@ -341,5 +341,23 @@ ok(client.post("/modeling/objectives/ghost/checks", json={
 ok(client.get("/modeling/submissions/ghost/check-results"),
    "check-results unknown submission -> 404", expect=404)
 
+# Review finding 3: one spelling per label before scoring.
+bm = M._binary_classification_metrics
+m = bm(["false"] * 10, ["true"] * 8 + ["false"] * 2)
+check(m["accuracy"] == 0.2 and m["confusion_matrix"] == {"tp": 0, "tn": 2, "fp": 0, "fn": 8},
+      f"'true'/'false' labels: all-false predictions vs mostly-true actuals score 0.2, not 1.0: {m}")
+m = bm(["1.0", "0.0", " TRUE ", "False", 1.0, True], [1, 0, "true", "false", "1", "1"])
+check(m["accuracy"] == 1.0 and m["confusion_matrix"]["tp"] == 4 and m["confusion_matrix"]["tn"] == 2,
+      f"'1.0', 1.0, True and ' TRUE ' are all the positive class: {m}")
+m = bm(["1.0"] * 4, [0] * 4)
+check(m["accuracy"] == 0.0 and m["confusion_matrix"]["fp"] == 4, f"'1.0' is positive, not negative: {m}")
+m = bm([2.0, 3.0, 4.0], [2, 3, 4])
+check(m["accuracy"] == 1.0 and m["label_count"] == 3, f"2 and 2.0 are one class in the multiclass path: {m}")
+m = bm(["Gold ", "silver", "2.0"], ["gold", "SILVER", "2"])
+check(m["accuracy"] == 1.0 and m["label_count"] == 3, f"text labels compare stripped and lower-cased: {m}")
+m = bm(["yes", "no", "yes"], ["yes", "yes", "yes"])
+check(m.get("averaging") == "macro" and abs(m["accuracy"] - 2 / 3) < 1e-6,
+      f"yes/no stays an exact-match two-class problem: {m}")
+
 print(f"\nMODELING verified: {passed} assertions passed.")
 engine.dispose(); _tmp.cleanup()

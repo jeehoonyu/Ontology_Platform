@@ -17,7 +17,7 @@ import time
 import uuid
 import weakref
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, Iterator, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import JSONResponse
@@ -1043,7 +1043,7 @@ def _snapshot_collections(db: Session, project_id: Optional[str] = None) -> Dict
             for row in _for_project(db.query(modeling.ModelingObjective), modeling.ModelingObjective.project_id, project_id).all()
         ],
         "model_submissions": lambda: [
-            _row_dict(row, ["id", "project_id", "objective_id", "algorithm", "metrics", "metrics_source", "measured_evaluation", "released", "status", "trainer_type", "training_dataset_id", "target_column", "eval_metric", "quality_preset", "created_at"])
+            _row_dict(row, ["id", "project_id", "objective_id", "algorithm", "metrics", "metrics_source", "measured_evaluation", "released", "status", "trainer_type", "training_dataset_id", "target_column", "eval_metric", "quality_preset", "model_kind", "model_artifact", "model_endpoint", "secret_ref", "created_at"])
             for row in _for_project(db.query(modeling.ModelSubmission), modeling.ModelSubmission.project_id, project_id).all()
         ],
         "model_deployments": lambda: [
@@ -1180,7 +1180,7 @@ def _snapshot_collections(db: Session, project_id: Optional[str] = None) -> Dict
             for row in _for_project(db.query(webhooks_ops.WhListenerEvent), webhooks_ops.WhListenerEvent.project_id, project_id).all()
         ],
         "webhooks": lambda: [
-            _row_dict(row, ["id", "project_id", "source_id", "display_name", "mode", "request_config", "input_parameters", "output_parameters", "mock_response", "created_at", "updated_at"])
+            _row_dict(row, ["id", "project_id", "source_id", "display_name", "mode", "request_config", "input_parameters", "output_parameters", "mock_response", "url", "secret_ref", "created_at", "updated_at"])
             for row in _for_project(db.query(webhooks_ops.WhWebhook), webhooks_ops.WhWebhook.project_id, project_id).all()
         ],
         "webhook_executions": lambda: [
@@ -1613,10 +1613,48 @@ def _refuse_foreign_row(db: Session, model_cls: Any, existing: Any, row_id: str)
 
 
 
+_UPSERT_KNOWN = "system_hardening_import_known_rows"
+
+
+def _prefetched(db: Session, model_cls: Any, rows: Any) -> Iterator[Any]:
+    """Yield `rows`, having read which of their ids already exist, 500 ids a query.
+
+    `_upsert_model` read each row's id with its own query, so restoring a snapshot ran one
+    statement per row of a table: 94 runs of one statement for 94 outbox events (K10,
+    docs/suite-cost-regressions-2026-12-14.md). While these rows are upserted it answers
+    from what was read here. The import's session does not autoflush, so the per-row query
+    never saw a row added earlier in the same loop either: an id repeated in one table is
+    added twice and the import is refused at its flush, as before. Only ids of
+    the column's own Python type are answered this way (a string id for a string column,
+    an integer for an integer one); any other id is read as before.
+    """
+    rows = list(rows or [])
+    try:
+        id_type = model_cls.__table__.c.id.type.python_type
+    except (AttributeError, NotImplementedError):
+        id_type = str
+    ids = list(dict.fromkeys(row.get("id") for row in rows
+                             if isinstance(row, dict) and type(row.get("id")) is id_type and row.get("id")))
+    existing: Dict[str, Any] = {}
+    for start in range(0, len(ids), 500):
+        for obj in db.query(model_cls).filter(model_cls.id.in_(ids[start:start + 500])).all():
+            existing[obj.id] = obj
+    known = db.info.setdefault(_UPSERT_KNOWN, {})
+    known[model_cls] = (set(ids), existing)
+    try:
+        yield from rows
+    finally:
+        known.pop(model_cls, None)
+
+
 def _upsert_model(db: Session, model_cls: Any, data: Dict[str, Any], fields: List[str]) -> str:
     if not data.get("id"):
         return "skipped"
-    existing = db.query(model_cls).filter(model_cls.id == data["id"]).first()
+    known = db.info.get(_UPSERT_KNOWN, {}).get(model_cls)
+    if known is not None and data["id"] in known[0]:
+        existing = known[1].get(data["id"])
+    else:
+        existing = db.query(model_cls).filter(model_cls.id == data["id"]).first()
     _refuse_foreign_row(db, model_cls, existing, data["id"])
     clean = {field: data.get(field) for field in fields if field in data}
     if existing:
@@ -1953,14 +1991,125 @@ def _reflect_schema(bind: Any) -> Dict[str, Any]:
     }
 
 
+_ALEMBIC_DIR = Path(__file__).resolve().parents[1] / "alembic"
+_CODE_HEADS_CACHE: Dict[str, Any] = {}
+
+
+def _code_alembic_heads() -> Dict[str, Any]:
+    """The head revision(s) of the migration scripts this code ships with.
+
+    Read with Alembic's own `ScriptDirectory`, the thing `alembic upgrade head`
+    resolves, and cached against the versions directory's modification time: a
+    revision added to the directory changes it, nothing else does. If Alembic
+    cannot read the directory, the same chain is read from the files' text by
+    `pilot_evidence.current_migration_head`, and `source` says which answered.
+    """
+    versions = _ALEMBIC_DIR / "versions"
+    try:
+        stamp = versions.stat().st_mtime_ns
+    except OSError:
+        stamp = None
+    cached = _CODE_HEADS_CACHE.get("heads")
+    if cached is not None and cached[0] == stamp:
+        return cached[1]
+    try:
+        from alembic.script import ScriptDirectory
+
+        heads = sorted(ScriptDirectory(str(_ALEMBIC_DIR)).get_heads())
+        answer = {"heads": heads, "source": "alembic.ScriptDirectory", "error": None}
+    except Exception as exc:  # pragma: no cover - exercised only without Alembic
+        try:
+            from .pilot_evidence import current_migration_head
+
+            answer = {"heads": [current_migration_head()], "source": "revision file text",
+                      "error": f"{type(exc).__name__}: {exc}"[:200]}
+        except Exception as fallback:
+            answer = {"heads": [], "source": None,
+                      "error": f"{type(fallback).__name__}: {fallback}"[:200]}
+    _CODE_HEADS_CACHE["heads"] = (stamp, answer)
+    return answer
+
+
+def _database_revisions(db: Session) -> Optional[List[str]]:
+    """Every revision the database's `alembic_version` table records.
+
+    None when there is no such table -- a schema built by `create_all`, as every
+    SQLite fixture in this repository is, has never been stamped -- and an empty
+    list when the table exists and is empty.
+    """
+    try:
+        rows = db.execute(text("SELECT version_num FROM alembic_version")).scalars().all()
+    except Exception:
+        db.rollback()
+        return None
+    return sorted(str(row) for row in rows)
+
+
+def alembic_state(db: Session) -> Dict[str, Any]:
+    """Whether the database is at the revision the code expects. R8 of GOAL_REPAIR.
+
+    `state` is one of:
+      current       the database records exactly the code's head
+      different     it records a revision that is not the head (behind, ahead
+                    of this code, or on another branch: Alembic alone can tell)
+      unversioned   it has no `alembic_version` table, or an empty one
+      unknown       the code's head could not be read
+    """
+    code = _code_alembic_heads()
+    code_heads = code["heads"]
+    database = _database_revisions(db)
+    if not code_heads:
+        state = "unknown"
+    elif not database:
+        state = "unversioned"
+    elif database == code_heads:
+        state = "current"
+    else:
+        state = "different"
+    return {
+        "state": state,
+        "code_heads": code_heads,
+        "code_head": code_heads[0] if len(code_heads) == 1 else None,
+        "database_revisions": database or [],
+        "database_revision": database[0] if database and len(database) == 1 else None,
+        "versioned": bool(database),
+        "match": (database == code_heads) if database and code_heads else None,
+        "source": code["source"],
+        "error": code["error"],
+    }
+
+
 @router.get("/system/migrations")
 def migrations(db: Session = Depends(get_db)):
+    """The schema's migration state, as Alembic and the database record it.
+
+    Until 2026-12-25 this reported `current_version` and `expected_version` as the
+    constant `SCHEMA_VERSION` (32) whatever the database held -- R8 of
+    GOAL_REPAIR_2026-08-23. The Alembic answer is under `alembic` and in the
+    top-level `code_head`, `database_revision` and `heads_match`.
+
+    Kept for compatibility, with their meaning now stated rather than implied:
+    `current_version` and `expected_version` are the length of the platform's
+    own migration-record list (`MIGRATIONS`, also `record_list_version`), which
+    is a changelog of product capabilities, not the database schema; and
+    `migrations` lists those records. `status` is WARN when the schema check
+    fails or when the database records an Alembic revision other than the code's
+    head; a database that was never stamped (`state: unversioned`) is judged by
+    the schema check alone, and says so.
+    """
+    alembic = alembic_state(db)
     health = schema_health(db)
     _ensure_migration_records(db)
     db.commit()
     records = db.query(MigrationRecord).order_by(MigrationRecord.version.asc()).all()
+    healthy = health["status"] == "PASS" and alembic["state"] in {"current", "unversioned"}
     return {
-        "status": "PASS" if health["status"] == "PASS" else "WARN",
+        "status": "PASS" if healthy else "WARN",
+        "alembic": alembic,
+        "code_head": alembic["code_head"],
+        "database_revision": alembic["database_revision"],
+        "heads_match": alembic["match"],
+        "record_list_version": SCHEMA_VERSION,
         "current_version": SCHEMA_VERSION,
         "expected_version": SCHEMA_VERSION,
         "migrations": [
@@ -2438,6 +2587,26 @@ def _resolve_project_scope(
     raise HTTPException(status_code=422, detail="project_id is required when more than one project is accessible")
 
 
+def _validate_snapshot_secret_refs(snapshot: Dict[str, Any]) -> List[str]:
+    """A restored row may name only a variable made for its kind of secret.
+
+    A model submission's endpoint token comes from MODEL_ENDPOINT_SECRET_<NAME> and a webhook's
+    signing key from WEBHOOK_SECRET_<NAME>, as their create routes require; an import must not
+    restore a reference those routes would refuse (DATABASE_URL, say), or the next call would
+    send that variable's value to the endpoint the snapshot names.
+    """
+    from .model_adapters import SECRET_REF_PREFIX, secret_ref_allowed
+
+    errors: List[str] = []
+    for row in snapshot.get("model_submissions") or []:
+        if isinstance(row, dict) and row.get("secret_ref") and not secret_ref_allowed(row.get("secret_ref")):
+            errors.append(f"model submission '{row.get('id')}' has a secret_ref that is not {SECRET_REF_PREFIX}<NAME>")
+    for row in snapshot.get("webhooks") or []:
+        if isinstance(row, dict) and row.get("secret_ref") and not webhooks_ops.SECRET_REF_PATTERN.match(str(row.get("secret_ref"))):
+            errors.append(f"webhook '{row.get('id')}' has a secret_ref that is not WEBHOOK_SECRET_<NAME>")
+    return errors
+
+
 def _validate_snapshot_project_scope(
     snapshot: Dict[str, Any],
     project_id: str,
@@ -2615,6 +2784,7 @@ def validate_project_import(
     errors = list(validation.get("errors") or [])
     errors.extend(_validate_plugin_snapshot(snapshot))
     errors.extend(_validate_snapshot_project_scope(snapshot, project_id, allow_legacy=body.allow_legacy))
+    errors.extend(_validate_snapshot_secret_refs(snapshot))
     if snapshot.get("snapshot_version", 1) < PORTABLE_SNAPSHOT_VERSION and "*" not in principal.project_ids:
         errors.append("Only a system-wide administrator can restore an unscoped legacy snapshot")
     if principal.organization_id and scope.get("organization_id") and scope.get("organization_id") != principal.organization_id:
@@ -2637,6 +2807,7 @@ def import_project(
     project_id = _resolve_project_scope(db, principal, body.project_id or scope.get("project_id"), "restore")
     scope_errors = _validate_snapshot_project_scope(snapshot, project_id, allow_legacy=body.allow_legacy)
     scope_errors.extend(_validate_plugin_snapshot(snapshot))
+    scope_errors.extend(_validate_snapshot_secret_refs(snapshot))
     if snapshot.get("snapshot_version", 1) < PORTABLE_SNAPSHOT_VERSION and "*" not in principal.project_ids:
         scope_errors.append("Only a system-wide administrator can restore an unscoped legacy snapshot")
     if principal.organization_id and scope.get("organization_id") and scope.get("organization_id") != principal.organization_id:
@@ -2686,132 +2857,132 @@ def import_project(
             "manifest_sha256", "bundle_sha256", "bundle_path", "signature", "signer_key_id",
             "capabilities", "operations", "status", "created_by", "created_at", "activated_at", "revoked_at",
         ]))
-    for row in snapshot.get("plugin_executions") or []:
+    for row in _prefetched(db, plugin_runtime.PluginExecution, snapshot.get("plugin_executions")):
         row.setdefault("created_at", now)
         track(_upsert_model(db, plugin_runtime.PluginExecution, row, [
             "id", "job_id", "project_id", "plugin_version_id", "plugin_id", "operation", "status", "request_hash",
             "idempotency_key", "input_summary", "output", "evidence", "sandbox", "exit_code",
             "duration_ms", "error", "actor", "created_at", "completed_at",
         ]))
-    for row in snapshot.get("object_types") or []:
+    for row in _prefetched(db, models.ObjectType, snapshot.get("object_types")):
         row.setdefault("project_id", "default")
         row.setdefault("created_at", now)
         row.setdefault("updated_at", now)
         track(_upsert_model(db, models.ObjectType, row, ["id", "project_id", "display_name", "description", "properties", "created_at", "updated_at"]))
-    for row in snapshot.get("data_assets") or []:
+    for row in _prefetched(db, models.DataAsset, snapshot.get("data_assets")):
         row.setdefault("project_id", str((row.get("asset_schema") or {}).get("project_id") or "default"))
         row.setdefault("created_at", now)
         row.setdefault("updated_at", now)
         track(_upsert_model(db, models.DataAsset, row, ["id", "project_id", "display_name", "description", "kind", "asset_schema", "records", "created_at", "updated_at"]))
-    for row in snapshot.get("action_types") or []:
+    for row in _prefetched(db, models.ActionType, snapshot.get("action_types")):
         row.setdefault("project_id", "default")
         track(_upsert_model(db, models.ActionType, row, ["id", "project_id", "display_name", "description", "parameters", "rules"]))
-    for row in snapshot.get("approval_requests") or []:
+    for row in _prefetched(db, models_action.ApprovalRequest, snapshot.get("approval_requests")):
         row.setdefault("project_id", "default")
         track(_upsert_model(db, models_action.ApprovalRequest, row, ["id", "project_id", "action_type_id", "requester", "parameters", "status", "reason", "created_at", "decided_at", "consumed_at", "consumed_by_outbox_event_id"]))
-    for row in snapshot.get("action_outbox") or []:
+    for row in _prefetched(db, models_action.OutboxEvent, snapshot.get("action_outbox")):
         row.setdefault("project_id", "default")
         track(_upsert_model(db, models_action.OutboxEvent, row, ["id", "project_id", "action_type_id", "payload", "status", "created_at"]))
     for row in snapshot.get("action_idempotency_keys") or []:
         row.setdefault("project_id", "default")
         track(_upsert_idempotency_key(db, row))
-    for row in snapshot.get("model_endpoints") or []:
+    for row in _prefetched(db, models.ModelEndpoint, snapshot.get("model_endpoints")):
         row.setdefault("project_id", "default")
         row.setdefault("created_at", now)
         row.setdefault("updated_at", now)
         track(_upsert_model(db, models.ModelEndpoint, row, ["id", "project_id", "display_name", "description", "provider", "model_name", "purpose", "policy", "status", "created_at", "updated_at"]))
-    for row in snapshot.get("agent_definitions") or []:
+    for row in _prefetched(db, models.AgentDefinition, snapshot.get("agent_definitions")):
         row.setdefault("project_id", "default")
         row.setdefault("created_at", now)
         row.setdefault("updated_at", now)
         track(_upsert_model(db, models.AgentDefinition, row, ["id", "project_id", "display_name", "description", "system_prompt", "allowed_object_types", "allowed_actions", "model_endpoint_id", "approval_required", "created_at", "updated_at"]))
-    for row in snapshot.get("agent_sessions") or []:
+    for row in _prefetched(db, models.AgentSession, snapshot.get("agent_sessions")):
         row.setdefault("created_at", now)
         track(_upsert_model(db, models.AgentSession, row, ["id", "agent_id", "user_prompt", "status", "context", "plan", "proposed_actions", "created_at", "completed_at"]))
-    for row in snapshot.get("logic_functions") or []:
+    for row in _prefetched(db, models.LogicFunction, snapshot.get("logic_functions")):
         row.setdefault("project_id", "default")
         row.setdefault("created_at", now)
         row.setdefault("updated_at", now)
         track(_upsert_model(db, models.LogicFunction, row, ["id", "project_id", "display_name", "description", "blocks", "input_schema", "output_schema", "approval_required", "created_at", "updated_at"]))
-    for row in snapshot.get("logic_runs") or []:
+    for row in _prefetched(db, models.LogicRun, snapshot.get("logic_runs")):
         row.setdefault("created_at", now)
         track(_upsert_model(db, models.LogicRun, row, ["id", "logic_function_id", "status", "inputs", "outputs", "trace", "proposed_actions", "created_at", "completed_at"]))
-    for row in snapshot.get("eval_suites") or []:
+    for row in _prefetched(db, models.EvalSuite, snapshot.get("eval_suites")):
         row.setdefault("project_id", "default")
         row.setdefault("created_at", now)
         row.setdefault("updated_at", now)
         track(_upsert_model(db, models.EvalSuite, row, ["id", "project_id", "display_name", "description", "target_agent_id", "cases", "criteria", "created_at", "updated_at"]))
-    for row in snapshot.get("eval_runs") or []:
+    for row in _prefetched(db, models.EvalRun, snapshot.get("eval_runs")):
         row.setdefault("project_id", "default")
         row.setdefault("created_at", now)
         track(_upsert_model(db, models.EvalRun, row, ["id", "project_id", "suite_id", "status", "score", "results", "created_at", "completed_at"]))
-    for row in snapshot.get("aip_eval_runs") or []:
+    for row in _prefetched(db, aip_evals.AipEvalRun, snapshot.get("aip_eval_runs")):
         row.setdefault("project_id", "default")
         row.setdefault("created_at", now)
         track(_upsert_model(db, aip_evals.AipEvalRun, row, ["id", "project_id", "target", "total", "passed", "pass_rate", "results", "created_at"]))
-    for row in snapshot.get("link_types") or []:
+    for row in _prefetched(db, models.LinkType, snapshot.get("link_types")):
         row.setdefault("project_id", "default")
         track(_upsert_model(db, models.LinkType, row, ["id", "project_id", "display_name", "description", "source_object_type_id", "target_object_type_id", "cardinality"]))
-    for row in snapshot.get("object_instances") or []:
+    for row in _prefetched(db, models.ObjectInstance, snapshot.get("object_instances")):
         row.setdefault("project_id", "default")
         row.setdefault("created_at", now)
         row.setdefault("updated_at", now)
         track(_upsert_model(db, models.ObjectInstance, row, ["id", "project_id", "object_type_id", "properties", "source_asset_id", "lineage", "created_at", "updated_at"]))
-    for row in snapshot.get("link_instances") or []:
+    for row in _prefetched(db, models.LinkInstance, snapshot.get("link_instances")):
         row.setdefault("project_id", "default")
         row.setdefault("created_at", now)
         track(_upsert_model(db, models.LinkInstance, row, ["id", "project_id", "link_type_id", "source_object_id", "target_object_id", "properties", "created_at"]))
-    for row in snapshot.get("decision_rules") or []:
+    for row in _prefetched(db, decision_intelligence.DecisionRule, snapshot.get("decision_rules")):
         row.setdefault("project_id", "default")
         row.setdefault("created_at", now)
         row.setdefault("updated_at", now)
         track(_upsert_model(db, decision_intelligence.DecisionRule, row, ["id", "project_id", "display_name", "description", "object_type_id", "expression", "output_property", "severity", "recommended_actions", "active", "created_at", "updated_at"]))
-    for row in snapshot.get("decision_scorecards") or []:
+    for row in _prefetched(db, decision_intelligence.DecisionScorecard, snapshot.get("decision_scorecards")):
         row.setdefault("project_id", "default")
         row.setdefault("created_at", now)
         row.setdefault("updated_at", now)
         track(_upsert_model(db, decision_intelligence.DecisionScorecard, row, ["id", "project_id", "display_name", "description", "object_type_id", "features", "thresholds", "recommended_actions", "active", "created_at", "updated_at"]))
-    for row in snapshot.get("decision_runs") or []:
+    for row in _prefetched(db, decision_intelligence.DecisionRun, snapshot.get("decision_runs")):
         row.setdefault("project_id", "default")
         row.setdefault("created_at", now)
         track(_upsert_model(db, decision_intelligence.DecisionRun, row, ["id", "project_id", "scope", "status", "object_count", "findings", "created_at", "completed_at"]))
-    for row in snapshot.get("object_snapshots") or []:
+    for row in _prefetched(db, decision_intelligence.ObjectSnapshot, snapshot.get("object_snapshots")):
         row.setdefault("project_id", "default")
         row.setdefault("created_at", now)
         track(_upsert_model(db, decision_intelligence.ObjectSnapshot, row, ["id", "project_id", "object_id", "object_type_id", "properties", "lineage", "event_type", "actor", "source_type", "source_id", "created_at", "seq"]))
-    for row in snapshot.get("entity_resolution_jobs") or []:
+    for row in _prefetched(db, decision_intelligence.EntityResolutionJob, snapshot.get("entity_resolution_jobs")):
         row.setdefault("project_id", "default")
         row.setdefault("created_at", now)
         track(_upsert_model(db, decision_intelligence.EntityResolutionJob, row, ["id", "project_id", "object_type_id", "fields", "status", "created_at", "completed_at", "candidate_count", "objects_in_scope", "objects_scanned", "last_scanned_id", "exact_objects", "exact_values_skipped"]))
-    for row in snapshot.get("entity_candidates") or []:
+    for row in _prefetched(db, decision_intelligence.EntityCandidate, snapshot.get("entity_candidates")):
         row.setdefault("project_id", "default")
         row.setdefault("created_at", now)
         track(_upsert_model(db, decision_intelligence.EntityCandidate, row, ["id", "project_id", "job_id", "object_type_id", "object_ids", "score", "reasons", "status", "merged_object_id", "created_at", "decided_at"]))
-    for row in snapshot.get("decision_scenarios") or []:
+    for row in _prefetched(db, decision_intelligence.DecisionScenario, snapshot.get("decision_scenarios")):
         row.setdefault("project_id", "default")
         row.setdefault("created_at", now)
         row.setdefault("updated_at", now)
         track(_upsert_model(db, decision_intelligence.DecisionScenario, row, ["id", "project_id", "display_name", "description", "seed_object_ids", "overrides", "propagation_rules", "baseline", "scenario_output", "impact", "created_at", "updated_at"]))
-    for row in snapshot.get("pipeline_definitions") or []:
+    for row in _prefetched(db, models.PipelineDefinition, snapshot.get("pipeline_definitions")):
         row.setdefault("project_id", "default")
         row.setdefault("created_at", now)
         row.setdefault("updated_at", now)
         track(_upsert_model(db, models.PipelineDefinition, row, ["id", "project_id", "display_name", "description", "input_asset_id", "output_asset_id", "mode", "schedule", "steps", "created_at", "updated_at"]))
-    for row in snapshot.get("pipeline_runs") or []:
+    for row in _prefetched(db, models.PipelineRun, snapshot.get("pipeline_runs")):
         row.setdefault("project_id", "default")
         row.setdefault("created_at", now)
         track(_upsert_model(db, models.PipelineRun, row, ["id", "project_id", "pipeline_id", "status", "input_asset_id", "output_asset_id", "records_in", "records_out", "lineage", "metrics", "error", "created_at", "completed_at"]))
-    for row in snapshot.get("saved_object_sets") or []:
+    for row in _prefetched(db, models.SavedObjectSet, snapshot.get("saved_object_sets")):
         row.setdefault("project_id", "default")
         row.setdefault("created_at", now)
         row.setdefault("updated_at", now)
         track(_upsert_model(db, models.SavedObjectSet, row, ["id", "project_id", "display_name", "description", "object_type_id", "filters", "owner", "created_at", "updated_at"]))
-    for row in snapshot.get("map_layer_definitions") or []:
+    for row in _prefetched(db, models.MapLayerDefinition, snapshot.get("map_layer_definitions")):
         row.setdefault("project_id", "default")
         row.setdefault("created_at", now)
         row.setdefault("updated_at", now)
         track(_upsert_model(db, models.MapLayerDefinition, row, ["id", "project_id", "display_name", "description", "object_type_id", "saved_object_set_id", "filters", "geometry_field", "style", "created_at", "updated_at"]))
-    for row in snapshot.get("pipeline_builder_graphs") or []:
+    for row in _prefetched(db, pipeline_builder_ops.PipelineBuilderGraph, snapshot.get("pipeline_builder_graphs")):
         row.setdefault("project_id", "default")
         row.setdefault("created_at", now)
         row.setdefault("updated_at", now)
@@ -2819,12 +2990,12 @@ def import_project(
             "id", "project_id", "display_name", "description", "nodes", "edges", "parameters",
             "status", "created_at", "updated_at",
         ]))
-    for row in snapshot.get("pipeline_builder_builds") or []:
+    for row in _prefetched(db, pipeline_builder_ops.PipelineBuilderBuild, snapshot.get("pipeline_builder_builds")):
         row.setdefault("created_at", now)
         track(_upsert_model(db, pipeline_builder_ops.PipelineBuilderBuild, row, [
             "id", "graph_id", "status", "run_id", "output_asset_id", "preview", "lineage", "metrics", "created_at",
         ]))
-    for row in snapshot.get("pipeline_ontology_contract_runs") or []:
+    for row in _prefetched(db, pipeline_builder_ops.PipelineOntologyContractRun, snapshot.get("pipeline_ontology_contract_runs")):
         row.setdefault("project_id", "default")
         row.setdefault("created_at", now)
         track(_upsert_model(db, pipeline_builder_ops.PipelineOntologyContractRun, row, [
@@ -2832,14 +3003,14 @@ def import_project(
             "input_rows", "accepted_rows", "rejected_rows", "created_objects", "updated_objects",
             "unchanged_objects", "quarantine_asset_id", "field_lineage", "violations", "created_at",
         ]))
-    for row in snapshot.get("ontology_revisions") or []:
+    for row in _prefetched(db, ontology_versioning.OntologyRevision, snapshot.get("ontology_revisions")):
         row.setdefault("project_id", "default")
         row.setdefault("created_at", now)
         track(_upsert_model(db, ontology_versioning.OntologyRevision, row, [
             "id", "project_id", "revision", "status", "parent_revision_id", "branch_id", "manifest",
             "checksum", "validation", "created_by", "created_at", "published_at",
         ]))
-    for row in snapshot.get("ontology_change_sets") or []:
+    for row in _prefetched(db, ontology_versioning.OntologyChangeSet, snapshot.get("ontology_change_sets")):
         row.setdefault("project_id", "default")
         row.setdefault("created_at", now)
         row.setdefault("updated_at", now)
@@ -2848,19 +3019,19 @@ def import_project(
             "proposal_id", "status", "changes", "diff", "impact", "validation", "migration_plan",
             "created_by", "reviewer", "created_at", "updated_at",
         ]))
-    for row in snapshot.get("ontology_environments") or []:
+    for row in _prefetched(db, ontology_versioning.OntologyEnvironment, snapshot.get("ontology_environments")):
         row.setdefault("project_id", "default")
         row.setdefault("updated_at", now)
         track(_upsert_model(db, ontology_versioning.OntologyEnvironment, row, [
             "id", "project_id", "name", "current_revision_id", "previous_revision_id", "updated_by", "updated_at",
         ]))
-    for row in snapshot.get("ontology_health_runs") or []:
+    for row in _prefetched(db, ontology_health.OntologyHealthRun, snapshot.get("ontology_health_runs")):
         row.setdefault("project_id", "default")
         row.setdefault("created_at", now)
         track(_upsert_model(db, ontology_health.OntologyHealthRun, row, [
             "id", "project_id", "object_type_id", "status", "score", "summary", "metrics", "findings", "created_by", "created_at",
         ]))
-    for row in snapshot.get("ontology_registry_entries") or []:
+    for row in _prefetched(db, ontology_registry.OntologyRegistryEntry, snapshot.get("ontology_registry_entries")):
         row.setdefault("project_id", "default")
         row.setdefault("created_at", now)
         track(_upsert_model(db, ontology_registry.OntologyRegistryEntry, row, [
@@ -2877,13 +3048,13 @@ def import_project(
         ("model_gateway_runs", model_gateway.ModelGatewayRun, ["id", "project_id", "provider_id", "model_name", "status", "request_hash", "idempotency_key", "input_summary", "output", "usage", "policy_decision", "trace", "evidence", "error", "created_by", "created_at", "completed_at"]),
     ]
     for snapshot_key, model_class, fields in ontologyos_restore_specs:
-        for item in snapshot.get(snapshot_key) or []:
+        for item in _prefetched(db, model_class, snapshot.get(snapshot_key)):
             item.setdefault("project_id", "default")
             item.setdefault("created_at", now)
             if "updated_at" in fields:
                 item.setdefault("updated_at", now)
             track(_upsert_model(db, model_class, item, fields))
-    for row in snapshot.get("import_jobs") or []:
+    for row in _prefetched(db, imports_ops.ImportJob, snapshot.get("import_jobs")):
         row.setdefault("project_id", "default")
         row.setdefault("created_at", now)
         row.setdefault("updated_at", now)
@@ -2893,22 +3064,22 @@ def import_project(
             "status", "inferred_schema", "preview_rows", "validation_errors", "records",
             "created_at", "updated_at", "promoted_at",
         ]))
-    for row in snapshot.get("workshop_modules") or []:
+    for row in _prefetched(db, apps.WorkshopModule, snapshot.get("workshop_modules")):
         row.setdefault("project_id", "default")
         row.setdefault("created_at", now)
         row.setdefault("updated_at", now)
         track(_upsert_model(db, apps.WorkshopModule, row, ["id", "project_id", "display_name", "description", "variables", "widgets", "layout", "created_at", "updated_at"]))
-    for row in snapshot.get("workshop_module_versions") or []:
+    for row in _prefetched(db, apps.WorkshopModuleVersion, snapshot.get("workshop_module_versions")):
         row.setdefault("created_at", now)
         track(_upsert_model(db, apps.WorkshopModuleVersion, row, ["id", "module_id", "version_number", "snapshot", "note", "actor", "created_at"]))
-    for row in snapshot.get("object_explorer_explorations") or []:
+    for row in _prefetched(db, object_explorer_ops.ObjectExplorerExploration, snapshot.get("object_explorer_explorations")):
         row.setdefault("project_id", "default")
         row.setdefault("created_at", now)
         row.setdefault("updated_at", now)
         track(_upsert_model(db, object_explorer_ops.ObjectExplorerExploration, row, ["id", "project_id", "display_name", "description", "object_type_id", "filters", "columns", "charts", "perspective", "owner", "created_at", "updated_at"]))
     model_restore_specs = [
         ("modeling_objectives", modeling.ModelingObjective, ["id", "project_id", "display_name", "description", "problem_type", "target_field", "feature_fields", "input_asset_id", "created_at", "updated_at"]),
-        ("model_submissions", modeling.ModelSubmission, ["id", "project_id", "objective_id", "algorithm", "metrics", "metrics_source", "measured_evaluation", "released", "status", "trainer_type", "training_dataset_id", "target_column", "eval_metric", "quality_preset", "created_at"]),
+        ("model_submissions", modeling.ModelSubmission, ["id", "project_id", "objective_id", "algorithm", "metrics", "metrics_source", "measured_evaluation", "released", "status", "trainer_type", "training_dataset_id", "target_column", "eval_metric", "quality_preset", "model_kind", "model_artifact", "model_endpoint", "secret_ref", "created_at"]),
         ("model_deployments", modeling.ModelDeployment, ["id", "project_id", "objective_id", "submission_id", "mode", "status", "created_at"]),
         ("mev_releases", modeling_evaluation_ops.MevRelease, ["id", "project_id", "objective_id", "submission_id", "version", "environment", "notes", "created_at"]),
         ("mev_checks", modeling_evaluation_ops.MevCheck, ["id", "project_id", "objective_id", "name", "check_type", "metric", "operator", "threshold", "created_at"]),
@@ -2920,38 +3091,38 @@ def import_project(
         ("mev_deployment_configs", modeling_evaluation_ops.MevDeploymentConfig, ["id", "project_id", "deployment_id", "release_id", "kind", "spark_profile", "replicas", "cpu", "gpu", "created_at"]),
     ]
     for snapshot_key, model_class, fields in model_restore_specs:
-        for row in snapshot.get(snapshot_key) or []:
+        for row in _prefetched(db, model_class, snapshot.get(snapshot_key)):
             row.setdefault("project_id", "default")
             row.setdefault("created_at", now)
             if "updated_at" in fields:
                 row.setdefault("updated_at", now)
             track(_upsert_model(db, model_class, row, fields))
-    for row in snapshot.get("model_monitors") or []:
+    for row in _prefetched(db, modelops.ModelMonitor, snapshot.get("model_monitors")):
         row.setdefault("project_id", "default")
         row.setdefault("created_at", now)
         row.setdefault("updated_at", now)
         track(_upsert_model(db, modelops.ModelMonitor, row, ["id", "project_id", "display_name", "description", "objective_id", "deployment_id", "baseline_asset_id", "feature_fields", "prediction_field", "target_field", "thresholds", "enabled", "created_at", "updated_at"]))
-    for row in snapshot.get("model_monitor_runs") or []:
+    for row in _prefetched(db, modelops.ModelMonitorRun, snapshot.get("model_monitor_runs")):
         row.setdefault("project_id", "default")
         row.setdefault("created_at", now)
         track(_upsert_model(db, modelops.ModelMonitorRun, row, ["id", "project_id", "monitor_id", "objective_id", "deployment_id", "baseline_asset_id", "current_asset_id", "baseline_profile", "current_profile", "drift_metrics", "quality_metrics", "alerts", "status", "created_at"]))
-    for row in snapshot.get("model_prediction_logs") or []:
+    for row in _prefetched(db, modelops.ModelPredictionLog, snapshot.get("model_prediction_logs")):
         row.setdefault("project_id", "default")
         row.setdefault("created_at", now)
         track(_upsert_model(db, modelops.ModelPredictionLog, row, ["id", "project_id", "deployment_id", "objective_id", "submission_id", "request_shape", "input_count", "output_count", "prediction_summary", "created_at"]))
-    for row in snapshot.get("connection_sources") or []:
+    for row in _prefetched(db, connectivity.ConnectionSource, snapshot.get("connection_sources")):
         row.setdefault("created_at", now)
         row.setdefault("project_id", "default")
         track(_upsert_model(db, connectivity.ConnectionSource, row, ["id", "project_id", "display_name", "source_type", "config", "uses_agent", "status", "created_at"]))
-    for row in snapshot.get("connection_syncs") or []:
+    for row in _prefetched(db, connectivity.ConnectionSync, snapshot.get("connection_syncs")):
         row.setdefault("created_at", now)
         row.setdefault("project_id", "default")
         track(_upsert_model(db, connectivity.ConnectionSync, row, ["id", "project_id", "source_id", "target_asset_id", "mode", "cursor_field", "sample_records", "created_at"]))
-    for row in snapshot.get("connection_sync_runs") or []:
+    for row in _prefetched(db, connectivity.SyncRun, snapshot.get("connection_sync_runs")):
         row.setdefault("created_at", now)
         row.setdefault("completed_at", now)
         track(_upsert_model(db, connectivity.SyncRun, row, ["id", "sync_id", "status", "records_in", "records_out", "created_at", "completed_at"]))
-    for row in snapshot.get("connection_exports") or []:
+    for row in _prefetched(db, connectivity.ConnectionExport, snapshot.get("connection_exports")):
         row.setdefault("created_at", now)
         row.setdefault("project_id", "default")
         track(_upsert_model(db, connectivity.ConnectionExport, row, ["id", "project_id", "source_asset_id", "destination", "format", "created_at"]))
@@ -2961,16 +3132,31 @@ def import_project(
     for row in snapshot.get("connection_sync_cursors") or []:
         row.setdefault("updated_at", now)
         track(_upsert_model_by_key(db, connectivity_ops.SyncCursorState, row, "sync_id", ["sync_id", "cursor_field", "last_value", "runs", "updated_at"]))
-    for row in snapshot.get("streams") or []:
+    for row in _prefetched(db, streaming.Stream, snapshot.get("streams")):
         row.setdefault("created_at", now)
         row.setdefault("project_id", "default")
         row.setdefault("next_sequence", 0)
         track(_upsert_model(db, streaming.Stream, row, ["id", "project_id", "display_name", "schema_", "retention_seconds", "archive_policy", "next_sequence", "created_at"]))
+    # Only the streams this snapshot names, by its streams or its records: one
+    # whose records are not being restored keeps its sequence either way. This
+    # read every stream in the deployment, and then fetched each one again below
+    # (R10 of GOAL_REPAIR_2026-08-23: an unbounded read on a write path).
+    named_stream_ids = sorted({
+        str(row.get("id")) for row in snapshot.get("streams") or []
+        if isinstance(row, dict) and row.get("id")
+    } | {
+        str(row.get("stream_id")) for row in snapshot.get("stream_records") or []
+        if isinstance(row, dict) and row.get("stream_id")
+    })
+    stored_streams: Dict[str, Any] = {}
+    for start in range(0, len(named_stream_ids), 500):
+        for row in db.query(streaming.Stream).filter(
+                streaming.Stream.id.in_(named_stream_ids[start:start + 500])).all():
+            stored_streams[row.id] = row
     stream_sequences = {
-        row.id: int(row.next_sequence or 0)
-        for row in db.query(streaming.Stream).all()
+        stream_id: int(row.next_sequence or 0) for stream_id, row in stored_streams.items()
     }
-    for row in snapshot.get("stream_records") or []:
+    for row in _prefetched(db, streaming.StreamRecord, snapshot.get("stream_records")):
         row.setdefault("created_at", now)
         stream_id = row.get("stream_id")
         if row.get("sequence") is None:
@@ -2980,7 +3166,7 @@ def import_project(
             stream_sequences[stream_id] = max(stream_sequences.get(stream_id, 0), int(row["sequence"]))
         track(_upsert_model(db, streaming.StreamRecord, row, ["id", "stream_id", "sequence", "payload", "ts", "archived", "archived_at", "created_at"]))
     for stream_id, next_sequence in stream_sequences.items():
-        stream = db.get(streaming.Stream, stream_id)
+        stream = stored_streams.get(stream_id) or db.get(streaming.Stream, stream_id)
         if stream and int(stream.next_sequence or 0) < next_sequence:
             stream.next_sequence = next_sequence
     processor_restore_specs = [
@@ -3029,14 +3215,14 @@ def import_project(
         ]),
     ]
     for snapshot_key, model_class, fields in processor_restore_specs:
-        for row in snapshot.get(snapshot_key) or []:
+        for row in _prefetched(db, model_class, snapshot.get(snapshot_key)):
             row.setdefault("project_id", "default")
             if snapshot_key == "stream_processors":
                 row.setdefault("join_type", "inner")
             elif snapshot_key == "stream_processing_runs":
                 row.setdefault("outer_joins_emitted", 0)
             track(_upsert_model(db, model_class, row, fields))
-    for row in snapshot.get("event_stream_bindings") or []:
+    for row in _prefetched(db, event_outbox.EventStreamBinding, snapshot.get("event_stream_bindings")):
         row.setdefault("project_id", "default")
         row.setdefault("created_at", now)
         row.setdefault("updated_at", now)
@@ -3045,116 +3231,118 @@ def import_project(
             "event_types", "aggregate_types", "object_type_ids", "active",
             "cursor_sequence", "created_by", "created_at", "updated_at",
         ]))
-    for row in snapshot.get("event_stream_receipts") or []:
+    for row in _prefetched(db, event_outbox.EventStreamReceipt, snapshot.get("event_stream_receipts")):
         row.setdefault("project_id", "default")
         row.setdefault("created_at", now)
         track(_upsert_model(db, event_outbox.EventStreamReceipt, row, [
             "id", "project_id", "binding_id", "event_id", "event_sequence",
             "stream_record_id", "created_at",
         ]))
-    for row in snapshot.get("schedules") or []:
+    for row in _prefetched(db, schedules.Schedule, snapshot.get("schedules")):
         row.setdefault("created_at", now)
         row.setdefault("updated_at", now)
         row.setdefault("project_id", "default")
         track(_upsert_model(db, schedules.Schedule, row, ["id", "project_id", "display_name", "target_type", "target_id", "trigger_type", "cron", "event_input", "enabled", "created_at", "updated_at"]))
-    for row in snapshot.get("builds") or []:
+    for row in _prefetched(db, schedules.Build, snapshot.get("builds")):
         row.setdefault("created_at", now)
         row.setdefault("project_id", "default")
         track(_upsert_model(db, schedules.Build, row, ["id", "project_id", "schedule_id", "target_type", "target_id", "status", "triggered_by", "metrics", "created_at", "completed_at"]))
-    for row in snapshot.get("webhook_listeners") or []:
+    for row in _prefetched(db, webhooks_ops.WhListener, snapshot.get("webhook_listeners")):
         row.setdefault("created_at", now)
         row.setdefault("project_id", "default")
         listener_fields = ["id", "project_id", "display_name", "auth_type", "target_asset_id", "event_schema", "created_at"]
         if row.get("auth_secret"):
             listener_fields.append("auth_secret")
         track(_upsert_model(db, webhooks_ops.WhListener, row, listener_fields))
-    for row in snapshot.get("webhook_listener_events") or []:
+    for row in _prefetched(db, webhooks_ops.WhListenerEvent, snapshot.get("webhook_listener_events")):
         row.setdefault("created_at", now)
         row.setdefault("project_id", "default")
         track(_upsert_model(db, webhooks_ops.WhListenerEvent, row, ["id", "project_id", "listener_id", "raw_payload", "auth_valid", "processing_status", "error_message", "created_at"]))
-    for row in snapshot.get("webhooks") or []:
+    for row in _prefetched(db, webhooks_ops.WhWebhook, snapshot.get("webhooks")):
         row.setdefault("created_at", now)
         row.setdefault("updated_at", now)
         row.setdefault("project_id", "default")
-        track(_upsert_model(db, webhooks_ops.WhWebhook, row, ["id", "project_id", "source_id", "display_name", "mode", "request_config", "input_parameters", "output_parameters", "mock_response", "created_at", "updated_at"]))
-    for row in snapshot.get("webhook_executions") or []:
+        # `live` is not carried: a restored webhook answers from its mock until someone turns
+        # delivery back on where it was restored (A3). `secret_ref` is a variable's name only.
+        track(_upsert_model(db, webhooks_ops.WhWebhook, row, ["id", "project_id", "source_id", "display_name", "mode", "request_config", "input_parameters", "output_parameters", "mock_response", "url", "secret_ref", "created_at", "updated_at"]))
+    for row in _prefetched(db, webhooks_ops.WhExecution, snapshot.get("webhook_executions")):
         row.setdefault("created_at", now)
         row.setdefault("project_id", "default")
         track(_upsert_model(db, webhooks_ops.WhExecution, row, ["id", "project_id", "webhook_id", "request_payload", "response_payload", "response_status", "status", "extracted_outputs", "idempotency_key", "actor", "created_at"]))
-    for row in snapshot.get("webhook_credentials") or []:
+    for row in _prefetched(db, webhooks_ops.WhCredential, snapshot.get("webhook_credentials")):
         row.setdefault("created_at", now)
         row.setdefault("project_id", "default")
         track(_upsert_model(db, webhooks_ops.WhCredential, row, ["id", "project_id", "source_id", "credential_type", "expires_at", "created_at"]))
-    for row in snapshot.get("webhook_outbound_apps") or []:
+    for row in _prefetched(db, webhooks_ops.WhOutboundApp, snapshot.get("webhook_outbound_apps")):
         row.setdefault("created_at", now)
         row.setdefault("project_id", "default")
         row.setdefault("client_secret", "")
         track(_upsert_model(db, webhooks_ops.WhOutboundApp, row, ["id", "project_id", "display_name", "client_id", "client_secret", "token_endpoint", "scopes", "created_at"]))
-    for row in snapshot.get("organizations") or []:
+    for row in _prefetched(db, tenancy.PlatformOrganization, snapshot.get("organizations")):
         row.setdefault("created_at", now)
         row.setdefault("updated_at", now)
         track(_upsert_model(db, tenancy.PlatformOrganization, row, ["id", "display_name", "status", "created_at", "updated_at"]))
-    for row in snapshot.get("projects") or []:
+    for row in _prefetched(db, tenancy.PlatformProject, snapshot.get("projects")):
         row.setdefault("created_at", now)
         row.setdefault("updated_at", now)
         track(_upsert_model(db, tenancy.PlatformProject, row, ["id", "organization_id", "display_name", "description", "status", "created_at", "updated_at"]))
-    for row in snapshot.get("project_memberships") or []:
+    for row in _prefetched(db, tenancy.ProjectMembership, snapshot.get("project_memberships")):
         row.setdefault("created_at", now)
         row.setdefault("updated_at", now)
         track(_upsert_model(db, tenancy.ProjectMembership, row, ["id", "project_id", "principal_id", "role", "permissions", "created_at", "updated_at"]))
-    for row in snapshot.get("ontology_packages") or []:
+    for row in _prefetched(db, ontology_packages.OntologyPackage, snapshot.get("ontology_packages")):
         row.setdefault("created_at", now)
         row.setdefault("updated_at", now)
         track(_upsert_model(db, ontology_packages.OntologyPackage, row, ["id", "organization_id", "owning_project_id", "display_name", "description", "status", "current_version", "created_by", "created_at", "updated_at"]))
-    for row in snapshot.get("ontology_package_versions") or []:
+    for row in _prefetched(db, ontology_packages.OntologyPackageVersion, snapshot.get("ontology_package_versions")):
         row.setdefault("created_at", now)
         track(_upsert_model(db, ontology_packages.OntologyPackageVersion, row, ["id", "package_id", "version", "status", "manifest", "checksum", "validation", "author", "created_at", "published_at"]))
-    for row in snapshot.get("ontology_package_installations") or []:
+    for row in _prefetched(db, ontology_packages.OntologyPackageInstallation, snapshot.get("ontology_package_installations")):
         row.setdefault("installed_at", now)
         track(_upsert_model(db, ontology_packages.OntologyPackageInstallation, row, ["id", "package_id", "package_version_id", "version", "target_project_id", "namespace", "status", "installed_resources", "prior_state", "previous_installation_id", "installed_by", "installed_at", "rolled_back_at"]))
-    for row in snapshot.get("ontology_package_resources") or []:
+    for row in _prefetched(db, ontology_packages.OntologyPackageResource, snapshot.get("ontology_package_resources")):
         row.setdefault("created_at", now)
         row.setdefault("updated_at", now)
         track(_upsert_model(db, ontology_packages.OntologyPackageResource, row, ["id", "package_id", "installation_id", "target_project_id", "namespace", "resource_type", "resource_id", "source_resource_id", "created_at", "updated_at"]))
-    for row in snapshot.get("ingestion_runs") or []:
+    for row in _prefetched(db, ingestion_runtime.IngestionRun, snapshot.get("ingestion_runs")):
         row.setdefault("created_at", now)
         track(_upsert_model(db, ingestion_runtime.IngestionRun, row, ["id", "project_id", "job_id", "idempotency_key", "run_type", "resource_type", "resource_id", "status", "records_in", "records_out", "bytes_processed", "estimated_cost_usd", "metrics", "error", "created_at", "started_at", "completed_at"]))
-    for row in snapshot.get("ingestion_budgets") or []:
+    for row in _prefetched(db, ingestion_runtime.IngestionBudget, snapshot.get("ingestion_budgets")):
         row.setdefault("created_at", now)
         row.setdefault("updated_at", now)
         track(_upsert_model(db, ingestion_runtime.IngestionBudget, row, ["id", "project_id", "metric", "limit_value", "window_seconds", "enforcement", "created_at", "updated_at"]))
-    for row in snapshot.get("ingestion_dead_letters") or []:
+    for row in _prefetched(db, ingestion_runtime.IngestionDeadLetter, snapshot.get("ingestion_dead_letters")):
         row.setdefault("created_at", now)
         row.setdefault("updated_at", now)
         track(_upsert_model(db, ingestion_runtime.IngestionDeadLetter, row, ["id", "project_id", "run_id", "resource_type", "resource_id", "payload", "error", "status", "replay_job_id", "attempts", "created_at", "updated_at"]))
-    for row in snapshot.get("runtime_job_observations") or []:
+    for row in _prefetched(db, runtime_observability.RuntimeJobObservation, snapshot.get("runtime_job_observations")):
         row.setdefault("created_at", now)
         row.setdefault("updated_at", now)
         track(_upsert_model(db, runtime_observability.RuntimeJobObservation, row, ["id", "project_id", "job_id", "correlation_id", "job_type", "actor", "status", "attempt", "progress", "queue_latency_ms", "duration_ms", "compute_seconds", "token_units", "record_units", "estimated_cost_usd", "metrics", "spans", "error", "created_at", "updated_at", "completed_at"]))
-    for row in snapshot.get("runtime_budget_policies") or []:
+    for row in _prefetched(db, runtime_observability.RuntimeBudgetPolicy, snapshot.get("runtime_budget_policies")):
         row.setdefault("created_at", now)
         row.setdefault("updated_at", now)
         track(_upsert_model(db, runtime_observability.RuntimeBudgetPolicy, row, ["id", "project_id", "metric", "limit_value", "window_seconds", "enforcement", "enabled", "created_at", "updated_at"]))
-    for row in snapshot.get("runtime_slo_policies") or []:
+    for row in _prefetched(db, runtime_observability.RuntimeSloPolicy, snapshot.get("runtime_slo_policies")):
         row.setdefault("created_at", now)
         row.setdefault("updated_at", now)
         track(_upsert_model(db, runtime_observability.RuntimeSloPolicy, row, ["id", "project_id", "display_name", "job_type", "metric", "operator", "threshold", "window_seconds", "severity", "enabled", "created_at", "updated_at"]))
-    for row in snapshot.get("runtime_slo_evaluations") or []:
+    for row in _prefetched(db, runtime_observability.RuntimeSloEvaluation, snapshot.get("runtime_slo_evaluations")):
         row.setdefault("created_at", now)
         track(_upsert_model(db, runtime_observability.RuntimeSloEvaluation, row, ["id", "project_id", "policy_id", "status", "observed_value", "threshold", "sample_count", "details", "created_at"]))
-    for row in snapshot.get("runtime_workers") or []:
+    for row in _prefetched(db, worker_control.RuntimeWorker, snapshot.get("runtime_workers")):
         row.setdefault("started_at", now)
         row.setdefault("heartbeat_at", now)
         row["status"] = "OFFLINE"
         track(_upsert_model(db, worker_control.RuntimeWorker, row, ["id", "organization_id", "worker_name", "principal_id", "project_id", "status", "supported_job_types", "max_concurrency", "labels", "started_at", "heartbeat_at", "last_claimed_at", "drain_requested_at"]))
-    for row in snapshot.get("runtime_queue_policies") or []:
+    for row in _prefetched(db, worker_control.RuntimeQueuePolicy, snapshot.get("runtime_queue_policies")):
         row.setdefault("created_at", now)
         row.setdefault("updated_at", now)
         track(_upsert_model(db, worker_control.RuntimeQueuePolicy, row, ["id", "project_id", "weight", "max_concurrency", "paused", "updated_by", "created_at", "updated_at"]))
-    for row in snapshot.get("connector_fetch_attempts") or []:
+    for row in _prefetched(db, connector_runtime.ConnectorFetchAttempt, snapshot.get("connector_fetch_attempts")):
         row.setdefault("created_at", now)
         track(_upsert_model(db, connector_runtime.ConnectorFetchAttempt, row, ["id", "project_id", "source_id", "sync_id", "ingestion_run_id", "adapter_id", "operation", "status", "records_read", "bytes_read", "duration_ms", "cursor_in", "cursor_out", "metadata_", "error", "created_at"]))
-    for row in snapshot.get("event_outbox") or []:
+    for row in _prefetched(db, event_outbox.EventOutbox, snapshot.get("event_outbox")):
         row.setdefault("project_id", "default")
         row.setdefault("created_at", now)
         row.setdefault("updated_at", now)
@@ -3171,7 +3359,7 @@ def import_project(
             "available_at", "lease_owner", "lease_token", "lease_expires_at", "last_error",
             "created_at", "updated_at", "published_at",
         ]))
-    for row in snapshot.get("event_transport_receipts") or []:
+    for row in _prefetched(db, event_outbox.EventTransportReceipt, snapshot.get("event_transport_receipts")):
         row.setdefault("project_id", "default")
         row.setdefault("created_at", now)
         row.setdefault("updated_at", now)
@@ -3195,92 +3383,92 @@ def import_project(
             "aggregate_type", "aggregate_id", "actor", "payload", "headers", "occurred_at",
             "published_at",
         ]))
-    for row in snapshot.get("ops_events") or []:
+    for row in _prefetched(db, ops_control.OpsEvent, snapshot.get("ops_events")):
         row.setdefault("created_at", now)
         row.setdefault("project_id", "default")
         track(_upsert_model(db, ops_control.OpsEvent, row, ["id", "project_id", "source", "event_type", "severity", "status", "title", "message", "subject_type", "subject_id", "object_type_id", "object_id", "payload", "created_at"]))
-    for row in snapshot.get("ops_alert_rules") or []:
+    for row in _prefetched(db, ops_control.AlertRule, snapshot.get("ops_alert_rules")):
         row.setdefault("created_at", now)
         row.setdefault("updated_at", now)
         row.setdefault("project_id", "default")
         track(_upsert_model(db, ops_control.AlertRule, row, ["id", "project_id", "display_name", "description", "source", "event_type", "min_severity", "subject_type", "object_type_id", "expression", "active", "created_at", "updated_at"]))
-    for row in snapshot.get("ops_alerts") or []:
+    for row in _prefetched(db, ops_control.AlertEvent, snapshot.get("ops_alerts")):
         row.setdefault("created_at", now)
         row.setdefault("updated_at", now)
         row.setdefault("project_id", "default")
         track(_upsert_model(db, ops_control.AlertEvent, row, ["id", "project_id", "rule_id", "event_id", "source", "severity", "status", "title", "message", "subject_type", "subject_id", "object_type_id", "object_id", "payload", "created_at", "updated_at"]))
-    for row in snapshot.get("ops_runbooks") or []:
+    for row in _prefetched(db, ops_control.Runbook, snapshot.get("ops_runbooks")):
         row.setdefault("created_at", now)
         row.setdefault("updated_at", now)
         row.setdefault("project_id", "default")
         track(_upsert_model(db, ops_control.Runbook, row, ["id", "project_id", "display_name", "description", "steps", "enabled", "created_at", "updated_at"]))
-    for row in snapshot.get("ops_runbook_executions") or []:
+    for row in _prefetched(db, ops_control.RunbookExecution, snapshot.get("ops_runbook_executions")):
         row.setdefault("created_at", now)
         row.setdefault("project_id", "default")
         track(_upsert_model(db, ops_control.RunbookExecution, row, ["id", "project_id", "runbook_id", "incident_id", "actor", "status", "inputs", "step_results", "created_at", "completed_at"]))
-    for row in snapshot.get("ops_notifications") or []:
+    for row in _prefetched(db, ops_control.OpsNotification, snapshot.get("ops_notifications")):
         row.setdefault("created_at", now)
         row.setdefault("project_id", "default")
         track(_upsert_model(db, ops_control.OpsNotification, row, ["id", "project_id", "recipient", "severity", "title", "message", "source", "subject_type", "subject_id", "status", "payload", "created_at", "acknowledged_at"]))
-    for row in snapshot.get("ops_sla_policies") or []:
+    for row in _prefetched(db, ops_control.OpsSlaPolicy, snapshot.get("ops_sla_policies")):
         row.setdefault("created_at", now)
         row.setdefault("updated_at", now)
         row.setdefault("project_id", "default")
         track(_upsert_model(db, ops_control.OpsSlaPolicy, row, ["id", "project_id", "display_name", "scope", "thresholds", "active", "created_at", "updated_at"]))
-    for row in snapshot.get("incidents") or []:
+    for row in _prefetched(db, ops_control.Incident, snapshot.get("incidents")):
         row.setdefault("created_at", now)
         row.setdefault("updated_at", now)
         row.setdefault("project_id", "default")
         track(_upsert_model(db, ops_control.Incident, row, ["id", "project_id", "display_name", "description", "severity", "status", "owner", "linked_objects", "alert_ids", "approval_ids", "runbook_execution_ids", "timeline", "created_at", "updated_at"]))
-    for row in snapshot.get("investigations") or []:
+    for row in _prefetched(db, investigations.InvestigationWorkspace, snapshot.get("investigations")):
         row.setdefault("created_at", now)
         row.setdefault("updated_at", now)
         row.setdefault("project_id", "default")
         track(_upsert_model(db, investigations.InvestigationWorkspace, row, ["id", "project_id", "display_name", "description", "owner", "status", "object_refs", "incident_ids", "alert_ids", "created_at", "updated_at"]))
-    for row in snapshot.get("investigation_evidence") or []:
+    for row in _prefetched(db, investigations.EvidenceItem, snapshot.get("investigation_evidence")):
         row.setdefault("created_at", now)
         row.setdefault("project_id", "default")
         track(_upsert_model(db, investigations.EvidenceItem, row, ["id", "project_id", "investigation_id", "title", "source", "object_refs", "payload", "tags", "created_at"]))
-    for row in snapshot.get("investigation_hypotheses") or []:
+    for row in _prefetched(db, investigations.InvestigationHypothesis, snapshot.get("investigation_hypotheses")):
         row.setdefault("created_at", now)
         row.setdefault("updated_at", now)
         row.setdefault("project_id", "default")
         track(_upsert_model(db, investigations.InvestigationHypothesis, row, ["id", "project_id", "investigation_id", "statement", "status", "confidence", "linked_evidence_ids", "created_at", "updated_at"]))
-    for row in snapshot.get("investigation_findings") or []:
+    for row in _prefetched(db, investigations.InvestigationFinding, snapshot.get("investigation_findings")):
         row.setdefault("created_at", now)
         row.setdefault("project_id", "default")
         track(_upsert_model(db, investigations.InvestigationFinding, row, ["id", "project_id", "investigation_id", "title", "severity", "summary", "object_refs", "evidence_ids", "created_at"]))
-    for row in snapshot.get("investigation_reports") or []:
+    for row in _prefetched(db, investigations.InvestigationReport, snapshot.get("investigation_reports")):
         row.setdefault("created_at", now)
         row.setdefault("project_id", "default")
         track(_upsert_model(db, investigations.InvestigationReport, row, ["id", "project_id", "investigation_id", "title", "body", "sections", "created_at"]))
-    for row in snapshot.get("platform_artifacts") or []:
+    for row in _prefetched(db, platform_runtime.PlatformArtifact, snapshot.get("platform_artifacts")):
         row.setdefault("created_at", now)
         row.setdefault("updated_at", now)
         track(_upsert_model(db, platform_runtime.PlatformArtifact, row, ["id", "project_id", "artifact_type", "display_name", "description", "status", "current_revision", "published_revision", "lock_version", "owner", "metadata_", "created_at", "updated_at"]))
-    for row in snapshot.get("platform_artifact_revisions") or []:
+    for row in _prefetched(db, platform_runtime.ArtifactRevision, snapshot.get("platform_artifact_revisions")):
         row.setdefault("created_at", now)
         track(_upsert_model(db, platform_runtime.ArtifactRevision, row, ["id", "artifact_id", "revision", "state", "layout", "validation", "author", "message", "published", "restored_from_revision", "created_at"]))
-    for row in snapshot.get("platform_jobs") or []:
+    for row in _prefetched(db, platform_runtime.PlatformJob, snapshot.get("platform_jobs")):
         row.setdefault("created_at", now)
         row.setdefault("updated_at", now)
         row.setdefault("project_id", "default")
         track(_upsert_model(db, platform_runtime.PlatformJob, row, ["id", "project_id", "job_type", "status", "actor", "subject_type", "subject_id", "payload", "result", "error", "attempt", "progress", "created_at", "updated_at", "started_at", "completed_at"]))
-    for row in snapshot.get("platform_job_events") or []:
+    for row in _prefetched(db, platform_runtime.PlatformJobEvent, snapshot.get("platform_job_events")):
         row.setdefault("created_at", now)
         track(_upsert_model(db, platform_runtime.PlatformJobEvent, row, ["id", "job_id", "event_type", "status", "payload", "created_at"]))
     for row in snapshot.get("platform_job_idempotency_receipts") or []:
         row.setdefault("created_at", now)
         row.setdefault("project_id", "default")
         track(_upsert_job_idempotency_receipt(db, row))
-    for row in snapshot.get("platform_artifact_collaboration_events") or []:
+    for row in _prefetched(db, platform_runtime.ArtifactCollaborationEvent, snapshot.get("platform_artifact_collaboration_events")):
         row.setdefault("created_at", now)
         track(_upsert_model(db, platform_runtime.ArtifactCollaborationEvent, row, ["id", "artifact_id", "participant_id", "actor", "event_type", "lock_version", "revision", "payload", "created_at"]))
     for row in snapshot.get("platform_artifact_command_receipts") or []:
         row.setdefault("created_at", now)
         row.setdefault("project_id", "default")
         track(_upsert_artifact_command_receipt(db, row))
-    for row in snapshot.get("platform_artifact_review_comments") or []:
+    for row in _prefetched(db, platform_runtime.ArtifactReviewComment, snapshot.get("platform_artifact_review_comments")):
         row.setdefault("created_at", now)
         row.setdefault("updated_at", now)
         row.setdefault("project_id", "default")
@@ -3289,7 +3477,7 @@ def import_project(
             "parent_id", "body", "status", "author", "resolved_by", "resolved_at",
             "created_at", "updated_at",
         ]))
-    for row in snapshot.get("platform_artifact_change_proposals") or []:
+    for row in _prefetched(db, platform_runtime.ArtifactChangeProposal, snapshot.get("platform_artifact_change_proposals")):
         row.setdefault("created_at", now)
         row.setdefault("updated_at", now)
         row.setdefault("project_id", "default")

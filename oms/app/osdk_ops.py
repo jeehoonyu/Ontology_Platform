@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 from pydantic import BaseModel, Field
 
 from .database import get_db
-from . import models, production_auth, semantic_scope
+from . import models, osdk_python_client, production_auth, semantic_scope
 from .production_auth import Principal
 
 router = APIRouter(tags=["osdk_ops"])
@@ -36,6 +36,9 @@ def _t(definition: Any, table: Dict[str, str]) -> str:
 class GenerateClientRequest(BaseModel):
     object_type_ids: Optional[List[str]] = None
     language: str = "both"  # typescript | python | both
+    # The project the client is for (A6). Named, the caller must view it and the client covers
+    # it alone; omitted, every project the caller sees, as before.
+    project_id: Optional[str] = None
 
 
 @router.post("/osdk/generate-client")
@@ -43,7 +46,7 @@ def generate_client(body: GenerateClientRequest, db: Session = Depends(get_db),
                     principal: Principal = Depends(production_auth.current_principal)):
     # A client covers only the caller's projects: types, links and actions elsewhere
     # are left out as if they did not exist, so their names and fields stay private.
-    projects = semantic_scope.visible_projects(db, principal)
+    projects = semantic_scope.visible_projects(db, principal, body.project_id)
 
     def visible(project_id) -> bool:
         return projects is None or project_id in projects
@@ -113,10 +116,20 @@ def generate_client(body: GenerateClientRequest, db: Session = Depends(get_db),
         "python": f"def {fn.id}(inputs: dict | None = None): ...",
     } for fn in functions]
 
-    return {
+    result = {
         "object_type_count": len(sdk), "action_count": len(actions), "function_count": len(fns),
         "sdk": sdk, "actions": actions, "functions": fns,
         "preamble_ts": "// Generated OSDK client — types based on the relevant Ontology subset\n"
                        "type ObjectSet<T> = { data: T[] }; type Page<T> = { data: T[]; nextPageToken?: string };\n"
                        "type GeoJSON = { type: string; coordinates: unknown }; type ActionResult = { editedObjectIds: string[] };",
     }
+    if body.language in ("python", "both"):
+        # A6: one file a second project imports and runs, not a description of one.
+        owners = {semantic_scope.object_type_project(ot) for ot in object_types}
+        project_id = body.project_id or (next(iter(owners)) if len(owners) == 1 else None)
+        result["python_client"] = osdk_python_client.render(
+            object_types=object_types, link_types=link_types, action_types=action_types,
+            functions=functions, project_id=project_id)
+        result["python_client_filename"] = "ontology_client.py"
+        result["project_id"] = project_id
+    return result

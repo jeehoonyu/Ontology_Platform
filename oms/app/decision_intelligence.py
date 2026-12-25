@@ -619,26 +619,23 @@ def _scoped_rows(db: Session, body: DecisionEvaluateRequest) -> Tuple[List[model
     limit = max(0, min(int(body.limit or 100), EVALUATE_SCAN_CEILING))
     if not body.filters:
         return query.order_by(models.ObjectInstance.id.asc()).limit(limit).all(), query.count(), limit
-    # Filtered in batches by id, keeping only the first `limit` matches and counting the rest,
-    # rather than loading every object of the type, and every match, at once.
+    # Filtered as one statement read in batches, keeping only the
+    # first `limit` matches and counting the rest, rather than loading every object of the
+    # type, and every match, at once. It was one keyset query per batch -- 15 runs of one
+    # statement for 3,000 objects -- and is now one statement whose rows are fetched in
+    # batches (K10, docs/suite-cost-regressions-2026-12-14.md).
     kept: List[models.ObjectInstance] = []
     total = 0
-    last_id: Optional[str] = None
-    while True:
-        page = query if last_id is None else query.filter(models.ObjectInstance.id > last_id)
-        batch = page.order_by(models.ObjectInstance.id.asc()).limit(EVALUATE_BATCH_SIZE).all()
-        if not batch:
-            break
-        last_id, size = batch[-1].id, len(batch)
-        for row in batch:
-            if _matching_filters(db, row, body.filters):
-                total += 1
-                if len(kept) < limit:
-                    kept.append(row)
-        # Let go of this batch before reading the next, so one batch is held at a time.
-        del batch, row
-        if size < EVALUATE_BATCH_SIZE:
-            break
+    # The ORM builds the next fetch while the last one is still referenced, so two fetches
+    # are alive at the peak; half a batch each holds the same one batch as before.
+    rows = query.order_by(models.ObjectInstance.id.asc()).yield_per(max(1, EVALUATE_BATCH_SIZE // 2))
+    for row in rows:
+        if _matching_filters(db, row, body.filters):
+            total += 1
+            if len(kept) < limit:
+                kept.append(row)
+    # Let go of the last row read, so only the kept rows outlive the scan.
+    row = None
     return kept, total, limit
 
 
@@ -871,10 +868,27 @@ def explain_object_by_id(
     rule_ids: Optional[List[str]] = None,
     scorecard_ids: Optional[List[str]] = None,
     project_id: Optional[str] = None,
+    catalogs: Optional[Dict[Tuple[Any, ...], Tuple[List[DecisionRule], List[DecisionScorecard]]]] = None,
 ) -> Dict[str, Any]:
+    """One object's risk, rule results, history summary and duplicates.
+
+    The object's rules are read once and serve both the score and the rule results, which
+    each read them before. A caller explaining several objects passes one `catalogs` dict,
+    so objects of one type and project share one read of their rules and scorecards (K10:
+    an agent session's context read the rules twice per object).
+    """
     obj = _get_object(db, object_type_id, object_id, project_id)
-    risk = score_object(db, obj, rule_ids=rule_ids, scorecard_ids=scorecard_ids)
-    rule_results = rule_results_for_object(db, obj, rule_ids)
+    key = (obj.object_type_id, obj.project_id, tuple(rule_ids or ()), tuple(scorecard_ids or ()))
+    cached = catalogs.get(key) if catalogs is not None else None
+    if cached is None:
+        cached = (_rules_for_object(db, obj.object_type_id, rule_ids, obj.project_id),
+                  _scorecards_for_object(db, obj.object_type_id, scorecard_ids, obj.project_id))
+        if catalogs is not None:
+            catalogs[key] = cached
+    rules, scorecards = cached
+    risk = score_object(db, obj, rule_ids=rule_ids, scorecard_ids=scorecard_ids,
+                        rule_catalog=rules, scorecard_catalog=scorecards)
+    rule_results = rule_results_for_object(db, obj, rule_ids, rule_catalog=rules)
     # The summary needs only the count and the first and last snapshots' times and event,
     # not every snapshot with its properties and lineage.
     object_snapshots = db.query(ObjectSnapshot.created_at, ObjectSnapshot.event_type).filter(
@@ -1231,10 +1245,17 @@ def run_scenario_inline(
     overrides: Dict[str, Dict[str, Any]],
     propagation_rules: Optional[List[Dict[str, Any]]] = None,
     project_id: str = "default",
+    known_objects: Optional[Dict[str, models.ObjectInstance]] = None,
 ) -> Dict[str, Any]:
     propagation_rules = propagation_rules or []
-    # The seeds and overridden objects are read once, in batches of 500.
-    objects = _objects_in_project(db, list(seed_object_ids) + list((overrides or {}).keys()), project_id)
+    # The seeds and overridden objects are read once, in batches of 500. A caller that has
+    # just read them -- creating a scenario checks every referenced id -- passes what it
+    # read as `known_objects`, the same project's objects among the same ids, so they are
+    # not read a second time.
+    if known_objects is not None:
+        objects = dict(known_objects)
+    else:
+        objects = _objects_in_project(db, list(seed_object_ids) + list((overrides or {}).keys()), project_id)
     baseline = _scenario_baseline(db, seed_object_ids, project_id, objects)
     scenario_output = copy.deepcopy(baseline)
 
@@ -1308,6 +1329,7 @@ def build_decision_context(db: Session, context: Dict[str, Any], project_id: Opt
     every field it matched on, so with the caller's `mask` a masked one is quoted as `***`. R16."""
     object_risk = []
     duplicate_warnings = []
+    catalogs: Dict[Tuple[Any, ...], Tuple[List[DecisionRule], List[DecisionScorecard]]] = {}
     for pack in context.get("packs", []):
         object_type_id = pack.get("object_type_id")
         for obj_ref in (pack.get("objects") or [])[:5]:
@@ -1315,7 +1337,8 @@ def build_decision_context(db: Session, context: Dict[str, Any], project_id: Opt
             if not object_id:
                 continue
             try:
-                explanation = explain_object_by_id(db, object_type_id, object_id, project_id=project_id)
+                explanation = explain_object_by_id(db, object_type_id, object_id, project_id=project_id,
+                                                   catalogs=catalogs)
             except HTTPException:
                 continue
             object_risk.append({
@@ -1903,6 +1926,7 @@ def create_decision_scenario(body: DecisionScenarioRequest, principal: productio
         overrides=body.overrides,
         propagation_rules=body.propagation_rules,
         project_id=body.project_id,
+        known_objects=present,
     )
     now = _now()
     scenario = DecisionScenario(

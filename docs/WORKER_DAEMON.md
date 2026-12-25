@@ -28,7 +28,7 @@ Required settings:
 - `WORKER_TOKEN`: one-time-issued service token.
 - `WORKER_NAME`: stable unique fleet identity.
 - `WORKER_PROJECT_ID`: optional hard project boundary.
-- `WORKER_JOB_TYPES`: comma-separated capability allowlist. Production defaults include snapshot preview/delivery, resumable `industrial.ontology_hydrate`, ingestion, stream processing, event-to-stream routing, AIP agents, and `event.dispatch`. Add `event.kafka.dispatch` only after the API has valid `EVENT_KAFKA_*` broker configuration.
+- `WORKER_JOB_TYPES`: comma-separated capability allowlist. Production defaults include snapshot preview/delivery, resumable `industrial.ontology_hydrate`, ingestion, stream processing, event-to-stream routing, AIP agents, and `event.dispatch`. Add `event.kafka.dispatch` only after the API has valid `EVENT_KAFKA_*` broker configuration. Add `webhook.deliver` to retry live outbound webhooks (`docs/ADDING_A_PROJECT.md`, webhooks).
 - `WORKER_CONCURRENCY`: maximum concurrent execution requests.
 - `WORKER_LEASE_SECONDS`: durable lease interval accepted by the API.
 - `DATABASE_URL`: the same PostgreSQL control plane used by the API. Snapshot-native DuckDB jobs execute inside the worker and validate publication leases directly in this database.

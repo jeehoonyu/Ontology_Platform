@@ -24,7 +24,7 @@ from sqlalchemy.orm import Session
 from pydantic import BaseModel, Field
 
 from .database import get_db
-from . import apps, models, models_action, ops_control, property_masking, runtime, semantic_scope
+from . import apps, models, models_action, ops_control, property_masking, runtime, semantic_scope, session_pins
 from .production_auth import Principal, require_permission
 
 router = APIRouter(tags=["workshop_runtime"])
@@ -35,7 +35,7 @@ def _get_module(db: Session, module_id: str, principal: Principal, permission: s
 
 
 def _object_type_project_id(db: Session, object_type_id: str) -> str:
-    object_type = db.get(models.ObjectType, object_type_id)
+    object_type = session_pins.get(db, models.ObjectType, object_type_id)
     if not object_type:
         raise HTTPException(status_code=422, detail=f"Object type '{object_type_id}' not found")
     return semantic_scope.object_type_project(object_type)
@@ -43,7 +43,7 @@ def _object_type_project_id(db: Session, object_type_id: str) -> str:
 
 def _row_projects(db: Session, object_type_id: Optional[str], project_id: str):
     """The instance project values a module's read of this type may match (see semantic_scope)."""
-    object_type = db.get(models.ObjectType, object_type_id) if object_type_id else None
+    object_type = session_pins.get(db, models.ObjectType, object_type_id) if object_type_id else None
     return semantic_scope.instance_projects(object_type, project_id)
 
 

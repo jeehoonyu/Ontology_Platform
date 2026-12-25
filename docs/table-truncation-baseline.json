@@ -1,7 +1,7 @@
 {
   "provenance": {
     "stale_after": "recomputed each run",
-    "recorded_at": "2026-12-12T05:03:45Z"
+    "recorded_at": "2026-12-25T03:34:25Z"
   },
   "note": "Truncations left unfixed, by name: a table cut with no true count or before a table that pages, a list cut that does not say how much it shows and let the rest be reached, and a cut nobody placed. The count may fall and must never rise, and a name not held here fails. A name under `na` was declared not a list on purpose.",
   "unfixed": 9,
@@ -21,11 +21,16 @@
     "workspaces/DecisionWorkspace.tsx": 1
   },
   "na": [
+    "cut:AssistChat.tsx::earlierOf::turn.text",
+    "cut:AssistChat.tsx::earlierOf::turns",
+    "cut:assistApi.ts::listModelAgents::agents",
     "cut:recents.ts::kept::unique",
     "view:PipelineBuilder.tsx::PipelineBuilder::hiddenSet",
     "view:PipelineBuilder.tsx::PipelineBuilder::hiddenSet#2",
+    "window:agent-default-provider",
     "window:agent-runs",
     "window:alert-evaluation",
+    "window:assist-pending-approvals",
     "window:generated-name",
     "window:geofence",
     "window:imports-evidence-links",

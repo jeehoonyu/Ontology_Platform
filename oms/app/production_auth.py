@@ -233,7 +233,15 @@ def current_principal(request: Request, db: Session = Depends(get_db)) -> Princi
 PUBLIC_PREFIXES = ("/auth/", "/health/", "/workspace", "/react/", "/ui/",
                    "/docs", "/redoc", "/openapi.json")
 # Viewer POSTs for personal favorites and read-only dashboard queries. Exact paths only.
-VIEW_WRITES = frozenset({"/ui-state/favorites", "/workshop-data/query"})
+# The object-set reads and client generation are POSTs only for their bodies: each handler
+# asks for `view` and scopes to the caller's projects, so a read-only project token can use
+# the generated Python client (A6) without being given `edit`.
+VIEW_WRITES = frozenset({"/ui-state/favorites", "/workshop-data/query",
+                         "/object-sets/search", "/object-sets/aggregate", "/object-sets/search-around",
+                         "/osdk/generate-client",
+                         # MCP's JSON-RPC is always a POST; the route asks `view`, and the one tool
+                         # that writes (`propose_action`) asks `edit` in the action's project (A2).
+                         "/mcp"})
 
 # Inbound webhook delivery: `POST /listeners/{id}/events`, and its /api/v1 twin. The
 # handler authenticates the *sender* with the listener's own HMAC, bearer or API-key

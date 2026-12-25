@@ -1,8 +1,10 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
 import { Sparkles, X } from "lucide-react";
 import { api } from "../../api";
+import { listModelAgents, type ModelAgent } from "../../api/assistApi";
 import { RECENT_KIND_LABEL } from "../../lib/recents";
 import { navigateHref, RESOURCE_KINDS, type ResourceKind } from "../../utils/navigation";
+import { AssistChat } from "./AssistChat";
 
 /**
  * AIP Assist (GOAL_HOME H15), opened by the sidebar's foot row in App's Dialog, which owns Escape, the
@@ -11,7 +13,12 @@ import { navigateHref, RESOURCE_KINDS, type ResourceKind } from "../../utils/nav
  * search (`GET /search`, H2a), which reads only what this person can open and counts every match
  * before it cuts; each match is a link to the screen that opens it, in this page, and a modified click
  * keeps the browser's new tab. One shot, no transcript: the source and the links (FP:386, "what not to
- * copy": an AI chat that answers from keyword matching). Nothing is asked when it opens or while typing.
+ * copy": an AI chat that answers from keyword matching). Nothing is asked of search when it opens or while typing.
+ *
+ * Chat mode (A5 of PLAN_AIP_ROUND_2026-12-25): on open it asks which agents answer through a model
+ * provider that calls out (`listModelAgents`). With one or more, "Answer with" lists them and keyword
+ * matching, the first agent chosen unless keywords were already typed, and the chosen agent answers in
+ * `AssistChat`. With none, or when that cannot be read, the panel is keyword matching as before.
  */
 
 export const ASSIST_SOURCE = "Answers come from keyword matching over local metadata; no language model is used";
@@ -91,7 +98,50 @@ function reason(problem: unknown): string {
   return answered ? `AIP Assist failed: ${answered[1]} ${answered[2]}`.trim() : "AIP Assist could not reach the backend.";
 }
 
+const KEYWORDS = "keywords";
+
 export function Assist({ onClose }: { onClose: () => void }) {
+  const pickerId = useId();
+  const [agents, setAgents] = useState<ModelAgent[]>([]);
+  const [choice, setChoice] = useState(KEYWORDS);
+  // Keywords typed, or a choice made, before the agents arrived keep the panel where it is.
+  const settled = useRef(false);
+  useEffect(() => {
+    let open = true;
+    listModelAgents().then((found) => {
+      if (!open) return;
+      setAgents(found);
+      if (found.length && !settled.current) setChoice(found[0].id);
+    }, () => undefined);
+    return () => { open = false; };
+  }, []);
+  const agent = agents.find((row) => row.id === choice);
+  return (
+    <>
+      <header className="assist-head">
+        <h2><Sparkles size={16} aria-hidden="true" />AIP Assist</h2>
+        <button type="button" className="assist-close" aria-label="Close AIP Assist" onClick={onClose}><X size={16} aria-hidden="true" /></button>
+      </header>
+      {agents.length ? (
+        <div className="assist-picker">
+          <label htmlFor={pickerId}>Answer with</label>
+          <select id={pickerId} value={choice} onChange={(event) => { settled.current = true; setChoice(event.target.value); }}>
+            {agents.map((row) => (
+              <option key={row.id} value={row.id}>{row.name}: {row.model} through {row.providerName} ({row.projectId})</option>
+            ))}
+            <option value={KEYWORDS}>Keyword matching, no language model</option>
+          </select>
+        </div>
+      ) : null}
+      {agent
+        ? <AssistChat key={agent.id} agent={agent} onClose={onClose} />
+        : <KeywordFind onClose={onClose} onTyped={() => { settled.current = true; }} />}
+    </>
+  );
+}
+
+/** Keyword matching over search (H15), as the panel was before chat mode, and still is without a model agent. */
+function KeywordFind({ onClose, onTyped }: { onClose: () => void; onTyped: () => void }) {
   const sourceId = useId();
   const field = useRef<HTMLInputElement>(null);
   const list = useRef<HTMLUListElement>(null);
@@ -146,15 +196,11 @@ export function Assist({ onClose }: { onClose: () => void }) {
   const answer = told?.answer;
   return (
     <>
-      <header className="assist-head">
-        <h2><Sparkles size={16} aria-hidden="true" />AIP Assist</h2>
-        <button type="button" className="assist-close" aria-label="Close AIP Assist" onClick={onClose}><X size={16} aria-hidden="true" /></button>
-      </header>
       <p id={sourceId} className="assist-source">{ASSIST_SOURCE}</p>
       <div className="assist-field">
         <input ref={field} autoFocus aria-label="AIP Assist keywords" aria-describedby={sourceId} maxLength={2000}
                placeholder="A name, or a word it holds" autoComplete="off" spellCheck={false}
-               value={text} onChange={(event) => setText(event.target.value)} onKeyDown={keys} />
+               value={text} onChange={(event) => { onTyped(); setText(event.target.value); }} onKeyDown={keys} />
         <button type="button" onClick={find}>Find</button>
       </div>
       {/* Both there before they speak, so a screen reader hears what each comes to say. */}
