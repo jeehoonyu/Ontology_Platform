@@ -90,6 +90,20 @@ with no conflict, then one release PR from `dev` into `master`.
 
 ## State
 
+Answered 25 December: "Build it" (the plan), and "Yes, add the fix" (E1, so C5 is built).
+
 | # | State | Where |
 | --- | --- | --- |
-| All | Planned, waiting for his go-ahead | |
+| A1 | Done. Agents (`model_provider_id`, or a project provider with `agent_default`) and the Logic `llm` block (`provider_id`) ask the model through the gateway; at most 6 requests, 20 tool calls, 16 KB a result; sensitive values go as `***` unless the provider allows them; migration 0076 | `oms/app/ontology_tools.py`; `test_llm_tool_agents.py` |
+| A2 | Done. `POST /mcp`, protocol 2025-06-18; Origin must be loopback or in `MCP_ALLOWED_ORIGINS`, Host loopback, the public host or in `MCP_ALLOWED_HOSTS` | `oms/app/mcp_server.py`; `test_mcp_server.py` |
+| A3 | Done. `live` webhooks, signed, five tries with backoff, dead letters and redelivery; subscriptions push; connections go to the address that was checked; migration 0074 | `test_webhook_delivery.py` |
+| A4 | Done. Local linear and logistic fits in plain Python, and bring-your-own endpoints whose secret must be named `MODEL_ENDPOINT_SECRET_*`; GOAL_REPAIR R9 met; migration 0075 | `oms/app/model_adapters.py`; `test_model_fitting.py` |
+| A5 | Done. Assist chats with a model agent, cites, and puts Approve, Reject and Run on proposals; ran in a browser on GitHub Actions with the network mocked, never opened by hand | `frontend/tests/assist-chat.spec.ts` |
+| A6 | Done. One standard-library file per project, run against the app under project tokens | `oms/app/osdk_python_client.py`; `test_python_client.py` |
+| A7 | Done. `GET /search?mode=semantic&project_id=` and content-source retrieval use gateway embeddings; needs `execute` in the project | `oms/app/semantic_search.py`; `test_semantic_search.py` |
+| C1 | Done. Migration 0077; GOAL_TENANCY T10 met (orphan ceiling 0); the generator stops writing the old label | `test_spt_projects.py` |
+| C2 | Done. R10 and R13 met; R8 three of six parts; the 23 write-path reads the wider scan found are owned by the new R18 | `test_system_migrations_head.py`, `test_query_bounds_write_paths.py` |
+| C3 | Done. 16 routes under the repeat ceiling; 41 pairs over it in the census at 0077, down from 44 | `docs/suite-cost-regressions-2026-12-14.md` |
+| C4 | Done. The tests asked for `getByLabel("Package")`, which also matched the list of installed packages once an earlier test had installed one | `movement-contract.spec.ts`, `evaluator.spec.ts` |
+| C5 | Done. Granting or revoking on a marking needs `manage` on it; a creator holds it; an old marking gets its first manager from a platform administrator; GOAL_REPAIR R15 met | `test_marking_manage.py` |
+| Review | A separate reviewer read A1 to C1 and found ten defects; all are fixed with tests. The most serious: a model endpoint could be handed any server environment variable as its token; the MCP Origin check could be passed by DNS rebinding; "true"/"false" labels scored all-negative predictions as perfect | the tests above |
