@@ -1154,7 +1154,7 @@ test("ontology manager publishes and installs a governed package", async ({ page
     await initialize.click();
     await expect(packagePanel).toContainText("Package workspace initialized");
   }
-  await packagePanel.getByLabel("Package", { exact: true }).selectOption("");
+  await packagePanel.getByRole("combobox", { name: /^Package/ }).selectOption("");
   await packagePanel.getByRole("button", { name: "Create from selected type" }).click();
   await expect(packagePanel).toContainText("Package created");
   await packagePanel.getByLabel("New version").fill("1.0.0");
