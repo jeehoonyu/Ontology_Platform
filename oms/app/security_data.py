@@ -156,6 +156,11 @@ class MarkingGrantCreate(BaseModel):
     principal: str
 
 
+class MarkingManagerBootstrap(BaseModel):
+    """First manager of a marking that has none. Defaults to the caller."""
+    principal: Optional[str] = None
+
+
 class MarkingPermissionGrantCreate(BaseModel):
     """Granular grant: bind a single marking permission to a principal."""
     principal: str
@@ -367,24 +372,79 @@ def principal_has_marking_permission(
     return False
 
 
+# Who governs a marking (R15). Owner's decision, 2026-12-25: only a holder of `manage` on a
+# marking may grant or revoke permissions on it, and whoever creates a marking holds
+# `manage` on it. A full grant ("*") satisfies `manage` like every other permission, as it
+# always has. The router's `administer` tier is still required as well: administering the
+# platform is not managing the marking, so it never stands in for `manage`. Nor does a
+# marking-category Admin role: categories are recorded but `Marking.category` is a free
+# label, not a key to them, and nothing reads the role to authorize, so it confers nothing.
+MANAGER_PERMISSIONS = ("manage", MARKING_PERMISSION_FULL)
+
+
+def _manager_grants(db: Session, marking_id: str) -> List[MarkingGrant]:
+    return (
+        db.query(MarkingGrant)
+        .filter(MarkingGrant.marking_id == marking_id, MarkingGrant.permission.in_(MANAGER_PERMISSIONS))
+        .all()
+    )
+
+
+def _require_manage(db: Session, principal: production_auth.Principal, marking_id: str) -> None:
+    if not principal_has_marking_permission(db, principal.id, marking_id, "manage"):
+        raise HTTPException(
+            status_code=403,
+            detail=f"Granting or revoking permissions on marking '{marking_id}' requires 'manage' on it",
+        )
+
+
+def _platform_administrator(principal: production_auth.Principal) -> bool:
+    """Administers the platform as a whole: `administer` and every project (tenancy's `*`)."""
+    return principal.allows("administer") and "*" in (principal.project_ids or [])
+
+
+def _get_marking(db: Session, marking_id: str) -> Marking:
+    marking = db.query(Marking).filter(Marking.id == marking_id).first()
+    if not marking:
+        raise HTTPException(status_code=404, detail=f"Marking '{marking_id}' not found")
+    return marking
+
+
 # ---------------------------------------------------------------------------
 # Endpoints: /markings
 # ---------------------------------------------------------------------------
 
 @router.post("/markings", response_model=MarkingRead)
-def create_marking(body: MarkingCreate, db: Session = Depends(get_db)):
+def create_marking(body: MarkingCreate, db: Session = Depends(get_db),
+                   principal: production_auth.Principal = Depends(production_auth.require_permission("administer"))):
     marking_id = body.id or uuid.uuid4().hex
     existing = db.query(Marking).filter(Marking.id == marking_id).first()
     if existing:
         raise HTTPException(status_code=400, detail="Marking already exists")
+    now = int(time.time())
     row = Marking(
         id=marking_id,
         display_name=body.display_name,
         category=body.category,
         description=body.description,
-        created_at=int(time.time()),
+        created_at=now,
     )
     db.add(row)
+    # The creator manages it (R15): without a first manager nobody could grant on it.
+    grant_id = uuid.uuid4().hex
+    db.add(MarkingGrant(id=grant_id, marking_id=marking_id, principal=principal.id,
+                        permission="manage", created_at=now))
+    db.add(
+        models_action.AuditLog(
+            id=uuid.uuid4().hex,
+            actor=principal.id,
+            event_type="security.marking.created",
+            subject_type="marking",
+            subject_id=marking_id,
+            payload={"display_name": body.display_name, "category": body.category,
+                     "manager": principal.id, "manager_grant_id": grant_id},
+        )
+    )
     db.commit()
     db.refresh(row)
     return row
@@ -402,12 +462,12 @@ def list_markings(db: Session = Depends(get_db)):
 @router.post("/markings/{marking_id}/grant", response_model=MarkingGrantRead)
 def grant_marking(marking_id: str, body: MarkingGrantCreate, db: Session = Depends(get_db),
                   principal: production_auth.Principal = Depends(production_auth.require_permission("administer"))):
-    marking = db.query(Marking).filter(Marking.id == marking_id).first()
-    if not marking:
-        raise HTTPException(status_code=404, detail=f"Marking '{marking_id}' not found")
+    _get_marking(db, marking_id)
+    _require_manage(db, principal, marking_id)
     existing = (
         db.query(MarkingGrant)
-        .filter(MarkingGrant.marking_id == marking_id, MarkingGrant.principal == body.principal)
+        .filter(MarkingGrant.marking_id == marking_id, MarkingGrant.principal == body.principal,
+                MarkingGrant.permission == MARKING_PERMISSION_FULL)
         .first()
     )
     if existing:
@@ -449,9 +509,8 @@ def grant_marking_permission(
     this scopes the grant to exactly one permission so callers can grant APPLY
     without REMOVE, etc.
     """
-    marking = db.query(Marking).filter(Marking.id == marking_id).first()
-    if not marking:
-        raise HTTPException(status_code=404, detail=f"Marking '{marking_id}' not found")
+    _get_marking(db, marking_id)
+    _require_manage(db, principal, marking_id)
     if body.permission not in MARKING_PERMISSIONS:
         raise HTTPException(
             status_code=422,
@@ -489,6 +548,89 @@ def grant_marking_permission(
                 "principal": body.principal,
                 "permission": body.permission,
             },
+        )
+    )
+    db.commit()
+    db.refresh(grant)
+    return grant
+
+
+@router.delete("/markings/{marking_id}/grants/{grant_id}")
+def revoke_marking_grant(
+    marking_id: str,
+    grant_id: str,
+    db: Session = Depends(get_db),
+    principal: production_auth.Principal = Depends(production_auth.require_permission("administer")),
+):
+    """Revoke one grant on a marking. Requires `manage` on the marking (R15). The last
+    grant that carries `manage` cannot be revoked, so a marking is never left with no one
+    to govern it; grant `manage` to its next manager first."""
+    _get_marking(db, marking_id)
+    _require_manage(db, principal, marking_id)
+    grant = (
+        db.query(MarkingGrant)
+        .filter(MarkingGrant.id == grant_id, MarkingGrant.marking_id == marking_id)
+        .first()
+    )
+    if not grant:
+        raise HTTPException(status_code=404, detail=f"Grant '{grant_id}' not found on marking '{marking_id}'")
+    if grant.permission in MANAGER_PERMISSIONS and len(_manager_grants(db, marking_id)) <= 1:
+        raise HTTPException(
+            status_code=409,
+            detail="This is the marking's last manager grant; grant 'manage' to someone else first",
+        )
+    db.add(
+        models_action.AuditLog(
+            id=uuid.uuid4().hex,
+            actor=principal.id,
+            event_type="security.marking.grant_revoked",
+            subject_type="marking_grant",
+            subject_id=grant.id,
+            payload={"marking_id": marking_id, "principal": grant.principal,
+                     "permission": grant.permission},
+        )
+    )
+    db.delete(grant)
+    db.commit()
+    return {"revoked": grant_id, "marking_id": marking_id}
+
+
+@router.post("/markings/{marking_id}/bootstrap-manager", response_model=MarkingGrantRead)
+def bootstrap_marking_manager(
+    marking_id: str,
+    body: MarkingManagerBootstrap,
+    db: Session = Depends(get_db),
+    principal: production_auth.Principal = Depends(production_auth.require_permission("administer")),
+):
+    """Give a marking with no manager its first one (R15 upgrade path).
+
+    Markings created before creators were made managers have no `manage` grant, and the
+    model never recorded who created them. A platform-wide administrator (`administer`
+    across every project) may name their first manager, once: a marking that already has
+    a manager -- a `manage` or full grant -- answers 409, so no administrator can take
+    over a governed marking this way. Audited with the caller and the new manager.
+    """
+    _get_marking(db, marking_id)
+    if not _platform_administrator(principal):
+        raise HTTPException(
+            status_code=403,
+            detail="Assigning a marking's first manager requires a platform-wide administrator",
+        )
+    if _manager_grants(db, marking_id):
+        raise HTTPException(status_code=409, detail=f"Marking '{marking_id}' already has a manager")
+    manager = (body.principal or "").strip() or principal.id
+    grant_id = uuid.uuid4().hex
+    grant = MarkingGrant(id=grant_id, marking_id=marking_id, principal=manager,
+                         permission="manage", created_at=int(time.time()))
+    db.add(grant)
+    db.add(
+        models_action.AuditLog(
+            id=uuid.uuid4().hex,
+            actor=principal.id,
+            event_type="security.marking.manager_bootstrapped",
+            subject_type="marking_grant",
+            subject_id=grant_id,
+            payload={"marking_id": marking_id, "principal": manager, "permission": "manage"},
         )
     )
     db.commit()
@@ -563,9 +705,13 @@ def grant_marking_category_role(
     db: Session = Depends(get_db),
     principal: production_auth.Principal = Depends(production_auth.current_principal),
 ):
-    """Grant a category-level role (admin|viewer). Category Admins can manage the
-    category and its markings; Category Viewers can see a hidden category and its
-    markings.
+    """Grant a category-level role (admin|viewer), recorded for category governance.
+
+    A category Admin role does not confer `manage` on any marking (R15): only a marking's
+    own `manage` (or full) grant lets a caller grant or revoke on it. `Marking.category`
+    is a free label rather than a key to these categories, and this route answers to
+    `administer` alone, so honouring the role would let any administrator manage any
+    marking again.
     """
     category = db.query(MarkingCategory).filter(MarkingCategory.id == category_id).first()
     if not category:

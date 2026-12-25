@@ -78,7 +78,7 @@ R6 and R9 must ship their measurement before their fix or the fix is unrecordabl
 | **R10** | The unbounded-read scan sees the write paths | scan covers writes | ceiling records 0 while inspecting a 2-entry dict; 7 unbounded sites known and unseen | **Met** 2026-12-25 (plan C2) — the scan covers writes. `audit_query_bounds.write_path_reads` reads every POST, PUT, PATCH and DELETE handler and each same-module helper it calls, and counts an `.all()` with no limit, no streaming, no grouping and no predicate narrower than the project, a status flag, or (for object and link instances) the type. It found **26**; three were fixed: `POST /interfaces/{id}/query-objects` streamed columns and stops at its limit instead of loading every implementer's instances and slicing, and reads only the implementers' own types; `POST /project/import` reads the streams its snapshot names instead of every stream. `write_path_unbounded_reads_ceiling` **23** in `docs/query-bounds-baseline.json`, may only fall (`oms/test_query_bounds_write_paths.py`, 22 assertions). The seven sites the baseline named were never listed here, so which of them these are cannot be checked. Of the 23 left, 20 read ontology definitions or policy rules, bounded by the ontology's size rather than its data (four are the OSDK client generator, which still reads every project's definitions and filters them in Python); 2 are the job scheduler's sweeps of RUNNING and BLOCKED jobs; 1 is the asset-reliability report, which scores every asset of its type |
 | **R13** | The request-cost ratchet can see the route whose cost defect created it | POST measured | GET only; `POST /pipeline-builder/workers/run-next` is outside it | **Met** 2026-12-25 (plan C2) — `audit_request_cost.py` measures POST routes after every GET: each collection POST is called with the smallest body its OpenAPI schema accepts and recorded on a 2xx (64 of the 150 walked), and `run-next` is measured as a scenario on a real queued delivery at 25 and 250 rows. It is held to the same repeat ceiling and also fails if its statement count follows the rows: 88 and 88 statements, worst repeat 5. Getting under the ceiling took one fix: the job's lease was read 8 times in the request; `complete` and `heartbeat` now reuse the lease they just checked (`platform_runtime._job_dict(lease=...)`, `_release_job_lease(lease=...)`). `docs/request-cost-baseline.json` re-recorded, 229 routes, 65 POST; `oms/test_request_cost_audit.py` checks POST routes and the scenario are measured. Not covered: POST routes with path parameters or a body no schema placeholder satisfies (the other 86 walked answer 4xx, or one 5xx, to it), and PUT, PATCH and DELETE |
 | **R14** | A new alembic revision does not redden the suite | 0 tests pinning the head literal | 27 of 243 asserted `version == "0042_stream_outer_joins"` after `upgrade head`; 55 files repo-wide | **Met** — 0 pins. Proven by adding a throwaway revision and re-running everything: 6 of 243 at the moved head, the same 6 as at `0042`. `oms/test_migration_head_not_pinned.py`, 259 files scanned |
-| **R15** | No route grants a privilege the role model withholds, or authorizes from its own request body | 0 | 6 found while classifying R6 | **Open** — 1 left. All six named findings are closed, and two found beside them (2026-09-23; see "R15: what each finding became"). What is left: the marking grant routes check no `manage` on the marking, so an administrator can grant themselves REMOVE, now under their own name. Closing it needs someone to decide who manages a new marking. Three more found beside it on 2026-11-27 are closed; see "What reviewing two merges found" |
+| **R15** | No route grants a privilege the role model withholds, or authorizes from its own request body | 0 | 6 found while classifying R6 | **Met** 2026-12-25 (plan C5, owner's decision E1) — **0** left. The last finding: the marking grant routes checked no `manage` on the marking, so an administrator could grant themselves REMOVE. Now only a holder of `manage` (or a full grant) on a marking may grant or revoke on it, the `administer` tier is still required too, and whoever creates a marking holds `manage` on it. Markings made before have no recorded creator, so a platform-wide administrator may name one first manager, once (`POST /markings/{id}/bootstrap-manager`, 409 once a manager exists). `oms/test_marking_manage.py`, 45 assertions; see "Who may grant on a marking". All six named findings and the two found beside them were closed 2026-09-23 (see "R15: what each finding became"); three more found on 2026-11-27 are closed, see "What reviewing two merges found" |
 | **R12** | The suite passes on a host that is not the one it was written on | 243 of 243 | 237 of 243; six encoded Windows or x86 assumptions, one of them a product defect | **Met** — **243 of 243**, `verify.py` 21 of 21 in 12.0 min. Tier A went from 5 met / 1 unmet to **7 met / 0 unmet** |
 | **R11** | Approvals are consumed, and idempotency keys are tenant-scoped and expiring | both | an approval is reusable with a fresh key; keys have no project and no TTL | **Met** — 2026-09-23, migration `0047_approval_consumption` (decision E). An approval is consumed by the run it authorizes, and a key is `(project, key)` for a day. `oms/test_approval_consumption.py` and its migration test; see "R11: one approval, one run" |
 | **R16** | Every read applies the property mask to a caller without `view_sensitive` | every read path; `unmasked_object_readers_ceiling` (property-masking) at 0 | 1 helper, on 2 routes' returned page only: their aggregates, filters, sort and cursor ran on the raw value, a property not ACTIVE was never masked, and history, events, search, object sets, Object Explorer, GIS, agents, logic, MCP and the model gateway returned raw values | **Open** — all five steps in (2026-11-13): `app/property_masking.py`, on the v1 query, graph and history; every past state; the object routes, object sets, GIS and Object Explorer; global search; an agent's context pack, session and eval run; the AIP agents' tools, retrieval, workers and stored runs; the function runner, the interface query and the Sentinel case reads; AIP Logic's blocks, its run route and its graded evals; the MCP object tools; the model gateway's context. The long tail is ratcheted: `unmasked_object_readers_ceiling` **38** of 79 handlers that read objects (rechecked 2026-12-24, PLAN_MIDTERM P5: **18** of 73, in `industrial_workflow` 3, `pilot_recovery` 3, `event_outbox` 2, `system_hardening` 2 and one each in eight more modules). Read one by one on 2026-12-24, 16 of the 18 return no property value (counts, ids, the caller's own input, or a value already masked through `notepad.LiveScope`); the audit counts them because it is coarse. The other two returned values another path had stored: an incident's `linked_objects` (a runbook step could store a whole query result) and an industrial decision checkpoint in a job payload. Both now return references only; `oms/test_stored_object_values.py`. The ceiling stays 18 because the audit cannot tell the two kinds apart. `oms/test_property_masking_v1.py` 94 assertions, `_history` 111, `_reads` 139, `_audit` 27, `_search` 139, `_agents` 270; see "R16: two ways a read gives a value away" |
@@ -646,9 +646,10 @@ no grant on the marking got 200 both ways.
   The grant routes check no `manage` permission on the marking, because no marking has a
   first manager to check against. Both steps are now audited under the administrator's own
   name, which they were not. Requiring `manage` to grant needs someone to decide who manages
-  a new marking. The sibling `POST /security/resource-markings` still takes an opt-in
-  `actor` for APPLY. It fails safe, since applying narrows access, but its trail is still
-  the caller's choice. *Closed 2026-09-23, below.*
+  a new marking. *Closed 2026-12-25; see "Who may grant on a marking".* The sibling
+  `POST /security/resource-markings` still takes an opt-in `actor` for APPLY. It fails
+  safe, since applying narrows access, but its trail is still the caller's choice.
+  *Closed 2026-09-23, below.*
 
 **`automate_ops`, 2026-09-23.** T5 closed the approval gate but not the scope. The action
 lookup read any project's ActionType by id. A probe as a caller who could execute only in
@@ -734,6 +735,57 @@ applying now takes the strip's rule.
   `security_propagation.py` is byte for byte what it was.
 - **Not browser-tested.** No browser test assigns a marking, so the removed field is held
   only by the type check.
+
+**Who may grant on a marking, 2026-12-25 (plan C5).** The last open finding. The grant
+routes answered to the router's `administer` tier alone, and every caller of the router
+administers, so any administrator could grant themselves REMOVE and then strip. It waited
+on a decision about who manages a new marking. The owner decided (E1, 25 December): only a
+holder of `manage` on a marking may grant permissions on it, and whoever creates a marking
+holds `manage` on it.
+- **Creating.** `POST /markings` names its caller, grants them `manage`, and audits
+  `security.marking.created` with them as actor and manager. It never audited before.
+- **Granting.** `POST /markings/{id}/grant` and `/grant-permission` need `manage` on that
+  marking, or a full (`*`) grant, which has always satisfied every permission. Otherwise
+  403, and nothing is written. `administer` is still required as well. The legacy grant's
+  idempotency now looks for an existing full grant, not any grant, so a creator who
+  already manages a marking gets the full grant they ask for.
+- **Revoking.** New: `DELETE /markings/{id}/grants/{grant_id}`, same two requirements,
+  audited `security.marking.grant_revoked` with the grantee and permission. The last grant
+  that carries `manage` (or `*`) answers 409, so a marking is never left ungoverned.
+- **Category Admin is not manage.** `grant_marking_category_role`'s docstring said category
+  Admins "can manage the category and its markings", but nothing read the role.
+  `Marking.category` is a free label, not a key to `mkcat_categories`, and the role route
+  answers to `administer` alone, so honouring it would hand every administrator `manage`
+  again. It confers nothing; the docstring now says so.
+- **Markings made before.** No migration: the model never recorded a creator, and creation
+  was never audited, so there is no one to grant to. `POST /markings/{id}/bootstrap-manager`
+  names a marking's first manager (the body's `principal`, default the caller). Only a
+  platform-wide administrator may call it: `administer` and every project (`*` in
+  `project_ids`, tenancy's own test for "every project"). It answers 409 once the marking
+  has any `manage` or full grant, so it cannot take over a governed marking, and it audits
+  `security.marking.manager_bootstrapped`. To find markings that need it, read
+  `GET /markings/{id}/grants`: a marking whose list has no `manage` or `*` grant has no
+  manager. Until then no one can grant on it, which fails closed.
+- **Proven by** `oms/test_marking_manage.py`, 45 assertions. The creator alone holds
+  `manage`, and the creation is audited. An administrator without `manage` is refused
+  REMOVE, a full grant and `manage` for themselves, with no row or audit written. So is a
+  category Admin. A manager's grants succeed, audited as the manager; a manager they
+  appoint can grant; a full grant can grant. A manager without `administer` is refused.
+  Revoking needs `manage`, is audited, and the last manager stays. An old marking takes
+  one bootstrap from a platform-wide administrator, audited, and refuses a second, one
+  from a project-scoped administrator, and one on a marking whose creator or legacy full
+  grant manages it. Even a platform-wide administrator needs `manage` to grant.
+  `test_security_governance.py` (44), `test_security_data.py` (46),
+  `test_foundry_tools.py` and `test_secondary_tools2.py` pass unchanged, since each creates
+  its markings as the caller that grants on them.
+- **Negative runs.** Eight mutations each failed the new test: no `manage` check on either
+  grant route; the creator not made manager; bootstrap over an existing manager; bootstrap
+  by any administrator; revoke without `manage`; the last manager revocable; a category
+  Admin treated as `manage`. Restored, `security_data.py` is byte for byte what it was.
+- **The census.** `audit_auth_coverage` stays 0, `audit_tenancy_scope` 235.
+- **Not closed here.** The Security screen has no revoke or bootstrap control yet; both are
+  API only. Category role grants still answer to `administer` alone, harmless while the
+  role authorizes nothing.
 
 ## R11: one approval, one run
 
