@@ -998,7 +998,7 @@ test.describe("a pane that moves keeps what was typed into it", () => {
     await page.goto("/workspace/ontology");
     await page.getByRole("button", { name: "Reset panes" }).click();
     const panel = page.locator(".ontology-package-panel");
-    await panel.getByLabel("Package").selectOption(picked);
+    await panel.getByLabel("Package", { exact: true }).selectOption(picked);
     await expect(panel.getByLabel("Namespace"), "the picked package's install form did not load").toBeVisible();
     await panel.getByLabel("New version").fill("2.7.1");
     await panel.getByLabel("Namespace").fill(namespace);
@@ -1019,16 +1019,16 @@ test.describe("a pane that moves keeps what was typed into it", () => {
       .toHaveValue("2.7.1");
     await expect(panel.getByLabel("Namespace"), "moving the pane threw away a namespace that had not been sent")
       .toHaveValue(`moved_${suffix}`);
-    await expect(panel.getByLabel("Package"), "moving the pane put back the default package")
+    await expect(panel.getByLabel("Package", { exact: true }), "moving the pane put back the default package")
       .toHaveValue(picked);
 
     // `Create a package` is the empty string and a real choice. A reload after the
     // remount must not read it as no choice and select the first package again.
-    await panel.getByLabel("Package").selectOption("");
+    await panel.getByLabel("Package", { exact: true }).selectOption("");
     await paneControls(page, "Resources");
     await page.getByLabel("Move Resources to").selectOption("left");
     await expect.poll(() => slotHolding(page, ".ontology-package-panel")).toBe("left");
-    await expect(panel.getByLabel("Package"), "moving the pane took back the choice to create a package")
+    await expect(panel.getByLabel("Package", { exact: true }), "moving the pane took back the choice to create a package")
       .toHaveValue("");
     await expect(panel.getByRole("button", { name: "Create from selected type" })).toBeVisible();
   });
@@ -1069,7 +1069,7 @@ test.describe("a pane that moves keeps what was typed into it", () => {
       .toHaveValue("2.7.1");
     await expect(panel.getByLabel("Namespace"), "dragging the pane threw away a namespace that had not been sent")
       .toHaveValue(`dragged_${suffix}`);
-    await expect(panel.getByLabel("Package"), "dragging the pane put back the default package")
+    await expect(panel.getByLabel("Package", { exact: true }), "dragging the pane put back the default package")
       .toHaveValue(picked);
   });
 
@@ -1159,7 +1159,7 @@ test.describe("a pane that moves keeps what was typed into it", () => {
     await resetHideCollapse(page, "Resources", ".ontology-package-panel", "left", async (what) => {
       await expect(panel.getByLabel("New version"), `${what} threw away a version that had not been sent`).toHaveValue("2.7.1");
       await expect(panel.getByLabel("Namespace"), `${what} threw away a namespace that had not been sent`).toHaveValue(`kept_${suffix}`);
-      await expect(panel.getByLabel("Package"), `${what} put back the default package`).toHaveValue(picked);
+      await expect(panel.getByLabel("Package", { exact: true }), `${what} put back the default package`).toHaveValue(picked);
     });
   });
 
