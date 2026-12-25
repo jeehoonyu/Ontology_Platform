@@ -28,9 +28,15 @@ X-Ontology-Timestamp and X-Ontology-Signature = "sha256=" + hex HMAC-SHA256 of
     backoff WEBHOOK_RETRY_BASE_SECONDS * 2^(n-1) (30 s, capped at 1 h) up to
     WEBHOOK_MAX_ATTEMPTS (5), then dead_letter; redeliver puts it back.
   - where: http(s) without credentials; in production https only and the host on
-    WEBHOOK_ALLOWED_HOSTS (empty = none); private/loopback/link-local addresses refused
-    unless WEBHOOK_ALLOW_PRIVATE_NETWORKS -- the model gateway's rules. Checked when made
-    live and before every attempt; redirects are not followed.
+    WEBHOOK_ALLOWED_HOSTS (empty = none); only globally routable addresses unless
+    WEBHOOK_ALLOW_PRIVATE_NETWORKS -- the model gateway's rules (`outbound_guard`). Checked
+    when made live and before every attempt, and each attempt connects only to an address
+    checked as it connects; redirects are not followed. Through a forward proxy the proxy
+    resolves the name (a known limit, see `outbound_guard`).
+  - an attempt is over within WEBHOOK_TIMEOUT_SECONDS in all and reads at most
+    WEBHOOK_MAX_RESPONSE_BYTES (256 KB) of the answer; the claim's lease is that plus 30 s, and
+    the outcome is written only if the claim still holds, so a delivery is not sent twice by
+    two workers' overlapping attempts.
 
 Tables (all prefixed Wh / wh_ to avoid collisions on the shared Base):
     wh_webhooks         - outbound webhook configs (writeback | side_effect)
@@ -43,7 +49,7 @@ Tables (all prefixed Wh / wh_ to avoid collisions on the shared Base):
 """
 
 from .database import Base, get_db
-from . import models, models_action, production_auth, semantic_scope
+from . import models, models_action, outbound_guard, production_auth, semantic_scope
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy import String, Integer, JSON, Boolean, Float, ForeignKey, inspect, or_, false, event
 from sqlalchemy.orm import Mapped, mapped_column, Session
@@ -52,7 +58,6 @@ from typing import Optional, List, Any, Dict
 import time, uuid, hashlib, hmac, json, os, re, sys, socket, ipaddress, fnmatch, logging
 import urllib.parse
 
-import httpx
 
 router = APIRouter(tags=["webhooks"])
 
@@ -579,9 +584,10 @@ def validate_webhook_url(url: Optional[str], *, resolve: bool = True) -> None:
     """Raise ValueError unless `url` may be delivered to.
 
     https only in production (http elsewhere too); no credentials in the URL; the host on
-    `WEBHOOK_ALLOWED_HOSTS`; and, unless `WEBHOOK_ALLOW_PRIVATE_NETWORKS` is true, no address
-    the host resolves to may be private, loopback, link-local, multicast, reserved or unspecified.
-    Checked when a webhook is made live and again before every attempt."""
+    `WEBHOOK_ALLOWED_HOSTS`; and, unless `WEBHOOK_ALLOW_PRIVATE_NETWORKS` is true, every address
+    the host resolves to must be globally routable and not multicast (`outbound_guard`).
+    Checked when a webhook is made live and again before every attempt, and the attempt's
+    connection is pinned to an address checked when it connects."""
     if not url:
         raise ValueError("A live webhook needs a url")
     parsed = urllib.parse.urlsplit(url)
@@ -607,11 +613,14 @@ def validate_webhook_url(url: Optional[str], *, resolve: bool = True) -> None:
             addresses = {item[4][0] for item in socket.getaddrinfo(parsed.hostname, port, type=socket.SOCK_STREAM)}
         except socket.gaierror as exc:
             raise ValueError("Webhook host could not be resolved") from exc
-    for address in addresses:
-        ip = ipaddress.ip_address(address.split("%", 1)[0])
-        unsafe = ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_reserved or ip.is_unspecified
-        if unsafe and not allow_private:
-            raise ValueError("Private or local webhook addresses are disabled (WEBHOOK_ALLOW_PRIVATE_NETWORKS)")
+    if not all(outbound_guard.address_allowed(address, allow_private) for address in addresses):
+        raise ValueError(WEBHOOK_PRIVATE_REFUSAL)
+
+
+WEBHOOK_PRIVATE_REFUSAL = "Private or local webhook addresses are disabled (WEBHOOK_ALLOW_PRIVATE_NETWORKS)"
+# What is read of a receiver's answer: enough for a writeback's JSON outputs, never unbounded.
+def _max_response_bytes() -> int:
+    return _env_int("WEBHOOK_MAX_RESPONSE_BYTES", 256 * 1024, 1024, 10 * 1024 * 1024)
 
 
 def _validate_secret_ref(secret_ref: Optional[str]) -> None:
@@ -674,9 +683,12 @@ def _envelope_bytes(row: WhDelivery) -> bytes:
 
 
 def _post_signed(webhook: WhWebhook, delivery_id: str, event_type: str, body: bytes, now: int,
-                 timeout: float) -> httpx.Response:
-    """One signed POST. Raises ValueError for a refused url or a missing secret, httpx errors for
-    transport failures. Redirects are not followed: a 3xx is a failed attempt."""
+                 timeout: float) -> outbound_guard.BoundedResponse:
+    """One signed POST, over within `timeout` seconds in all (connect, send and the whole answer,
+    of which at most `WEBHOOK_MAX_RESPONSE_BYTES` is read), so a slow receiver cannot outlast
+    the delivery's lease. Raises ValueError for a refused url or a missing secret, OSError
+    (TimeoutError at the deadline) for transport failures. Redirects are not followed: a 3xx
+    is a failed attempt."""
     if not webhook.live:
         raise ValueError("Webhook is not live")
     validate_webhook_url(webhook.url)
@@ -692,7 +704,9 @@ def _post_signed(webhook: WhWebhook, delivery_id: str, event_type: str, body: by
         "X-Ontology-Timestamp": timestamp,
         "X-Ontology-Signature": webhook_signature(secret, timestamp, body),
     }
-    return httpx.post(webhook.url, content=body, headers=headers, timeout=timeout, follow_redirects=False)
+    return outbound_guard.post_bounded(
+        webhook.url, body, headers, deadline_seconds=timeout, max_bytes=_max_response_bytes(),
+        allow_private=_env_flag("WEBHOOK_ALLOW_PRIVATE_NETWORKS"), refusal=WEBHOOK_PRIVATE_REFUSAL)
 
 
 def _attempt(webhook: Optional[WhWebhook], row: WhDelivery, now: int, timeout: float) -> Dict[str, Any]:
@@ -705,12 +719,12 @@ def _attempt(webhook: Optional[WhWebhook], row: WhDelivery, now: int, timeout: f
             raise ValueError("Webhook no longer exists")
         response = _post_signed(webhook, row.id, row.event_type, _envelope_bytes(row), now, timeout)
         status_code = response.status_code
-        excerpt = response.text[:RESPONSE_EXCERPT_CHARS]
+        excerpt = response.content.decode("utf-8", "replace")[:RESPONSE_EXCERPT_CHARS]
         if not 200 <= status_code < 300:
             error = f"HTTP {status_code}"
     except ValueError as exc:
         error = str(exc)
-    except httpx.HTTPError as exc:
+    except OSError as exc:
         error = f"{type(exc).__name__}: {exc}"[:300]
     return {"at": now, "status_code": status_code, "error": error, "response_excerpt": excerpt,
             "duration_ms": int((time.monotonic() - started) * 1000)}
@@ -763,23 +777,36 @@ def deliver_due(db: Session, now: Optional[int] = None, *, limit: int = 50,
         webhook = db.query(WhWebhook).filter(WhWebhook.id == row.webhook_id, WhWebhook.project_id == project_id).first()
         outcome = _attempt(webhook, row, now, timeout)
         outcome["attempt"] = len(row.attempt_log or []) + 1
-        row.attempt_log = [*(row.attempt_log or []), outcome]
-        row.last_status_code = outcome["status_code"]
-        row.last_error = outcome["error"]
-        row.lease_expires_at = None
-        row.updated_at = now
+        values: Dict[str, Any] = {
+            "attempt_log": [*(row.attempt_log or []), outcome],
+            "last_status_code": outcome["status_code"], "last_error": outcome["error"],
+            "lease_expires_at": None, "updated_at": now,
+        }
+        dead = False
         if outcome["error"] is None:
-            row.status = "delivered"
-            row.delivered_at = now
+            values.update(status="delivered", delivered_at=now)
         elif row.attempts >= row.max_attempts:
-            row.status = "dead_letter"
+            values["status"] = "dead_letter"
+            dead = True
+        else:
+            values.update(status="pending", next_attempt_at=now + backoff_seconds(row.attempts))
+        # Written only while this worker still holds the claim it made: if the lease ran out and
+        # another worker claimed the delivery, that worker's attempt owns the row now.
+        kept = db.query(WhDelivery).filter(
+            WhDelivery.id == delivery_id, WhDelivery.project_id == project_id,
+            WhDelivery.status == "delivering", WhDelivery.attempts == attempts + 1,
+            WhDelivery.lease_expires_at == now + lease,
+        ).update(values, synchronize_session=False)
+        if not kept:
+            db.rollback()
+            logger.warning("Webhook delivery %s was reclaimed before its attempt finished; outcome not written", delivery_id)
+            continue
+        if dead:
             _audit(db, "webhooks.delivery.dead_lettered", "webhook", row.webhook_id,
                    {"delivery_id": row.id, "project_id": row.project_id, "attempts": row.attempts,
-                    "last_error": row.last_error})
-        else:
-            row.status = "pending"
-            row.next_attempt_at = now + backoff_seconds(row.attempts)
+                    "last_error": outcome["error"]})
         db.commit()
+        db.refresh(row)
         results.append(_delivery_dict(row))
     return results
 
@@ -1044,12 +1071,15 @@ def _live_writeback(wh: WhWebhook, exec_id: str, request_payload: Dict[str, Any]
                                 _env_int("WEBHOOK_TIMEOUT_SECONDS", 10, 1, 60))
     except ValueError as exc:
         return {"status": 502, "body": {}, "fail": True, "error": str(exc)}
-    except httpx.HTTPError as exc:
+    except OSError as exc:
         return {"status": 502, "body": {}, "fail": True, "error": f"{type(exc).__name__}: {exc}"[:300]}
+    if response.truncated:
+        return {"status": 502, "body": {}, "fail": True,
+                "error": f"The receiver's answer is larger than {_max_response_bytes()} bytes (WEBHOOK_MAX_RESPONSE_BYTES)"}
     try:
-        parsed = response.json()
+        parsed = json.loads(response.content.decode("utf-8"))
     except ValueError:
-        parsed = {"text": response.text[:RESPONSE_EXCERPT_CHARS]}
+        parsed = {"text": response.content.decode("utf-8", "replace")[:RESPONSE_EXCERPT_CHARS]}
     ok = 200 <= response.status_code < 300
     return {"status": response.status_code, "body": parsed, "fail": not ok,
             **({} if ok else {"error": f"HTTP {response.status_code}"})}

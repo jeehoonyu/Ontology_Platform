@@ -5935,10 +5935,18 @@ pre {
   font-size: var(--font-size-medium);
 }
 
-.assist-proposal code {
+.assist-proposal code,
+.assist-params {
   overflow-wrap: anywhere;
   font-family: var(--font-family-mono);
   font-size: var(--font-size-small);
+}
+
+/* The whole of a proposal's parameters, scrolled in place rather than cut. */
+.assist-params {
+  max-height: 240px;
+  overflow: auto;
+  white-space: pre-wrap;
 }
 
 .assist-decide {

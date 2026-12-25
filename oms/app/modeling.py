@@ -197,7 +197,7 @@ class ModelSubmissionRead(BaseModel):
 
     @model_validator(mode="after")
     def _secret_state(self) -> "ModelSubmissionRead":
-        self.secret_configured = bool(self.secret_ref and os.getenv(self.secret_ref))
+        self.secret_configured = bool(model_adapters.secret_ref_allowed(self.secret_ref) and os.getenv(self.secret_ref))
         return self
 
 
@@ -558,8 +558,9 @@ def _train(db: Session, objective: ModelingObjective, body: TrainRequest, proble
             _validate_model_url(body.model_endpoint, resolve=False)
         except RuntimeError as exc:
             raise HTTPException(status_code=422, detail=f"model_endpoint refused: {exc}") from exc
-        if body.secret_ref and not model_adapters.SECRET_REF_PATTERN.match(body.secret_ref):
-            raise HTTPException(status_code=422, detail="secret_ref must be the name of an environment variable")
+        if body.secret_ref and not model_adapters.secret_ref_allowed(body.secret_ref):
+            raise HTTPException(status_code=422, detail=(
+                f"secret_ref must name an environment variable {model_adapters.SECRET_REF_PREFIX}<NAME> (upper case)"))
         if not rows:
             # Declared but not measured: no hash-made numbers for a real model.
             return model_adapters.KIND_ENDPOINT, {"kind": model_adapters.KIND_ENDPOINT, "measured_on": None}, {}, METRICS_PLACEHOLDER

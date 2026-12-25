@@ -2587,6 +2587,26 @@ def _resolve_project_scope(
     raise HTTPException(status_code=422, detail="project_id is required when more than one project is accessible")
 
 
+def _validate_snapshot_secret_refs(snapshot: Dict[str, Any]) -> List[str]:
+    """A restored row may name only a variable made for its kind of secret.
+
+    A model submission's endpoint token comes from MODEL_ENDPOINT_SECRET_<NAME> and a webhook's
+    signing key from WEBHOOK_SECRET_<NAME>, as their create routes require; an import must not
+    restore a reference those routes would refuse (DATABASE_URL, say), or the next call would
+    send that variable's value to the endpoint the snapshot names.
+    """
+    from .model_adapters import SECRET_REF_PREFIX, secret_ref_allowed
+
+    errors: List[str] = []
+    for row in snapshot.get("model_submissions") or []:
+        if isinstance(row, dict) and row.get("secret_ref") and not secret_ref_allowed(row.get("secret_ref")):
+            errors.append(f"model submission '{row.get('id')}' has a secret_ref that is not {SECRET_REF_PREFIX}<NAME>")
+    for row in snapshot.get("webhooks") or []:
+        if isinstance(row, dict) and row.get("secret_ref") and not webhooks_ops.SECRET_REF_PATTERN.match(str(row.get("secret_ref"))):
+            errors.append(f"webhook '{row.get('id')}' has a secret_ref that is not WEBHOOK_SECRET_<NAME>")
+    return errors
+
+
 def _validate_snapshot_project_scope(
     snapshot: Dict[str, Any],
     project_id: str,
@@ -2764,6 +2784,7 @@ def validate_project_import(
     errors = list(validation.get("errors") or [])
     errors.extend(_validate_plugin_snapshot(snapshot))
     errors.extend(_validate_snapshot_project_scope(snapshot, project_id, allow_legacy=body.allow_legacy))
+    errors.extend(_validate_snapshot_secret_refs(snapshot))
     if snapshot.get("snapshot_version", 1) < PORTABLE_SNAPSHOT_VERSION and "*" not in principal.project_ids:
         errors.append("Only a system-wide administrator can restore an unscoped legacy snapshot")
     if principal.organization_id and scope.get("organization_id") and scope.get("organization_id") != principal.organization_id:
@@ -2786,6 +2807,7 @@ def import_project(
     project_id = _resolve_project_scope(db, principal, body.project_id or scope.get("project_id"), "restore")
     scope_errors = _validate_snapshot_project_scope(snapshot, project_id, allow_legacy=body.allow_legacy)
     scope_errors.extend(_validate_plugin_snapshot(snapshot))
+    scope_errors.extend(_validate_snapshot_secret_refs(snapshot))
     if snapshot.get("snapshot_version", 1) < PORTABLE_SNAPSHOT_VERSION and "*" not in principal.project_ids:
         scope_errors.append("Only a system-wide administrator can restore an unscoped legacy snapshot")
     if principal.organization_id and scope.get("organization_id") and scope.get("organization_id") != principal.organization_id:

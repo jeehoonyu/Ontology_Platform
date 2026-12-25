@@ -19,7 +19,9 @@ drift monitors, server-side evaluation, training's own held-out measurement) goe
   http(s) only, no embedded credentials, `MODEL_GATEWAY_ALLOWED_HOSTS`, required in
   production, and no private or loopback address unless
   `MODEL_GATEWAY_ALLOW_PRIVATE_NETWORKS` is on), and redirects to another host are refused.
-  The token is read from the environment at call time and never stored or returned.
+  The token is read from the environment at call time and never stored or returned, and only
+  from a variable named ``MODEL_ENDPOINT_SECRET_<NAME>`` (upper case), checked at training, on
+  project import and again at every call.
 * ``stand_in`` -- the deterministic stand-in that existed before: the mean of the numeric
   features for regression, an md5 bucket for classification. Used only for a submission
   that declares no model (trained without data, or on too little to fit and hold out), and
@@ -60,7 +62,15 @@ DEFAULT_LOGISTIC_RIDGE = 1e-3
 DEFAULT_MAX_ITER = 30
 ENDPOINT_BATCH = 500
 ENDPOINT_MAX_RESPONSE_BYTES = 10 * 1024 * 1024
-SECRET_REF_PATTERN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,127}$")
+# A submission's token may come only from a variable made for it, never from any variable the
+# server happens to have (DATABASE_URL, a provider key): whoever can train names the endpoint,
+# so an open name would send that value to an address of their choosing.
+SECRET_REF_PREFIX = "MODEL_ENDPOINT_SECRET_"
+SECRET_REF_PATTERN = re.compile(r"^MODEL_ENDPOINT_SECRET_[A-Z0-9_]{1,100}$")
+
+
+def secret_ref_allowed(secret_ref: Optional[str]) -> bool:
+    return bool(secret_ref) and bool(SECRET_REF_PATTERN.match(str(secret_ref)))
 
 
 class ModelError(Exception):
@@ -437,7 +447,7 @@ class EndpointAdapter:
         return {k: v for k, v in record.items() if k != self.target_field}
 
     def _post(self, records: List[Dict[str, Any]], token: Optional[str]) -> Tuple[List[Any], Optional[List[float]]]:
-        from .model_gateway import _SafeModelRedirectHandler, _validate_model_url
+        from .model_gateway import _model_opener, _validate_model_url
 
         try:
             _validate_model_url(self.url)
@@ -450,7 +460,7 @@ class EndpointAdapter:
                                          headers=headers, method="POST")
         timeout = max(1, min(int(os.getenv("MODEL_ENDPOINT_TIMEOUT_SECONDS", "30") or 30), 300))
         try:
-            with urllib.request.build_opener(_SafeModelRedirectHandler()).open(request, timeout=timeout) as response:
+            with _model_opener().open(request, timeout=timeout) as response:
                 raw = response.read(ENDPOINT_MAX_RESPONSE_BYTES + 1)
         except urllib.error.HTTPError as exc:
             raise ModelError(f"model endpoint answered HTTP {exc.code}") from exc
@@ -477,6 +487,8 @@ class EndpointAdapter:
     def predict(self, records: List[Any]) -> Prediction:
         token = None
         if self.secret_ref:
+            if not secret_ref_allowed(self.secret_ref):
+                raise ModelError(f"the submission's secret reference must name a variable {SECRET_REF_PREFIX}<NAME>", 409)
             token = os.getenv(self.secret_ref)
             if not token:
                 raise ModelError("the submission's secret reference is not set in this environment", 503)

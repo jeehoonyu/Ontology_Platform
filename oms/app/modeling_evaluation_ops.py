@@ -37,7 +37,7 @@ from sqlalchemy import String, Integer, JSON, Boolean, Float, ForeignKey
 from sqlalchemy.orm import Mapped, mapped_column, Session
 from pydantic import BaseModel, ConfigDict, Field
 from typing import Optional, List, Any, Dict, Tuple
-import json, time, uuid, math
+import json, time, uuid, math, re
 
 # ---------------------------------------------------------------------------
 # SQLAlchemy ORM models  (prefix Mev / mev_)
@@ -785,11 +785,36 @@ def _regression_metrics(preds: List[float], actuals: List[float]) -> Dict[str, A
     return out
 
 
-_BINARY_CODES = {"0", "1", "0.0", "1.0", "True", "False", "true", "false"}
+_WHOLE_NUMBER = re.compile(r"^[+-]?\d+(?:\.0*)?$")
+
+
+def _label(value: Any) -> Any:
+    """One spelling per label, so the binary test, the positive class and the multiclass keys agree.
+
+    Strings are stripped and lower-cased; booleans become "true"/"false"; a whole number, as a
+    float (2.0) or a numeric string ("2", "2.0", " 1.0 "), becomes that int. So 1, 1.0, "1",
+    "1.0", True and "TRUE" are one label, and 2 and 2.0 are one class.
+    """
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, float) and math.isfinite(value) and value.is_integer():
+        return int(value)
+    if isinstance(value, str):
+        text = value.strip().lower()
+        if _WHOLE_NUMBER.match(text):
+            return int(float(text))
+        return text
+    return value
+
+
+# After `_label`: 0/1 and true/false. Other two-valued text labels ("yes"/"no") are scored as
+# classes by exact match (macro averaging), since nothing says which of the two is positive.
+_BINARY_LABELS = {0, 1, "true", "false"}
+_POSITIVE_LABELS = {1, "true"}
 
 
 def _binary_coded(values: List[Any]) -> bool:
-    return all(str(v) in _BINARY_CODES for v in values)
+    return all(_label(v) in _BINARY_LABELS for v in values)
 
 
 def _multiclass_metrics(preds: List[Any], actuals: List[Any]) -> Dict[str, Any]:
@@ -797,9 +822,10 @@ def _multiclass_metrics(preds: List[Any], actuals: List[Any]) -> Dict[str, Any]:
 
     Used when the labels are not 0/1: the binary path counted every label that is not 1 as
     the negative class, so "yes"/"no" targets scored a perfect accuracy whatever was predicted.
+    Labels are compared after `_label`, so 2 and 2.0, or "Gold" and "gold ", are one class.
     """
     n = len(actuals)
-    key = lambda v: json.dumps(v, sort_keys=True, default=str)  # noqa: E731
+    key = lambda v: json.dumps(_label(v), sort_keys=True, default=str)  # noqa: E731
     p = [key(x) for x in preds]
     a = [key(x) for x in actuals]
     labels = sorted(set(a) | set(p))
@@ -832,9 +858,9 @@ def _binary_classification_metrics(preds: List[Any], actuals: List[Any],
         raise HTTPException(status_code=422, detail="no rows to evaluate")
     if not _binary_coded(list(preds) + list(actuals)):
         return _multiclass_metrics(preds, actuals)
-    # Treat 1/"1"/True as the positive class deterministically.
+    # 1, 1.0, "1", "1.0", True and "true" (any case or spacing) are the positive class.
     def _pos(v: Any) -> int:
-        return 1 if v in (1, "1", True, 1.0) else 0
+        return 1 if _label(v) in _POSITIVE_LABELS else 0
     p = [_pos(x) for x in preds]
     a = [_pos(x) for x in actuals]
     tp = sum(1 for pi, ai in zip(p, a) if pi == 1 and ai == 1)

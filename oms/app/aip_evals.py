@@ -297,6 +297,9 @@ class EvalCase(BaseModel):
 class GradeLogicRequest(BaseModel):
     logic_function_id: str
     cases: List[EvalCase]
+    # Grading is deterministic unless the eval opts in: with use_models false a "Use LLM" block
+    # that names a gateway provider answers without calling it and stages no approval request.
+    use_models: bool = False
 
 
 class GradeOneRequest(BaseModel):
@@ -478,7 +481,8 @@ def grade_logic(body: GradeLogicRequest, principal: Principal = Depends(require_
     # A stored run's results are read by no route; `GET /aip/evals/runs` returns its metrics. R16.
     mask = property_masking.for_principal(db, principal, project_ids=[fn.project_id])
     for case in body.cases:
-        run_result = runtime.execute_logic_blocks(db, logic_function=fn, inputs=case.inputs, mask=mask, principal=principal)
+        run_result = runtime.execute_logic_blocks(db, logic_function=fn, inputs=case.inputs, mask=mask, principal=principal,
+                                                  use_models=body.use_models)
         actual = {"outputs": run_result["outputs"], "proposed_actions": run_result["proposed_actions"]}
         graded = _grade_all([g if isinstance(g, dict) else g.dict() for g in case.graders], actual)
         total += graded["metrics"]["total"]

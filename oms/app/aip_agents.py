@@ -371,8 +371,53 @@ def _run_dict(run: AgentToolRun) -> Dict[str, Any]:
     }
 
 
+def _masked_filters(mask: property_masking.PropertyMask, type_id: Any, filters: Any) -> Any:
+    """A filter's values on masked properties, as `***`, in either filter shape."""
+    if isinstance(filters, dict):
+        return {key: (property_masking.MASK_VALUE if mask.is_masked(type_id, key) else value)
+                for key, value in filters.items()}
+    if isinstance(filters, list):
+        return [{**item, **({"value": property_masking.MASK_VALUE} if "value" in item else {}),
+                 **({"values": property_masking.MASK_VALUE} if "values" in item else {})}
+                if isinstance(item, dict) and mask.is_masked(type_id, item.get("field")) else item
+                for item in filters]
+    return filters
+
+
+def _masked_model_call(mask: property_masking.PropertyMask, call: Any) -> Any:
+    """What a model's tool call holds beyond rows and properties (review finding 9): the
+    filter values it sent, and an aggregate's group keys and values. A cleared caller's call to a
+    provider with `allow_sensitive_context` holds them raw."""
+    if not isinstance(call, dict) or mask.empty:
+        return call
+    call = dict(call)
+    arguments = call.get("input")
+    output = call.get("output")
+    type_id = ((output or {}).get("object_type_id") if isinstance(output, dict) else None) or (
+        arguments.get("object_type_id") if isinstance(arguments, dict) else None)
+    if isinstance(arguments, dict) and "filters" in arguments:
+        call["input"] = {**arguments, "filters": _masked_filters(mask, type_id, arguments["filters"])}
+    if isinstance(output, dict):
+        output = dict(output)
+        if "filters" in output:
+            output["filters"] = _masked_filters(mask, type_id, output["filters"])
+        value_masked = output.get("op") in _VALUE_OPS and mask.is_masked(type_id, output.get("field"))
+        if value_masked and "value" in output:
+            output["value"] = property_masking.MASK_VALUE
+        if isinstance(output.get("groups"), list):
+            key_masked = mask.is_masked(type_id, output.get("group_by"))
+            output["groups"] = [
+                {**group, **({"group": property_masking.MASK_VALUE} if key_masked else {}),
+                 **({"value": property_masking.MASK_VALUE} if value_masked and "value" in group else {})}
+                if isinstance(group, dict) else group
+                for group in output["groups"]]
+        call["output"] = output
+    return call
+
+
 def _masked_call(db: Session, mask: property_masking.PropertyMask, call: Any) -> Any:
     """A stored tool call as `mask` reads it: an object query's rows, or a function's value."""
+    call = _masked_model_call(mask, call)
     output = call.get("output") if isinstance(call, dict) else None
     if not isinstance(output, dict):
         return call
@@ -415,6 +460,10 @@ def _masked_retrieval(mask: property_masking.PropertyMask, retrieval: Any) -> An
     return {**retrieval, "ontology_packs": masked_packs}
 
 
+RAW_ANSWER_HIDDEN = ("[hidden: the model read sensitive values for a caller cleared to see them; "
+                     "only such a caller reads this answer]")
+
+
 def _masked_run(db: Session, mask: property_masking.PropertyMask, run: Any) -> Any:
     """A stored run, or a job's result in any of the four agent shapes, as `mask` reads it.
 
@@ -424,6 +473,10 @@ def _masked_run(db: Session, mask: property_masking.PropertyMask, run: Any) -> A
     if not isinstance(run, dict) or mask.empty:
         return run
     masked = dict(run)
+    model = ((run.get("policy_summary") or {}).get("model") or {}) if isinstance(run.get("policy_summary"), dict) else {}
+    if model.get("sensitive_context") == "raw":
+        # The model read sensitive values for a cleared caller; its words may quote them.
+        masked["answer"] = RAW_ANSWER_HIDDEN
     if isinstance(run.get("tool_calls"), list):
         masked["tool_calls"] = [_masked_call(db, mask, call) for call in run["tool_calls"]]
     if isinstance(run.get("tool_call"), dict):
@@ -722,6 +775,9 @@ def _invoke_with_model(db: Session, agent, cfg, body: InvokeRequest, *, principa
     # An agent that names no action may not propose one; one that names no type reads its project.
     allowed_tools = set(ontology_tools.TOOL_NAMES) if action_types else set(ontology_tools.READ_TOOLS)
     mask = model_gateway.tool_mask(db, principal, provider, [project_id])
+    # What anyone may read of this project: a run is stored under it (review finding 9).
+    stored_mask = property_masking.uncleared(db, project_ids=[project_id])
+    sensitive_context = "masked" if not mask.empty else ("raw" if not stored_mask.empty else "none")
     ctx = ontology_tools.ToolContext(
         db=db, principal=principal, mask=mask, projects={project_id},
         object_types=object_types or None, action_types=action_types or None,
@@ -744,7 +800,7 @@ def _invoke_with_model(db: Session, agent, cfg, body: InvokeRequest, *, principa
         messages=[{"role": "system", "content": system}, {"role": "user", "content": user}],
         tools=ontology_tools.openai_tools(selected),
         execute=lambda name, arguments: ontology_tools.execute(ctx, name, arguments),
-        sensitive_context="masked" if not mask.empty else "none",
+        sensitive_context=sensitive_context,
     )
     tool_calls: List[Dict[str, Any]] = []
     proposed_actions: List[Dict[str, Any]] = []
@@ -763,12 +819,14 @@ def _invoke_with_model(db: Session, agent, cfg, body: InvokeRequest, *, principa
             })
         else:
             decision = "ALLOWED"
-        tool_calls.append({
+        # Stored with filter values, group keys and aggregate values on sensitive properties
+        # masked; rows and properties are masked for each reader when read.
+        tool_calls.append(_masked_model_call(stored_mask, {
             "tool": call["name"], "type": "model_tool", "tool_call_id": call["id"],
             "input": call["arguments"], "output": result, "citations": call["citations"],
             "policy_decision": decision, "approval_gate": decision == "APPROVAL_REQUIRED",
             "duration_ms": call["duration_ms"],
-        })
+        }))
     model_summary = {"provider_id": outcome["provider_id"], "model_name": outcome["model_name"],
                      "gateway_run_id": outcome["run_id"], "rounds": outcome["rounds"], "stopped": outcome["stopped"],
                      "sensitive_context": outcome["sensitive_context"]}

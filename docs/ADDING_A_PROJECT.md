@@ -257,8 +257,13 @@ the `webhook.deliver` capability (`POST /connections/webhooks/workers/run-next`)
 
 Where deliveries may go: in production only `https` URLs whose host matches
 `WEBHOOK_ALLOWED_HOSTS` (comma-separated, `*` patterns; empty allows none), and nowhere that
-resolves to a private, loopback or link-local address unless `WEBHOOK_ALLOW_PRIVATE_NETWORKS=true`
-(for a receiver on the same machine or network in development). A webhook without `live` is
+resolves to an address that is not globally routable (private, loopback, link-local, the shared
+`100.64.0.0/10` range, reserved and the like) unless `WEBHOOK_ALLOW_PRIVATE_NETWORKS=true`
+(for a receiver on the same machine or network in development). The connection is made to an
+address checked as it connects, so a name cannot pass the check and then resolve elsewhere;
+behind a forward proxy (`HTTP(S)_PROXY`) the proxy resolves the name, so restrict the proxy's own
+egress there. An attempt is over within `WEBHOOK_TIMEOUT_SECONDS` (10) in all, and at most
+`WEBHOOK_MAX_RESPONSE_BYTES` (256 KB) of the answer is read. A webhook without `live` is
 unchanged: it answers from its stored mock response and sends nothing.
 
 ## Upgrading
@@ -340,7 +345,9 @@ or a hosted one. Nothing calls out until an administrator creates a provider and
    `export OLLAMA_KEY=ollama` (Ollama ignores the value, but a provider always names one). The
    provider stores the variable's name, never the value.
 2. A model on your own machine or network is a private address, refused by default; allow it with
-   `MODEL_GATEWAY_ALLOW_PRIVATE_NETWORKS=true`. In production also list the hosts a provider may
+   `MODEL_GATEWAY_ALLOW_PRIVATE_NETWORKS=true`. Without it only globally routable addresses are
+   reached, and each connection goes to an address checked as it connects (through a forward
+   proxy, the proxy resolves the name). In production also list the hosts a provider may
    reach in `MODEL_GATEWAY_ALLOWED_HOSTS` (comma-separated, `*` patterns).
 3. Create the provider in your project (`administer`):
    `POST /models/gateway/providers` with `{"id": "local-llama", "project_id": "depot", "display_name": "Local Llama",
@@ -372,6 +379,17 @@ and 20 tool calls, each tool result at most 16 KB and all of them 120 KB; every 
 in `GET /models/gateway/runs` without the tool results. `python oms/test_llm_tool_agents.py` runs
 all of this against a fake model server.
 
+## Bring your own prediction model
+
+Training (`POST /modeling/objectives/{id}/train`, `execute`) may name an HTTP endpoint instead
+of fitting here: `{"training_dataset_id": "...", "model_endpoint": "https://models.example.com/predict",
+"secret_ref": "MODEL_ENDPOINT_SECRET_DEPOT"}`. The endpoint is sent `{"records": [...]}` and
+answers `{"predictions": [...]}`. Its token, if it needs one, is the value of an environment
+variable whose name starts `MODEL_ENDPOINT_SECRET_` (upper case); any other name is refused at
+training, on project import and at every call, so a submission cannot send another of the
+server's variables (a database URL, a provider key) to an address its author chose. The URL
+follows the model gateway's rules above.
+
 ## Use the MCP server
 
 `POST /mcp` speaks the Model Context Protocol (streamable HTTP, JSON responses) with the same five
@@ -395,8 +413,12 @@ Or in a client's JSON configuration:
 
 The server answers `initialize` (protocol `2025-06-18`), `ping`, `tools/list` and `tools/call`; a
 tool's refusal comes back as a result with `isError: true`, and a batch is refused. A browser page
-cannot call it from another site: an `Origin` header must be the server's own or listed in
-`MCP_ALLOWED_ORIGINS`. The older REST surface, `/mcp/tools` and `/mcp/tools/{name}/call`, is
+cannot call it from another site, even by re-pointing its own name at this server (DNS
+rebinding): an `Origin` header must be a loopback origin (`localhost`, `127.0.0.1`, `[::1]`, any
+port) or listed in `MCP_ALLOWED_ORIGINS` (`scheme://host[:port]`, comma separated), and the
+`Host` header must be a loopback host, the host of `PUBLIC_BASE_URL`, or listed in
+`MCP_ALLOWED_HOSTS` (host names, comma separated). A server reached under any other name answers
+403 until that name is set in one of the two. The older REST surface, `/mcp/tools` and `/mcp/tools/{name}/call`, is
 unchanged. `python oms/test_mcp_server.py` runs the protocol and the project boundary.
 ## Search by meaning: an embedding model
 
@@ -432,5 +454,10 @@ Then:
   model and the passages are embedded again at the next retrieval.
 - If the model cannot be reached, content sources fall back to the old scoring (the ingest log
   says why) and semantic search answers 503.
+- Calling the model is running it, so it needs `execute` in the project (the deterministic
+  provider, which calls nothing, excepted). A caller with only `view` (or `edit`) gets 403 from
+  `mode=semantic`, and their content-source reads use the old scoring and embed nothing. Every
+  call made for a caller is recorded as a model gateway run (`input_summary.kind: "embedding"`),
+  and passages embedded again during a read are saved in a short transaction of their own.
 
 `python oms/test_semantic_search.py` runs all of this against a fake embedding server.

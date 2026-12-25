@@ -36,7 +36,7 @@ from .database import Base, get_db
 from . import model_gateway, models, models_action, production_auth, semantic_scope, tenancy
 from .production_auth import Principal
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import String, Integer, JSON, Boolean, Float, ForeignKey
+from sqlalchemy import String, Integer, JSON, Boolean, Float, ForeignKey, select
 from sqlalchemy.orm import Mapped, mapped_column, Session
 from pydantic import BaseModel, ConfigDict, Field
 from typing import Optional, List, Any, Dict
@@ -110,21 +110,35 @@ REEMBED_CHUNKS_MAX = model_gateway.EMBED_TEXTS_MAX  # chunks one request embeds 
 
 
 class _ModelSpec:
-    """A project's embedding provider, and the query's vector under it, for one request."""
+    """A project's embedding provider, and the query's vector under it, for one request.
 
-    def __init__(self, provider, model: str, key: str, query_vector: Optional[List[float]] = None):
+    `principal` is whom a read embeds for: with one, every call goes through
+    `model_gateway.embed_as` (needs `execute` for a provider that calls out, and is recorded as
+    a run). Ingestion, a write route, embeds without one, as it did."""
+
+    def __init__(self, provider, model: str, key: str, query_vector: Optional[List[float]] = None,
+                 principal: Any = None):
         self.provider, self.model, self.key, self.query_vector = provider, model, key, query_vector
+        self.principal = principal
+
+    def embed(self, db: Session, texts: List[str], purpose: str) -> List[List[float]]:
+        if self.principal is None:
+            return model_gateway.embed(self.provider, self.model, texts)
+        return model_gateway.embed_as(db, self.principal, self.provider, self.model, texts, purpose)
 
 
-def _model_specs(db: Session, project_ids, query: Optional[str]) -> Dict[str, _ModelSpec]:
+def _model_specs(db: Session, project_ids, query: Optional[str], principal: Any = None) -> Dict[str, _ModelSpec]:
     """The projects with a usable embedding provider. With a query, a project whose provider
-    cannot embed it is left out, so its sources rank as they always did."""
+    cannot embed it is left out, so its sources rank as they always did; so is one whose
+    provider the caller may not have called (`model_gateway.may_embed`)."""
     specs: Dict[str, _ModelSpec] = {}
     for project_id, (provider, model) in model_gateway.embedding_providers_for_projects(db, project_ids).items():
-        spec = _ModelSpec(provider, model, model_gateway.embedding_key(provider, model))
+        if principal is not None and not model_gateway.may_embed(db, principal, provider):
+            continue
+        spec = _ModelSpec(provider, model, model_gateway.embedding_key(provider, model), principal=principal)
         if query is not None:
             try:
-                spec.query_vector = model_gateway.embed(provider, model, [query])[0]
+                spec.query_vector = spec.embed(db, [query], "content_source_query")[0]
             except model_gateway.EmbeddingUnavailable:
                 continue
         specs[project_id] = spec
@@ -149,26 +163,36 @@ def _chunk_score(query: str, spec: Optional[_ModelSpec], text: str, embedding: A
 
 def _refresh_embeddings(db: Session, spec: _ModelSpec, source_ids: List[str]) -> int:
     """Embed again, under the project's current model, the chunks a provider or model change left
-    behind. Bounded by REEMBED_CHUNKS_MAX per request; returns how many were written."""
+    behind. Bounded by REEMBED_CHUNKS_MAX per request; returns how many were written.
+
+    The new vectors are written and committed in a short transaction of their own, so the read
+    routes that call this commit nothing of their request's session."""
     stale: List[Any] = []
     for start in range(0, len(source_ids), 500):
-        for chunk in (db.query(AcsChunk.id, AcsChunk.text, AcsChunk.embedding)
-                      .filter(AcsChunk.source_id.in_(source_ids[start:start + 500])).yield_per(500)):
-            if _model_vector(chunk.embedding, spec.key) is None:
-                stale.append((chunk.id, chunk.text))
-                if len(stale) >= REEMBED_CHUNKS_MAX:
-                    break
+        result = db.execute(select(AcsChunk.id, AcsChunk.text, AcsChunk.embedding)
+                            .where(AcsChunk.source_id.in_(source_ids[start:start + 500]))
+                            .execution_options(yield_per=500))
+        try:
+            for chunk in result:
+                if _model_vector(chunk.embedding, spec.key) is None:
+                    stale.append((chunk.id, chunk.text))
+                    if len(stale) >= REEMBED_CHUNKS_MAX:
+                        break
+        finally:
+            result.close()  # a cursor left open would hold the database while the vectors are written
         if len(stale) >= REEMBED_CHUNKS_MAX:
             break
     if not stale:
         return 0
     try:
-        vectors = model_gateway.embed(spec.provider, spec.model, [text for _, text in stale])
+        vectors = spec.embed(db, [text for _, text in stale], "content_source_reembed")
     except model_gateway.EmbeddingUnavailable:
         return 0
-    db.bulk_update_mappings(AcsChunk, [
-        {"id": chunk_id, "embedding": {"key": spec.key, "vector": vector}}
-        for (chunk_id, _), vector in zip(stale, vectors)])
+    with Session(bind=db.get_bind()) as writer:
+        writer.bulk_update_mappings(AcsChunk, [
+            {"id": chunk_id, "embedding": {"key": spec.key, "vector": vector}}
+            for (chunk_id, _), vector in zip(stale, vectors)])
+        writer.commit()
     return len(stale)
 
 
@@ -566,12 +590,10 @@ def suggest_sources(prompt: str = Query(...), scope_context: Optional[str] = Que
 
     shown = [src for src in sources if in_scope(src.id)]
     shown_ids = [src.id for src in shown]
-    specs = _model_specs(db, {src.project_id for src in shown}, prompt)
+    specs = _model_specs(db, {src.project_id for src in shown}, prompt, principal)
     project_of = {src.id: src.project_id for src in shown}
-    if specs:
-        for project_id, spec in specs.items():
-            _refresh_embeddings(db, spec, [src.id for src in shown if src.project_id == project_id])
-        db.commit()
+    for project_id, spec in specs.items():
+        _refresh_embeddings(db, spec, [src.id for src in shown if src.project_id == project_id])
     best: Dict[str, Any] = {}
     for start in range(0, len(shown_ids), 500):
         for chunk in (db.query(AcsChunk.source_id, AcsChunk.heading_path, AcsChunk.text,
@@ -755,9 +777,9 @@ def retrieve(source_id: str, body: RetrieveRequest, db: Session = Depends(get_db
     src = source_for(db, principal, source_id, "view")
     if not _is_in_scope(db, source_id, body.scope_context):
         return {"source_id": source_id, "in_scope": False, "results": [], "count": 0}
-    spec = _model_specs(db, [src.project_id], body.query).get(src.project_id) if src.project_id else None
-    if spec is not None and _refresh_embeddings(db, spec, [src.id]):
-        db.commit()
+    spec = _model_specs(db, [src.project_id], body.query, principal).get(src.project_id) if src.project_id else None
+    if spec is not None:
+        _refresh_embeddings(db, spec, [src.id])
     results = _retrieve(db, source_id, body.query, body.k, spec)
     return {
         "source_id": source_id,
@@ -783,11 +805,9 @@ def query_with_sources(body: QueryWithSourcesRequest, db: Session = Depends(get_
     collected: List[Dict[str, Any]] = []
     shown = [src for src in sources
              if src.ingestion_status == "INGESTED" and _is_in_scope(db, src.id, body.scope_context)]
-    specs = _model_specs(db, {src.project_id for src in shown}, body.prompt)
-    if specs:
-        for project_id, spec in specs.items():
-            _refresh_embeddings(db, spec, [src.id for src in shown if src.project_id == project_id])
-        db.commit()
+    specs = _model_specs(db, {src.project_id for src in shown}, body.prompt, principal)
+    for project_id, spec in specs.items():
+        _refresh_embeddings(db, spec, [src.id for src in shown if src.project_id == project_id])
     for src in shown:
         for r in _retrieve(db, src.id, body.prompt, body.k, specs.get(src.project_id)):
             collected.append(r)

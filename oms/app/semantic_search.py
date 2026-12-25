@@ -19,6 +19,7 @@ mode stays the substring search in platform_core.
 from __future__ import annotations
 
 import hashlib
+from array import array
 from collections import OrderedDict
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -32,10 +33,30 @@ CANDIDATES_PER_KIND = 200      # rows of each kind ranked; the read is cut here,
 CANDIDATE_TEXT_CHARS = 2000    # text embedded per candidate
 QUERY_CHARS_MAX = 2000
 _CACHE_MAX = 4096
+_CACHE_BYTES_MAX = 64 * 1024 * 1024  # 4-byte floats: e.g. 4,096 vectors of 4,096 dimensions
 
 # Vectors of candidate texts, by (provider/model key, text digest): a repeated search does not
 # embed the same text again. It holds only texts a caller was allowed to read, under that key.
-_vector_cache: "OrderedDict[Tuple[str, str], List[float]]" = OrderedDict()
+# Stored as 4-byte floats (`array('f')`, not a list of Python floats at ~32 bytes each) and
+# bounded both in entries and in bytes, least recently used out first.
+_vector_cache: "OrderedDict[Tuple[str, str], array]" = OrderedDict()
+_cache_bytes = 0
+
+
+def _cache_put(key: Tuple[str, str], vector: List[float]) -> None:
+    global _cache_bytes
+    packed = array("f", vector)
+    size = packed.itemsize * len(packed)
+    if size > _CACHE_BYTES_MAX:
+        return
+    old = _vector_cache.pop(key, None)
+    if old is not None:
+        _cache_bytes -= old.itemsize * len(old)
+    _vector_cache[key] = packed
+    _cache_bytes += size
+    while _vector_cache and (len(_vector_cache) > _CACHE_MAX or _cache_bytes > _CACHE_BYTES_MAX):
+        _, evicted = _vector_cache.popitem(last=False)
+        _cache_bytes -= evicted.itemsize * len(evicted)
 
 
 def _cosine(a: List[float], b: List[float]) -> float:
@@ -47,21 +68,26 @@ def _cosine(a: List[float], b: List[float]) -> float:
     return dot / (na * nb)
 
 
-def _vectors(provider: Any, model: str, key: str, texts: List[str]) -> List[List[float]]:
+def _vectors(db: Session, principal: Any, provider: Any, model: str, key: str, texts: List[str]) -> List[List[float]]:
     digests = [hashlib.sha256(text.encode("utf-8")).hexdigest() for text in texts]
     missing = sorted({digest: text for digest, text in zip(digests, texts) if (key, digest) not in _vector_cache}.items())
+    fresh: Dict[str, List[float]] = {}
     if missing:
-        fresh = model_gateway.embed(provider, model, [text for _, text in missing])
-        for (digest, _), vector in zip(missing, fresh):
-            _vector_cache[(key, digest)] = vector
-            _vector_cache.move_to_end((key, digest))
-        while len(_vector_cache) > _CACHE_MAX:
-            _vector_cache.popitem(last=False)
+        vectors = model_gateway.embed_as(db, principal, provider, model, [text for _, text in missing], "semantic_search")
+        for (digest, _), vector in zip(missing, vectors):
+            fresh[digest] = vector
+            _cache_put((key, digest), vector)
     found = []
     for digest in digests:
-        vector = _vector_cache.get((key, digest))
+        vector = fresh.get(digest)
+        if vector is None:
+            cached = _vector_cache.get((key, digest))
+            if cached is not None:
+                _vector_cache.move_to_end((key, digest))
+                vector = list(cached)
         if vector is None:  # evicted by a very large search: embed it on its own
-            vector = model_gateway.embed(provider, model, [texts[digests.index(digest)]])[0]
+            vector = model_gateway.embed_as(db, principal, provider, model, [texts[digests.index(digest)]],
+                                            "semantic_search")[0]
         found.append(vector)
     return found
 
@@ -140,8 +166,7 @@ def _content_source_rows(db: Session, principal: production_auth.Principal, proj
     shown = {src.id: src.display_name for src in sources if src.id not in hidden}
     if not shown:
         return []
-    if acs._refresh_embeddings(db, spec, list(shown)):
-        db.commit()
+    acs._refresh_embeddings(db, spec, list(shown))  # commits its own vectors, not this read's session
     out = []
     for chunk in (db.query(acs.AcsChunk.id, acs.AcsChunk.source_id, acs.AcsChunk.heading_path, acs.AcsChunk.text,
                            acs.AcsChunk.embedding)
@@ -179,20 +204,25 @@ def search(db: Session, principal: production_auth.Principal, q: str, kinds: Lis
         raise HTTPException(status_code=409, detail="This project has no embedding provider: an ACTIVE model gateway "
                                                     "provider whose configuration names embedding_model")
     provider, model = found
+    if not model_gateway.may_embed(db, principal, provider):
+        # The project's model is called with its secret on the caller's behalf: running a
+        # model, which needs execute (review finding 5). Substring search stays open to readers.
+        raise HTTPException(status_code=403, detail="mode=semantic calls this project's embedding model, which "
+                                                    "needs execute in the project; search without mode=semantic")
     key = model_gateway.embedding_key(provider, model)
     limit = max(1, min(limit, 250))
     try:
-        query_vector = model_gateway.embed(provider, model, [query])[0]
+        query_vector = model_gateway.embed_as(db, principal, provider, model, [query], "semantic_search")[0]
         rows = _candidates(db, principal, project_id, asked)
-        vectors = _vectors(provider, model, key, [row["text"] for row in rows]) if rows else []
+        vectors = _vectors(db, principal, provider, model, key, [row["text"] for row in rows]) if rows else []
         pairs = list(zip(rows, vectors))
         if "content_source" in asked:
             from .aip_content_sources import _ModelSpec
 
-            spec = _ModelSpec(provider, model, key)
+            spec = _ModelSpec(provider, model, key, principal=principal)
             passages = _content_source_rows(db, principal, project_id, spec)
             missing = [row for row, vector in passages if vector is None]
-            embedded = iter(_vectors(provider, model, key, [row["text"] for row in missing]) if missing else [])
+            embedded = iter(_vectors(db, principal, provider, model, key, [row["text"] for row in missing]) if missing else [])
             pairs.extend((row, vector if vector is not None else next(embedded)) for row, vector in passages)
     except model_gateway.EmbeddingUnavailable as exc:
         raise HTTPException(status_code=503, detail=f"The embedding provider could not embed: {exc}") from exc

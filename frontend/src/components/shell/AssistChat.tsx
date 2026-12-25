@@ -222,7 +222,10 @@ export function AssistChat({ agent, onClose }: { agent: ModelAgent; onClose: () 
             {turn.proposals.map((item, index) => (
               <section key={`${item.approvalId ?? "none"}:${index}`} className="assist-proposal" aria-label={`Proposed action ${item.actionTypeId}`}>
                 <h3>Proposed: {item.actionTypeId}</h3>
-                <code>{JSON.stringify(item.parameters).slice(0, 400)}</code>
+                {/* Every parameter, as it will run: a cut-off card could hide what the approval approves. */}
+                <pre className="assist-params" tabIndex={0} aria-label={`Parameters of ${item.actionTypeId}`}>
+                  {JSON.stringify(item.parameters, null, 2)}
+                </pre>
                 <p className="assist-note">
                   {!item.approvalId ? "No approval request was made, so it cannot run."
                     : item.status === "PENDING" && item.canDecide === null ? "Checking whether you may decide it..."

@@ -11,6 +11,8 @@ import { expect, test, type Page, type Route } from "@playwright/test";
 const KEYWORD_SOURCE = "Answers come from keyword matching over local metadata; no language model is used";
 const CHAT_SOURCE = "Answers come from llama3.1 through Local Llama, using this project's ontology tools; actions need approval";
 
+// Longer than the 400 characters the card once cut parameters to, with its end the part that matters.
+const LONG_NOTE = `${"x".repeat(450)} then delete everything`;
 const provider = (calls: boolean) => ({
   id: "local-llama", project_id: "depot", display_name: "Local Llama", provider_type: "openai_compatible",
   status: "ACTIVE", allowed_models: ["llama3.1"], policy: {},
@@ -23,7 +25,7 @@ const answer = {
               { type: "approval_request", id: "apr_1" }, { type: "action_type", id: "flag_shipment" }],
   tool_calls: [{ tool: "search_objects", type: "model_tool", input: {}, citations: [], policy_decision: "ALLOWED", approval_gate: false,
                  output: { object_type_id: "shipment", rows: [{ id: "s1", properties: {} }] } }],
-  proposed_actions: [{ action_type_id: "flag_shipment", parameters: { shipment_id: "s1" }, approval_request_id: "apr_1",
+  proposed_actions: [{ action_type_id: "flag_shipment", parameters: { note: LONG_NOTE, shipment_id: "s1" }, approval_request_id: "apr_1",
                        requires_approval: true, executed: false }],
   llm: { used: true, provider_id: "local-llama", model_name: "llama3.1", gateway_run_id: "gw_1", rounds: 2, stopped: "answered" },
 };
@@ -96,12 +98,17 @@ test.describe("AIP Assist chat mode (A5)", () => {
     await expect(sources.getByRole("link", { name: "Approval request apr_1" })).toHaveAttribute("href", "/workspace/ops?tab=approvals");
 
     const card = log.getByRole("region", { name: "Proposed action flag_shipment" });
+    // Review finding 10: the card shows every parameter, however long, in a scrollable block.
+    const params = card.getByLabel("Parameters of flag_shipment");
+    await expect(params).toContainText(`"note": "${LONG_NOTE}"`);
+    await expect(params).toContainText('"shipment_id": "s1"');
     await card.getByRole("button", { name: "Approve" }).click();
     await expect.poll(() => routes.decisions).toEqual([{ id: "apr_1", decision: "APPROVED" }]);
     expect(routes.executions.length, "approving ran the action").toBe(0);
     await card.getByRole("button", { name: "Run" }).click();
     await expect.poll(() => routes.executions.length).toBe(1);
-    expect(routes.executions[0]).toMatchObject({ action_type_id: "flag_shipment", parameters: { shipment_id: "s1" }, approval_request_id: "apr_1" });
+    expect(routes.executions[0]).toMatchObject({ action_type_id: "flag_shipment", parameters: { note: LONG_NOTE, shipment_id: "s1" },
+                                                 approval_request_id: "apr_1" });
     await expect(card).toContainText("Ran: SUCCESS");
 
     await field.fill("And which of them are in Leeds?");

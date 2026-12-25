@@ -90,6 +90,11 @@ class Handler(BaseHTTPRequestHandler):
             reply = Fake.loop(body)
         else:
             reply = final_message("(no script)")
+        if reply == "FAIL":  # the provider breaks mid-run
+            self.send_response(500)
+            self.send_header("content-length", "0")
+            self.end_headers()
+            return
         data = json.dumps(reply).encode()
         self.send_response(200)
         self.send_header("content-type", "application/json")
@@ -357,6 +362,74 @@ try:
     echo = ok(client.post("/logic-functions/echo/run", json={"inputs": {"prompt": "same as before"}}, headers=H), "logic echo")
     check(echo["outputs"]["llm"] == {"mode": "echo", "prompt": "same as before", "response": "same as before"} and Fake.requests == [],
           "a block without a provider is the deterministic stand-in, as before", echo)
+
+    # --- 7. review finding 6: a provider failure keeps the proposals the run lists -----------
+    reset([tool_message(tool_call("f1", "propose_action", {"action_type_id": "flag_customer",
+                                                            "parameters": {"customer_id": "cust-3"}})), "FAIL"])
+    failed = ok(client.post("/aip/agents/analyst/invoke", json={"prompt": "flag cust-3"}, headers=H), "invoke that fails", 502)
+    failed_run_id = failed["detail"]["run_id"]
+    runs = ok(client.get("/models/gateway/runs", params={"project_id": "alpha"}, headers=H), "gateway runs")["runs"]
+    failed_run = next(r for r in runs if r["id"] == failed_run_id)
+    listed = [c.get("approval_request_id") for c in failed_run["output"]["tool_calls"] if c["name"] == "propose_action"]
+    db = SessionLocal()
+    kept = [db.get(models_action.ApprovalRequest, approval_id) for approval_id in listed if approval_id]
+    db.close()
+    check(failed_run["status"] == "FAILED" and len(listed) == 1 and len(kept) == 1 and kept[0] is not None
+          and kept[0].status == "PENDING", "the failed run lists the proposal it made, and that request exists",
+          failed_run["output"])
+
+    # --- 8. eval grading stays deterministic unless it opts in ---------------------------------
+    reset([final_message("graded answer")])
+    graded = ok(client.post("/aip/evals/grade-logic", json={
+        "logic_function_id": "ask_model", "cases": [{"id": "c", "inputs": {"prompt": "Grade me"},
+                                                     "graders": [{"type": "exact_match", "path": "outputs.llm.response",
+                                                                  "expected": "Grade me"}]}]}, headers=H), "grade logic")
+    check(Fake.requests == [] and graded["metrics"]["passed"] == 1,
+          "grading answers a provider block deterministically and calls no model", graded)
+    opted = ok(client.post("/aip/evals/grade-logic", json={
+        "logic_function_id": "ask_model", "use_models": True,
+        "cases": [{"id": "c", "inputs": {"prompt": "Grade me"},
+                   "graders": [{"type": "exact_match", "path": "outputs.llm.response", "expected": "graded answer"}]}]},
+        headers=H), "grade logic with models")
+    check(len(Fake.requests) == 1 and opted["metrics"]["passed"] == 1, "an eval that opts in calls the model", opted)
+
+    # --- 9. review finding 9: a raw-context run is stored without raw filter values, group keys
+    #        or aggregate values, and its answer is hidden from readers who are not cleared --------
+    os.environ["AUTH_MODE"] = "local"
+    ok(client.post("/models/gateway/providers", json={
+        "id": "fake_raw", "project_id": "alpha", "display_name": "Fake model, raw context",
+        "provider_type": "openai_compatible", "base_url": FAKE_URL, "secret_ref": "FAKE_LLM_KEY",
+        "policy": {"allow_sensitive_context": True},
+        "configuration": {"external_calls_enabled": True, "default_model": "fake-model"}}), "raw-context provider", 201)
+    ok(client.post("/agents", json={"id": "rawreader", "display_name": "Raw reader", "project_id": "alpha",
+                                    "allowed_object_types": ["customer"], "allowed_actions": []}), "agent rawreader")
+    ok(client.put("/aip/agents/rawreader/tools", json={"tools": [], "model_provider_id": "fake_raw"}), "rawreader tools")
+    reset([tool_message(
+        tool_call("s1", "search_objects", {"object_type_id": "customer", "filters": {"salary": SALARIES[0]}}),
+        tool_call("s2", "aggregate", {"object_type_id": "customer", "op": "sum", "field": "salary", "group_by": "salary"}),
+        tool_call("s3", "aggregate", {"object_type_id": "customer", "op": "count", "group_by": "tier"})),
+        final_message(f"The top salary is {SALARIES[3]}.")])
+    raw_run = ok(client.post("/aip/agents/rawreader/invoke", json={"prompt": "salaries"}), "cleared admin invoke")
+    check(str(SALARIES[3]) in json.dumps([r["body"] for r in Fake.requests]),
+          "allow_sensitive_context sends a cleared caller's raw values, as configured")
+    check(raw_run["llm"]["sensitive_context"] == "raw", "the run says the context was raw", raw_run["llm"])
+    db = SessionLocal()
+    from app import aip_agents  # noqa: E402
+    stored_row = db.get(aip_agents.AgentToolRun, raw_run["run_id"])
+    # Rows keep their properties: the read path masks them for each reader (cleared readers see them).
+    stored_text = json.dumps([{**c, "output": {k: v for k, v in (c["output"] or {}).items() if k != "rows"}}
+                              for c in stored_row.tool_calls])
+    db.close()
+    check(all(str(salary) not in stored_text for salary in SALARIES),
+          "the stored tool calls hold no raw salary in filters, group keys or sums", stored_text[:1500])
+    by_tier = next(c for c in stored_row.tool_calls if c["tool_call_id"] == "s3")
+    check(sorted(g["group"] for g in by_tier["output"]["groups"]) == ["gold", "silver"],
+          "a group key on a property that is not sensitive is kept", by_tier["output"])
+    os.environ["AUTH_MODE"] = "oidc"
+    listed = ok(client.get("/aip/agents/rawreader/runs", headers=H), "an uncleared reader lists the runs")
+    seen = next(r for r in (listed if isinstance(listed, list) else listed.get("runs", [])) if r["run_id"] == raw_run["run_id"])
+    check(all(str(salary) not in json.dumps(seen) for salary in SALARIES) and seen["answer"].startswith("[hidden"),
+          "an uncleared reader does not see the answer of a raw-context run", seen["answer"])
 finally:
     os.environ["AUTH_MODE"] = "local"
     server.shutdown()

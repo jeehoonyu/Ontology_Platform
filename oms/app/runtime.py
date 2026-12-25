@@ -4328,6 +4328,7 @@ def _gateway_llm(db: Session, block: Dict[str, Any], scope: Dict[str, Any], *, l
         origin=f"logic {logic_function.id}",
         parameters={key: block[key] for key in ("temperature", "max_tokens", "top_p", "seed") if key in block},
         sensitive_context="masked" if not tool_mask.empty else "none",
+        commit=False,  # the Logic run's route commits or rolls back the whole run
     )
     return {"mode": "provider", "prompt": prompt, "response": outcome["content"], "provider_id": outcome["provider_id"],
             "model_name": outcome["model_name"], "gateway_run_id": outcome["run_id"], "rounds": outcome["rounds"],
@@ -4353,6 +4354,7 @@ def _exec_logic_block_list(
     depth: int = 0,
     mask: Any = None,
     principal: Any = None,
+    use_models: bool = True,
 ) -> None:
     for index, block in enumerate(blocks or []):
         block_type = block.get("type") or block.get("operation")
@@ -4416,11 +4418,15 @@ def _exec_logic_block_list(
             result = {key: value}
         # --- documented control flow & tool blocks ---
         elif block_type == "llm":
-            if block.get("provider_id"):
+            if block.get("provider_id") and use_models:
                 result = _gateway_llm(db, block, scope, logic_function=logic_function, mask=mask, principal=principal)
                 proposed_actions.extend(result["proposals"])
             else:
+                # Without use_models (eval grading unless it opts in) a block that names a
+                # provider answers deterministically: no model is called, no approval is made.
                 result = _deterministic_llm(block, scope)
+                if block.get("provider_id"):
+                    result["provider_skipped"] = block.get("provider_id")
             outputs[block.get("output", "llm")] = result
         elif block_type == "object_query":
             _logic_refuse(mask, block.get("object_type_id"), {"filter": _logic_filter_fields(block.get("filters", {}))})
@@ -4624,6 +4630,7 @@ def _exec_logic_block_list(
             _exec_logic_block_list(
                 db, logic_function=logic_function, blocks=branch, inputs=inputs, outputs=outputs,
                 trace=trace, proposed_actions=proposed_actions, loop_scope=loop_scope, depth=depth + 1, mask=mask, principal=principal,
+                use_models=use_models,
             )
             result = {"condition": condition_met, "branch": "then" if condition_met else "else"}
         elif block_type == "for_each":
@@ -4641,6 +4648,7 @@ def _exec_logic_block_list(
                     db, logic_function=logic_function, blocks=block.get("blocks", []), inputs=inputs,
                     outputs=outputs, trace=trace, proposed_actions=proposed_actions,
                     loop_scope=nested_loop_scope, depth=depth + 1, mask=mask, principal=principal,
+                    use_models=use_models,
                 )
                 iterations += 1
             result = {"iterations": iterations, "item_var": item_var}
@@ -4681,8 +4689,12 @@ def execute_logic_blocks(
     inputs: Dict[str, Any],
     mask: Any = None,
     principal: Any = None,
+    use_models: bool = True,
 ) -> Dict[str, Any]:
     """Run a logic function's blocks.
+
+    `use_models` False answers every "Use LLM" block deterministically, even one that names a
+    gateway provider (eval grading, unless the eval opts in with `use_models`).
 
     `principal` is the caller, for a "Use LLM" block that names a gateway provider: the provider
     is asked as the caller, and its tools run as the caller. A run with no caller refuses such a
@@ -4707,6 +4719,7 @@ def execute_logic_blocks(
         loop_scope={},
         mask=mask,
         principal=principal,
+        use_models=use_models,
     )
     return {"outputs": outputs, "trace": trace, "proposed_actions": proposed_actions}
 

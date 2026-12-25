@@ -95,6 +95,12 @@ os.environ["MODEL_GATEWAY_ALLOW_PRIVATE_NETWORKS"] = "true"
 
 ALPHA_VIEWER = production_auth.Principal("alpha-viewer", "Alpha viewer", None, ["viewer"], ["view"],
                                          organization_id="sem-org", project_ids=["alpha"])
+# View and edit, no execute: may read and write sources, not have the model called for them.
+ALPHA_EDITOR = production_auth.Principal("alpha-editor", "Alpha editor", None, ["editor"], ["view", "edit"],
+                                         organization_id="sem-org", project_ids=["alpha"])
+# View, edit and execute, not cleared for sensitive values: may have alpha's model called for them.
+ALPHA_RUNNER = production_auth.Principal("alpha-runner", "Alpha runner", None, ["editor"], ["view", "edit", "execute"],
+                                         organization_id="sem-org", project_ids=["alpha"])
 BETA_ADMIN = production_auth.Principal("beta-admin", "Beta", None, ["administrator"], ["*"],
                                        organization_id="sem-org", project_ids=["beta"])
 responses = []  # every body the API answered, to look for the secret in
@@ -197,8 +203,24 @@ try:
     use(BETA_ADMIN)
     ok(client.get("/search", params={"q": "automobile", "mode": "semantic", "project_id": "alpha"}),
        "beta asks alpha's semantic search", 403)
+    # Review finding 5: a view-only caller cannot have the provider called with its secret.
     use(ALPHA_VIEWER)
-    viewer = ok(client.get("/search", params={"q": "truck", "mode": "semantic", "project_id": "alpha"}), "alpha viewer")
+    before_viewer = len(calls)
+    with SessionLocal() as db:
+        runs_before = db.query(model_gateway.ModelGatewayRun).count()
+    ok(client.get("/search", params={"q": "zeppelin", "mode": "semantic", "project_id": "alpha"}),
+       "a view-only caller's semantic search", 403)
+    check(len(calls) == before_viewer, "the view-only caller sent nothing to the provider")
+    use(ALPHA_RUNNER)
+    viewer = ok(client.get("/search", params={"q": "truck", "mode": "semantic", "project_id": "alpha"}), "alpha runner")
+    with SessionLocal() as db:
+        runs = (db.query(model_gateway.ModelGatewayRun).filter(model_gateway.ModelGatewayRun.created_by == "alpha-runner")
+                .all())
+        check(len(runs) >= 1 and all(r.input_summary.get("kind") == "embedding" and r.status == "SUCCEEDED"
+                                     and r.provider_id == "alpha_embed" for r in runs)
+              and db.query(model_gateway.ModelGatewayRun).count() == runs_before + len(runs),
+              f"each embedding call on the caller's behalf is recorded as a run: {[r.input_summary for r in runs]}")
+        check(TOKEN not in json.dumps([[r.input_summary, r.output, r.trace] for r in runs]), "runs name no secret")
     check(all(row["project_id"] == "alpha" for row in viewer["results"]) and viewer["results"][0]["id"] in {"truck7", "vehicle"},
           f"a viewer ranks alpha's rows: {viewer['results'][:3]}")
     drv = [row for row in viewer["results"] if row["id"] == "drv1"]
@@ -255,6 +277,56 @@ try:
         stored = [row.embedding for row in db.query(acs.AcsChunk).filter(acs.AcsChunk.source_id == "alpha_doc")]
     check(all("|fake-embed-2|" in e["key"] for e in stored), "a model change embeds the chunks again")
     check(any(call["model"] == "fake-embed-2" for call in calls), "the new model was asked")
+
+    # Review finding 5: content-source reads by a caller without execute use the hashed-bag
+    # scoring, as if the project had no provider; nothing is sent, nothing re-embedded for them.
+    with SessionLocal() as db:
+        row = db.get(model_gateway.ModelGatewayProvider, "alpha_embed")
+        row.configuration = {**row.configuration, "embedding_model": "fake-embed-3"}
+        row.allowed_models = [*row.allowed_models, "fake-embed-3"]
+        db.commit()
+    use(ALPHA_EDITOR)
+    before = len(calls)
+    ok(client.get("/aip/assist/sources/suggest", params={"prompt": "automobile repair"}), "a suggest without execute")
+    plain = ok(client.post("/aip/assist/sources/alpha_doc/retrieve", json={"query": "automobile repair", "k": 2}),
+               "a view-only retrieve")
+    ok(client.post("/aip/assist/query-with-sources", json={"prompt": "automobile repair", "k": 1}), "view-only query")
+    check(len(calls) == before, "content-source reads without execute call no provider")
+    with SessionLocal() as db:
+        stored = [row.embedding for row in db.query(acs.AcsChunk).filter(acs.AcsChunk.source_id == "alpha_doc")]
+    check(all("|fake-embed-2|" in e["key"] for e in stored), "and re-embed nothing")
+    check(all(r["score"] < 0.9 for r in plain["results"]), f"scored without the model: {plain['results']}")
+    use(ALPHA_RUNNER)
+    ran = ok(client.post("/aip/assist/sources/alpha_doc/retrieve", json={"query": "automobile repair", "k": 2}),
+             "a retrieve by a caller with execute")
+    with SessionLocal() as db:
+        stored = [row.embedding for row in db.query(acs.AcsChunk).filter(acs.AcsChunk.source_id == "alpha_doc")]
+        purposes = {r.input_summary.get("purpose") for r in db.query(model_gateway.ModelGatewayRun)
+                    .filter(model_gateway.ModelGatewayRun.created_by == "alpha-runner").all()}
+    check(all("|fake-embed-3|" in e["key"] for e in stored) and ran["results"][0]["score"] > 0.9,
+          "a caller with execute embeds again, persisted in its own transaction")
+    check({"content_source_query", "content_source_reembed"} <= purposes, f"both calls are recorded: {purposes}")
+    use(None)
+
+    # Review finding 8: the vector cache keeps 4-byte floats and a byte budget.
+    from app import semantic_search  # noqa: E402
+    saved = (semantic_search._CACHE_BYTES_MAX, semantic_search._CACHE_MAX)
+    semantic_search._vector_cache.clear()
+    semantic_search._cache_bytes = 0
+    semantic_search._CACHE_BYTES_MAX, semantic_search._CACHE_MAX = 4 * 1000 * 3, 100
+    try:
+        for i in range(10):
+            semantic_search._cache_put(("k", str(i)), [0.5] * 1000)
+        check(len(semantic_search._vector_cache) == 3 and semantic_search._cache_bytes == 12000,
+              f"the byte budget evicts the oldest: {len(semantic_search._vector_cache)}, {semantic_search._cache_bytes}")
+        check(set(semantic_search._vector_cache) == {("k", "7"), ("k", "8"), ("k", "9")}, "least recent out first")
+        check(semantic_search._vector_cache[("k", "9")].itemsize == 4, "vectors are stored as 4-byte floats")
+        semantic_search._cache_put(("k", "huge"), [0.5] * 5000)
+        check(("k", "huge") not in semantic_search._vector_cache, "a vector larger than the budget is not cached")
+    finally:
+        semantic_search._CACHE_BYTES_MAX, semantic_search._CACHE_MAX = saved
+        semantic_search._vector_cache.clear()
+        semantic_search._cache_bytes = 0
 
     # --- caps and refusals at the gateway ---------------------------------------------------------
     with SessionLocal() as db:

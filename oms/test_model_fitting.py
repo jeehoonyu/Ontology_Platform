@@ -209,12 +209,12 @@ server = ThreadingHTTPServer(("127.0.0.1", 0), ModelHandler)
 threading.Thread(target=server.serve_forever, daemon=True).start()
 base = f"http://127.0.0.1:{server.server_address[1]}"
 TOKEN = "byom-token-value-7f3a"
-os.environ["BYOM_TEST_TOKEN"] = TOKEN
+os.environ["MODEL_ENDPOINT_SECRET_BYOM_TEST"] = TOKEN
 os.environ["MODEL_GATEWAY_ALLOW_PRIVATE_NETWORKS"] = "true"
 try:
     byom = ok(client.post("/modeling/objectives/fit_obj/train", json={
         "algorithm": "my-gbm", "training_dataset_id": "fit_train",
-        "model_endpoint": f"{base}/biased", "secret_ref": "BYOM_TEST_TOKEN"}), "train an endpoint model")
+        "model_endpoint": f"{base}/biased", "secret_ref": "MODEL_ENDPOINT_SECRET_BYOM_TEST"}), "train an endpoint model")
     check(len(calls) == 1 and calls[0]["authorization"] == f"Bearer {TOKEN}" and len(calls[0]["records"]) == 60,
           "the endpoint is called with the bearer token on every row with a target")
     check(all("y" not in r and set(r) == {"a", "b", "line"} for r in calls[0]["records"]),
@@ -224,7 +224,7 @@ try:
           and abs(byom["metrics"]["mae"] - expected_mae) < 1e-4 and byom["model_artifact"]["measured_on"]["rows"] == 60,
           f"the endpoint's answers are measured: {byom['metrics']} vs mae {expected_mae}")
     raw = json.dumps(byom) + ok(client.get(f"/modeling/submissions/{byom['id']}"), "read endpoint submission").__repr__()
-    check(TOKEN not in raw and byom["secret_ref"] == "BYOM_TEST_TOKEN" and byom["secret_configured"] is True,
+    check(TOKEN not in raw and byom["secret_ref"] == "MODEL_ENDPOINT_SECRET_BYOM_TEST" and byom["secret_configured"] is True,
           "the token is never returned; only its variable's name")
     exact = ok(client.post("/modeling/objectives/fit_obj/train", json={
         "training_dataset_id": "fit_train", "model_endpoint": f"{base}/exact"}), "train an exact endpoint model")
@@ -245,15 +245,53 @@ try:
 
     ok(client.post("/modeling/objectives/fit_obj/train", json={
         "training_dataset_id": "fit_train", "model_endpoint": f"{base}/short"}), "an answer of the wrong length", 502)
-    os.environ.pop("BYOM_TEST_TOKEN")
+    os.environ.pop("MODEL_ENDPOINT_SECRET_BYOM_TEST")
     missing = ok(client.post("/modeling/deployments/byom_dep/infer", json={"records": [{"a": 1, "b": 1, "line": "P"}]}),
                  "infer with the secret unset", 503)
     check("BYOM" not in json.dumps(missing) and TOKEN not in json.dumps(missing), "the refusal names no secret")
-    os.environ["BYOM_TEST_TOKEN"] = TOKEN
+    os.environ["MODEL_ENDPOINT_SECRET_BYOM_TEST"] = TOKEN
     ok(client.post("/modeling/objectives/fit_obj/train", json={
         "model_endpoint": f"{base}/exact", "secret_ref": "not a variable"}), "a secret_ref that is not a name", 422)
-    ok(client.post("/modeling/objectives/fit_obj/train", json={"secret_ref": "BYOM_TEST_TOKEN"}),
+    ok(client.post("/modeling/objectives/fit_obj/train", json={"secret_ref": "MODEL_ENDPOINT_SECRET_BYOM_TEST"}),
        "a secret_ref without an endpoint", 422)
+
+    # Review finding 1: only a MODEL_ENDPOINT_SECRET_ variable may be sent, never any variable
+    # the server has (DATABASE_URL would go to whatever endpoint the trainer names).
+    before = len(calls)
+    for name in ("DATABASE_URL", "WEBHOOK_SECRET_X", "model_endpoint_secret_lower", "MODEL_ENDPOINT_SECRET_"):
+        ok(client.post("/modeling/objectives/fit_obj/train", json={
+            "training_dataset_id": "fit_train", "model_endpoint": f"{base}/exact", "secret_ref": name}),
+           f"secret_ref {name} is refused at training", 422)
+    check(len(calls) == before, "a refused secret_ref never reaches the endpoint")
+    try:
+        model_adapters.EndpointAdapter(f"{base}/exact", "DATABASE_URL", ["a", "b", "line"], "y").predict([{"a": 1}])
+        check(False, "a stored DATABASE_URL reference is refused at call time")
+    except model_adapters.ModelError as exc:
+        check(exc.status_code == 409 and len(calls) == before, f"call-time refusal, nothing sent: {exc}")
+    snapshot = ok(client.get("/project/export?project_id=default"), "export with an endpoint submission")
+    sub_rows = [r for r in snapshot.get("model_submissions") or [] if r.get("id") == byom["id"]]
+    check(len(sub_rows) == 1 and sub_rows[0]["secret_ref"] == "MODEL_ENDPOINT_SECRET_BYOM_TEST",
+          "the export carries the variable's name")
+    check(ok(client.post("/project/import/validate", json={"snapshot": snapshot}), "validate clean snapshot")["status"] == "VALID",
+          "a snapshot with an allowed secret_ref validates")
+    from app import system_hardening  # noqa: E402
+    tampered = json.loads(json.dumps(snapshot))
+    tampered.pop("integrity", None)
+    for r in tampered["model_submissions"]:
+        if r.get("id") == byom["id"]:
+            r["secret_ref"] = "DATABASE_URL"
+    tampered = system_hardening._finalize_snapshot(tampered)
+    invalid = ok(client.post("/project/import/validate", json={"snapshot": tampered}), "validate tampered snapshot")
+    check(invalid["status"] == "INVALID" and any("MODEL_ENDPOINT_SECRET_" in e for e in invalid["errors"]),
+          f"import validation refuses a secret_ref that names another variable: {invalid['errors']}")
+    ok(client.post("/project/import", json={"snapshot": tampered, "mode": "merge"}), "import tampered snapshot", 400)
+    check(ok(client.get(f"/modeling/submissions/{byom['id']}"), "re-read submission")["secret_ref"]
+          == "MODEL_ENDPOINT_SECRET_BYOM_TEST", "a refused import changes nothing")
+    os.environ["DATABASE_URL_PROBE"] = "x"
+    check(model_adapters.secret_ref_allowed("MODEL_ENDPOINT_SECRET_BYOM_TEST")
+          and not model_adapters.secret_ref_allowed("DATABASE_URL_PROBE"),
+          "secret_configured can no longer probe arbitrary variables")
+    os.environ.pop("DATABASE_URL_PROBE")
     ok(client.post("/modeling/objectives/fit_obj/train", json={
         "model_endpoint": f"http://user:pw@127.0.0.1:{server.server_address[1]}/exact"}), "credentials in the URL", 422)
     ok(client.post("/modeling/objectives/fit_obj/train", json={"model_endpoint": "file:///etc/passwd"}), "a file URL", 422)
@@ -264,6 +302,31 @@ try:
     ok(client.post("/modeling/deployments/byom_dep/infer", json={"records": [{"a": 1, "b": 1, "line": "P"}]}),
        "loopback endpoint with private networks off", 422)
     check(len(calls) == before, "a refused endpoint is never called")
+    from app.model_gateway import _validate_model_url  # noqa: E402
+    for private_url in ("http://100.64.0.1/p", "http://198.18.0.1/p", "http://[::ffff:127.0.0.1]/p"):
+        try:
+            _validate_model_url(private_url)
+            check(False, f"{private_url} is refused")
+        except RuntimeError:
+            check(True, f"{private_url} is refused (not globally routable)")
+    # Pinned: a name that the check sees as public but the connection as loopback is refused at connect.
+    import socket  # noqa: E402
+    real_getaddrinfo, answers = socket.getaddrinfo, ["93.184.216.34", "127.0.0.1"]
+
+    def scripted(host, port, *a, **k):
+        if host == "rebind.example":
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (answers.pop(0) if len(answers) > 1 else answers[0], port))]
+        return real_getaddrinfo(host, port, *a, **k)
+
+    socket.getaddrinfo = scripted
+    try:
+        model_adapters.EndpointAdapter(f"http://rebind.example:{server.server_address[1]}/exact", None,
+                                       ["a", "b", "line"], "y").predict([{"a": 1, "b": 1, "line": "P"}])
+        check(False, "a re-pointed name is refused at connect")
+    except model_adapters.ModelError as exc:
+        check(len(calls) == before and "Private" in str(exc), f"re-pointed name refused at connect, nothing sent: {exc}")
+    finally:
+        socket.getaddrinfo = real_getaddrinfo
     os.environ["MODEL_GATEWAY_ALLOW_PRIVATE_NETWORKS"] = "true"
 
     # The allow-list: a host outside it is refused when the submission is made.
@@ -284,6 +347,6 @@ try:
 finally:
     server.shutdown()
     os.environ.pop("MODEL_GATEWAY_ALLOW_PRIVATE_NETWORKS", None)
-    os.environ.pop("BYOM_TEST_TOKEN", None)
+    os.environ.pop("MODEL_ENDPOINT_SECRET_BYOM_TEST", None)
 
 print(f"Model fitting and bring-your-own models verified: {passed} checks passed.")

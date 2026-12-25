@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import hashlib
 import fnmatch
-import ipaddress
 import json
 import os
 import socket
@@ -23,9 +22,10 @@ from typing import Any, Dict, List, Optional, Protocol
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy import Integer, JSON, String, UniqueConstraint
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
-from . import models, property_masking, semantic_scope, tenancy
+from . import models, outbound_guard, property_masking, semantic_scope, tenancy
 from .database import Base, get_db
 from .production_auth import Principal, require_permission
 from .runtime import create_audit_log
@@ -156,17 +156,30 @@ def _validate_model_url(url: str, *, resolve: bool = True) -> None:
         raise RuntimeError("Model provider host is not in MODEL_GATEWAY_ALLOWED_HOSTS")
     if not resolve:
         return
-    allow_private = os.getenv("MODEL_GATEWAY_ALLOW_PRIVATE_NETWORKS", "false").lower() in {"1", "true", "yes"}
+    allow_private = _model_private_allowed()
     port = parsed.port or (443 if parsed.scheme == "https" else 80)
     try:
         addresses = {item[4][0] for item in socket.getaddrinfo(parsed.hostname, port, type=socket.SOCK_STREAM)}
     except socket.gaierror as exc:
         raise RuntimeError("Model provider host could not be resolved") from exc
-    for address in addresses:
-        ip = ipaddress.ip_address(address)
-        unsafe = ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_reserved or ip.is_unspecified
-        if unsafe and not allow_private:
-            raise RuntimeError("Private or local model provider addresses are disabled")
+    # Only globally routable addresses (`outbound_guard.address_allowed`): a list of bad ranges
+    # let 100.64.0.0/10 and others through. The connection itself is pinned to checked
+    # addresses by `_model_opener`, so the name cannot resolve differently in between.
+    if not all(outbound_guard.address_allowed(address, allow_private) for address in addresses):
+        raise RuntimeError(MODEL_PRIVATE_REFUSAL)
+
+
+MODEL_PRIVATE_REFUSAL = "Private or local model provider addresses are disabled"
+
+
+def _model_private_allowed() -> bool:
+    return os.getenv("MODEL_GATEWAY_ALLOW_PRIVATE_NETWORKS", "false").lower() in {"1", "true", "yes"}
+
+
+def _model_opener() -> urllib.request.OpenerDirector:
+    """The opener for every provider and model endpoint call: same-host redirects only, and
+    each connection made to an address checked when it is made (see `outbound_guard`)."""
+    return outbound_guard.opener(_model_private_allowed(), MODEL_PRIVATE_REFUSAL, _SafeModelRedirectHandler())
 
 
 class _SafeModelRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -213,7 +226,7 @@ class OpenAICompatibleAdapter:
         )
         timeout = max(1, min(int((provider.configuration or {}).get("timeout_seconds", 60)), 300))
         try:
-            with urllib.request.build_opener(_SafeModelRedirectHandler()).open(http_request, timeout=timeout) as response:
+            with _model_opener().open(http_request, timeout=timeout) as response:
                 result = json.loads(response.read().decode("utf-8"))
         except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
             raise RuntimeError(f"Provider request failed: {exc}") from exc
@@ -438,7 +451,7 @@ def _openai_compatible_embed(provider: ModelGatewayProvider, model_name: str, te
             method="POST",
         )
         try:
-            with urllib.request.build_opener(_SafeModelRedirectHandler()).open(http_request, timeout=timeout) as response:
+            with _model_opener().open(http_request, timeout=timeout) as response:
                 raw = response.read(EMBED_RESPONSE_BYTES_MAX + 1)
             if len(raw) > EMBED_RESPONSE_BYTES_MAX:
                 raise EmbeddingUnavailable("Embedding response is larger than the gateway accepts")
@@ -481,6 +494,65 @@ def embed(provider: ModelGatewayProvider, model_name: str, texts: List[str]) -> 
     if provider.provider_type == "deterministic":
         return _deterministic_embed(cut)
     return _openai_compatible_embed(provider, model_name, cut, batch)
+
+
+class EmbeddingNotPermitted(EmbeddingUnavailable):
+    """The caller may read, but not have this provider called for them (no `execute`)."""
+
+
+def may_embed(db: Session, principal: Any, provider: ModelGatewayProvider) -> bool:
+    """Whether a provider may embed on `principal`'s behalf (review finding 5).
+
+    The deterministic provider calls nothing and spends nothing, so any reader may use it. Any
+    other provider sends text out with the provider's secret: that is running a model, so it
+    needs `execute` in the provider's project, as inference does; a view-only caller gets the
+    scoring used when a project has no embedding provider."""
+    if provider.provider_type == "deterministic":
+        return True
+    try:
+        semantic_scope.assert_project(db, principal, provider.project_id, "execute")
+    except HTTPException:
+        return False
+    return True
+
+
+def _record_embedding_run(db: Session, principal: Any, provider: ModelGatewayProvider, model_name: str,
+                          texts: List[str], purpose: str, status: str, error: Optional[str]) -> None:
+    """One `ModelGatewayRun` per embedding call, written in its own short transaction so a read
+    route's session stays read-only and the record survives the caller's rollback."""
+    now = int(time.time())
+    digest = hashlib.sha256(json.dumps([provider.id, model_name, texts], default=str).encode("utf-8")).hexdigest()
+    with Session(bind=db.get_bind()) as writer:
+        writer.add(ModelGatewayRun(
+            id=f"model_run_{uuid.uuid4().hex}", project_id=provider.project_id, provider_id=provider.id,
+            model_name=model_name, status=status, request_hash=digest, idempotency_key=None,
+            input_summary={"kind": "embedding", "purpose": purpose, "texts": len(texts),
+                           "input_chars": sum(len(text or "") for text in texts)},
+            output={"vectors": len(texts)} if status == "SUCCEEDED" else {}, usage={},
+            policy_decision={"status": "ALLOW", "kind": "embedding"},
+            trace=[{"step": "embedding", "purpose": purpose, "at": now}], evidence=[], error=error,
+            created_by=semantic_scope.principal_id(principal), created_at=now, completed_at=now,
+        ))
+        writer.commit()
+
+
+def embed_as(db: Session, principal: Any, provider: ModelGatewayProvider, model_name: str, texts: List[str],
+             purpose: str) -> List[List[float]]:
+    """`embed` on a caller's behalf: refused (EmbeddingNotPermitted) without `may_embed`, and,
+    for a provider that calls out, recorded as a run whether it succeeds or fails."""
+    if not may_embed(db, principal, provider):
+        raise EmbeddingNotPermitted("Embedding with this project's model needs execute in the project")
+    if not texts:
+        return []
+    if provider.provider_type == "deterministic":
+        return embed(provider, model_name, texts)
+    try:
+        vectors = embed(provider, model_name, texts)
+    except EmbeddingUnavailable as exc:
+        _record_embedding_run(db, principal, provider, model_name, texts, purpose, "FAILED", str(exc)[:500])
+        raise
+    _record_embedding_run(db, principal, provider, model_name, texts, purpose, "SUCCEEDED", None)
+    return vectors
 
 
 @router.get("/models/gateway/catalog")
@@ -693,7 +765,7 @@ def _chat_completion(provider: ModelGatewayProvider, payload: Dict[str, Any]) ->
     timeout = max(1, min(int((provider.configuration or {}).get("timeout_seconds", 60)), 300))
     max_response = int((provider.configuration or {}).get("max_response_bytes", 2_000_000))
     try:
-        with urllib.request.build_opener(_SafeModelRedirectHandler()).open(http_request, timeout=timeout) as response:
+        with _model_opener().open(http_request, timeout=timeout) as response:
             raw = response.read(max_response + 1)
     except (urllib.error.URLError, TimeoutError) as exc:
         raise RuntimeError(f"Provider request failed: {exc}") from exc
@@ -732,6 +804,7 @@ def run_tool_loop(
     max_result_bytes: int = TOOL_RESULT_MAX_BYTES,
     max_total_bytes: int = TOOL_RESULTS_MAX_BYTES,
     sensitive_context: str = "masked",
+    commit: bool = True,
 ) -> Dict[str, Any]:
     """Ask the provider, running the tools it calls through `execute(name, arguments)`, which
     returns `{"result", "citations", "is_error"}` (`ontology_tools.execute`). Returns the final
@@ -739,6 +812,13 @@ def run_tool_loop(
 
     The provider must belong to `project_id` and the caller needs `execute` there. A
     deterministic provider answers with no tool calls. Limits may be lowered, never raised.
+
+    Transactions (review finding 6): each tool call runs in a savepoint, so a tool that fails
+    leaves nothing behind and one that succeeds (a `propose_action` approval request) stays.
+    Nothing the caller did before is rolled back. With `commit` (an agent invocation, which owns
+    its request) the run is committed, failed or not, with the approval requests it lists. With
+    `commit=False` (a step of a Logic run) nothing is committed here: the run row and its tools'
+    writes are flushed into the caller's transaction, which keeps or discards them together.
     """
     from . import ontology_tools
 
@@ -784,9 +864,24 @@ def run_tool_loop(
         run.completed_at = int(time.time())
         create_audit_log(db, actor=actor, event_type="model_gateway.inference.denied", subject_type="model_gateway_run",
                          subject_id=run.id, payload={"project_id": project_id, "policy_decision": decision})
-        db.commit()
+        db.commit() if commit else db.flush()
         raise HTTPException(status_code=403, detail={"message": "Model gateway policy denied inference", "run_id": run.id,
                                                      "policy_decision": decision})
+    db.flush()
+
+    def run_tool(name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
+        savepoint = db.begin_nested()
+        try:
+            outcome = execute(name, arguments)
+        except Exception:
+            savepoint.rollback()
+            raise
+        if outcome.get("is_error"):
+            savepoint.rollback()
+        else:
+            savepoint.commit()
+        return outcome
+
     calls: List[Dict[str, Any]] = []
     citations: List[Dict[str, str]] = []
     usage: Dict[str, Any] = {}
@@ -850,7 +945,7 @@ def run_tool_loop(
                             outcome = {"result": {"error": "arguments are not a JSON object", "status": 422},
                                        "citations": [], "is_error": True}
                         else:
-                            outcome = execute(name, arguments)
+                            outcome = run_tool(name, arguments)
                     text = ontology_tools.compact(outcome["result"], max_result_bytes)
                     if bytes_used + len(text.encode("utf-8")) > max_total_bytes:
                         outcome = {"result": {"error": "tool result budget for this run is spent", "status": 429},
@@ -879,20 +974,30 @@ def run_tool_loop(
                          subject_id=run.id, payload={"project_id": project_id, "provider_id": provider.id,
                                                      "model_name": model, "usage": usage, "tool_calls": len(calls),
                                                      "rounds": rounds, "origin": origin})
-        db.commit()
+        db.commit() if commit else db.flush()
     except Exception as exc:
-        db.rollback()
-        db.add(run)
+        # The caller's earlier work and the approval requests already proposed are kept: the
+        # output lists each proposal's request, and they are committed (or not) together.
+        # Only a database error, which leaves the session unusable, is rolled back (and then
+        # no approval request outlives it, so none is listed).
+        if isinstance(exc, SQLAlchemyError):
+            db.rollback()
+            db.add(run)
+            calls = [call for call in calls if call["name"] != "propose_action"]
         run.status = "FAILED"
         run.error = str(exc)[:2000]
         run.completed_at = int(time.time())
-        run.output = {"tool_calls": [{"id": call["id"], "name": call["name"], "is_error": call["is_error"]} for call in calls]}
+        run.output = {"tool_calls": [
+            {"id": call["id"], "name": call["name"], "is_error": call["is_error"],
+             **({"approval_request_id": call["result"].get("approval_request_id")}
+                if call["name"] == "propose_action" and not call["is_error"] and isinstance(call["result"], dict) else {})}
+            for call in calls]}
         run.trace = [*(run.trace or []), {"step": "provider", "status": "FAILED", "error_type": type(exc).__name__,
                                           "at": int(time.time())}]
         create_audit_log(db, actor=actor, event_type="model_gateway.inference.failed", subject_type="model_gateway_run",
                          subject_id=run.id, payload={"project_id": project_id, "provider_id": provider.id,
                                                      "error_type": type(exc).__name__, "origin": origin})
-        db.commit()
+        db.commit() if commit else db.flush()
         raise HTTPException(status_code=502, detail={"message": "Model provider inference failed", "run_id": run.id,
                                                      "error": str(exc)}) from exc
     return {"content": content, "tool_calls": calls, "citations": citations, "run_id": run.id, "rounds": rounds,

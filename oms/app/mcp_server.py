@@ -17,8 +17,15 @@ Auth is the platform's: a bearer token (a project token `project:<id>:<perm>` un
 AUTH_MODE=oidc) or the local principal in AUTH_MODE=local. The route needs `view`; every tool
 reads only the projects the caller views, with the caller's property mask, and `propose_action`
 needs `edit` in the action's project and only stages an approval request. `?project_id=` confines
-a session to one project. An `Origin` header, when sent, must be this server's own or listed in
-`MCP_ALLOWED_ORIGINS` (comma separated), against DNS rebinding from a browser.
+a session to one project.
+
+Against DNS rebinding from a browser (a page on evil.example whose name is re-pointed at this
+server sends `Host: evil.example` and `Origin: http://evil.example`, so comparing the two proves
+nothing): an `Origin` header, when sent, must be a loopback origin (localhost, 127.0.0.1, [::1],
+any port) or be listed in `MCP_ALLOWED_ORIGINS` (comma separated, scheme://host[:port]); and the
+`Host` header must name a loopback host, the host of `PUBLIC_BASE_URL`, or a host listed in
+`MCP_ALLOWED_HOSTS` (comma separated, host names). A request without `Origin` (a non-browser
+client) is checked on `Host` alone, as the MCP transport permits.
 
 The REST tool surface in `mcp_tools.py` (`/mcp/tools`, `/mcp/tools/{name}/call`) is unchanged.
 """
@@ -27,6 +34,7 @@ from __future__ import annotations
 import json
 import os
 from typing import Any, Dict, Optional
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
@@ -66,13 +74,52 @@ def _result(request_id: Any, result: Dict[str, Any]) -> JSONResponse:
     return JSONResponse({"jsonrpc": "2.0", "id": request_id, "result": result})
 
 
+LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+
+
+def _hostname(netloc: str) -> Optional[str]:
+    """The host name of `host[:port]`, lower case, brackets removed; None if it does not parse."""
+    try:
+        return urlsplit(f"//{netloc.strip()}").hostname
+    except ValueError:
+        return None
+
+
+def _env_list(name: str) -> set:
+    return {value.strip() for value in os.getenv(name, "").split(",") if value.strip()}
+
+
+def _host_allowed(request: Request) -> bool:
+    host = _hostname(request.headers.get("host", ""))
+    if not host:
+        return False
+    if host in LOOPBACK_HOSTS:
+        return True
+    allowed = {h.lower() for h in _env_list("MCP_ALLOWED_HOSTS")}
+    public_base = os.getenv("PUBLIC_BASE_URL", "").strip()
+    if public_base:
+        try:
+            public_host = urlsplit(public_base).hostname
+        except ValueError:
+            public_host = None
+        if public_host:
+            allowed.add(public_host)
+    return host in allowed
+
+
 def _origin_allowed(request: Request) -> bool:
     origin = request.headers.get("origin")
     if not origin:
         return True
-    allowed = {value.strip().rstrip("/") for value in os.getenv("MCP_ALLOWED_ORIGINS", "").split(",") if value.strip()}
-    own = f"{request.url.scheme}://{request.headers.get('host', '')}"
-    return origin.rstrip("/") in allowed or origin.rstrip("/") == own
+    origin = origin.strip().rstrip("/")
+    if origin in {value.rstrip("/") for value in _env_list("MCP_ALLOWED_ORIGINS")}:
+        return True
+    try:
+        parsed = urlsplit(origin)
+        host = parsed.hostname
+    except ValueError:
+        return False
+    return parsed.scheme in {"http", "https"} and host in LOOPBACK_HOSTS
 
 
 def _valid_id(value: Any) -> bool:
@@ -89,6 +136,8 @@ def mcp_stream_not_offered(principal: Principal = Depends(require_permission("vi
 async def mcp_endpoint(request: Request, project_id: Optional[str] = None,
                        principal: Principal = Depends(require_permission("view")),
                        db: Session = Depends(get_db)):
+    if not _host_allowed(request):
+        return _error(None, INVALID_REQUEST, "Host not allowed", status=403)
     if not _origin_allowed(request):
         return _error(None, INVALID_REQUEST, "Origin not allowed", status=403)
     raw = await request.body()

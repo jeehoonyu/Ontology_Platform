@@ -23,7 +23,9 @@ from app.main import app  # noqa: E402
 from app.database import SessionLocal  # noqa: E402
 from app import models, models_action  # noqa: E402
 
-client = TestClient(app)
+# The MCP route accepts only a loopback Host by default (review finding 2), so the client speaks
+# to "localhost" rather than TestClient's "testserver".
+client = TestClient(app, base_url="http://localhost")
 passed = 0
 
 
@@ -207,6 +209,32 @@ try:
                       headers={"Authorization": f"Bearer {READER}", "Origin": "http://evil.example"}).status_code == 200,
           "an Origin listed in MCP_ALLOWED_ORIGINS is accepted")
     os.environ.pop("MCP_ALLOWED_ORIGINS")
+
+    # Review finding 2: DNS rebinding sends Host and Origin both as the attacker's name; the
+    # server's "own" origin is no longer taken from Host, and Host itself must be expected.
+    def ping(headers):
+        return client.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "ping"},
+                           headers={"Authorization": f"Bearer {READER}", **headers})
+    rebound = ping({"Host": "evil.example", "Origin": "http://evil.example"})
+    check(rebound.status_code == 403, "a rebound request (Host and Origin both evil.example) is refused", rebound.text)
+    check(ping({"Host": "evil.example:8000", "Origin": "http://evil.example:8000"}).status_code == 403,
+          "a rebound request on another port is refused")
+    check(ping({"Host": "evil.example"}).status_code == 403, "an unexpected Host without Origin is refused")
+    for origin in ("http://localhost:5173", "http://127.0.0.1:3000", "http://[::1]:8080", "https://localhost"):
+        check(ping({"Origin": origin}).status_code == 200, f"a loopback Origin {origin} is accepted")
+    check(ping({"Origin": "http://localhost.evil.example"}).status_code == 403, "a look-alike Origin is refused")
+    check(ping({"Origin": "null"}).status_code == 403, "an opaque Origin is refused")
+    check(ping({"Host": "127.0.0.1:8000"}).status_code == 200 and ping({"Host": "[::1]:8000"}).status_code == 200,
+          "loopback Hosts with a port are accepted")
+    os.environ["MCP_ALLOWED_HOSTS"] = "mcp.example.com"
+    check(ping({"Host": "mcp.example.com"}).status_code == 200, "a Host in MCP_ALLOWED_HOSTS is accepted")
+    check(ping({"Host": "mcp.example.com", "Origin": "https://mcp.example.com"}).status_code == 403,
+          "an allowed Host does not make its own name an allowed Origin")
+    os.environ.pop("MCP_ALLOWED_HOSTS")
+    os.environ["PUBLIC_BASE_URL"] = "https://ontology.example.org"
+    check(ping({"Host": "ontology.example.org"}).status_code == 200, "the PUBLIC_BASE_URL host is accepted")
+    os.environ.pop("PUBLIC_BASE_URL")
+    check(ping({"Host": "ontology.example.org"}).status_code == 403, "and refused once PUBLIC_BASE_URL is unset")
 finally:
     os.environ["AUTH_MODE"] = "local"
 

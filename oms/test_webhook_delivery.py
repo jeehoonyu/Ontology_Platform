@@ -73,6 +73,20 @@ class Receiver(BaseHTTPRequestHandler):
             RECEIVED.append((self.path, {k.lower(): v for k, v in self.headers.items()}, body))
             answers = SCRIPT.get(self.path) or [(200, {"ok": True})]
             status, payload = answers.pop(0) if len(answers) > 1 else answers[0]
+        if self.path == "/slow":
+            # Answers at once, then trickles its body a byte at a time: each read is quick, the
+            # whole answer is not (review finding 7).
+            self.send_response(200)
+            self.send_header("Content-Length", "100")
+            self.end_headers()
+            try:
+                for _ in range(100):
+                    self.wfile.write(b"x")
+                    self.wfile.flush()
+                    time.sleep(0.1)
+            except OSError:
+                pass
+            return
         data = json.dumps(payload).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
@@ -444,6 +458,123 @@ with SessionLocal() as db:
 work = check(client.post("/connections/webhooks/workers/run-next", json={"worker_id": "w1"}), "the worker runs one")
 truth(work["claimed"] is True and work["delivery"]["id"] == due_id and work["delivery"]["status"] == "delivered",
       "the worker delivered it", work)
+
+# ---------------------------------------------------------------------------
+# 15. Review findings 4 and 7: only global addresses, pinned connections, bounded attempts
+# ---------------------------------------------------------------------------
+import socket  # noqa: E402
+
+from app import outbound_guard  # noqa: E402
+
+os.environ["WEBHOOK_ALLOW_PRIVATE_NETWORKS"] = "false"
+try:
+    for url in ("http://100.64.0.1/x", "http://198.18.0.1/x", "http://[::ffff:127.0.0.1]/x",
+                "http://[64:ff9b::a9fe:a9fe]/x", "http://0.0.0.0/x", "http://224.0.0.1/x", "http://192.0.0.8/x"):
+        refused(url, f"{url} is refused (not globally routable)")
+    truth(outbound_guard.address_allowed("93.184.216.34", False) and outbound_guard.address_allowed("2606:4700::1111", False),
+          "public addresses are allowed")
+finally:
+    os.environ["WEBHOOK_ALLOW_PRIVATE_NETWORKS"] = "true"
+
+# A name that answers a public address to the check and loopback to the connection.
+PORT = server.server_address[1]
+ANSWERS = []
+real_getaddrinfo = socket.getaddrinfo
+
+
+def scripted_getaddrinfo(host, port, *args, **kwargs):
+    if host == "rebind.example":
+        ip = ANSWERS.pop(0) if len(ANSWERS) > 1 else ANSWERS[0]
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, port))]
+    return real_getaddrinfo(host, port, *args, **kwargs)
+
+
+socket.getaddrinfo = scripted_getaddrinfo
+try:
+    ANSWERS[:] = ["93.184.216.34"]
+    use(admin)
+    check(client.post("/connections/webhooks", json={
+        "id": "hook_rebind", "display_name": "Rebind", "mode": "side_effect", "live": True,
+        "url": f"http://rebind.example:{PORT}/ok", "secret_ref": "WEBHOOK_SECRET_TEST"}), "a live webhook on a public name")
+    os.environ["WEBHOOK_ALLOW_PRIVATE_NETWORKS"] = "false"
+    before = len(received("/ok"))
+    with SessionLocal() as db:
+        hook_row = db.get(W.WhWebhook, "hook_rebind")
+        rebind = W.enqueue_delivery(db, hook_row, "webhook.ping", {"message": "rebind"}, source="ping", now=5000)
+        db.commit()
+        ANSWERS[:] = ["93.184.216.34", "127.0.0.1"]  # the check sees public, the connection loopback
+        result = W.deliver_due(db, now=5000, ids=[rebind.id])
+    truth(result[0]["status"] == "pending" and "Private" in (result[0]["last_error"] or "")
+          and len(received("/ok")) == before,
+          "a name re-pointed at loopback between check and connect is refused at connect; nothing sent", result)
+    os.environ["WEBHOOK_ALLOW_PRIVATE_NETWORKS"] = "true"
+    ANSWERS[:] = ["127.0.0.1"]
+    with SessionLocal() as db:
+        result = W.deliver_due(db, now=5000 + 10**6, ids=[rebind.id])
+    truth(result[0]["status"] == "delivered" and received("/ok")[-1][1].get("host") == f"rebind.example:{PORT}",
+          "the pinned connection goes to the checked address and keeps the Host header", result)
+finally:
+    socket.getaddrinfo = real_getaddrinfo
+    os.environ["WEBHOOK_ALLOW_PRIVATE_NETWORKS"] = "true"
+
+# A receiver that trickles its answer cannot hold an attempt past its timeout (and the lease).
+check(client.post("/connections/webhooks", json={
+    "id": "hook_slow", "display_name": "Slow", "mode": "side_effect", "live": True,
+    "url": BASE + "/slow", "secret_ref": "WEBHOOK_SECRET_TEST"}), "a live webhook to a slow receiver")
+with SessionLocal() as db:
+    slow = W.enqueue_delivery(db, db.get(W.WhWebhook, "hook_slow"), "webhook.ping", {}, source="ping", now=6000)
+    db.commit()
+    started = time.monotonic()
+    result = W.deliver_due(db, now=6000, ids=[slow.id], timeout=1)
+    elapsed = time.monotonic() - started
+truth(result[0]["status"] == "pending" and "Timeout" in (result[0]["last_error"] or "") and elapsed < 3,
+      f"a 10 s trickle is cut at the 1 s deadline ({elapsed:.2f}s)", result)
+
+# Only so much of an answer is read.
+answer = outbound_guard.post_bounded(BASE + "/big", b"{}", {"Content-Type": "application/json"}, deadline_seconds=5,
+                                     max_bytes=1000, allow_private=True, refusal="no")
+truth(not answer.truncated and json.loads(answer.content) == {"ok": True}, "a small answer is read whole")
+SCRIPT["/big"] = [(200, {"blob": "x" * 400_000})]
+answer = outbound_guard.post_bounded(BASE + "/big", b"{}", {"Content-Type": "application/json"}, deadline_seconds=5,
+                                     max_bytes=1000, allow_private=True, refusal="no")
+truth(answer.truncated and len(answer.content) == 1000, "a large answer is cut at the cap")
+SCRIPT["/tickets"] = [(201, {"external_id": "T-78", "blob": "x" * 400_000})]
+big = check(client.post("/connections/webhooks/hook_writeback/invoke", json={"parameters": {"title": "Big"}}),
+            "a writeback answer over WEBHOOK_MAX_RESPONSE_BYTES", 422)
+with SessionLocal() as db:
+    stored = db.get(W.WhExecution, big["detail"]["execution_id"])
+    truth(big["detail"]["response_status"] == 502 and len(json.dumps(stored.response_payload)) < 2000,
+          "an oversized answer fails the writeback and is not stored", big)
+
+# The outcome is written only while the claim holds: a worker whose lease was taken over
+# leaves the row to the worker that now holds it.
+with SessionLocal() as db:
+    lost = W.enqueue_delivery(db, db.get(W.WhWebhook, "hook_ok"), "webhook.ping", {"message": "lease"}, source="ping",
+                              now=7000)
+    db.commit()
+    lost_id = lost.id
+real_attempt = W._attempt
+
+
+def attempt_then_lose_lease(webhook, row, now, timeout):
+    outcome = real_attempt(webhook, row, now, timeout)
+    with SessionLocal() as other:  # another worker reclaims after the lease ran out
+        other.query(W.WhDelivery).filter(W.WhDelivery.id == row.id).update(
+            {"attempts": row.attempts + 1, "lease_expires_at": now + 10**5}, synchronize_session=False)
+        other.commit()
+    return outcome
+
+
+W._attempt = attempt_then_lose_lease
+try:
+    with SessionLocal() as db:
+        outcome = W.deliver_due(db, now=7000, ids=[lost_id])
+finally:
+    W._attempt = real_attempt
+with SessionLocal() as db:
+    kept = db.get(W.WhDelivery, lost_id)
+    truth(outcome == [] and kept.status == "delivering" and kept.attempts == 2 and not (kept.attempt_log or []),
+          "a worker that lost its claim writes nothing over the new holder's", (kept.status, kept.attempts))
 
 app.dependency_overrides.clear()
 server.shutdown()
