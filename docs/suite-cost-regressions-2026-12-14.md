@@ -139,3 +139,16 @@ Looked at and left on 25 December:
   did so before this change too. Batching it means counting links per batch of objects in the
   scope scan; left for its own change.
 
+
+## New over the ceiling, 2026-12-25 (plan item A1)
+
+`POST /aip/agents/{agent_id}/invoke` measured a worst repeat of 20 in the census at
+`0077_spt_snapshot_project`, up from 2. When an agent answers through a language model, each
+tool call the model makes is its own search, so one statement shape (the object search's
+count) repeats once per call. The repeat is bounded by the tool loop's cap of 20 calls per
+answer, not by the size of the data, and it is 2 again for an agent that answers by keyword.
+The object type each call read was read again every call as well; `ontology_tools` now pins it
+for the request (`session_pins`), so the census showed 20 for that shape too before the fix and
+the count shape after it. Batching the model's calls would change what the model sees, so this
+one is held rather than driven back. Over the ceiling in the 2026-12-25 census: 41 pairs, down
+from 44.

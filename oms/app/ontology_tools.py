@@ -29,7 +29,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Set
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
-from . import models, models_action, property_masking, runtime, semantic_scope, tenancy
+from . import models, models_action, property_masking, runtime, semantic_scope, session_pins, tenancy
 from .production_auth import Principal
 
 SEARCH_LIMIT_MAX = 50
@@ -197,7 +197,7 @@ def _object_type(ctx: ToolContext, object_type_id: Any) -> tuple:
         raise ToolRefused(422, "object_type_id is required")
     if ctx.object_types is not None and object_type_id not in ctx.object_types:
         raise ToolRefused(404, f"object type '{object_type_id}' not found")
-    row = ctx.db.get(models.ObjectType, object_type_id)
+    row = session_pins.get(ctx.db, models.ObjectType, object_type_id)
     if row is None:
         raise ToolRefused(404, f"object type '{object_type_id}' not found")
     try:
@@ -302,7 +302,7 @@ def _get_object(ctx: ToolContext, args: Dict[str, Any]) -> Dict[str, Any]:
         raise ToolRefused(404, f"object '{object_id}' not found")
     if ctx.object_types is not None and obj.object_type_id not in ctx.object_types:
         raise ToolRefused(404, f"object '{object_id}' not found")
-    object_type = ctx.db.get(models.ObjectType, obj.object_type_id)
+    object_type = session_pins.get(ctx.db, models.ObjectType, obj.object_type_id)
     if object_type is None or object_type.project_id != obj.project_id:
         raise ToolRefused(409, "object has an invalid cross-project type reference")
     if args.get("object_type_id") and args["object_type_id"] != obj.object_type_id:
