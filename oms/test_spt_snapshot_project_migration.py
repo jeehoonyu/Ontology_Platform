@@ -53,7 +53,7 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temporary:
         connection.execute(text("INSERT INTO reliability_snapshots (id, snapshot_type, status, metrics, created_at) "
                                 "VALUES ('snap-1', 'summary', 'PASS', '{}', 1)"))
 
-    alembic("upgrade", "0077_spt_snapshot_project")
+    alembic("upgrade", "head")  # through 0077, which adds the columns
     with engine.connect() as connection:
         for table in TABLES:
             assert "project_id" in columns(connection, table), f"the upgrade did not add {table}.project_id"
