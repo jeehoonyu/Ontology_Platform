@@ -19,7 +19,6 @@ import { hrefFor, hrefForResource, navigateHref } from "../../utils/navigation";
 // What travels with a turn: the last six turns, each cut to 1,500 characters.
 const EARLIER_TURNS = 6;
 const EARLIER_CHARS = 1500;
-const CITATIONS_SHOWN = 20;
 
 interface Proposal {
   actionTypeId: string;
@@ -213,10 +212,9 @@ export function AssistChat({ agent, onClose }: { agent: ModelAgent; onClose: () 
             {turn.unused ? <p className="assist-note">{turn.unused}</p> : null}
             {turn.citations.length ? (
               <ul className="assist-cites" aria-label="Sources">
-                {turn.citations.slice(0, CITATIONS_SHOWN).map((citation) => (
+                {turn.citations.map((citation) => (
                   <li key={`${citation.type}:${citation.id}`}>{cite(citation, turn)}</li>
                 ))}
-                {turn.citations.length > CITATIONS_SHOWN ? <li>and {turn.citations.length - CITATIONS_SHOWN} more</li> : null}
               </ul>
             ) : null}
             {turn.proposals.map((item, index) => (

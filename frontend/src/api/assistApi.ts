@@ -28,7 +28,7 @@ export interface ModelAgent {
   model: string;
 }
 
-// The most agents whose tool configuration is read on open, one request each.
+// How many agents' tool configurations are read at once on open, one request each.
 const AGENTS_READ = 12;
 
 /** As the server's `calls_out`: active, not deterministic, and its external calls enabled. */
@@ -55,12 +55,17 @@ export async function listModelAgents(): Promise<ModelAgent[]> {
       .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)).find((row) => row.configuration?.agent_default === true);
     return first && live.get(first.id);
   };
-  const agents = (await api<ListedAgent[]>("/agents")).filter((agent) => projects.has(agent.project_id)).slice(0, AGENTS_READ);
-  const configs = await Promise.all(agents.map((agent) =>
-    api<ToolConfig>(`/aip/agents/${encodeURIComponent(agent.id)}/tools`).then(
-      (config) => config as ToolConfig | null,
-      // 404: no configuration of its own, so its project's default provider; anything else leaves it out.
-      (problem) => (/^404 /.test(problem instanceof Error ? problem.message : "") ? null : undefined))));
+  const agents = (await api<ListedAgent[]>("/agents")).filter((agent) => projects.has(agent.project_id));
+  // Every agent in those projects is read, AGENTS_READ at a time, so none is left out of the picker
+  // and no more than that many requests are open at once.
+  const configs: Array<ToolConfig | null | undefined> = [];
+  for (let start = 0; start < agents.length; start += AGENTS_READ) {
+    configs.push(...await Promise.all(agents.slice(start, start + AGENTS_READ).map((agent) =>
+      api<ToolConfig>(`/aip/agents/${encodeURIComponent(agent.id)}/tools`).then(
+        (config) => config as ToolConfig | null,
+        // 404: no configuration of its own, so its project's default provider; anything else leaves it out.
+        (problem) => (/^404 /.test(problem instanceof Error ? problem.message : "") ? null : undefined)))));
+  }
   const found: ModelAgent[] = [];
   agents.forEach((agent, index) => {
     const config = configs[index];
