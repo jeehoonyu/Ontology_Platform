@@ -80,5 +80,62 @@ Not yet driven back, and why:
 The stream join and delivery routes were driven back on 24 December, after approval, as
 [DESIGN_BATCHED_JOIN_AND_INTERVAL_CLOSE_2026-12-23.md](DESIGN_BATCHED_JOIN_AND_INTERVAL_CLOSE_2026-12-23.md) describes.
 
-- `POST /decision/evaluate` and `POST /decision/scenarios` repeat a read once per batch of 500 objects. That is bounded by the data size, not per item.
+- ~~`POST /decision/evaluate` and `POST /decision/scenarios` repeat a read once per batch of 500 objects.~~ Driven back on 25 December; see below.
 - `POST /domains/maintenance/bootstrap` and `GET /system/event-consistency` repeat SQLite schema introspection (`PRAGMA table_info`, `sqlite_master`), which production PostgreSQL does not run.
+
+## Driven back, 2026-12-25 (plan item C3)
+
+Measured against `docs/suite-cost-baseline.json` (census of 24 December at
+`0073_submission_measured_metrics`) by re-running the scripts that produced each worst value
+through `oms/measure_suite_cost.py --only`. The baseline file itself is left for the next full
+census. "Now" is the worst repeat any of those scripts produced after the change.
+
+| Route | Was | Now | How |
+| --- | --- | --- | --- |
+| `POST /apps/workshop/{module_id}/resolve` | 26 | 5 | `session_pins.get` keeps an object type the request looked up for the rest of the request. `Session.get` holds only weak references, so each variable, and in `object_property` each object, read the type again. What is left is one read per variable, by design. |
+| `POST /apps/workshop/{module_id}/render-live` | 25 | 5 | As above. |
+| `POST /apps/workshop/{module_id}/event` | 22 | 5 | As above. |
+| `POST /apps/carbon/{workspace_id}/open/{module_id}` | 25 | 5 | As above, through the Workshop and Slate runtimes it calls. |
+| `POST /apps/carbon/{workspace_id}/navigate` | 22 | 5 | As above. |
+| `POST /apps/slate/{app_id}/event` | 8 | 5 | As above; Slate's `_readable_type` read the type once per query. |
+| `POST /apps/slate/{app_id}/resolve` | 7 | 5 | As above. |
+| `POST /apps/slate/{app_id}/render` | 7 | 5 | As above. |
+| `POST /analytics/fusion/{workbook_id}/evaluate` | 7 | 3 | As above, once per formula. |
+| `POST /decision/evaluate` | 13 | 2 | A filtered scope is one statement whose rows are fetched in batches (`yield_per`, half a batch at a time, so the identity map holds one batch as before), in place of one keyset query per batch. |
+| `POST /decision/scenarios` | 10 | 6 | Creating a scenario checks every referenced object, then passes what it read to the run (`known_objects`), which read them all again. The 6 left is the 500-id batching of 3,000 objects in `test_scenario_propagation_bounds.py`. |
+| `GET /domains/sentinel/summary` | 10 | 0 | The ten per-type counts come from one grouped statement. |
+| `GET /ui-state/pipeline/{graph_id}/nodes/{node_id}/details` | 8 | 3 | The route validates and runs the graph several times; every input dataset and output object type the graph names is read once (`session_pins.prefetch`) and kept, and an output type with no profile is remembered as having none. |
+| `PATCH /pipeline-builder/graphs/{graph_id}/nodes/{node_id}` | 8 | 3 | As above. |
+| `POST /agents/{agent_id}/sessions` | 8 | 4 | An object's explanation read its rules twice (score, then rule results); it reads them once, and a decision context shares one read per object type across all its objects. |
+| `POST /project/import` | 94 | 5 | Before each table's rows are upserted, which of their ids exist is read 500 ids a statement (`_prefetched`), in place of one read per row. 101 of the import's upsert loops use it. |
+
+Regression tests: `test_app_object_type_reads_bounds.py`, `test_decision_k10_bounds.py` and
+`test_k10_lookup_bounds.py`. Each runs the old path (switched back, or reproduced in the test)
+and the new one on the same data, and checks that the answers are the same and that the repeat
+is gone. They found one place where "the same" needed care: the import's session does not
+autoflush, so an id repeated within one table of a snapshot was, and still is, added twice and
+refused at the flush.
+
+Looked at and left on 25 December:
+
+- `POST /pipeline-builder/workers/run-next`, `POST /aip/agents/workers/run-next`,
+  `POST /ingestion/workers/run-next` (7–13): the repeat is the job lease, re-read at each
+  heartbeat and at completion. That re-read is the fencing check against another worker taking
+  the lease; caching it would weaken fencing.
+- `POST /api/v1/agents/tasks/{task_id}/cancel` (13): spread over several job reads in
+  `aip_agents.py`, which another change is editing in this round.
+- `GET /runtime/observability/summary` (20): the repeat is the one-time backfill of
+  observations for jobs that have none, one savepoint per job so a concurrent summary cannot
+  fail the request. It runs once per job, ever.
+- `POST /classification/compute-data`, `GET /vertex/graphs`, `POST /graph/shortest-path` (7):
+  already 500 ids a statement, or one statement per search level; the values come from
+  bounds tests with thousands of rows.
+- Bootstrap, demo and reset routes, `GET /health/ready`, `GET /system/migrations`,
+  `GET /system/schema-health`, `GET /ui-state/validation`, `GET /project/export`,
+  `POST /logic-functions/{logic_id}/run` and `POST /scenarios/asset-reliability/run-triage`:
+  the repeat is SQLite schema introspection (`PRAGMA table_info`, `sqlite_master`).
+- Found while testing, not in the census: a `link_count` filter on `POST /decision/evaluate`
+  counts each object's links with its own statement (2,769 statements for 3,000 objects). It
+  did so before this change too. Batching it means counting links per batch of objects in the
+  scope scan; left for its own change.
+

@@ -21,7 +21,7 @@ from sqlalchemy.orm import Mapped, mapped_column, Session
 from .database import Base, get_db
 from . import models, models_action
 from . import contour_ops
-from . import production_auth, property_masking, semantic_scope
+from . import production_auth, property_masking, semantic_scope, session_pins
 from .production_auth import Principal
 
 router = APIRouter(tags=["analytics"])
@@ -352,7 +352,7 @@ def _visible(project_id: str, projects: Optional[set]) -> bool:
 
 
 def _object_type_visible(db: Session, object_type_id: str, projects: Optional[set]) -> Optional[models.ObjectType]:
-    object_type = db.get(models.ObjectType, object_type_id)
+    object_type = session_pins.get(db, models.ObjectType, object_type_id)
     if object_type is None or not _visible(semantic_scope.object_type_project(object_type), projects):
         return None
     return object_type

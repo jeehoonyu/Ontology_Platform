@@ -20,7 +20,7 @@ from sqlalchemy import JSON, Integer, String, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
-from . import models, models_action, object_writes, platform_runtime, semantic_scope, tenancy
+from . import models, models_action, object_writes, platform_runtime, semantic_scope, session_pins, tenancy
 from .database import Base, get_db
 from .datasets_ext import DatasetTransaction, _fold, _next_seq, _txns_for
 from .production_auth import Principal, require_permission
@@ -824,6 +824,13 @@ def _validate_graph(db: Session, graph: PipelineBuilderGraph) -> Dict[str, Any]:
     warnings: List[Dict[str, Any]] = []
     node_ids: List[str] = []
     id_set = set()
+    # Every input dataset and output type the graph names, read once for the request: the node
+    # routes validate and run a graph twice each, and each pass read each one again (K10).
+    session_pins.prefetch(db, models.DataAsset, [
+        _config(node).get("asset_id") or _config(node).get("dataset_id")
+        for node in nodes if _node_type(node) in {"input_dataset", "dataset_input"}])
+    session_pins.prefetch(db, models.ObjectType, [
+        _config(node).get("object_type_id") for node in nodes if _node_type(node) == "ontology_output"])
 
     for index, node in enumerate(nodes):
         node_id = _node_id(node, index)
@@ -839,7 +846,7 @@ def _validate_graph(db: Session, graph: PipelineBuilderGraph) -> Dict[str, Any]:
             if not asset_id:
                 errors.append({"code": "MISSING_INPUT_ASSET", "node_id": node_id, "message": "Input dataset node needs asset_id"})
             else:
-                asset = db.get(models.DataAsset, asset_id)
+                asset = session_pins.get(db, models.DataAsset, asset_id)
                 if not asset:
                     errors.append({"code": "INPUT_ASSET_NOT_FOUND", "node_id": node_id, "message": f"DataAsset '{asset_id}' not found"})
                 elif asset.project_id != graph.project_id:
@@ -847,7 +854,7 @@ def _validate_graph(db: Session, graph: PipelineBuilderGraph) -> Dict[str, Any]:
         if node_type == "ontology_output":
             output_config = _config(node)
             object_type_id = output_config.get("object_type_id")
-            object_type = db.get(models.ObjectType, object_type_id) if object_type_id else None
+            object_type = session_pins.get(db, models.ObjectType, object_type_id) if object_type_id else None
             if not object_type:
                 errors.append({"code": "ONTOLOGY_OUTPUT_TYPE_NOT_FOUND", "node_id": node_id, "message": f"Object type '{object_type_id or ''}' not found"})
             elif object_type.project_id != graph.project_id:
@@ -1456,7 +1463,7 @@ def _field_lineage_for_node(
 
 def _ontology_schema(db: Session, object_type: models.ObjectType) -> tuple[Dict[str, Dict[str, Any]], Optional[str]]:
     from . import ontology_core
-    profile = db.get(ontology_core.ObjectTypeProfile, object_type.id)
+    profile = session_pins.get(db, ontology_core.ObjectTypeProfile, object_type.id, remember_missing=True)
     if profile and profile.properties:
         return dict(profile.properties), profile.primary_key
     manager = (object_type.properties or {}).get("__manager", {}) if isinstance(object_type.properties, dict) else {}
@@ -1516,7 +1523,7 @@ def _execute_ontology_contract(
     write_ontology: bool,
 ) -> Dict[str, Any]:
     object_type_id = str(config.get("object_type_id") or "")
-    object_type = db.get(models.ObjectType, object_type_id) if object_type_id else None
+    object_type = session_pins.get(db, models.ObjectType, object_type_id) if object_type_id else None
     if not object_type:
         raise HTTPException(status_code=422, detail={"message": "Ontology output object type not found", "object_type_id": object_type_id})
     if object_type.project_id != graph.project_id:
@@ -1730,7 +1737,7 @@ def _execute_graph(
 
         if node_type in {"input_dataset", "dataset_input"}:
             asset_id = config.get("asset_id") or config.get("dataset_id")
-            asset = db.get(models.DataAsset, asset_id)
+            asset = session_pins.get(db, models.DataAsset, asset_id)
             if not asset:
                 raise HTTPException(status_code=404, detail=f"DataAsset '{asset_id}' not found")
             if asset.project_id != graph.project_id:
