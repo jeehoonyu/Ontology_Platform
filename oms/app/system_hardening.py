@@ -1991,14 +1991,125 @@ def _reflect_schema(bind: Any) -> Dict[str, Any]:
     }
 
 
+_ALEMBIC_DIR = Path(__file__).resolve().parents[1] / "alembic"
+_CODE_HEADS_CACHE: Dict[str, Any] = {}
+
+
+def _code_alembic_heads() -> Dict[str, Any]:
+    """The head revision(s) of the migration scripts this code ships with.
+
+    Read with Alembic's own `ScriptDirectory`, the thing `alembic upgrade head`
+    resolves, and cached against the versions directory's modification time: a
+    revision added to the directory changes it, nothing else does. If Alembic
+    cannot read the directory, the same chain is read from the files' text by
+    `pilot_evidence.current_migration_head`, and `source` says which answered.
+    """
+    versions = _ALEMBIC_DIR / "versions"
+    try:
+        stamp = versions.stat().st_mtime_ns
+    except OSError:
+        stamp = None
+    cached = _CODE_HEADS_CACHE.get("heads")
+    if cached is not None and cached[0] == stamp:
+        return cached[1]
+    try:
+        from alembic.script import ScriptDirectory
+
+        heads = sorted(ScriptDirectory(str(_ALEMBIC_DIR)).get_heads())
+        answer = {"heads": heads, "source": "alembic.ScriptDirectory", "error": None}
+    except Exception as exc:  # pragma: no cover - exercised only without Alembic
+        try:
+            from .pilot_evidence import current_migration_head
+
+            answer = {"heads": [current_migration_head()], "source": "revision file text",
+                      "error": f"{type(exc).__name__}: {exc}"[:200]}
+        except Exception as fallback:
+            answer = {"heads": [], "source": None,
+                      "error": f"{type(fallback).__name__}: {fallback}"[:200]}
+    _CODE_HEADS_CACHE["heads"] = (stamp, answer)
+    return answer
+
+
+def _database_revisions(db: Session) -> Optional[List[str]]:
+    """Every revision the database's `alembic_version` table records.
+
+    None when there is no such table -- a schema built by `create_all`, as every
+    SQLite fixture in this repository is, has never been stamped -- and an empty
+    list when the table exists and is empty.
+    """
+    try:
+        rows = db.execute(text("SELECT version_num FROM alembic_version")).scalars().all()
+    except Exception:
+        db.rollback()
+        return None
+    return sorted(str(row) for row in rows)
+
+
+def alembic_state(db: Session) -> Dict[str, Any]:
+    """Whether the database is at the revision the code expects. R8 of GOAL_REPAIR.
+
+    `state` is one of:
+      current       the database records exactly the code's head
+      different     it records a revision that is not the head (behind, ahead
+                    of this code, or on another branch: Alembic alone can tell)
+      unversioned   it has no `alembic_version` table, or an empty one
+      unknown       the code's head could not be read
+    """
+    code = _code_alembic_heads()
+    code_heads = code["heads"]
+    database = _database_revisions(db)
+    if not code_heads:
+        state = "unknown"
+    elif not database:
+        state = "unversioned"
+    elif database == code_heads:
+        state = "current"
+    else:
+        state = "different"
+    return {
+        "state": state,
+        "code_heads": code_heads,
+        "code_head": code_heads[0] if len(code_heads) == 1 else None,
+        "database_revisions": database or [],
+        "database_revision": database[0] if database and len(database) == 1 else None,
+        "versioned": bool(database),
+        "match": (database == code_heads) if database and code_heads else None,
+        "source": code["source"],
+        "error": code["error"],
+    }
+
+
 @router.get("/system/migrations")
 def migrations(db: Session = Depends(get_db)):
+    """The schema's migration state, as Alembic and the database record it.
+
+    Until 2026-12-25 this reported `current_version` and `expected_version` as the
+    constant `SCHEMA_VERSION` (32) whatever the database held -- R8 of
+    GOAL_REPAIR_2026-08-23. The Alembic answer is under `alembic` and in the
+    top-level `code_head`, `database_revision` and `heads_match`.
+
+    Kept for compatibility, with their meaning now stated rather than implied:
+    `current_version` and `expected_version` are the length of the platform's
+    own migration-record list (`MIGRATIONS`, also `record_list_version`), which
+    is a changelog of product capabilities, not the database schema; and
+    `migrations` lists those records. `status` is WARN when the schema check
+    fails or when the database records an Alembic revision other than the code's
+    head; a database that was never stamped (`state: unversioned`) is judged by
+    the schema check alone, and says so.
+    """
+    alembic = alembic_state(db)
     health = schema_health(db)
     _ensure_migration_records(db)
     db.commit()
     records = db.query(MigrationRecord).order_by(MigrationRecord.version.asc()).all()
+    healthy = health["status"] == "PASS" and alembic["state"] in {"current", "unversioned"}
     return {
-        "status": "PASS" if health["status"] == "PASS" else "WARN",
+        "status": "PASS" if healthy else "WARN",
+        "alembic": alembic,
+        "code_head": alembic["code_head"],
+        "database_revision": alembic["database_revision"],
+        "heads_match": alembic["match"],
+        "record_list_version": SCHEMA_VERSION,
         "current_version": SCHEMA_VERSION,
         "expected_version": SCHEMA_VERSION,
         "migrations": [
@@ -3004,9 +3115,24 @@ def import_project(
         row.setdefault("project_id", "default")
         row.setdefault("next_sequence", 0)
         track(_upsert_model(db, streaming.Stream, row, ["id", "project_id", "display_name", "schema_", "retention_seconds", "archive_policy", "next_sequence", "created_at"]))
+    # Only the streams this snapshot names, by its streams or its records: one
+    # whose records are not being restored keeps its sequence either way. This
+    # read every stream in the deployment, and then fetched each one again below
+    # (R10 of GOAL_REPAIR_2026-08-23: an unbounded read on a write path).
+    named_stream_ids = sorted({
+        str(row.get("id")) for row in snapshot.get("streams") or []
+        if isinstance(row, dict) and row.get("id")
+    } | {
+        str(row.get("stream_id")) for row in snapshot.get("stream_records") or []
+        if isinstance(row, dict) and row.get("stream_id")
+    })
+    stored_streams: Dict[str, Any] = {}
+    for start in range(0, len(named_stream_ids), 500):
+        for row in db.query(streaming.Stream).filter(
+                streaming.Stream.id.in_(named_stream_ids[start:start + 500])).all():
+            stored_streams[row.id] = row
     stream_sequences = {
-        row.id: int(row.next_sequence or 0)
-        for row in db.query(streaming.Stream).all()
+        stream_id: int(row.next_sequence or 0) for stream_id, row in stored_streams.items()
     }
     for row in _prefetched(db, streaming.StreamRecord, snapshot.get("stream_records")):
         row.setdefault("created_at", now)
@@ -3018,7 +3144,7 @@ def import_project(
             stream_sequences[stream_id] = max(stream_sequences.get(stream_id, 0), int(row["sequence"]))
         track(_upsert_model(db, streaming.StreamRecord, row, ["id", "stream_id", "sequence", "payload", "ts", "archived", "archived_at", "created_at"]))
     for stream_id, next_sequence in stream_sequences.items():
-        stream = db.get(streaming.Stream, stream_id)
+        stream = stored_streams.get(stream_id) or db.get(streaming.Stream, stream_id)
         if stream and int(stream.next_sequence or 0) < next_sequence:
             stream.next_sequence = next_sequence
     processor_restore_specs = [

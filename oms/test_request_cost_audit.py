@@ -86,6 +86,45 @@ check(any("/gone" in note for note in notes), "but it is reported", notes)
 check(audit.compare({"/edge": row(9, 3, CEILING)}, {})[0] == [],
       "exactly at the ceiling is allowed", None)
 
+# --- writes (R13 of GOAL_REPAIR_2026-08-23) ----------------------------------
+#
+# The ratchet was built after a POST repeated one INSERT a thousand times, and it
+# measured GET routes only. A scenario whose cost follows its rows must fail even
+# when no single shape crosses the ceiling, and one that is flat must not.
+
+grows = {"queries": 300, "distinct_shapes": 20, "worst_repeat": 2,
+         "scale": {"rows": [25, 250], "queries": [75, 300]}}
+check(audit.follows_data(grows), "a statement per row follows the data", grows)
+caught, _ = audit.compare({"POST /run-next": grows}, {"POST /run-next": grows})
+check(any("follows the data" in failure for failure in caught),
+      "and fails even when the baseline recorded it", caught)
+
+flat = {"queries": 88, "distinct_shapes": 55, "worst_repeat": 5,
+        "scale": {"rows": [25, 250], "queries": [87, 88]}}
+check(not audit.follows_data(flat), "a fixed cost with a one-statement wobble is flat", flat)
+check(audit.compare({"POST /run-next": flat}, {"POST /run-next": flat})[0] == [],
+      "and passes", None)
+check(audit.compare({"POST /run-next": {"queries": 0, "distinct_shapes": 0, "worst_repeat": 0,
+                                        "error": "RuntimeError: setup"}}, {})[0],
+      "a scenario that could not run fails rather than measuring nothing", None)
+
+# The 1,006-insert delivery, at the counts it had: both gates see it.
+defect = {"queries": 1012, "distinct_shapes": 40, "worst_repeat": 1006,
+          "scale": {"rows": [100, 1000], "queries": [112, 1012]}}
+check(len(audit.compare({"POST /pipeline-builder/workers/run-next": defect}, {})[0]) == 2,
+      "the run-next defect would have been caught twice", None)
+
+body = audit._example({"type": "object", "required": ["name", "count", "tags", "mode"],
+                       "properties": {"name": {"type": "string"}, "count": {"type": "integer"},
+                                      "tags": {"type": "array"}, "mode": {"enum": ["a", "b"]},
+                                      "optional": {"type": "string"}}}, {})
+check(body == {"name": "request-cost-probe", "count": 1, "tags": [], "mode": "a"},
+      "a walked POST gets the smallest body its schema accepts: required fields only", body)
+check(audit._example({"$ref": "#/components/schemas/Thing"},
+                     {"Thing": {"type": "object", "required": ["id"],
+                                "properties": {"id": {"type": "string"}}}}) == {"id": "request-cost-probe"},
+      "references are followed", None)
+
 # --- the recorded baseline ---------------------------------------------------
 
 check(audit.BASELINE.exists(), "a baseline is committed", audit.BASELINE)
@@ -95,9 +134,10 @@ check(len(routes) > 100, "the baseline covers the collection surface", len(route
 check(payload.get("repeat_ceiling") == CEILING,
       "the baseline records the ceiling it was taken under", payload.get("repeat_ceiling"))
 for path, recorded in routes.items():
-    check(set(recorded) == {"queries", "distinct_shapes", "worst_repeat"},
+    check({"queries", "distinct_shapes", "worst_repeat"} <= set(recorded)
+          <= {"queries", "distinct_shapes", "worst_repeat", "scale"},
           "each baseline row carries all three numbers", (path, recorded))
-    break
+    check("error" not in recorded, "no baseline row records a failed measurement", (path, recorded))
 worst = max(recorded["worst_repeat"] for recorded in routes.values())
 check(worst <= CEILING,
       "the committed baseline satisfies its own ceiling, so the tree starts clean", worst)
@@ -119,9 +159,20 @@ check(code == 0, "the audit passes against the current tree", code)
 
 measured = audit.measure_surface()
 check(len(measured) > 100, "the walk measures the whole collection surface", len(measured))
+posts = {key: row for key, row in measured.items() if key.startswith("POST ")}
+check(len(posts) >= 40, "POST routes are measured, not only GET", len(posts))
+recorded_posts = [key for key in routes if key.startswith("POST ")]
+check(len(recorded_posts) >= 40, "and the committed baseline records them", len(recorded_posts))
+run_next = measured.get("POST /pipeline-builder/workers/run-next") or {}
+check(run_next and "error" not in run_next,
+      "the route whose cost defect created the ratchet is measured on a real delivery", run_next)
+check(run_next.get("scale", {}).get("rows") == list(audit.SCENARIO_ROWS),
+      "at two sizes", run_next.get("scale"))
+check(not audit.follows_data(run_next) and run_next["worst_repeat"] <= CEILING,
+      "and its cost does not follow the rows it delivers", run_next)
 check(max(item["worst_repeat"] for item in measured.values()) <= CEILING,
       "no route currently exceeds the ceiling",
       max(item["worst_repeat"] for item in measured.values()))
 
 print(f"Request cost audit verified: {passed} assertions passed "
-      f"({len(measured)} routes measured, ceiling {CEILING}).")
+      f"({len(measured)} routes measured, {len(posts)} of them POST, ceiling {CEILING}).")

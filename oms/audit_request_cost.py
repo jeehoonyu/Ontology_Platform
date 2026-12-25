@@ -18,6 +18,22 @@ forever and teach everyone to route around this file.
 That is the rule this project has now learned three times: gate the thing
 ordinary work does not do, report the thing it does.
 
+**Writes are measured too** (R13 of GOAL_REPAIR_2026-08-23). The ratchet was
+built after `POST /pipeline-builder/workers/run-next` repeated one `INSERT` a
+thousand times, and it selected `GET` routes only, so it had never seen that
+route. Two kinds of `POST` are measured now, after every `GET`, so the writes
+cannot change what the reads cost:
+
+  - *Walked:* every collection `POST` the same selection admits, called with the
+    smallest body its own OpenAPI schema accepts (each required field filled
+    with a placeholder of its type). Only a 2xx answer is recorded: a refused
+    request measures validation, not the write. Keys are `POST /path`.
+  - *Scenarios:* a route whose cost lives behind a body no schema can invent --
+    `run-next` with no queued job answers in a few statements and proves
+    nothing. Each scenario builds its own data and is measured at two sizes.
+    The repeat ceiling applies to it as to any route, and it also fails if its
+    statement count follows the rows, which is the defect that created this file.
+
   python oms/audit_request_cost.py                  # check against the baseline
   python oms/audit_request_cost.py --write-baseline # re-record it deliberately
 
@@ -32,6 +48,7 @@ import json
 import os
 import sys
 import tempfile
+import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
@@ -52,7 +69,7 @@ OUTBOUND = ("connector", "webhook", "model", "gateway", "egress", "kafka", "s3",
 STREAMING = ("stream", "sse", "watch", "follow", "tail", "subscribe")
 
 
-def measure_surface() -> Dict[str, Dict[str, int]]:
+def measure_surface() -> Dict[str, Dict[str, Any]]:
     """Boot the app on a scratch database and cost every collection route.
 
     A temporary SQLite file, never the caller's DATABASE_URL: an audit that
@@ -85,7 +102,7 @@ def measure_surface() -> Dict[str, Dict[str, int]]:
         and not any(word in route.path.lower() for word in OUTBOUND + STREAMING)
     })
 
-    measured: Dict[str, Dict[str, int]] = {}
+    measured: Dict[str, Dict[str, Any]] = {}
     for path in paths:
         try:
             client.get(path)  # warm, so first-call setup is not charged here
@@ -101,8 +118,159 @@ def measure_surface() -> Dict[str, Dict[str, int]]:
             "distinct_shapes": summary["distinct_shapes"],
             "worst_repeat": summary["worst_repeat"],
         }
+    # Writes after every read, so nothing they create is charged to a GET.
+    measured.update(_measure_posts(client, app, engine, counting, summarize))
+    for key, scenario in SCENARIOS.items():
+        try:
+            row = scenario(client, engine, counting, summarize)
+        except Exception as exc:  # a scenario that cannot run is reported, not skipped silently
+            row = {"queries": 0, "distinct_shapes": 0, "worst_repeat": 0,
+                   "error": f"{type(exc).__name__}: {exc}"[:200]}
+        measured[key] = row
     scratch.cleanup()
     return measured
+
+
+def _example(schema: Dict[str, Any], components: Dict[str, Any], depth: int = 0) -> Any:
+    """The smallest value a JSON schema accepts: required fields only, placeholders."""
+    seen = 0
+    while "$ref" in schema and seen < 20:
+        schema = components.get(schema["$ref"].rsplit("/", 1)[-1], {})
+        seen += 1
+    if depth > 6:
+        return None
+    if "enum" in schema:
+        return schema["enum"][0]
+    if "default" in schema:
+        return schema["default"]
+    options = schema.get("anyOf") or schema.get("oneOf")
+    if options:
+        concrete = [option for option in options if option.get("type") != "null"]
+        return _example(concrete[0], components, depth + 1) if concrete else None
+    if schema.get("allOf"):
+        return _example(schema["allOf"][0], components, depth + 1)
+    kind = schema.get("type")
+    if kind == "string":
+        return "request-cost-probe"
+    if kind == "integer":
+        return 1
+    if kind == "number":
+        return 1.0
+    if kind == "boolean":
+        return False
+    if kind == "array":
+        return []
+    if kind == "object" or "properties" in schema:
+        required = set(schema.get("required") or [])
+        return {name: _example(value, components, depth + 1)
+                for name, value in (schema.get("properties") or {}).items() if name in required}
+    return None
+
+
+def _post_paths(app: Any) -> List[str]:
+    from fastapi.routing import APIRoute
+
+    return sorted({
+        route.path for route in app.routes
+        if isinstance(route, APIRoute) and "POST" in route.methods and "{" not in route.path
+        and 1 <= route.path.strip("/").count("/") + 1 <= 2
+        and not any(word in route.path.lower() for word in OUTBOUND + STREAMING)
+        and f"POST {route.path}" not in SCENARIOS
+    })
+
+
+def _measure_posts(client: Any, app: Any, engine: Any, counting: Any,
+                   summarize: Any) -> Dict[str, Dict[str, Any]]:
+    spec = app.openapi()
+    components = (spec.get("components") or {}).get("schemas") or {}
+    measured: Dict[str, Dict[str, Any]] = {}
+    for path in _post_paths(app):
+        operation = ((spec.get("paths") or {}).get(path) or {}).get("post") or {}
+        schema = (((operation.get("requestBody") or {}).get("content") or {})
+                  .get("application/json") or {}).get("schema")
+        body = _example(schema, components) if schema else {}
+        try:
+            client.post(path, json=body)  # warm, as for a GET
+            with counting(engine) as collected:
+                response = client.post(path, json=body)
+        except Exception:
+            continue
+        if not 200 <= response.status_code < 300:
+            continue
+        summary = summarize(collected)
+        measured[f"POST {path}"] = {
+            "queries": summary["queries"],
+            "distinct_shapes": summary["distinct_shapes"],
+            "worst_repeat": summary["worst_repeat"],
+        }
+    return measured
+
+
+# A scenario's statement count may grow by less than one statement per this many
+# rows between its two sizes. One per row is the defect; a fixed cost is flat.
+ROWS_PER_ALLOWED_STATEMENT = 10
+
+
+def _pipeline_delivery_run_next(client: Any, engine: Any, counting: Any,
+                                summarize: Any) -> Dict[str, Any]:
+    """`POST /pipeline-builder/workers/run-next` delivering a dataset, at two sizes.
+
+    The route that created this ratchet: one delivery of 1,000 rows issued 1,006
+    outbox inserts in one request. Measured on its own queued delivery, because
+    with an empty queue the route answers in a handful of statements.
+    """
+    points = []
+    # Fresh ids each run: the measurement may be taken twice in one process, on
+    # one database, and literals do not change a statement's shape.
+    run = uuid.uuid4().hex[:8]
+    for rows in SCENARIO_ROWS:
+        tag = f"request_cost_delivery_{rows}_{run}"
+        steps = (
+            ("/data-assets", {"id": f"{tag}_in", "display_name": tag, "kind": "dataset",
+                              "asset_schema": {},
+                              "records": [{"id": f"r{index}", "value": index} for index in range(rows)]}),
+            ("/pipeline-builder/graphs", {
+                "id": tag, "display_name": tag,
+                "nodes": [{"id": "input", "type": "input_dataset", "config": {"asset_id": f"{tag}_in"}},
+                          {"id": "output", "type": "dataset_output", "config": {"asset_id": f"{tag}_out"}}],
+                "edges": [{"source": "input", "target": "output"}]}),
+            (f"/pipeline-builder/graphs/{tag}/deliver/async", {
+                "output_asset_id": f"{tag}_out", "primary_key": "id", "idempotency_key": tag}),
+        )
+        for path, body in steps:
+            response = client.post(path, json=body)
+            if response.status_code >= 300:
+                raise RuntimeError(f"scenario setup {path} answered {response.status_code}")
+        with counting(engine) as collected:
+            response = client.post("/pipeline-builder/workers/run-next",
+                                   json={"worker_id": "request-cost-audit"})
+        job = (response.json() or {}).get("job") or {}
+        if response.status_code != 200 or job.get("status") != "SUCCEEDED":
+            raise RuntimeError(f"the delivery did not run: {response.status_code} {job.get('status')}")
+        points.append((rows, summarize(collected)))
+    (small_rows, small), (large_rows, large) = points[0], points[-1]
+    return {
+        "queries": large["queries"],
+        "distinct_shapes": large["distinct_shapes"],
+        "worst_repeat": max(small["worst_repeat"], large["worst_repeat"]),
+        "scale": {"rows": [small_rows, large_rows],
+                  "queries": [small["queries"], large["queries"]]},
+    }
+
+
+SCENARIO_ROWS = (25, 250)
+SCENARIOS = {
+    "POST /pipeline-builder/workers/run-next": _pipeline_delivery_run_next,
+}
+
+
+def follows_data(row: Dict[str, Any]) -> bool:
+    """Whether a scenario's statement count grew with its rows."""
+    scale = row.get("scale") or {}
+    rows, queries = scale.get("rows") or [], scale.get("queries") or []
+    if len(rows) != 2 or len(queries) != 2 or rows[1] <= rows[0]:
+        return False
+    return (queries[1] - queries[0]) * ROWS_PER_ALLOWED_STATEMENT >= rows[1] - rows[0]
 
 
 def load_baseline() -> Dict[str, Dict[str, int]]:
@@ -116,8 +284,8 @@ def load_baseline() -> Dict[str, Dict[str, int]]:
     return routes if isinstance(routes, dict) else {}
 
 
-def compare(measured: Dict[str, Dict[str, int]],
-            baseline: Dict[str, Dict[str, int]]) -> Tuple[List[str], List[str]]:
+def compare(measured: Dict[str, Dict[str, Any]],
+            baseline: Dict[str, Dict[str, Any]]) -> Tuple[List[str], List[str]]:
     """Return (failures, notes). Only the repeated shape can fail."""
     failures = [
         f"{path} runs one statement shape {row['worst_repeat']} times "
@@ -125,6 +293,14 @@ def compare(measured: Dict[str, Dict[str, int]],
         for path, row in sorted(measured.items())
         if row["worst_repeat"] > REPEAT_CEILING
     ]
+    for path, row in sorted(measured.items()):
+        if row.get("error"):
+            failures.append(f"{path} could not be measured: {row['error']}")
+        elif follows_data(row):
+            scale = row["scale"]
+            failures.append(
+                f"{path} follows the data: {scale['queries'][0]} statements at "
+                f"{scale['rows'][0]} rows, {scale['queries'][1]} at {scale['rows'][1]}")
 
     notes: List[str] = []
     for path, row in sorted(measured.items()):
@@ -164,6 +340,10 @@ def main() -> int:
         print("No route was measurable; the audit cannot pass by measuring nothing.")
         return 1
 
+    broken = [f"{path}: {row['error']}" for path, row in measured.items() if row.get("error")]
+    if args.write_baseline and broken:
+        print("Not recording: a scenario could not be measured.\n  " + "\n  ".join(broken))
+        return 1
     if args.write_baseline:
         BASELINE.write_text(json.dumps(
             {"note": "Per-request database round-trips. Written by "
@@ -171,14 +351,16 @@ def main() -> int:
              "repeat_ceiling": REPEAT_CEILING,
              "routes": measured}, indent=2, sort_keys=True) + "\n", encoding="utf-8")
         worst = max(row["worst_repeat"] for row in measured.values())
-        print(f"Recorded {len(measured)} routes; worst repeated shape is {worst}.")
+        posts = sum(1 for key in measured if key.startswith("POST "))
+        print(f"Recorded {len(measured)} routes ({posts} POST); worst repeated shape is {worst}.")
         return 0
 
     baseline = load_baseline()
     failures, notes = compare(measured, baseline)
 
+    posts = sum(1 for key in measured if key.startswith("POST "))
     ranked = sorted(measured.items(), key=lambda item: -item[1]["queries"])
-    print(f"Request cost over {len(measured)} collection routes "
+    print(f"Request cost over {len(measured)} collection routes, {posts} of them POST "
           f"(ceiling: one shape at most {REPEAT_CEILING} times)\n")
     print("  most expensive:")
     for path, row in ranked[:8]:

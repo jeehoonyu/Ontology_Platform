@@ -731,11 +731,18 @@ def query_objects(
         .all()
     )
     if allowed_projects is not None:
-        readable_type_ids = {
-            row.id for row in db.query(models.ObjectType.id, models.ObjectType.project_id)
-            .filter(models.ObjectType.project_id.in_(allowed_projects))
-            .all()
-        } if allowed_projects else set()
+        # Only the implementers' own types are asked about, not every type in
+        # every readable project (R10: an unbounded read on a write path).
+        implementer_type_ids = sorted({impl.object_type_id for impl in impls if impl.object_type_id})
+        readable_type_ids = set()
+        if allowed_projects:
+            for start in range(0, len(implementer_type_ids), 500):
+                readable_type_ids.update(
+                    row.id for row in db.query(models.ObjectType.id)
+                    .filter(models.ObjectType.id.in_(implementer_type_ids[start:start + 500]),
+                            models.ObjectType.project_id.in_(allowed_projects))
+                    .all()
+                )
         impls = [impl for impl in impls if impl.object_type_id in readable_type_ids]
 
     object_type_ids_searched: List[str] = []
@@ -752,18 +759,31 @@ def query_objects(
     for impl in impls:
         mappings = impl.property_mappings or {}
         mask.refuse(impl.object_type_id, {"filter": [mappings.get(name, name) for name in active_filters]})
+    limit = body.limit if body.limit is not None and body.limit >= 0 else None
     for impl in impls:
         object_type_ids_searched.append(impl.object_type_id)
+        if limit is not None and len(results) >= limit:
+            continue  # still named as searched, as before; no row is read
         mappings = impl.property_mappings or {}
 
         # Instances carry their own project. An object type readable in one
         # project must not surface rows another project wrote against it.
+        # Streamed, and the walk stops at the limit: the filters match on
+        # property values in Python, so the limit cannot reach SQL, but it no
+        # longer waits for every instance of every implementer to be loaded
+        # first (R10 of GOAL_REPAIR_2026-08-23).
         instances = db.query(models.ObjectInstance).filter(
             models.ObjectInstance.object_type_id == impl.object_type_id,
             true() if allowed_projects is None else models.ObjectInstance.project_id.in_(allowed_projects),
-        ).all()
+        ).with_entities(
+            # Columns, not entities: a streamed entity still enters the identity map.
+            models.ObjectInstance.id, models.ObjectInstance.object_type_id,
+            models.ObjectInstance.properties,
+        ).yield_per(500)
 
         for inst in instances:
+            if limit is not None and len(results) >= limit:
+                break
             inst_props = inst.properties or {}
 
             # Translate interface filters to this type's mapped property names and apply.
