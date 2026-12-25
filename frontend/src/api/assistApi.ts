@@ -1,0 +1,106 @@
+import { api, postJson } from "../api";
+import type { AgentDefinition, JsonObject } from "../types";
+
+/**
+ * AIP Assist's chat mode (A5 of PLAN_AIP_ROUND_2026-12-25): the agents that answer through a model,
+ * an agent's one turn, and the approval of what it proposes. Only Assist imports this, so it rides
+ * Assist's own lazy chunk.
+ */
+
+interface GatewayProvider {
+  id: string;
+  project_id: string;
+  display_name: string;
+  provider_type: string;
+  status: string;
+  allowed_models: string[];
+  configuration: { external_calls_enabled?: boolean; agent_default?: boolean; default_model?: string };
+}
+interface ToolConfig { model_provider_id?: string | null; model_name?: string | null }
+type ListedAgent = AgentDefinition & { project_id: string };
+
+/** An agent whose answers come from a model: the provider and model the server would ask. */
+export interface ModelAgent {
+  id: string;
+  name: string;
+  projectId: string;
+  providerName: string;
+  model: string;
+}
+
+// The most agents whose tool configuration is read on open, one request each.
+const AGENTS_READ = 12;
+
+/** As the server's `calls_out`: active, not deterministic, and its external calls enabled. */
+const callsOut = (provider: GatewayProvider) =>
+  provider.status === "ACTIVE" && provider.provider_type !== "deterministic" && provider.configuration?.external_calls_enabled === true;
+
+/** As the server's `provider_model`: the agent's model, else the provider's default, else its first allowed. */
+const modelOf = (provider: GatewayProvider, named?: string | null) =>
+  named || provider.configuration?.default_model || provider.allowed_models?.[0] || "its default model";
+
+/**
+ * The agents, in projects this person can open, that would answer through a provider that calls out:
+ * the one their tools name, or, naming none, their project's `agent_default`. With no such provider,
+ * one request and nothing more. An agent whose configuration cannot be read is left out.
+ */
+export async function listModelAgents(): Promise<ModelAgent[]> {
+  const { providers } = await api<{ providers: GatewayProvider[] }>("/models/gateway/providers");
+  const live = new Map(providers.filter(callsOut).map((provider) => [provider.id, provider]));
+  if (!live.size) return [];
+  const projects = new Set([...live.values()].map((provider) => provider.project_id));
+  // The server's default: the first active provider by id whose configuration says agent_default, if it calls out.
+  const fallback = (projectId: string) => {
+    const first = providers.filter((row) => row.project_id === projectId && row.status === "ACTIVE")
+      .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)).find((row) => row.configuration?.agent_default === true);
+    return first && live.get(first.id);
+  };
+  const agents = (await api<ListedAgent[]>("/agents")).filter((agent) => projects.has(agent.project_id)).slice(0, AGENTS_READ);
+  const configs = await Promise.all(agents.map((agent) =>
+    api<ToolConfig>(`/aip/agents/${encodeURIComponent(agent.id)}/tools`).then(
+      (config) => config as ToolConfig | null,
+      // 404: no configuration of its own, so its project's default provider; anything else leaves it out.
+      (problem) => (/^404 /.test(problem instanceof Error ? problem.message : "") ? null : undefined))));
+  const found: ModelAgent[] = [];
+  agents.forEach((agent, index) => {
+    const config = configs[index];
+    if (config === undefined) return;
+    const provider = config?.model_provider_id ? live.get(config.model_provider_id) : fallback(agent.project_id);
+    if (!provider || provider.project_id !== agent.project_id) return;
+    found.push({ id: agent.id, name: agent.display_name || agent.id, projectId: agent.project_id,
+                 providerName: provider.display_name || provider.id, model: modelOf(provider, config?.model_name) });
+  });
+  return found;
+}
+
+export interface Citation { type: string; id: string }
+export interface AgentAnswer {
+  answer: string;
+  run_id?: string;
+  citations?: Citation[];
+  tool_calls?: Array<{ tool: string; input?: JsonObject; output?: JsonObject; citations?: Citation[] }>;
+  proposed_actions?: Array<{ action_type_id: string; parameters: JsonObject; approval_request_id?: string | null; requires_approval?: boolean }>;
+  llm?: { used: boolean; provider_id?: string; model_name?: string; reason?: string };
+}
+
+/** One turn: the question, and the earlier turns as a parameter the model reads beside it. */
+export const invokeAgent = (agentId: string, prompt: string, conversation: Array<{ role: string; text: string }>) =>
+  postJson<AgentAnswer>(`/aip/agents/${encodeURIComponent(agentId)}/invoke`,
+    { prompt, parameters: conversation.length ? { conversation } : {} });
+
+interface ApprovalRow { id: string; status: string; can_decide?: boolean }
+/** The open approvals of one project, newest first, each saying whether this person may decide it. */
+export const listPendingApprovals = (projectId: string) =>
+  api<{ approvals: ApprovalRow[] }>(`/approvals?project_id=${encodeURIComponent(projectId)}&status=PENDING&limit=100`);
+
+/** A decision on an approval request; the server records the session's caller as the actor. */
+export const decideApproval = (id: string, decision: "APPROVED" | "REJECTED") =>
+  postJson<{ id: string; status: string }>(`/approvals/${encodeURIComponent(id)}/decision`,
+    { actor: "aip-assist", decision, reason: null });
+
+/** Runs an approved proposal once; the key is the approval's, so a retry gets the first result back. */
+export const runApproved = (actionTypeId: string, parameters: JsonObject, approvalRequestId: string) =>
+  postJson<{ status: string; message: string }>("/actions/execute", {
+    action_type_id: actionTypeId, parameters, approval_request_id: approvalRequestId,
+    actor: "aip-assist", idempotency_key: `aip-assist-${approvalRequestId}`,
+  });

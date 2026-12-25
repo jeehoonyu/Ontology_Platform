@@ -1,0 +1,271 @@
+import { useEffect, useId, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
+import {
+  decideApproval, invokeAgent, listPendingApprovals, runApproved,
+  type AgentAnswer, type Citation, type ModelAgent,
+} from "../../api/assistApi";
+import type { JsonObject } from "../../types";
+import { hrefFor, hrefForResource, navigateHref } from "../../utils/navigation";
+
+/**
+ * AIP Assist's chat mode (A5 of PLAN_AIP_ROUND_2026-12-25): one agent that answers through a model,
+ * with this project's ontology tools, as the person who asks. Each Send is one turn of
+ * `POST /aip/agents/{id}/invoke`; the server keeps no conversation, so the last few turns travel with it
+ * as `parameters.conversation`, bounded. An answer shows its words, the objects, types, functions and
+ * approval requests it cites as links, and a card for each action it proposes. A proposal changes
+ * nothing: it is a pending approval request, which a person who may decide it approves or rejects here,
+ * and an approved one runs only when Run is pressed (`POST /actions/execute` with its approval).
+ */
+
+// What travels with a turn: the last six turns, each cut to 1,500 characters.
+const EARLIER_TURNS = 6;
+const EARLIER_CHARS = 1500;
+const CITATIONS_SHOWN = 20;
+
+interface Proposal {
+  actionTypeId: string;
+  parameters: JsonObject;
+  approvalId: string | null;
+  // null while it is being read; false when this person may not decide it, or that could not be read.
+  canDecide: boolean | null;
+  status: string;
+  busy: boolean;
+  note: string;
+  error: string;
+}
+type Turn =
+  | { id: number; role: "user"; text: string }
+  | { id: number; role: "assistant"; text: string; citations: Citation[]; objectTypes: Record<string, string>;
+      functions: Record<string, { name: string; type: string }>; proposals: Proposal[]; unused: string };
+
+/** What a refused or failed request says: its status and the server's own detail, or that it was not reached. */
+export function problemOf(problem: unknown): string {
+  const message = problem instanceof Error ? problem.message : String(problem);
+  const answered = /^(\d{3}) ([^:]*):\s*([\s\S]*)$/.exec(message);
+  if (!answered) return "the backend could not be reached";
+  let detail = "";
+  try {
+    const body = JSON.parse(answered[3]) as { detail?: unknown };
+    if (typeof body.detail === "string") detail = body.detail;
+  } catch { /* not JSON: the status says enough */ }
+  return `${answered[1]} ${answered[2]}`.trim() + (detail ? ` (${detail.slice(0, 200)})` : "");
+}
+
+/** The ids an answer's tool results tie to an object type, so an object's link can name its type. */
+function typesOf(answer: AgentAnswer) {
+  const objectTypes: Record<string, string> = {};
+  const functions: Record<string, { name: string; type: string }> = {};
+  for (const call of answer.tool_calls ?? []) {
+    const output = call.output ?? {};
+    const type = typeof output.object_type_id === "string" ? output.object_type_id : "";
+    if (!type) continue;
+    if (typeof output.id === "string") objectTypes[output.id] = type;
+    for (const row of Array.isArray(output.rows) ? output.rows : []) {
+      if (row && typeof row === "object" && !Array.isArray(row) && typeof row.id === "string") objectTypes[row.id] = type;
+    }
+    if (typeof output.function_id === "string") {
+      functions[output.function_id] = { name: typeof output.display_name === "string" ? output.display_name : output.function_id, type };
+    }
+  }
+  return { objectTypes, functions };
+}
+
+/** The earlier turns, as the model reads them beside the question. */
+function earlierOf(turns: Turn[]) {
+  return turns.slice(-EARLIER_TURNS).map((turn) => ({ role: turn.role, text: turn.text.slice(0, EARLIER_CHARS) }));
+}
+
+export function AssistChat({ agent, onClose }: { agent: ModelAgent; onClose: () => void }) {
+  const sourceId = useId();
+  const field = useRef<HTMLTextAreaElement>(null);
+  const log = useRef<HTMLDivElement>(null);
+  const counter = useRef(0);
+  const [draft, setDraft] = useState("");
+  const [turns, setTurns] = useState<Turn[]>([]);
+  const [pending, setPending] = useState(false);
+  const [said, setSaid] = useState("");
+  const [alert, setAlert] = useState("");
+
+  // Focus comes here when the field it replaced held it; a choice in the picker keeps focus on the picker.
+  useEffect(() => {
+    const active = document.activeElement;
+    if (!active || active === document.body || active.getAttribute("role") === "dialog") field.current?.focus();
+  }, []);
+  // A new turn is shown at the foot of the conversation.
+  useEffect(() => {
+    if (log.current) log.current.scrollTop = log.current.scrollHeight;
+  }, [turns.length]);
+
+  const source = `Answers come from ${agent.model} through ${agent.providerName}, using this project's ontology tools; actions need approval`;
+
+  function patch(turnId: number, index: number, change: Partial<Proposal>) {
+    setTurns((all) => all.map((turn) => (turn.id === turnId && turn.role === "assistant"
+      ? { ...turn, proposals: turn.proposals.map((item, at) => (at === index ? { ...item, ...change } : item)) }
+      : turn)));
+  }
+
+  function send() {
+    const prompt = draft.trim();
+    setAlert("");
+    if (pending) return;
+    if (!prompt) { setSaid("Type a question, then Send."); field.current?.focus(); return; }
+    const earlier = earlierOf(turns);
+    const asked = ++counter.current;
+    setTurns((all) => [...all, { id: asked, role: "user", text: prompt }]);
+    setDraft("");
+    setPending(true);
+    setSaid(`Asking ${agent.name}...`);
+    invokeAgent(agent.id, prompt, earlier).then((answer) => {
+      const id = ++counter.current;
+      const proposals: Proposal[] = (answer.proposed_actions ?? []).map((item) => ({
+        actionTypeId: item.action_type_id, parameters: item.parameters ?? {}, approvalId: item.approval_request_id ?? null,
+        canDecide: item.approval_request_id ? null : false, status: item.approval_request_id ? "PENDING" : "NONE",
+        busy: false, note: "", error: "",
+      }));
+      const unused = answer.llm && !answer.llm.used
+        ? `The model was not asked${answer.llm.reason ? `: ${answer.llm.reason}` : ""}. This answer is the agent's keyword selection.` : "";
+      setTurns((all) => [...all, { id, role: "assistant", text: answer.answer ?? "", citations: dedupe(answer.citations ?? []),
+                                   ...typesOf(answer), proposals, unused }]);
+      setPending(false);
+      setSaid(`${agent.name} answered.`);
+      if (!proposals.some((item) => item.approvalId)) return;
+      listPendingApprovals(agent.projectId).then((page) => {
+        const rows = new Map(page.approvals.map((row) => [row.id, row]));
+        proposals.forEach((item, index) => {
+          if (!item.approvalId) return;
+          const row = rows.get(item.approvalId);
+          patch(id, index, row ? { canDecide: row.can_decide === true } : { canDecide: false, note: "It is no longer pending." });
+        });
+      }, (problem) => {
+        proposals.forEach((item, index) => {
+          if (item.approvalId) patch(id, index, { canDecide: false, error: `Whether you may decide it could not be read: ${problemOf(problem)}.` });
+        });
+      });
+    }, (problem) => {
+      // The question goes back to the field, to send again; the conversation keeps only what was answered.
+      setTurns((all) => all.filter((turn) => turn.id !== asked));
+      setDraft((now) => now || prompt);
+      setPending(false);
+      setSaid("");
+      setAlert(`${agent.name} did not answer: ${problemOf(problem)}.`);
+    });
+  }
+
+  function decide(turnId: number, index: number, item: Proposal, decision: "APPROVED" | "REJECTED") {
+    if (!item.approvalId) return;
+    patch(turnId, index, { busy: true, error: "" });
+    decideApproval(item.approvalId, decision).then(
+      (row) => patch(turnId, index, { busy: false, status: row.status,
+                                      note: row.status === "APPROVED" ? "Approved. It has not run: press Run to run it." : "Rejected. Nothing ran." }),
+      (problem) => patch(turnId, index, { busy: false, error: `The decision was not recorded: ${problemOf(problem)}.` }));
+  }
+
+  function run(turnId: number, index: number, item: Proposal) {
+    if (!item.approvalId) return;
+    patch(turnId, index, { busy: true, error: "" });
+    runApproved(item.actionTypeId, item.parameters, item.approvalId).then(
+      (result) => patch(turnId, index, { busy: false, status: "RAN", note: `Ran: ${result.status}${result.message ? `, ${result.message}` : ""}.` }),
+      (problem) => patch(turnId, index, { busy: false, error: `It did not run: ${problemOf(problem)}.` }));
+  }
+
+  function keys(event: KeyboardEvent<HTMLTextAreaElement>) {
+    if (event.key !== "Enter" || event.nativeEvent.isComposing || event.keyCode === 229
+        || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    send();
+  }
+
+  function open(event: MouseEvent<HTMLAnchorElement>, href: string) {
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    navigateHref(href);
+    onClose();
+  }
+
+  function cite(citation: Citation, turn: Extract<Turn, { role: "assistant" }>) {
+    const link = (href: string, words: string) => <a href={href} onClick={(event) => open(event, href)}>{words}</a>;
+    if (citation.type === "ontology_object") {
+      const type = turn.objectTypes[citation.id];
+      return type ? link(hrefForResource("object", citation.id, { type }), `Object ${citation.id}`) : <>Object {citation.id}</>;
+    }
+    if (citation.type === "object_type") return link(hrefForResource("object_type", citation.id), `Object type ${citation.id}`);
+    if (citation.type === "ontology_function") {
+      const fn = turn.functions[citation.id];
+      return fn ? <>Function {fn.name}, on {link(hrefForResource("object_type", fn.type), `object type ${fn.type}`)}</> : <>Function {citation.id}</>;
+    }
+    if (citation.type === "approval_request") return link(hrefFor("ops", { tab: "approvals" }), `Approval request ${citation.id}`);
+    if (citation.type === "action_type") return <>Action type {citation.id}</>;
+    return <>{citation.type} {citation.id}</>;
+  }
+
+  return (
+    <>
+      <p id={sourceId} className="assist-source">{source}</p>
+      <div ref={log} className="assist-log" role="log" aria-label={`Conversation with ${agent.name}`} aria-busy={pending || undefined} tabIndex={0}>
+        {turns.map((turn) => (turn.role === "user" ? (
+          <div key={turn.id} className="assist-turn assist-turn-user">
+            <strong>You</strong>
+            <p>{turn.text}</p>
+          </div>
+        ) : (
+          <div key={turn.id} className="assist-turn">
+            <strong>{agent.name}</strong>
+            <p>{turn.text || "The model gave no words."}</p>
+            {turn.unused ? <p className="assist-note">{turn.unused}</p> : null}
+            {turn.citations.length ? (
+              <ul className="assist-cites" aria-label="Sources">
+                {turn.citations.slice(0, CITATIONS_SHOWN).map((citation) => (
+                  <li key={`${citation.type}:${citation.id}`}>{cite(citation, turn)}</li>
+                ))}
+                {turn.citations.length > CITATIONS_SHOWN ? <li>and {turn.citations.length - CITATIONS_SHOWN} more</li> : null}
+              </ul>
+            ) : null}
+            {turn.proposals.map((item, index) => (
+              <section key={`${item.approvalId ?? "none"}:${index}`} className="assist-proposal" aria-label={`Proposed action ${item.actionTypeId}`}>
+                <h3>Proposed: {item.actionTypeId}</h3>
+                <code>{JSON.stringify(item.parameters).slice(0, 400)}</code>
+                <p className="assist-note">
+                  {!item.approvalId ? "No approval request was made, so it cannot run."
+                    : item.status === "PENDING" && item.canDecide === null ? "Checking whether you may decide it..."
+                    : item.status === "PENDING" && !item.canDecide && !item.error
+                      ? <>{item.note || "You may not decide it; it waits for a person who may."} It is listed in{" "}
+                          <a href={hrefFor("ops", { tab: "approvals" })} onClick={(event) => open(event, hrefFor("ops", { tab: "approvals" }))}>Approvals</a>.</>
+                    : item.note || (item.status === "PENDING" ? "Waiting for approval. Nothing has changed." : "")}
+                </p>
+                {item.error ? <p className="assist-failure" role="alert">{item.error}</p> : null}
+                {item.approvalId && item.status === "PENDING" && item.canDecide ? (
+                  <div className="assist-decide">
+                    <button type="button" className="primary" disabled={item.busy} onClick={() => decide(turn.id, index, item, "APPROVED")}>Approve</button>
+                    <button type="button" disabled={item.busy} onClick={() => decide(turn.id, index, item, "REJECTED")}>Reject</button>
+                  </div>
+                ) : null}
+                {item.approvalId && item.status === "APPROVED" ? (
+                  <div className="assist-decide">
+                    <button type="button" className="primary" disabled={item.busy} onClick={() => run(turn.id, index, item)}>Run</button>
+                  </div>
+                ) : null}
+              </section>
+            ))}
+          </div>
+        )))}
+      </div>
+      <p className="assist-alert" role="alert">{alert}</p>
+      <p className="assist-said" role="status">{said}</p>
+      <div className="assist-field">
+        <textarea ref={field} aria-label={`Message to ${agent.name}`} aria-describedby={sourceId} rows={2} maxLength={4000}
+                  placeholder="Ask about this project's objects" value={draft}
+                  onChange={(event) => setDraft(event.target.value)} onKeyDown={keys} />
+        <button type="button" onClick={send} disabled={pending}>Send</button>
+      </div>
+    </>
+  );
+}
+
+function dedupe(citations: Citation[]): Citation[] {
+  const seen = new Set<string>();
+  return citations.filter((citation) => {
+    const key = `${citation.type}:${citation.id}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}

@@ -6,6 +6,26 @@
   "note": "Classes used by more than one file. Growing this set couples screens, so a new entry is an edit someone makes on purpose.",
   "single_file_classes": 415,
   "shared": {
+    "assist-alert": [
+      "components/shell/Assist.tsx",
+      "components/shell/AssistChat.tsx"
+    ],
+    "assist-failure": [
+      "App.tsx",
+      "components/shell/AssistChat.tsx"
+    ],
+    "assist-field": [
+      "components/shell/Assist.tsx",
+      "components/shell/AssistChat.tsx"
+    ],
+    "assist-said": [
+      "components/shell/Assist.tsx",
+      "components/shell/AssistChat.tsx"
+    ],
+    "assist-source": [
+      "components/shell/Assist.tsx",
+      "components/shell/AssistChat.tsx"
+    ],
     "button-row": [
       "App.tsx",
       "components/data/DataDisplay.tsx",
