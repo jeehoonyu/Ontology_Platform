@@ -1,6 +1,6 @@
 {
   "provenance": {
-    "recorded_at": "2026-12-25T01:02:50Z",
+    "recorded_at": "2026-12-25T01:53:29Z",
     "stale_after": "migration head",
     "migration_head": "0077_spt_snapshot_project"
   },
@@ -983,8 +983,8 @@
       "worst_repeat": 0
     },
     "POST /markings": {
-      "distinct_shapes": 3,
-      "queries": 3,
+      "distinct_shapes": 8,
+      "queries": 8,
       "worst_repeat": 0
     },
     "POST /notepad/documents": {
