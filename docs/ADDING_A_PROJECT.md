@@ -525,6 +525,15 @@ as an agent's runs are read: when the model read raw sensitive values, the answe
 parameters and the details of the text checks are hidden, and the verdicts stay.
 `python oms/test_eval_model_runs.py` runs all of this against a fake model server.
 
+The same can be done on a screen: ModelOps → **Agent Evals** lists a project's suites with their
+agent and mode, creates one from a form (name, agent, mode, iterations, objectives, and per case
+the prompt, expected and forbidden tools, an expected proposed action, and an advanced JSON field
+merged into the case for everything else; the JSON is checked before it is sent), runs one (the
+run is synchronous, so the screen says how many model calls it makes and how long it has waited),
+shows a run's status, score, objectives against their thresholds and each case's pass rate, opens
+a case to each iteration's answer, checks, tool calls and sandboxed proposals, lists the suite's
+run history (saying when it is cut), and compares two ticked runs, the older as the baseline.
+
 ## Bring your own prediction model
 
 Training (`POST /modeling/objectives/{id}/train`, `execute`) may name an HTTP endpoint instead

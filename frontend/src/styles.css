@@ -8598,6 +8598,188 @@ pre {
   font-size: 13px;
 }
 
+/* Agent Evals (ModelOps, N6 of PLAN_EVALS_ROUND_2026-12-28): suites, runs case by case, two runs compared. */
+.eval-row {
+  margin-top: 12px;
+}
+
+.eval-fieldset {
+  display: grid;
+  gap: 8px;
+  margin: 0 0 10px;
+  padding: 10px;
+  border: 1px solid var(--border-default);
+}
+
+.eval-fieldset > legend {
+  padding: 0 4px;
+  color: var(--text-label);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.eval-fieldset > button,
+.eval-fieldset + button {
+  justify-self: start;
+}
+
+.eval-objective-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 8px;
+}
+
+.eval-run-list,
+.eval-case-list {
+  display: grid;
+  gap: 5px;
+  margin-bottom: 10px;
+}
+
+.eval-run-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+}
+
+.modelops-layout .eval-run-row input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+}
+
+.eval-run-row > button,
+.eval-case-toggle {
+  width: 100%;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  padding: 9px;
+  border: 1px solid var(--border-default);
+  background: var(--surface-container);
+  text-align: left;
+}
+
+.eval-case-toggle {
+  grid-template-columns: auto minmax(0, 1fr) auto;
+}
+
+.eval-run-row > button.selected,
+.eval-run-row > button:hover,
+.eval-case-toggle:hover,
+.eval-case-toggle[aria-expanded="true"] {
+  border-color: var(--border-primary);
+  background: var(--surface-selected);
+}
+
+.eval-run-row span,
+.eval-case-toggle span {
+  min-width: 0;
+  display: grid;
+  gap: 3px;
+  overflow-wrap: anywhere;
+}
+
+.eval-run-row small,
+.eval-case-toggle small,
+.eval-ids {
+  color: var(--text-muted);
+}
+
+.eval-running {
+  margin: 8px 0 0;
+  color: var(--text-label);
+}
+
+.eval-subheading {
+  margin: 14px 0 8px;
+  font-size: 13px;
+}
+
+.eval-case-body {
+  display: grid;
+  gap: 10px;
+  padding: 10px 0 4px 22px;
+}
+
+.eval-prompt,
+.eval-answer {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.eval-answer {
+  padding: 8px;
+  background: var(--surface-code);
+}
+
+.eval-iteration {
+  display: grid;
+  gap: 6px;
+  padding: 10px;
+  border: 1px solid var(--border-default);
+}
+
+.eval-iteration > header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.eval-iteration h4,
+.eval-iteration h5 {
+  margin: 0;
+  font-size: 13px;
+}
+
+.eval-iteration h5 {
+  margin-top: 4px;
+  color: var(--text-label);
+}
+
+.eval-reasons {
+  margin: 0;
+  padding-left: 18px;
+  color: var(--text-danger-rest);
+}
+
+.eval-checks {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.eval-checks li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+  overflow-wrap: anywhere;
+}
+
+.eval-ids {
+  margin: 0;
+  font-size: 12px;
+}
+
+.eval-change-lists {
+  display: grid;
+  gap: 6px;
+  margin: 10px 0;
+}
+
+.eval-change-lists > div {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
 .modelops-gate-list > article,
 .inference-records > article {
   padding: 10px;

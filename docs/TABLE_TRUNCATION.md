@@ -6,7 +6,7 @@ regenerates this and fails if it disagrees with the source.
 **9 unfixed**: 3 of 13 truncations and 6 of 44 loaded windows.
 
 A truncation is unfixed when it renders no true count, cuts rows before a table that would have paged
-them, or shows part of a list with no way to the rest. 4 reach one of the 94 table elements
+them, or shows part of a list with no way to the rest. 4 reach one of the 100 table elements
 (`<DataTable>`, `<DataGrid>`, `<table>`, `role="table"` or `role="grid"`) written across the frontend.
 A loaded window is unfixed when its screen draws part of a set as the set and says nothing.
 
@@ -123,7 +123,7 @@ A view that leaves out what someone hid, read by the name of the set it drops. I
 
 ## Read as text, a prefix, a last item or a request payload
 
-51 `.slice(` calls found: 14 placed as collection cuts, 24 text, 8 a prefix dropped, 2 a last item dropped, 1 a request payload, and 2 not placed.
+52 `.slice(` calls found: 14 placed as collection cuts, 24 text, 9 a prefix dropped, 2 a last item dropped, 1 a request payload, and 2 not placed.
 
 | File | Line | In | Slice of | Read as |
 | --- | --- | --- | --- | --- |
@@ -140,6 +140,7 @@ A view that leaves out what someone hid, read by the name of the set it drops. I
 | `lib/builderKernel.ts` | 22 | `duplicateSelection` | `crypto.randomUUID()` | text |
 | `workspaces/Analytics.tsx` | 62 | `truncate` | `text` | text |
 | `workspaces/Automate.tsx` | 316 | `Automate` | `run.id` | text |
+| `workspaces/EvalSuitesPanel.tsx` | 266 | `EvalSuitesPanel` | `[...current, id]` | prefix dropped |
 | `workspaces/FinancialGraph.tsx` | 216 | `Explorer` | `fact.details.model` | text |
 | `workspaces/FinancialGraph.tsx` | 224 | `Explorer` | `Date(Math.ceil(h.changed*1000)).toISOString()` | last dropped |
 | `workspaces/HistoryQuality.tsx` | 26 | `Report` | `data.version` | text |
