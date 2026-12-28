@@ -106,7 +106,7 @@ export interface RunSummary {
   sensitive_context: string;
   answer_hidden: boolean;
   gateway_run_id?: string | null;
-  /** Not in the summary today (G5's report); filled from `GET /aip/agents/{id}/runs` when it is not. */
+  /** The agent version the run used; null for runs made before versions were recorded. */
   agent_version?: number | null;
 }
 
@@ -208,14 +208,6 @@ export const rateRun = (runId: string, rating: 1 | -1, comment: string | null) =
 export const listRunSummaries = (agentId: string, limit: number) =>
   api<{ agent_id: string; project_id: string; runs: RunSummary[] }>(`${agentPath(agentId)}/runs/summary?limit=${limit}`)
     .then((body) => body.runs);
-
-/**
- * The version each of the agent's newest runs used, by run id. The run summary does not carry it, so
- * this reads the whole runs (`GET /aip/agents/{id}/runs`), as many as the summary listed.
- */
-export const listRunVersions = (agentId: string, limit: number) =>
-  api<Array<{ run_id: string; agent_version?: number | null }>>(`${agentPath(agentId)}/runs?limit=${limit}`)
-    .then((rows) => new Map(rows.map((row) => [row.run_id, row.agent_version ?? null])));
 
 export const getRunTrace = (runId: string) => api<RunTrace>(`${runPath(runId)}/trace`);
 

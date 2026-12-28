@@ -11,7 +11,6 @@ import {
   LIST_MAX,
   listAgentFeedback,
   listRunSummaries,
-  listRunVersions,
   listVersions,
   recordVersion,
   refusalOf,
@@ -200,15 +199,15 @@ export function AgentVersionsPanel({ focus, onOpenSuites }: { focus: AgentFocus 
     return () => { open = false; };
   }, [agentId, feedbackLimit, feedbackVersion, runsTick]);
 
-  // Recent runs, each with the version it used: the summary does not carry it, so the runs are read too.
+  // Recent runs, each with the version it used (the summary carries it).
   useEffect(() => {
     if (!agentId) { setRuns([]); return; }
     let open = true;
     setRunsError("");
-    Promise.all([listRunSummaries(agentId, runLimit), listRunVersions(agentId, runLimit).catch(() => null)]).then(([rows, byRun]) => {
+    listRunSummaries(agentId, runLimit).then((rows) => {
       if (!open) return;
-      setVersionsKnown(!!byRun || rows.every((row) => row.agent_version !== undefined));
-      setRuns(rows.map((row) => ({ ...row, agent_version: row.agent_version !== undefined ? row.agent_version : byRun?.get(row.run_id) ?? null })));
+      setVersionsKnown(rows.every((row) => row.agent_version !== undefined));
+      setRuns(rows.map((row) => ({ ...row, agent_version: row.agent_version ?? null })));
     }, (cause) => { if (open) setRunsError(serverMessage(cause)); });
     return () => { open = false; };
   }, [agentId, runLimit, runsTick]);

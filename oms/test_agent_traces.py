@@ -313,7 +313,7 @@ try:
           or {r["run_id"] for r in listed["runs"]} == {rich_run["run_id"], flag_run["run_id"]},
           "an agent's runs, newest first", listed)
     line = next(r for r in listed["runs"] if r["run_id"] == flag_run["run_id"])
-    check(line == {"run_id": flag_run["run_id"], "prompt_preview": "Flag the gold customers",
+    check(line == {"run_id": flag_run["run_id"], "agent_version": 1, "prompt_preview": "Flag the gold customers",
                    "created_at": flag_run["created_at"], "mode": "model", "model_name": "fake-model", "rounds": 3,
                    "tool_call_count": 4, "proposal_count": 1, "error": True, "decision": "APPROVAL_REQUIRED",
                    "sensitive_context": "masked", "answer_hidden": False, "gateway_run_id": gateway_id},

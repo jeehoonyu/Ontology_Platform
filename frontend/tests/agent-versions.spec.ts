@@ -168,11 +168,8 @@ function fakeAgentRoutes(page: Page) {
   void page.route((url) => url.pathname === "/aip/agents/dispatcher/runs/summary", (route) => {
     const limit = Number(new URL(route.request().url()).searchParams.get("limit"));
     state.runLimits.push(limit);
-    return json(route, { agent_id: "dispatcher", project_id: "depot", runs: RUNS.slice(0, limit) });
-  });
-  void page.route((url) => url.pathname === "/aip/agents/dispatcher/runs", (route) => {
-    const limit = Number(new URL(route.request().url()).searchParams.get("limit"));
-    return json(route, RUNS.slice(0, limit).map((row, index) => ({ run_id: row.run_id, agent_version: index < 2 ? 3 : 1 })));
+    return json(route, { agent_id: "dispatcher", project_id: "depot",
+      runs: RUNS.slice(0, limit).map((row, index) => ({ ...row, agent_version: index < 2 ? 3 : 1 })) });
   });
   void page.route((url) => /^\/aip\/agents\/runs\/[^/]+\/trace$/.test(url.pathname), (route) => {
     const id = pathOf(route).split("/")[4];

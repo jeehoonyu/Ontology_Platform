@@ -171,6 +171,11 @@ try:
     check(runs[0]["run_id"] == run["run_id"] and runs[0]["agent_version"] == 2, "the stored run keeps it", runs)
     with SessionLocal() as db:
         check(db.get(aip_agents.AgentToolRun, run["run_id"]).agent_version == 2, "agent_tool_runs.agent_version")
+    summary = ok(client.get("/aip/agents/helper/runs/summary", params={"limit": 5}, headers=H), "run summaries")
+    check(summary["runs"][0]["run_id"] == run["run_id"] and summary["runs"][0]["agent_version"] == 2,
+          "the run summary names the version", summary["runs"][0])
+    trace = ok(client.get(f"/aip/agents/runs/{run['run_id']}/trace", headers=H), "the run's trace")
+    check(trace["agent_version"] == 2, "the trace names the version", trace.get("agent_version"))
 
     # --- 4. release ---------------------------------------------------------------------------------
     refused = ok(client.post("/aip/agents/helper/versions/2/release", json={"eval_suite_id": "passing"}, headers=H),

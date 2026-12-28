@@ -364,6 +364,7 @@ def build_trace(db: Session, principal: Principal, run: aip_agents.AgentToolRun)
         "run_id": run.id,
         "project_id": run.project_id,
         "agent_id": run.agent_id,
+        "agent_version": getattr(run, "agent_version", None),
         "mode": request["mode"],
         "created_at": run.created_at,
         "request": request,
@@ -394,19 +395,21 @@ def list_agent_run_summaries(agent_id: str, limit: int = Query(50, ge=1, le=SUMM
     """An agent's recent runs, newest first, as one line each (no rows, answers or retrieval)."""
     agent = aip_agents._agent_for(db, agent_id, principal, "view")
     Run = aip_agents.AgentToolRun
-    rows = (db.query(Run.id, Run.prompt, Run.created_at, Run.tool_calls, Run.proposed_actions, Run.policy_summary)
+    rows = (db.query(Run.id, Run.prompt, Run.created_at, Run.tool_calls, Run.proposed_actions, Run.policy_summary,
+                     Run.agent_version)
             .filter(Run.agent_id == agent.id, Run.project_id == agent.project_id)
             .order_by(Run.created_at.desc(), Run.id.desc()).limit(limit).all())
     # Whether the reader would find the run's answer and tool arguments hidden in its trace.
     cleared = property_masking.can_view_sensitive(semantic_scope.effective_principal(principal))
     runs = []
-    for run_id, prompt, created_at, tool_calls, proposed, policy in rows:
+    for run_id, prompt, created_at, tool_calls, proposed, policy, version in rows:
         calls = [call for call in tool_calls or [] if isinstance(call, dict)]
         model = (policy or {}).get("model") if isinstance(policy, dict) else None
         model = model if isinstance(model, dict) else {}
         prompt = prompt or ""
         runs.append({
             "run_id": run_id,
+            "agent_version": version,
             "prompt_preview": prompt[:PREVIEW_CHARS] + ("…" if len(prompt) > PREVIEW_CHARS else ""),
             "created_at": created_at,
             "mode": "model" if model else "keyword",
