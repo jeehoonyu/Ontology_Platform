@@ -260,6 +260,9 @@ def _provider_dict(row: ModelGatewayProvider) -> Dict[str, Any]:
         "allowed_models": row.allowed_models or [], "policy": row.policy or {},
         "configuration": {key: value for key, value in (row.configuration or {}).items() if "secret" not in key.lower() and "token" not in key.lower()},
         "status": row.status, "created_at": row.created_at, "updated_at": row.updated_at,
+        # Whether it sends requests to a model, and whether agents may ask it as a model at all
+        # (scripted and replay providers answer as one without calling anything).
+        "calls_out": calls_out(row), "answers_as_model": answers_as_model(row),
     }
 
 
@@ -710,10 +713,22 @@ def update_provider(provider_id: str, body: ProviderUpdate, principal: Principal
     changes = body.model_dump(exclude_unset=True)
     base_url = changes.get("base_url", row.base_url) or None
     secret_ref = changes.get("secret_ref", row.secret_ref) or None
-    if row.provider_type != "deterministic" and not base_url:
+    # Only the types that call an endpoint need one; scripted and replay providers answer from
+    # their configuration and their recordings, as at creation.
+    calls = row.provider_type in model_recordings.RECORDING_TYPES
+    if calls and not base_url:
         raise HTTPException(status_code=422, detail="External and local HTTP providers require base_url")
-    if row.provider_type != "deterministic" and not secret_ref:
+    if calls and not secret_ref:
         raise HTTPException(status_code=422, detail="External and local HTTP providers require an environment secret reference")
+    if "configuration" in changes and changes["configuration"] is not None:
+        problems = model_recordings.configuration_errors(row.provider_type, changes["configuration"])
+        source = changes["configuration"].get("source_provider_id")
+        if row.provider_type == "replay" and source:
+            found = db.get(ModelGatewayProvider, str(source))
+            if found is None or found.project_id != row.project_id:
+                problems.append("configuration.source_provider_id names no provider in this project")
+        if problems:
+            raise HTTPException(status_code=422, detail="; ".join(problems))
     if "base_url" in changes and base_url:
         try:
             _validate_model_url(base_url, resolve=False)

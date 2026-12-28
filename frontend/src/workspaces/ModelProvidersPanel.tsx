@@ -4,6 +4,7 @@ import { DataTable, EmptyState, ErrorBanner, KeyValueGrid, LoadingState, Panel, 
 import { serverMessage } from "../lib/serverMessage";
 import type { JsonObject, TableRow } from "../types";
 import {
+  answersAsModel,
   callsOut,
   createModelAgent,
   createProvider,
@@ -335,7 +336,7 @@ function ProviderDetail({ provider, busy, onEdit, onDefault, onStatus }: {
         agent_default: isDefault ? "yes" : "no",
         updated: formatTime(provider.updated_at)
       }} />
-      {isDefault && !callsOut(provider) ? <p className="panel-description" role="note">Agents in this project that name no provider ask this one, but it does not call out, so they keep their keyword selection.</p> : null}
+      {isDefault && !answersAsModel(provider) ? <p className="panel-description" role="note">Agents in this project that name no provider ask this one, but it does not call out, so they keep their keyword selection.</p> : null}
       <div className="button-row">
         <button disabled={!!busy} onClick={onEdit}><Pencil size={14} />Edit</button>
         <button disabled={!!busy || (!isDefault && !active)} onClick={() => onDefault(!isDefault)}><Star size={14} />{isDefault ? "Clear agent default" : "Make agent default"}</button>
@@ -410,7 +411,7 @@ function TestPanel({ provider, busy, result, onRun }: {
   return (
     <Panel title="Test request" action={<Play size={16} />}>
       <p className="panel-description">
-        {external && !callsOut(provider)
+        {external && !callsOut(provider) && !answersAsModel(provider)
           ? "Its external calls are off, so the gateway records the request and calls nothing."
           : "One short request through the gateway, recorded as one of this provider's runs."}
       </p>
@@ -485,7 +486,7 @@ function AgentsPanel({ projectId, agents, providers, agentDefault, objectTypes, 
           </select></label>
         </div>
         {!chosen ? <p className="panel-description" role="note">With no provider named and no agent default, the agent answers with keyword selection, not a model.</p> : null}
-        {chosen && !callsOut(chosen) ? <p className="panel-description" role="note">{chosen.display_name} does not call out, so the agent keeps keyword selection until its external calls are on.</p> : null}
+        {chosen && !answersAsModel(chosen) ? <p className="panel-description" role="note">{chosen.display_name} does not call out, so the agent keeps keyword selection until its external calls are on.</p> : null}
         <button className="primary" disabled={!projectId || !!busy || !name.trim()} onClick={submit}><Bot size={14} />Create agent</button>
       </Panel>
     </div>

@@ -29,6 +29,8 @@ export interface GatewayProvider {
   status: string;
   created_at: number;
   updated_at: number;
+  calls_out?: boolean;
+  answers_as_model?: boolean;
 }
 
 export interface GatewayCatalog {
@@ -113,7 +115,14 @@ const path = (id: string) => `/models/gateway/providers/${encodeURIComponent(id)
 
 /** As the server's `calls_out`: active, not deterministic, and its external calls enabled. */
 export const callsOut = (provider: GatewayProvider) =>
-  provider.status === "ACTIVE" && provider.provider_type !== "deterministic" && provider.configuration?.external_calls_enabled === true;
+  provider.calls_out ??
+  (provider.status === "ACTIVE" && provider.provider_type !== "deterministic" && provider.configuration?.external_calls_enabled === true);
+
+/** As the server's `answers_as_model`: calls out, or an active scripted or replay provider, which
+ *  answers as a model without calling anything. Agents that ask it use the model path. */
+export const answersAsModel = (provider: GatewayProvider) =>
+  provider.answers_as_model ??
+  (callsOut(provider) || (provider.status === "ACTIVE" && ["scripted", "replay"].includes(provider.provider_type)));
 
 /** As the server's `provider_model`: the configured default model, else the first allowed one. */
 export const defaultModelOf = (provider: GatewayProvider) =>

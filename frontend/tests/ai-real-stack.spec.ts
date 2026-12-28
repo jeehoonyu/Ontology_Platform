@@ -90,10 +90,10 @@ async function buildFixture(request: APIRequestContext, names: Fixture) {
       arguments: { action_type_id: names.action, parameters: { pump_id: names.hot }, reason: "It runs hot" } }] } },
     { match: { round: 0 }, reply: { tool_calls: [{ name: "search_objects", arguments: { object_type_id: names.type, filters: { status: "hot" } } }] } },
   ];
-  // external_calls_enabled is read by the screens (Assist offers only agents whose provider "calls out");
-  // a scripted provider calls nothing either way.
+  // A scripted provider calls nothing, and the screens still offer its agents: they go by the server's
+  // `answers_as_model`, not by external calls being on.
   await call(request, "post", "/models/gateway/providers", { id: names.provider, project_id: names.project, display_name: names.providerName,
-    provider_type: "scripted", configuration: { default_model: "scripted-model", external_calls_enabled: true, script } }, 201);
+    provider_type: "scripted", configuration: { default_model: "scripted-model", script } }, 201);
   const made = await call(request, "post", `/models/gateway/providers/${names.provider}/agent-default`, { enabled: true }, 200);
   expect(made.provider.configuration.agent_default, "the provider did not become the agent default").toBe(true);
   await call(request, "post", "/agents", { id: names.agent, display_name: names.agentName, project_id: names.project,

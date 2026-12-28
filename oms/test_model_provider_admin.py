@@ -143,4 +143,19 @@ with SessionLocal() as db:
 check(events.count("model_gateway.provider.updated") == 3 and events.count("model_gateway.provider.agent_default") == 2,
       "every edit and default change is audited", events)
 
+# --- 6. scripted and replay providers need no URL or secret to be edited, and answer as a model -----
+from scripted_model import say, scripted_provider  # noqa: E402
+
+made = scripted_provider(client, "alpha", [say("ok")], provider_id="scr")
+check(made["calls_out"] is False and made["answers_as_model"] is True,
+      "a scripted provider calls nothing and still answers as a model", made)
+renamed = ok(client.patch("/models/gateway/providers/scr", json={"display_name": "Scripted, renamed"}), "rename scripted")
+check(renamed["display_name"] == "Scripted, renamed", "a scripted provider is edited without a URL or secret", renamed)
+off = ok(client.patch("/models/gateway/providers/scr", json={"status": "DISABLED"}), "disable scripted")
+check(off["status"] == "DISABLED" and off["answers_as_model"] is False, "a disabled scripted provider no longer answers", off)
+bad = client.patch("/models/gateway/providers/scr", json={"configuration": {"script": "not a list"}})
+check(bad.status_code == 422, "an edit is held to the same configuration rules as creation", bad.text)
+check(ok(client.get("/models/gateway/providers", params={"project_id": "alpha"}), "list")["providers"][0].get("answers_as_model") is not None,
+      "the list carries answers_as_model for the screens")
+
 print(f"model provider admin: {passed} checks passed")

@@ -15,6 +15,7 @@ interface GatewayProvider {
   status: string;
   allowed_models: string[];
   configuration: { external_calls_enabled?: boolean; agent_default?: boolean; default_model?: string };
+  answers_as_model?: boolean;
 }
 interface ToolConfig { model_provider_id?: string | null; model_name?: string | null }
 type ListedAgent = AgentDefinition & { project_id: string };
@@ -31,9 +32,12 @@ export interface ModelAgent {
 // How many agents' tool configurations are read at once on open, one request each.
 const AGENTS_READ = 12;
 
-/** As the server's `calls_out`: active, not deterministic, and its external calls enabled. */
-const callsOut = (provider: GatewayProvider) =>
-  provider.status === "ACTIVE" && provider.provider_type !== "deterministic" && provider.configuration?.external_calls_enabled === true;
+/** As the server's `answers_as_model`: a provider that calls out (active, not deterministic, its
+ *  external calls enabled), or an active scripted or replay provider, which answers as a model. */
+const answersAsModel = (provider: GatewayProvider) =>
+  provider.answers_as_model ??
+  (provider.status === "ACTIVE" && (["scripted", "replay"].includes(provider.provider_type) ||
+    (provider.provider_type !== "deterministic" && provider.configuration?.external_calls_enabled === true)));
 
 /** As the server's `provider_model`: the agent's model, else the provider's default, else its first allowed. */
 const modelOf = (provider: GatewayProvider, named?: string | null) =>
@@ -57,7 +61,7 @@ const runnableIn = (listed: Map<string, string[]> | null, projectId: string) => 
  */
 export async function listModelAgents(): Promise<ModelAgent[]> {
   const { providers } = await api<{ providers: GatewayProvider[] }>("/models/gateway/providers");
-  const live = new Map(providers.filter(callsOut).map((provider) => [provider.id, provider]));
+  const live = new Map(providers.filter(answersAsModel).map((provider) => [provider.id, provider]));
   if (!live.size) return [];
   const listed = await api<TenancyProject[]>("/tenancy/projects").then(
     (rows) => new Map(rows.map((row) => [row.id, row.permissions ?? []])), () => null);
