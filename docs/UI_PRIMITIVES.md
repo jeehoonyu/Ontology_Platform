@@ -10,14 +10,14 @@ Seven workspaces hand-rolled their empty states while `EmptyState` sat in
 
 | Primitive | Defined in | Used by |
 | --- | --- | --- |
-| `StatusBadge` | `components/data/DataDisplay.tsx` | **23** — App, AgentRuntimePanel, Analytics, Automate, and 19 more |
-| `EmptyState` | `components/data/DataDisplay.tsx` | **22** — App, Analytics, Automate, ControlPanel, and 18 more |
-| `Panel` | `components/data/DataDisplay.tsx` | **22** — App, Analytics, Automate, ControlPanel, and 18 more |
-| `ErrorBanner` | `components/data/DataDisplay.tsx` | **19** — App, AgentRuntimePanel, Analytics, Automate, and 15 more |
-| `LoadingState` | `components/data/DataDisplay.tsx` | **18** — App, Analytics, Automate, ControlPanel, and 14 more |
-| `KeyValueGrid` | `components/data/DataDisplay.tsx` | **17** — App, Analytics, Automate, ControlPanel, and 13 more |
+| `StatusBadge` | `components/data/DataDisplay.tsx` | **24** — App, AgentRuntimePanel, Analytics, Automate, and 20 more |
+| `EmptyState` | `components/data/DataDisplay.tsx` | **23** — App, Analytics, Automate, ControlPanel, and 19 more |
+| `Panel` | `components/data/DataDisplay.tsx` | **23** — App, Analytics, Automate, ControlPanel, and 19 more |
+| `ErrorBanner` | `components/data/DataDisplay.tsx` | **20** — App, AgentRuntimePanel, Analytics, Automate, and 16 more |
+| `LoadingState` | `components/data/DataDisplay.tsx` | **19** — App, Analytics, Automate, ControlPanel, and 15 more |
+| `KeyValueGrid` | `components/data/DataDisplay.tsx` | **18** — App, Analytics, Automate, ControlPanel, and 14 more |
+| `DataTable` | `components/data/DataDisplay.tsx` | **15** — App, AgentRuntimePanel, Analytics, Automate, and 11 more |
 | `Page` | `components/workbench/Workbench.tsx` | **15** — App, Analytics, Automate, ControlPanel, and 11 more |
-| `DataTable` | `components/data/DataDisplay.tsx` | **14** — App, AgentRuntimePanel, Analytics, Automate, and 10 more |
 | `Metric` | `components/data/DataDisplay.tsx` | **12** — App, Analytics, Automate, ControlPanel, and 8 more |
 | `Dialog` | `components/layout/Dialog.tsx` | **7** — App, DashboardEditor, ObjectExplorer, OntologyReleasePanel, and 3 more |
 | `DataGrid` | `components/data/DataGrid.tsx` | **6** — ControlPanel, DataMedia, OntologyRegistryPanel, OpsWorkspace, and 2 more |

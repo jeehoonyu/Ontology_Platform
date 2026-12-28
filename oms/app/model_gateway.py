@@ -672,6 +672,111 @@ def list_providers(project_id: Optional[str] = None, principal: Principal = Depe
     return {"providers": [_provider_dict(row) for row in rows]}
 
 
+# ---------------------------------------------------------------------------
+# Editing a provider, and choosing the project's agent default (N6 of PLAN_EVALS_ROUND_2026-12-28)
+#
+# The model providers screen edits a provider and disables it, which until now only a database
+# edit could. The type and the project stay as created. `configuration` keys the list hides (any
+# with "secret" or "token" in the name) are kept, since the screen never saw them, and so is
+# `agent_default`, which only the agent-default route sets: one provider per project carries it.
+# ---------------------------------------------------------------------------
+PROVIDER_STATUSES = ("ACTIVE", "DISABLED")
+
+
+class ProviderUpdate(BaseModel):
+    display_name: Optional[str] = Field(default=None, min_length=1, max_length=200)
+    base_url: Optional[str] = None
+    secret_ref: Optional[str] = Field(default=None, max_length=200)
+    allowed_models: Optional[List[str]] = None
+    policy: Optional[Dict[str, Any]] = None
+    configuration: Optional[Dict[str, Any]] = None
+    status: Optional[str] = Field(default=None, pattern="^(ACTIVE|DISABLED)$")
+
+
+class AgentDefaultRequest(BaseModel):
+    enabled: bool = True
+
+
+def _hidden_configuration(configuration: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    return {key: value for key, value in (configuration or {}).items()
+            if "secret" in key.lower() or "token" in key.lower()}
+
+
+@router.patch("/models/gateway/providers/{provider_id}")
+@router.patch("/api/v1/models/gateway/providers/{provider_id}")
+def update_provider(provider_id: str, body: ProviderUpdate, principal: Principal = Depends(require_permission("administer")),
+                    db: Session = Depends(get_db)):
+    row = _provider_for(db, principal, provider_id, "administer")
+    changes = body.model_dump(exclude_unset=True)
+    base_url = changes.get("base_url", row.base_url) or None
+    secret_ref = changes.get("secret_ref", row.secret_ref) or None
+    if row.provider_type != "deterministic" and not base_url:
+        raise HTTPException(status_code=422, detail="External and local HTTP providers require base_url")
+    if row.provider_type != "deterministic" and not secret_ref:
+        raise HTTPException(status_code=422, detail="External and local HTTP providers require an environment secret reference")
+    if "base_url" in changes and base_url:
+        try:
+            _validate_model_url(base_url, resolve=False)
+        except RuntimeError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if "display_name" in changes and changes["display_name"] is not None:
+        row.display_name = changes["display_name"]
+    if "base_url" in changes:
+        row.base_url = base_url
+    if "secret_ref" in changes:
+        row.secret_ref = secret_ref
+    if "allowed_models" in changes and changes["allowed_models"] is not None:
+        row.allowed_models = [str(model) for model in changes["allowed_models"] if str(model).strip()]
+    if "policy" in changes and changes["policy"] is not None:
+        row.policy = dict(changes["policy"])
+    if "configuration" in changes and changes["configuration"] is not None:
+        kept = _hidden_configuration(row.configuration)
+        submitted = {key: value for key, value in changes["configuration"].items()
+                     if key != "agent_default" and key not in kept}
+        if (row.configuration or {}).get("agent_default"):
+            kept["agent_default"] = True
+        row.configuration = {**submitted, **kept}
+    if "status" in changes and changes["status"] is not None:
+        row.status = changes["status"]
+    row.updated_at = int(time.time())
+    create_audit_log(
+        db, actor=principal.id, event_type="model_gateway.provider.updated", subject_type="model_gateway_provider", subject_id=row.id,
+        payload={"project_id": row.project_id, "fields": sorted(changes), "status": row.status},
+    )
+    db.commit()
+    return _provider_dict(row)
+
+
+@router.post("/models/gateway/providers/{provider_id}/agent-default")
+@router.post("/api/v1/models/gateway/providers/{provider_id}/agent-default")
+def set_agent_default(provider_id: str, body: AgentDefaultRequest, principal: Principal = Depends(require_permission("administer")),
+                      db: Session = Depends(get_db)):
+    """Makes this provider the one every agent in its project that names none asks, and clears the
+    mark on the project's other providers; `enabled: false` clears it on this one only."""
+    row = _provider_for(db, principal, provider_id, "administer")
+    cleared: List[str] = []
+    if body.enabled:
+        if row.status != "ACTIVE":
+            raise HTTPException(status_code=409, detail="A disabled provider cannot be the agent default; enable it first")
+        others = (db.query(ModelGatewayProvider)
+                  .filter(ModelGatewayProvider.project_id == row.project_id, ModelGatewayProvider.id != row.id).all())
+        for other in others:
+            if (other.configuration or {}).get("agent_default"):
+                other.configuration = {key: value for key, value in (other.configuration or {}).items() if key != "agent_default"}
+                other.updated_at = int(time.time())
+                cleared.append(other.id)
+        row.configuration = {**(row.configuration or {}), "agent_default": True}
+    else:
+        row.configuration = {key: value for key, value in (row.configuration or {}).items() if key != "agent_default"}
+    row.updated_at = int(time.time())
+    create_audit_log(
+        db, actor=principal.id, event_type="model_gateway.provider.agent_default", subject_type="model_gateway_provider", subject_id=row.id,
+        payload={"project_id": row.project_id, "enabled": body.enabled, "cleared": cleared},
+    )
+    db.commit()
+    return {"provider": _provider_dict(row), "cleared": sorted(cleared), "calls_out": calls_out(row)}
+
+
 @router.post("/models/gateway/infer")
 @router.post("/api/v1/models/gateway/infer")
 def infer(body: GatewayInferenceRequest, principal: Principal = Depends(require_permission("execute")), db: Session = Depends(get_db)):

@@ -4,6 +4,7 @@ import { DataTable, EmptyState, ErrorBanner, KeyValueGrid, LoadingState, Metric,
 import { APPROVAL, CHECK_RESULT, intentOf, LIFECYCLE } from "../components/data/intents";
 import { Tabs } from "../components/layout/Tabs";
 import { Page } from "../components/workbench/Workbench";
+import { ModelProvidersPanel } from "./ModelProvidersPanel";
 import type { JsonObject, JsonValue, TableRow } from "../types";
 import {
   createCheck,
@@ -48,14 +49,16 @@ import {
   type ReleaseEligibility
 } from "../api/modelOpsApi";
 
-type Tab = "objectives" | "training" | "gates" | "releases" | "monitoring" | "inference";
+type Tab = "objectives" | "training" | "gates" | "releases" | "monitoring" | "inference" | "language-models";
 const TABS: Array<{ id: Tab; label: string }> = [
   { id: "objectives", label: "Objectives" },
   { id: "training", label: "Training" },
   { id: "gates", label: "Evaluation Gates" },
   { id: "releases", label: "Releases & Deployments" },
   { id: "monitoring", label: "Monitoring" },
-  { id: "inference", label: "Inference Playground" }
+  { id: "inference", label: "Inference Playground" },
+  // The model gateway's providers and agents (N6 of PLAN_EVALS_ROUND_2026-12-28): it loads its own data.
+  { id: "language-models", label: "Language Models" }
 ];
 
 function splitFields(value: string): string[] {
@@ -206,7 +209,8 @@ export function ModelOps() {
         <Metric label="Prediction logs" value={summary?.prediction_logs || 0} />
       </div>
       <Tabs className="modelops-tabs" label="ModelOps lifecycle" items={TABS} value={tab} onChange={setTab} />
-      {loading ? <LoadingState label="Loading model lifecycle evidence..." /> : null}
+      {loading && tab !== "language-models" ? <LoadingState label="Loading model lifecycle evidence..." /> : null}
+      {tab === "language-models" ? <ModelProvidersPanel /> : null}
       {!loading && tab === "objectives" ? <ObjectivesTab assets={assets} objectives={objectives} selectedId={objectiveId} busy={busy} onSelect={(id) => void changeObjective(id)} onCreate={(body) => void act("Objective created", async () => { const created = await createObjective(body); await refresh({ objective: created.id }); })} /> : null}
       {!loading && tab === "training" ? <TrainingTab assets={assets} objective={selectedObjective} submissions={submissions} selectedId={submissionId} busy={busy} onSelect={(id) => void changeSubmission(id)} onTrain={(body) => void act("Training completed", async () => { if (!objectiveId) return; const created = await trainObjective(objectiveId, body); await refresh({ objective: objectiveId, submission: created.id }); })} /> : null}
       {!loading && tab === "gates" ? <GatesTab objective={selectedObjective} assets={assets} submission={selectedSubmission} checks={checks} results={checkResults} eligibility={eligibility} busy={busy} onCreate={(body) => void act("Evaluation gate created", async () => { await createCheck(objectiveId, body); await refresh({ objective: objectiveId, submission: submissionId }); })} onEvaluate={() => void act("Evaluation gates executed", async () => { await evaluateChecks(submissionId); await refresh({ objective: objectiveId, submission: submissionId }); })} onDecide={(checkId, status) => void act(`Manual gate ${status}`, async () => { await decideCheck(submissionId, checkId, status); await refresh({ objective: objectiveId, submission: submissionId }); })} onEvaluateOnData={(assetId) => void act("Evaluated on data", async () => { const asset = assets.find((item) => item.id === assetId); const datasets = await listEvalDatasets(objectiveId); const dataset = datasets.find((item) => item.asset_id === assetId) || await createEvalDataset(objectiveId, { asset_id: assetId, display_name: `${asset?.display_name || assetId} evaluation` }); await evaluateOnData(objectiveId, { submission_id: submissionId, eval_dataset_id: dataset.id }); await refresh({ objective: objectiveId, submission: submissionId }); })} /> : null}

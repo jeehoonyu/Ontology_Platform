@@ -368,6 +368,15 @@ or a hosted one. Nothing calls out until an administrator creates a provider and
    "allowed_models": ["llama3.1"], "configuration": {"external_calls_enabled": true, "default_model": "llama3.1"}}`.
    Without `"external_calls_enabled": true` it is never called. Add `"agent_default": true` to
    `configuration` for every agent in the project that names no provider of its own to use it.
+   The same can be done on a screen: ModelOps → **Language Models** lists a project's providers,
+   creates, edits and disables one, shows its secret by the variable's name only, sends a test
+   request through `POST /models/gateway/infer` and lists the provider's recent gateway runs,
+   makes one the project's agent default, and creates a model agent on a provider. Its routes are
+   `PATCH /models/gateway/providers/{id}` (name, URL, secret variable, models, policy,
+   configuration, `status` `ACTIVE` or `DISABLED`; the type and project stay, and configuration
+   keys the list hides are kept) and `POST /models/gateway/providers/{id}/agent-default`
+   (`{"enabled": true}` marks this provider and clears the mark on the project's others;
+   `false` clears it), both `administer` in the provider's project.
 4. Point an agent at it: `PUT /aip/agents/{id}/tools` with the agent's tools and
    `"model_provider_id": "local-llama"` (and `"model_name"` to override the default model).
    `POST /aip/agents/{id}/invoke {"prompt": "Which shipments are late?"}` then answers in words,

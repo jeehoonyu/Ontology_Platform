@@ -6,7 +6,7 @@ regenerates this and fails if it disagrees with the source.
 **9 unfixed**: 3 of 13 truncations and 6 of 44 loaded windows.
 
 A truncation is unfixed when it renders no true count, cuts rows before a table that would have paged
-them, or shows part of a list with no way to the rest. 4 reach one of the 91 table elements
+them, or shows part of a list with no way to the rest. 4 reach one of the 94 table elements
 (`<DataTable>`, `<DataGrid>`, `<table>`, `role="table"` or `role="grid"`) written across the frontend.
 A loaded window is unfixed when its screen draws part of a set as the set and says nothing.
 
