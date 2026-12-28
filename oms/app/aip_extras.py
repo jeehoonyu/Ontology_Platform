@@ -464,7 +464,8 @@ def generate_osdk(body: OsdkGenerateRequest, db: Session = Depends(get_db),
                 detail=f"ObjectType(s) not found: {sorted(missing)}",
             )
     else:
-        object_types = [ot for ot in db.query(models.ObjectType).all() if _visible(ot)]
+        # Narrowed to the caller's projects in SQL and streamed (R18 of GOAL_REPAIR_2026-08-23).
+        object_types = semantic_scope.object_types_in(db.query(models.ObjectType), projects)
 
     sdk = [_build_sdk_descriptor(ot) for ot in object_types]
 

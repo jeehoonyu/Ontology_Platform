@@ -219,7 +219,8 @@ def _facet(field: str, objects: List[Dict[str, Any]], bins: int = 8) -> Dict[str
 
 def _available_actions(db: Session, object_type_id: str, project_id: str) -> List[Dict[str, Any]]:
     actions: List[Dict[str, Any]] = []
-    for action in db.query(models.ActionType).filter(models.ActionType.project_id == project_id).all():
+    # Which actions apply is read from each one's rules, so the project's are streamed (R18).
+    for action in db.query(models.ActionType).filter(models.ActionType.project_id == project_id).yield_per(500):
         rules = action.rules or {}
         parameters = action.parameters or {}
         explicit_types = (

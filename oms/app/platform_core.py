@@ -677,6 +677,22 @@ def _policy_matches(rule: PolicyRule, req: PolicyEvaluateRequest) -> bool:
     return _matches_expression(data, rule.condition or {})
 
 
+def _candidate_policy_rules(db: Session, req: PolicyEvaluateRequest) -> List[PolicyRule]:
+    """The active rules that can match ``req``: each scope column empty or equal to the request's
+    value, the test ``_policy_matches`` makes first, asked of SQL (R18 of GOAL_REPAIR_2026-08-23).
+    Every rule ``_policy_matches`` accepts is among them; the condition is still read there."""
+    R = PolicyRule
+    return db.query(R).filter(
+        R.active == True,  # noqa: E712
+        or_(R.principal.is_(None), R.principal == "", R.principal == req.principal),
+        or_(R.action.is_(None), R.action == "", R.action == req.action),
+        or_(R.resource_kind.is_(None), R.resource_kind == "", R.resource_kind == req.resource_kind),
+        or_(R.resource_id.is_(None), R.resource_id == "", R.resource_id == req.resource_id),
+        or_(R.object_type_id.is_(None), R.object_type_id == "", R.object_type_id == req.object_type_id),
+        or_(R.purpose.is_(None), R.purpose == "", R.purpose == req.purpose),
+    ).all()
+
+
 def _evaluate_policy_rules(rules: List[PolicyRule], req: PolicyEvaluateRequest) -> Dict[str, Any]:
     matched = sorted([rule for rule in rules if _policy_matches(rule, req)], key=lambda item: (item.priority, item.id))
     masks: List[str] = []
@@ -1330,7 +1346,7 @@ def patch_policy(policy_id: str, body: PolicyRulePatch, db: Session = Depends(ge
 def evaluate_policy(body: PolicyEvaluateRequest, db: Session = Depends(get_db),
                   principal: production_auth.Principal = Depends(production_auth.require_permission("view"))):
     _ensure_tables(db)
-    rules = db.query(PolicyRule).filter(PolicyRule.active == True).all()  # noqa: E712
+    rules = _candidate_policy_rules(db, body)
     result = _evaluate_policy_rules(rules, body)
     row = _persist_policy_decision(db, body, result)
     db.commit()
@@ -1341,7 +1357,7 @@ def evaluate_policy(body: PolicyEvaluateRequest, db: Session = Depends(get_db),
 def simulate_policy(body: PolicySimulationRequest, db: Session = Depends(get_db),
                   principal: production_auth.Principal = Depends(production_auth.require_permission("view"))):
     _ensure_tables(db)
-    existing = db.query(PolicyRule).filter(PolicyRule.active == True).all()  # noqa: E712
+    existing = _candidate_policy_rules(db, body)
     now = _now()
     hypothetical: List[PolicyRule] = []
     for index, rule in enumerate(body.hypothetical_rules):

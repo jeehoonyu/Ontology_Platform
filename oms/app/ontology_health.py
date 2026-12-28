@@ -428,7 +428,13 @@ def _evaluate_health(db: Session, body: OntologyHealthRequest) -> tuple[List[Dic
                  recommendation="Nothing to do unless the project means to use them; load data into the ones it needs.",
                  count=len(unused_package_types))
 
-    link_types = db.query(models.LinkType).filter(models.LinkType.project_id == body.project_id).all()
+    # With a type named, only the link types that touch it are read; the project's otherwise,
+    # streamed (R18 of GOAL_REPAIR_2026-08-23).
+    link_type_query = db.query(models.LinkType).filter(models.LinkType.project_id == body.project_id)
+    if body.object_type_id:
+        link_type_query = link_type_query.filter(or_(models.LinkType.source_object_type_id.in_(sorted(type_ids)),
+                                                     models.LinkType.target_object_type_id.in_(sorted(type_ids))))
+    link_types = list(link_type_query.yield_per(500))
     scoped_links = [link for link in link_types if not body.object_type_id or link.source_object_type_id in type_ids or link.target_object_type_id in type_ids]
     # Orphans and cardinality are counted in SQL. The run used to hold every object id
     # and every link of the project, though each check needs only counts per link type.
@@ -817,7 +823,8 @@ def simulate_object_type_policy(object_type_id: str, body: OntologyPolicySimulat
         principal=body.principal, action=body.action, resource_kind="object_type", resource_id=body.resource_id or object_type_id,
         object_type_id=object_type_id, purpose=body.purpose, context=body.context, hypothetical_rules=body.hypothetical_rules, persist=False,
     )
-    existing = db.query(platform_core.PolicyRule).filter(platform_core.PolicyRule.active == True).all()  # noqa: E712
+    evaluation = platform_core.PolicyEvaluateRequest(**request.model_dump(exclude={"hypothetical_rules", "persist"}))
+    existing = platform_core._candidate_policy_rules(db, evaluation)
     now = _now()
     hypothetical = [platform_core.PolicyRule(
         id=rule.id or f"hypothetical_{index}", display_name=rule.display_name, description=rule.description,
@@ -826,6 +833,5 @@ def simulate_object_type_policy(object_type_id: str, body: OntologyPolicySimulat
         condition=rule.condition, mask_properties=rule.mask_properties, row_filter=rule.row_filter, approval=rule.approval,
         break_glass_allowed=rule.break_glass_allowed, priority=rule.priority, active=rule.active, created_at=now, updated_at=now,
     ) for index, rule in enumerate(request.hypothetical_rules)]
-    evaluation = platform_core.PolicyEvaluateRequest(**request.model_dump(exclude={"hypothetical_rules", "persist"}))
     result = platform_core._evaluate_policy_rules(existing + hypothetical, evaluation)
     return {"object_type_id": object_type_id, "persisted": False, "decision": result, "hypothetical_rule_count": len(hypothetical)}

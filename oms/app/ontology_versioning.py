@@ -374,7 +374,9 @@ def _capture_manifest(db: Session, project_id: str, object_type_ids: Optional[Li
         models.LinkType.source_object_type_id.in_(object_ids),
         models.LinkType.target_object_type_id.in_(object_ids),
     ).order_by(models.LinkType.id).all() if object_ids else []
-    actions = db.query(models.ActionType).filter(models.ActionType.project_id == project_id).order_by(models.ActionType.id).all()
+    # Every action type of the project is in the manifest; read in batches (R18).
+    actions = list(db.query(models.ActionType).filter(models.ActionType.project_id == project_id)
+                   .order_by(models.ActionType.id).yield_per(500))
     return {
         "schema_version": 1,
         "project_id": project_id,

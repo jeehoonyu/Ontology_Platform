@@ -168,8 +168,8 @@ for extra in EVALUATIONS:
         check(measured["old"][1] >= CORPUS // 200 - 2, f"{label}: the keyset scan repeated its read per batch",
               measured["old"][1])
     if isinstance(extra["filters"], dict):
-        # A link_count filter still counts each object's links with its own statement, before
-        # and after this change; that read is left for its own change (see the regressions doc).
+        # A link_count filter counts links with one grouped statement per batch of the scan,
+        # so its shape repeats once per batch; test_decision_link_count_bounds.py bounds it.
         check(measured["new"][2] <= 6, f"{label}: no shape over the K10 ceiling", measured["new"][2])
         evaluate_before = max(evaluate_before, measured["old"][2])
         evaluate_after = max(evaluate_after, measured["new"][2])

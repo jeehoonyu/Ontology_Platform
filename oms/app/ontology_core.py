@@ -862,7 +862,8 @@ def _object_type_manager_state(db: Session, object_type_id: str) -> Dict[str, An
             "description": action.description,
             "parameter_count": len(action.parameters or {}),
         }
-        for action in db.query(models.ActionType).filter(models.ActionType.project_id == obj_type.project_id).all()
+        # Which actions reference the type is read from their rules: streamed (R18).
+        for action in db.query(models.ActionType).filter(models.ActionType.project_id == obj_type.project_id).yield_per(500)
         if _references_object_type(action.rules or {}, object_type_id) or object_type_id in str(action.id)
     ]
     link_types = [

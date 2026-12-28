@@ -267,14 +267,23 @@ def _index_dict(row: OntologyIndexDefinition) -> Dict[str, Any]:
     }
 
 
+_INDEX_STRATEGY = "BTREE_EXPRESSION_V3"
+
+
+def _index_row_id(definition: OntologyPropertyDefinition) -> str:
+    """The id of the index definition planned for a property definition."""
+    return _stable_id("index", definition.project_id, definition.object_type_id, definition.property_name,
+                      _INDEX_STRATEGY)
+
+
 def _plan_index_definition(db: Session, definition: OntologyPropertyDefinition, actor: str,
                            known: Optional[Dict[str, "OntologyIndexDefinition"]] = None) -> OntologyIndexDefinition:
     """`known` is the project's index definitions by id, read once by the caller."""
     # V3 appends the stable object id so ordered property queries can use the
     # same index for deterministic keyset pagination instead of sorting every
     # matching object. PostgreSQL can scan the pair in either direction.
-    strategy = "BTREE_EXPRESSION_V3"
-    row_id = _stable_id("index", definition.project_id, definition.object_type_id, definition.property_name, strategy)
+    strategy = _INDEX_STRATEGY
+    row_id = _index_row_id(definition)
     row = known.get(row_id) if known is not None else db.get(OntologyIndexDefinition, row_id)
     now = _now()
     if row is None:
@@ -1004,6 +1013,9 @@ def _upsert_resource(
     return row
 
 
+_COMPILE_BATCH = 500
+
+
 def materialize_semantic_definitions(
     db: Session,
     *,
@@ -1014,7 +1026,13 @@ def materialize_semantic_definitions(
 ) -> Dict[str, Any]:
     db.flush()
     selected = set(object_type_ids or [])
-    object_types = db.query(models.ObjectType).filter(models.ObjectType.project_id == project_id).order_by(models.ObjectType.id).all()
+    # Every read below is the project's, because compiling a project writes all of its
+    # definitions and a checksum over them; each is narrowed further to the named object
+    # types where some are named, and streamed in batches (R18 of GOAL_REPAIR_2026-08-23).
+    type_query = db.query(models.ObjectType).filter(models.ObjectType.project_id == project_id)
+    if selected:
+        type_query = type_query.filter(models.ObjectType.id.in_(sorted(selected)))
+    object_types = list(type_query.order_by(models.ObjectType.id).yield_per(_COMPILE_BATCH))
     if selected:
         missing = selected - {row.id for row in object_types}
         if missing:
@@ -1027,10 +1045,14 @@ def materialize_semantic_definitions(
     # lookup below was its own query: after the demo bootstrap one POST /action-types read
     # property definitions 32 times and resources once per object type (suite-cost census,
     # 2026-09-23). Unwritten rows are added to these maps as they are made.
-    known_properties = {row.id: row for row in db.query(OntologyPropertyDefinition).filter(
-        OntologyPropertyDefinition.project_id == project_id).all()}
+    # With object types named, a property definition is looked up and planned only for them:
+    # its id is derived from its type, so the named types' rows are all the pass can reach.
+    property_scope = db.query(OntologyPropertyDefinition).filter(OntologyPropertyDefinition.project_id == project_id)
+    if selected:
+        property_scope = property_scope.filter(OntologyPropertyDefinition.object_type_id.in_(sorted(selected)))
+    known_properties = {row.id: row for row in property_scope.yield_per(_COMPILE_BATCH)}
     known_resources = {(row.resource_kind, row.resource_id): row for row in db.query(OntologyResourceDefinition).filter(
-        OntologyResourceDefinition.project_id == project_id).all()}
+        OntologyResourceDefinition.project_id == project_id).yield_per(_COMPILE_BATCH)}
     type_ids = [row.id for row in object_types]
     profiles = {row.object_type_id: row for row in db.query(ontology_core.ObjectTypeProfile).filter(
         ontology_core.ObjectTypeProfile.object_type_id.in_(type_ids)).all()} if type_ids else {}
@@ -1109,7 +1131,7 @@ def materialize_semantic_definitions(
     property_query = db.query(OntologyPropertyDefinition).filter(OntologyPropertyDefinition.project_id == project_id)
     if selected:
         property_query = property_query.filter(OntologyPropertyDefinition.object_type_id.in_(selected))
-    for row in property_query.all():
+    for row in property_query.yield_per(_COMPILE_BATCH):
         # A row archived by an earlier pass is left as it is. Re-stamping it gave it an UPDATE
         # of its own shape beside the newly archived rows, which split the flush into one
         # statement per run of rows. The clock counts whole seconds, so `updated_at` is marked
@@ -1131,12 +1153,21 @@ def materialize_semantic_definitions(
             key=lambda row: row.id,
         )
         if indexed:
-            known_indexes = {row.id: row for row in db.query(OntologyIndexDefinition).filter(
-                OntologyIndexDefinition.project_id == project_id).all()}
+            # Only the index definitions these properties plan can be reached, by their ids.
+            index_ids = sorted({_index_row_id(definition) for definition in indexed})
+            known_indexes = {}
+            for start in range(0, len(index_ids), _COMPILE_BATCH):
+                known_indexes.update((row.id, row) for row in db.query(OntologyIndexDefinition).filter(
+                    OntologyIndexDefinition.project_id == project_id,
+                    OntologyIndexDefinition.id.in_(index_ids[start:start + _COMPILE_BATCH])).all())
             for definition in indexed:
                 _plan_index_definition(db, definition, actor, known=known_indexes)
 
-    for link in db.query(models.LinkType).filter(models.LinkType.project_id == project_id).order_by(models.LinkType.id).all():
+    link_query = db.query(models.LinkType).filter(models.LinkType.project_id == project_id)
+    if selected:
+        link_query = link_query.filter(or_(models.LinkType.source_object_type_id.in_(sorted(selected)),
+                                           models.LinkType.target_object_type_id.in_(sorted(selected))))
+    for link in list(link_query.order_by(models.LinkType.id).yield_per(_COMPILE_BATCH)):
         if selected and not ({link.source_object_type_id, link.target_object_type_id} & selected):
             continue
         _upsert_resource(
@@ -1157,7 +1188,8 @@ def materialize_semantic_definitions(
         )
         counts["dependencies"] += 1
 
-    for action in db.query(models.ActionType).filter(models.ActionType.project_id == project_id).order_by(models.ActionType.id).all():
+    action_query = db.query(models.ActionType).filter(models.ActionType.project_id == project_id)
+    for action in list(action_query.order_by(models.ActionType.id).yield_per(_COMPILE_BATCH)):
         target_types = sorted({str(item.get("object_type_id")) for item in (action.rules or {}).get("object_mutations", []) if item.get("object_type_id")})
         if selected and target_types and not (set(target_types) & selected):
             continue
@@ -1174,11 +1206,11 @@ def materialize_semantic_definitions(
         "revision_id": revision_id,
         "properties": [
             {"object_type_id": row.object_type_id, "name": row.property_name, "type": row.base_type, "required": row.required, "status": row.status}
-            for row in db.query(OntologyPropertyDefinition).filter(OntologyPropertyDefinition.project_id == project_id).order_by(OntologyPropertyDefinition.object_type_id, OntologyPropertyDefinition.position).all()
+            for row in db.query(OntologyPropertyDefinition).filter(OntologyPropertyDefinition.project_id == project_id).order_by(OntologyPropertyDefinition.object_type_id, OntologyPropertyDefinition.position).yield_per(_COMPILE_BATCH)
         ],
         "resources": [
             {"kind": row.resource_kind, "id": row.resource_id, "version": row.version, "status": row.status}
-            for row in db.query(OntologyResourceDefinition).filter(OntologyResourceDefinition.project_id == project_id).order_by(OntologyResourceDefinition.resource_kind, OntologyResourceDefinition.resource_id).all()
+            for row in db.query(OntologyResourceDefinition).filter(OntologyResourceDefinition.project_id == project_id).order_by(OntologyResourceDefinition.resource_kind, OntologyResourceDefinition.resource_id).yield_per(_COMPILE_BATCH)
         ],
     }
     checksum = hashlib.sha256(json.dumps(canonical, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()

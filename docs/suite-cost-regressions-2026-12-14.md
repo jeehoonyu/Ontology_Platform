@@ -135,9 +135,14 @@ Looked at and left on 25 December:
   `POST /logic-functions/{logic_id}/run` and `POST /scenarios/asset-reliability/run-triage`:
   the repeat is SQLite schema introspection (`PRAGMA table_info`, `sqlite_master`).
 - Found while testing, not in the census: a `link_count` filter on `POST /decision/evaluate`
-  counts each object's links with its own statement (2,769 statements for 3,000 objects). It
-  did so before this change too. Batching it means counting links per batch of objects in the
-  scope scan; left for its own change.
+  counted each object's links with its own statement (2,769 statements for 3,000 objects). It
+  did so before this change too. **Fixed 2026-12-28 (G3 of PLAN_EVALS_ROUND_2026-12-28):** the
+  scope scan reads its rows in batches and counts each batch's links with one grouped statement
+  per `link_count` expression (a UNION of the two ends, so a self-link counts once). One
+  outgoing filter over 3,000 objects now makes 11 statements in all, from 2,774; the evaluation
+  is the per-object one in every case `oms/test_decision_link_count_bounds.py` tries (both
+  directions and either, with and without a link type, nested under and/or/not, inactive
+  objects included or not). Scoring the kept objects still counts per object, at most `limit`.
 
 
 ## New over the ceiling, 2026-12-25 (plan item A1)
