@@ -36,6 +36,7 @@ from . import (
     ontology_core,
     aip_agents,
     aip_evals,
+    aip_eval_runs,
     aip_document,
     datasets_ext,
     workshop_runtime,
@@ -281,6 +282,7 @@ for _ext_module in (
     ontology_core,
     aip_agents,
     aip_evals,
+    aip_eval_runs,
     aip_document,
     datasets_ext,
     workshop_runtime,
@@ -2709,6 +2711,7 @@ def create_eval_suite(
         _not_found("AgentDefinition", suite.target_agent_id)
     if target_agent.project_id != suite.project_id:
         raise HTTPException(status_code=403, detail="Eval suite target agent belongs to another project")
+    aip_eval_runs.settings(suite.criteria, suite.cases)  # mode, iterations, objectives (N2)
 
     now = now_ts()
     db_model = models.EvalSuite(**suite.model_dump(), created_at=now, updated_at=now)
@@ -2753,6 +2756,9 @@ def run_eval_suite(
         _not_found("AgentDefinition", suite.target_agent_id)
     if agent.project_id != suite.project_id:
         raise HTTPException(status_code=409, detail="Eval suite target agent no longer belongs to the suite project")
+    run_settings = aip_eval_runs.settings(suite.criteria, suite.cases)
+    if run_settings["mode"] == "model":
+        return aip_eval_runs.run_model_suite(db, suite, agent, principal, run_settings)
 
     run_id = str(uuid.uuid4())
     results = []
@@ -2822,7 +2828,8 @@ def list_eval_runs(suite_id: Optional[str] = None, project_id: Optional[str] = N
         accessible = tenancy.accessible_project_ids(db, principal, "view")
         if accessible is not None:
             query = query.filter(models.EvalRun.project_id.in_(accessible)) if accessible else query.filter(models.EvalRun.id == "__none__")
-    return query.order_by(models.EvalRun.created_at.desc()).all()
+    masks: dict = {}
+    return [aip_eval_runs.serialize(db, principal, row, masks) for row in query.order_by(models.EvalRun.created_at.desc()).all()]
 
 
 @app.get("/audit-logs", response_model=List[schemas.AuditLog])

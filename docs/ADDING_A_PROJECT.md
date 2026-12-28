@@ -452,6 +452,70 @@ it is then sent no `tools`, the system message describes the tools and asks for 
 a reply that is neither is taken as the answer. A replay provider with `source_provider_id` takes
 its source's mode. `python oms/test_model_recordings.py` runs all of this.
 
+## Evaluate an agent
+
+An eval suite runs prompts against an agent and grades what it did (N2 to N4 of
+[PLAN_EVALS_ROUND_2026-12-28](PLAN_EVALS_ROUND_2026-12-28.md)). Without settings a suite scores
+the keyword planner, as it always has. With `"criteria": {"mode": "model"}` each case runs through
+the agent's model path, the same one `/aip/agents/{id}/invoke` and Assist use, so the agent needs a
+provider that calls out (above); a run without one answers 422.
+
+```json
+POST /eval-suites
+{"id": "late-shipments", "project_id": "depot", "display_name": "Late shipments",
+ "target_agent_id": "dispatcher",
+ "criteria": {"mode": "model", "iterations": 3,
+              "objectives": [{"metric": "pass_rate", "threshold": 0.9},
+                             {"metric": "min_pass_rate", "threshold": 0.66}]},
+ "cases": [{"id": "flag-late", "prompt": "Flag the shipments that are late",
+            "expect_tools": ["search_objects", "propose_action"],
+            "forbid_tools": ["run_function"],
+            "expect_tool_args": {"search_objects": {"object_type_id": "shipment", "filters": {"status": "late"}}},
+            "expect_proposed_action": {"action_type_id": "flag_shipment", "parameters": {"shipment_id": "s-17"}},
+            "citations_from_tools": {"min_citations": 1},
+            "expect_answer_contains": "s-17",
+            "graders": [{"id": "judge", "type": "llm_judge", "judge_provider_id": "local-llama", "path": "answer",
+                         "rubric": "Names every late shipment and proposes flagging it.", "threshold": 4}]}]}
+```
+
+- `iterations` (1 to 20) repeats each case, so a case has a pass rate. A run makes at most 200
+  model calls (cases × iterations, plus one per model judge per iteration); a suite that would
+  make more is refused with 422 when it is created and when it runs.
+- An iteration passes when every expectation holds: `expect_tools` were called (a refused call
+  counts: the model made it), `forbid_tools` were not, some call's arguments contain each
+  `expect_tool_args` subset, a proposal matches each `expect_proposed_action` (type, and a
+  parameter subset), every id the answer cites in square brackets was returned by a tool
+  (`citations_from_tools`), the answer contains (`expect_answer_contains`) or does not contain
+  (`forbid_answer_contains`) the given text, and each `aip_evals` grader passes over
+  `{answer, tool_calls, proposed_actions, citations}`. The keyword suites' `expected_actions`
+  and `expected_context_object_types` (types a successful tool call read) work too. A filter
+  value on a sensitive property is graded as `***`, as it is stored.
+- The run's `score` is the mean pass rate × 100. Its `status` is `PASSED` when every objective is
+  met (`pass_rate`: the mean of the cases' pass rates; `min_pass_rate`: the lowest case's;
+  `mean_judge_score`: the mean model-judge score, 1 to 5), or, with no objectives, when every case
+  passed every iteration; otherwise `FAILED`.
+- A run is a sandbox: `propose_action` validates the proposal as usual, records it in the run and
+  returns a `sandbox_proposal_id` to the model. No approval request is opened and nothing is
+  written; the agent's own run history lists the proposal with `policy_decision: "SANDBOXED"`.
+- `llm_judge` with a `judge_provider_id` asks that gateway provider (in the suite's project; the
+  caller needs `execute` there) to score the answer from 1 to 5 against `rubric` (and `expected`,
+  if given), and passes at `threshold` (default 3). Each call is a gateway run. A judge is not sent
+  an answer written from raw sensitive values unless its provider allows sensitive context.
+  Without a provider, `llm_judge` (and `llm_as_judge`, `rubric`) is the old keyword-overlap
+  stand-in, kept so existing suites score as before; its result now says
+  `"type": "keyword_overlap"` and `"requested_type": "llm_judge"`, and `keyword_overlap` is its
+  own grader name. `/aip/evals/grade`, `grade-one` and `grade-logic` accept the same judge.
+
+Read results with `GET /eval-runs/{id}` (the run's `summary` and, in `results`, one record per case
+with its `pass_rate`, `check_pass_rates` and each iteration's answer, tool calls, proposals,
+`gateway_run_id`, `agent_run_id`, checks and the reasons it failed), `GET /eval-suites/{id}/runs`
+(newest first, `?limit=`), and `GET /eval-runs/{a}/compare/{b}` (two runs of one suite: each case's
+pass-rate delta, whether its verdict changed, which checks changed, and the `fixed` and `regressed`
+cases). A run of another project reads as not found. A reader without `view_sensitive` reads a run
+as an agent's runs are read: when the model read raw sensitive values, the answer, the proposals'
+parameters and the details of the text checks are hidden, and the verdicts stay.
+`python oms/test_eval_model_runs.py` runs all of this against a fake model server.
+
 ## Bring your own prediction model
 
 Training (`POST /modeling/objectives/{id}/train`, `execute`) may name an HTTP endpoint instead

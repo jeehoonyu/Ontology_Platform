@@ -765,7 +765,10 @@ def _agent_provider(db: Session, agent, cfg) -> tuple:
 
 
 def _invoke_with_model(db: Session, agent, cfg, body: InvokeRequest, *, principal: Principal, provider,
-                       tools: List[Dict[str, Any]], retrieval_cfg: Dict[str, Any]) -> Dict[str, Any]:
+                       tools: List[Dict[str, Any]], retrieval_cfg: Dict[str, Any],
+                       sandbox: Any = None) -> Dict[str, Any]:
+    """`sandbox` (an `ontology_tools.EvalSandbox`, from an eval run) records proposals instead
+    of opening approval requests (N3 of PLAN_EVALS_ROUND_2026-12-28)."""
     from . import model_gateway, ontology_tools
 
     project_id = agent.project_id
@@ -782,7 +785,7 @@ def _invoke_with_model(db: Session, agent, cfg, body: InvokeRequest, *, principa
     ctx = ontology_tools.ToolContext(
         db=db, principal=principal, mask=mask, projects={project_id},
         object_types=object_types or None, action_types=action_types or None,
-        origin=f"agent {agent.id}", allowed_tools=allowed_tools,
+        origin=f"agent {agent.id}", allowed_tools=allowed_tools, sandbox=sandbox,
     )
     retrieval = _agent_retrieval(db, agent, retrieval_cfg, mask)
     system = "\n\n".join(part for part in (
@@ -812,11 +815,12 @@ def _invoke_with_model(db: Session, agent, cfg, body: InvokeRequest, *, principa
             decision = "DENIED" if result.get("status") in (403, 429) or call.get("skipped") else "ERROR"
             denied += decision == "DENIED"
         elif call["name"] == "propose_action":
-            decision = "APPROVAL_REQUIRED"
+            decision = "SANDBOXED" if result.get("sandbox") else "APPROVAL_REQUIRED"
             proposed_actions.append({
                 "action_type_id": result["action_type_id"], "parameters": result["parameters"],
                 "requires_approval": True, "policy_decision": decision,
-                "approval_request_id": result["approval_request_id"], "executed": False,
+                "approval_request_id": result.get("approval_request_id"), "executed": False,
+                **({"sandbox_proposal_id": result["sandbox_proposal_id"]} if result.get("sandbox") else {}),
             })
         else:
             decision = "ALLOWED"
@@ -833,7 +837,7 @@ def _invoke_with_model(db: Session, agent, cfg, body: InvokeRequest, *, principa
                      "sensitive_context": outcome["sensitive_context"]}
     policy_summary = {
         "decision": "DENIED" if denied else ("APPROVAL_REQUIRED" if proposed_actions else "ALLOWED"),
-        "approval_requests": len(proposed_actions),
+        "approval_requests": len([item for item in proposed_actions if item.get("approval_request_id")]),
         "proposed_actions": len(proposed_actions),
         "denied_tools": denied,
         "direct_mutations": 0,

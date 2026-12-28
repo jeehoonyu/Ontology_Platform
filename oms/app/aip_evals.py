@@ -12,9 +12,14 @@ Pass 4 (this revision) adds documented AIP Evals graders that score a *similarit
   * ``levenshtein`` / ``edit_distance`` — normalized edit-distance similarity in [0,1].
   * ``set_match`` / ``array_match`` — precision / recall / F1 over an expected vs.
     actual set (Foundry's "object set contains" / fuzzy comparison family).
-  * ``llm_judge`` — a *deterministic mock* of Foundry's LLM-as-judge / rubric grader:
-    scores 1-5 from keyword (词) overlap between an expected reference and the actual
-    text (no network; reproducible).
+  * ``keyword_overlap`` — a deterministic rubric stand-in: scores 1-5 from keyword (词)
+    overlap between an expected reference and the actual text (no network; reproducible).
+  * ``llm_judge`` — with a ``judge_provider_id``, a real LLM-as-a-judge: the named gateway
+    provider (in the same project, caller needs ``execute``) reads a rubric and the answer
+    and returns a 1-5 score with a reason (N4 of PLAN_EVALS_ROUND_2026-12-28;
+    ``aip_eval_runs.make_judge``). Without one, ``llm_judge``, ``llm_as_judge`` and ``rubric``
+    are the keyword-overlap stand-in, as they always were, and their result says so
+    (``type: keyword_overlap``, ``requested_type``, ``metrics.method``).
 
 Experiments mirror Foundry's grid-search: given a ``param_grid`` of {name: [values]},
 produce the Cartesian product of configurations; each configuration is scored by an
@@ -179,16 +184,33 @@ def _llm_judge_score(expected: Any, actual: Any) -> Dict[str, Any]:
     score = max(1, min(5, score))
     matched = sorted(exp_tokens & act_tokens)
     return {
+        "method": "keyword_overlap",
         "score": score,
         "max_score": 5,
         "overlap": round(overlap, 4),
         "matched_keywords": matched,
-        "reason": f"keyword/词 overlap (jaccard) {round(overlap, 4)} -> rubric score {score}/5",
+        "reason": f"keyword overlap (jaccard) {round(overlap, 4)} -> score {score}/5; not a language model",
     }
 
 
-def _grade_one(grader: Dict[str, Any], actual: Any) -> Dict[str, Any]:
+# Grader names that, without a `judge_provider_id`, mean the keyword-overlap stand-in. Suites
+# written before N4 say `llm_judge` and keep the score they had; the result names the method.
+KEYWORD_JUDGE_ALIASES = frozenset({"llm_judge", "llm_as_judge", "rubric"})
+
+
+def is_model_judge(grader: Any) -> bool:
+    """A grader that asks a model: an `llm_judge` (or alias) naming a `judge_provider_id`."""
+    return (isinstance(grader, dict) and grader.get("type") in KEYWORD_JUDGE_ALIASES
+            and bool(grader.get("judge_provider_id")))
+
+
+def _grade_one(grader: Dict[str, Any], actual: Any, judge: Optional[Any] = None) -> Dict[str, Any]:
+    """`judge(grader, value)`, when given, answers a model judge (`is_model_judge`) with
+    `{"passed", "score", "detail", "metrics"}`; without one such a grader fails and says why."""
     gtype = grader.get("type")
+    requested_type = None
+    if gtype in KEYWORD_JUDGE_ALIASES and not grader.get("judge_provider_id"):
+        requested_type, gtype = gtype, "keyword_overlap"
     value = _dig(actual, grader.get("path"))
     passed = False
     detail = ""
@@ -228,19 +250,30 @@ def _grade_one(grader: Dict[str, Any], actual: Any) -> Dict[str, Any]:
             passed = score >= threshold
             metrics = m
             detail = f"{metric}={score} threshold={threshold}"
-        elif gtype in ("llm_judge", "llm_as_judge", "rubric"):
+        elif gtype == "keyword_overlap":
             j = _llm_judge_score(grader.get("expected"), value)
-            min_score = int(grader.get("min_score", 3))
+            min_score = int(grader.get("min_score", grader.get("threshold", 3)))
             score = j["score"]
             passed = j["score"] >= min_score
             metrics = j
             detail = j["reason"]
+        elif gtype in KEYWORD_JUDGE_ALIASES:
+            if judge is None:
+                detail = "judge_provider_id is graded only in an eval suite run or /aip/evals/grade, grade-one and grade-logic"
+            else:
+                verdict = judge(grader, value)
+                passed = bool(verdict.get("passed"))
+                score = verdict.get("score")
+                metrics = verdict.get("metrics")
+                detail = verdict.get("detail", "")
         else:
             detail = f"unknown grader type '{gtype}'"
     except Exception as exc:  # graders never crash the run
         detail = f"error: {exc}"
-    out = {"id": grader.get("id", gtype), "type": gtype, "passed": bool(passed),
+    out = {"id": grader.get("id", requested_type or gtype), "type": gtype, "passed": bool(passed),
            "actual": value if not isinstance(value, (dict, list)) else "<structured>", "detail": detail}
+    if requested_type:
+        out["requested_type"] = requested_type
     if score is not None:
         out["score"] = score
     if metrics is not None:
@@ -267,8 +300,8 @@ def _num_cmp(left: Any, op: str, right: Any) -> bool:
     return False
 
 
-def _grade_all(graders: List[Dict[str, Any]], actual: Any) -> Dict[str, Any]:
-    results = [_grade_one(g, actual) for g in graders]
+def _grade_all(graders: List[Dict[str, Any]], actual: Any, judge: Optional[Any] = None) -> Dict[str, Any]:
+    results = [_grade_one(g, actual, judge) for g in graders]
     passed = sum(1 for r in results if r["passed"])
     total = len(results)
     scores = [r["score"] for r in results if r.get("score") is not None]
@@ -340,12 +373,15 @@ def grader_types():
     return {"grader_types": ["exact_match", "contains", "regex", "not_null", "in_set",
                              "length", "numeric", "json_path_equals",
                              "levenshtein", "edit_distance",
-                             "set_match", "array_match",
+                             "set_match", "array_match", "keyword_overlap",
                              "llm_judge", "llm_as_judge", "rubric"],
             "scoring_graders": {
                 "levenshtein": "normalized edit-distance similarity in [0,1]; passes when >= threshold (default 0.8)",
                 "set_match": "precision/recall/F1 over expected vs actual sets; passes when chosen metric (default f1) >= threshold (default 1.0)",
-                "llm_judge": "deterministic mock LLM-as-judge: 1-5 rubric score from keyword/词 overlap; passes when score >= min_score (default 3)",
+                "keyword_overlap": "deterministic stand-in, not a model: 1-5 score from keyword/词 overlap with `expected`; passes when score >= min_score (default 3)",
+                "llm_judge": ("with judge_provider_id: a gateway provider in the same project (caller needs execute) reads `rubric` "
+                              "(and `expected`, if given) and the answer and returns a 1-5 score with a reason; passes when score >= "
+                              "threshold (default 3). Without judge_provider_id: keyword_overlap, and the result says so"),
             },
             "notes": "Each grader takes an optional dotted `path` into the actual result; scoring graders also attach `score`/`metrics`."}
 
@@ -353,7 +389,7 @@ def grader_types():
 @router.post("/aip/evals/grade")
 def grade(body: GradeRequest, principal: Principal = Depends(require_permission("execute")), db: Session = Depends(get_db)):
     tenancy.assert_project_permission(db, principal, body.project_id, "execute")
-    graded = _grade_all(body.graders, body.actual)
+    graded = _grade_all(body.graders, body.actual, _judge_for(db, principal, body.project_id, body.graders))
     run = AipEvalRun(id=uuid.uuid4().hex, project_id=body.project_id, target="actual", total=graded["metrics"]["total"],
                      passed=graded["metrics"]["passed"], pass_rate=graded["metrics"]["pass_rate"],
                      results=graded["results"], created_at=_now())
@@ -373,7 +409,7 @@ def grade_one(body: GradeOneRequest, principal: Principal = Depends(require_perm
     grader.update(body.options or {})
     if body.expected is not None and "expected" not in grader:
         grader["expected"] = body.expected
-    result = _grade_one(grader, body.actual)
+    result = _grade_one(grader, body.actual, _judge_for(db, principal, body.project_id, [grader]))
     run = AipEvalRun(id=uuid.uuid4().hex, project_id=body.project_id, target="actual", total=1,
                      passed=1 if result["passed"] else 0,
                      pass_rate=1.0 if result["passed"] else 0.0,
@@ -385,6 +421,17 @@ def grade_one(body: GradeOneRequest, principal: Principal = Depends(require_perm
                                   payload={"project_id": body.project_id, "grader": body.grader, "passed": result["passed"]}))
     db.commit()
     return {"run_id": run.id, "result": result}
+
+
+def _judge_for(db: Session, principal: Principal, project_id: str, graders: List[Any]) -> Optional[Any]:
+    """A model judge for the request's graders, or None when none asks a model. Each named
+    provider must be in `project_id`; an outside one reads as not found."""
+    if not any(is_model_judge(g) for g in graders):
+        return None
+    from . import aip_eval_runs
+
+    aip_eval_runs.check_judge_providers(db, project_id, graders)
+    return aip_eval_runs.make_judge(db, principal, project_id)
 
 
 def _format_actual(actual: Any, params: Dict[str, Any]) -> Any:
@@ -480,11 +527,12 @@ def grade_logic(body: GradeLogicRequest, principal: Principal = Depends(require_
     # Graded as the caller reads: a masked value fails its grader, so a grade cannot answer it.
     # A stored run's results are read by no route; `GET /aip/evals/runs` returns its metrics. R16.
     mask = property_masking.for_principal(db, principal, project_ids=[fn.project_id])
+    judge = _judge_for(db, principal, fn.project_id, [g for case in body.cases for g in case.graders])
     for case in body.cases:
         run_result = runtime.execute_logic_blocks(db, logic_function=fn, inputs=case.inputs, mask=mask, principal=principal,
                                                   use_models=body.use_models)
         actual = {"outputs": run_result["outputs"], "proposed_actions": run_result["proposed_actions"]}
-        graded = _grade_all([g if isinstance(g, dict) else g.dict() for g in case.graders], actual)
+        graded = _grade_all([g if isinstance(g, dict) else g.dict() for g in case.graders], actual, judge)
         total += graded["metrics"]["total"]
         passed += graded["metrics"]["passed"]
         case_results.append({"case_id": case.id, "inputs": case.inputs, **graded})

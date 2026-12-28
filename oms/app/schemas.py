@@ -679,6 +679,10 @@ class EvalRun(BaseModel):
     suite_id: str
     status: str
     score: int
+    # "keyword" (the planner) or "model" (the agent's model path); a model run's `summary` holds
+    # its pass rate, objectives and status (N2 of PLAN_EVALS_ROUND_2026-12-28).
+    mode: str = "keyword"
+    summary: Optional[Dict[str, Any]] = None
     results: List[Dict[str, Any]] = Field(default_factory=list)
     created_at: int
     completed_at: Optional[int] = None

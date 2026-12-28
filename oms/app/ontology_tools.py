@@ -17,7 +17,8 @@ reads as not found or is refused, exactly as the same request from the caller wo
   aggregate        count, sum, avg, min or max over a type, optionally grouped
   run_function     an ontology function (`/ontology-functions`), read-only; needs `execute`, as the route does
   propose_action   stages an approval request (`/approvals`) for a person to decide; it
-                   never applies an action
+                   never applies an action. In an eval run's sandbox (`EvalSandbox`) it only
+                   records the proposal and returns a sandbox id
 
 Results are compact JSON that name object, function and approval ids, so an answer can cite
 them. `execute` never raises for a tool's own failure: it returns `{"error": ...}` with
@@ -194,6 +195,15 @@ class ToolRefused(Exception):
 
 
 @dataclass
+class EvalSandbox:
+    """An eval run's sandbox (N3 of PLAN_EVALS_ROUND_2026-12-28): `propose_action` validates as
+    usual, then records the proposal here and returns a sandbox id instead of opening an
+    approval request. Nothing is written."""
+    run_id: str
+    proposals: List[Dict[str, Any]] = field(default_factory=list)
+
+
+@dataclass
 class ToolContext:
     """Who a tool call runs as and where it may reach.
 
@@ -209,6 +219,7 @@ class ToolContext:
     action_types: Optional[Set[str]] = None
     origin: str = "tool"
     allowed_tools: Optional[Set[str]] = None
+    sandbox: Optional[EvalSandbox] = None
     _checked: Dict[tuple, bool] = field(default_factory=dict)
 
     @property
@@ -675,6 +686,8 @@ def _propose_action(ctx: ToolContext, args: Dict[str, Any]) -> Dict[str, Any]:
     except HTTPException as exc:
         raise ToolRefused(403, "A proposed parameter holds a masked value", detail=exc.detail) from exc
     reason = str(args.get("reason") or "")[:1000]
+    if ctx.sandbox is not None:
+        return _sandbox_proposal(ctx, action, project, parameters, reason)
     approval_id = uuid.uuid4().hex
     now = int(time.time())
     ctx.db.add(models_action.ApprovalRequest(
@@ -698,6 +711,17 @@ def _propose_action(ctx: ToolContext, args: Dict[str, Any]) -> Dict[str, Any]:
             "parameters": parameters, "executed": False,
             "requires_approval": True,
             "next_step": "A person approves or rejects it at POST /approvals/{id}/decision; approval does not run it."}
+
+
+def _sandbox_proposal(ctx: ToolContext, action: Any, project: str, parameters: Dict[str, Any],
+                      reason: str) -> Dict[str, Any]:
+    sandbox_id = f"sandbox_{uuid.uuid4().hex}"
+    ctx.sandbox.proposals.append({"sandbox_proposal_id": sandbox_id, "action_type_id": action.id,
+                                  "project_id": project, "parameters": parameters, "reason": reason})
+    return {"sandbox_proposal_id": sandbox_id, "approval_request_id": None, "status": "SANDBOXED",
+            "sandbox": True, "action_type_id": action.id, "display_name": action.display_name,
+            "project_id": project, "parameters": parameters, "executed": False, "requires_approval": True,
+            "next_step": "An eval run's sandbox recorded the proposal; no approval request was created."}
 
 
 _DISPATCH: Dict[str, Callable[[ToolContext, Dict[str, Any]], Dict[str, Any]]] = {
@@ -729,6 +753,9 @@ def citations(name: str, result: Dict[str, Any]) -> List[Dict[str, str]]:
         found.append({"type": "ontology_function", "id": str(result["function_id"])})
     if name == "propose_action" and result.get("approval_request_id"):
         found.append({"type": "approval_request", "id": str(result["approval_request_id"])})
+        found.append({"type": "action_type", "id": str(result.get("action_type_id"))})
+    if name == "propose_action" and result.get("sandbox_proposal_id"):
+        found.append({"type": "sandbox_proposal", "id": str(result["sandbox_proposal_id"])})
         found.append({"type": "action_type", "id": str(result.get("action_type_id"))})
     return found
 
