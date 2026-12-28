@@ -56,6 +56,32 @@ export function grantMarking(markingId: string, principal: string): Promise<Mark
   return postJson<MarkingGrant>(`/markings/${encodeURIComponent(markingId)}/grant`, { principal });
 }
 
+/** Every grant on one marking: who holds which permission (`*` is a full grant). */
+export function listMarkingGrants(markingId: string): Promise<MarkingGrant[]> {
+  return api<MarkingGrant[]>(`/markings/${encodeURIComponent(markingId)}/grants`);
+}
+
+/**
+ * Revokes one grant; needs `manage` on the marking. The server answers 409 rather than remove the
+ * marking's last manager grant, so a marking is never left with no one to govern it.
+ */
+export function revokeMarkingGrant(markingId: string, grantId: string): Promise<{ revoked: string; marking_id: string }> {
+  return api<{ revoked: string; marking_id: string }>(
+    `/markings/${encodeURIComponent(markingId)}/grants/${encodeURIComponent(grantId)}`, { method: "DELETE" });
+}
+
+/**
+ * Names the first manager of a marking that has none (a platform-wide administrator only; 403
+ * otherwise, 409 once it has one). An empty principal makes the caller its manager.
+ */
+export function bootstrapMarkingManager(markingId: string, principal: string): Promise<MarkingGrant> {
+  return postJson<MarkingGrant>(`/markings/${encodeURIComponent(markingId)}/bootstrap-manager`,
+    principal.trim() ? { principal: principal.trim() } : {});
+}
+
+/** The permissions that make a grant a manager's, as the server's MANAGER_PERMISSIONS. */
+export const MARKING_MANAGER_PERMISSIONS = ["manage", "*"];
+
 // Applied as the signed-in caller, who needs APPLY on the marking (R15).
 export function assignResourceMarking(body: {
   resource_type?: string;

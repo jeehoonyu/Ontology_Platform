@@ -165,6 +165,38 @@ r = client.delete(f"/markings/m1/grants/{alice_manage}")
 check(r.status_code == 409, "revoking the last manager -> 409")
 check(holds("alice", "m1", "manage"), "alice still manages m1")
 
+print("== Two managers revoking each other at once leave one (F1, PLAN_EVALS_ROUND_2026-12-28) ==")
+db = SessionLocal()
+try:
+    db.add(SD.Marking(id="m-race", display_name="Race", category="PII", created_at=1))
+    db.add(SD.MarkingGrant(id="g-race-alice", marking_id="m-race", principal="alice", permission="manage", created_at=1))
+    db.add(SD.MarkingGrant(id="g-race-bob", marking_id="m-race", principal="bob", permission="manage", created_at=1))
+    db.commit()
+    stale = list(SD._manager_grants(db, "m-race"))
+    db.expunge_all()
+finally:
+    db.close()
+# Bob's request revoked alice and committed while alice's request was between its checks: alice's
+# saw two managers and her own manage. Her revoke of bob must not leave the marking with none.
+db = SessionLocal()
+try:
+    db.delete(db.get(SD.MarkingGrant, "g-race-alice"))
+    db.commit()
+finally:
+    db.close()
+real_grants, real_require = SD._manager_grants, SD._require_manage
+SD._manager_grants = lambda _db, marking_id: stale if marking_id == "m-race" else real_grants(_db, marking_id)
+SD._require_manage = lambda *_args: None
+try:
+    as_caller("alice")
+    r = client.delete("/markings/m-race/grants/g-race-bob")
+finally:
+    SD._manager_grants, SD._require_manage = real_grants, real_require
+check(r.status_code == 409, "the revoke that would leave no manager is refused after its delete is written -> 409")
+check(holds("bob", "m-race", "manage"), "bob still manages m-race")
+check(not [a for a in audits("security.marking.grant_revoked") if a.subject_id == "g-race-bob"],
+      "the refused revoke left no audit row behind")
+
 print("== Upgrade path: an old marking with no manager ==")
 db = SessionLocal()
 try:

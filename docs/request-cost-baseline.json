@@ -1,8 +1,8 @@
 {
   "provenance": {
-    "recorded_at": "2026-12-25T01:53:29Z",
+    "recorded_at": "2026-12-28T05:35:05Z",
     "stale_after": "migration head",
-    "migration_head": "0077_spt_snapshot_project"
+    "migration_head": "0079_agent_versions"
   },
   "note": "Per-request database round-trips. Written by oms/audit_request_cost.py --write-baseline.",
   "repeat_ceiling": 6,
@@ -648,8 +648,8 @@
       "worst_repeat": 0
     },
     "/project/export": {
-      "distinct_shapes": 138,
-      "queries": 139,
+      "distinct_shapes": 139,
+      "queries": 140,
       "worst_repeat": 2
     },
     "/project/readiness": {
@@ -658,8 +658,8 @@
       "worst_repeat": 4
     },
     "/project/validate": {
-      "distinct_shapes": 162,
-      "queries": 169,
+      "distinct_shapes": 163,
+      "queries": 170,
       "worst_repeat": 4
     },
     "/projects": {
@@ -793,8 +793,8 @@
       "worst_repeat": 2
     },
     "/ui-state/validation": {
-      "distinct_shapes": 162,
-      "queries": 169,
+      "distinct_shapes": 163,
+      "queries": 170,
       "worst_repeat": 4
     },
     "/ui-state/walkthrough": {
@@ -918,8 +918,8 @@
       "worst_repeat": 0
     },
     "POST /events/publish": {
-      "distinct_shapes": 19,
-      "queries": 35,
+      "distinct_shapes": 18,
+      "queries": 34,
       "worst_repeat": 3
     },
     "POST /events/subscriptions": {
@@ -938,8 +938,8 @@
       "worst_repeat": 0
     },
     "POST /governance/scan": {
-      "distinct_shapes": 14,
-      "queries": 22,
+      "distinct_shapes": 13,
+      "queries": 21,
       "worst_repeat": 2
     },
     "POST /imports/csv": {
@@ -968,8 +968,8 @@
       "worst_repeat": 2
     },
     "POST /jobs": {
-      "distinct_shapes": 12,
-      "queries": 12,
+      "distinct_shapes": 11,
+      "queries": 11,
       "worst_repeat": 0
     },
     "POST /jobs/claim": {
@@ -1049,8 +1049,8 @@
     },
     "POST /osdk/generate-client": {
       "distinct_shapes": 4,
-      "queries": 5,
-      "worst_repeat": 2
+      "queries": 4,
+      "worst_repeat": 0
     },
     "POST /outbound-applications": {
       "distinct_shapes": 7,
@@ -1064,11 +1064,11 @@
     },
     "POST /pipeline-builder/workers/run-next": {
       "distinct_shapes": 55,
-      "queries": 88,
+      "queries": 87,
       "scale": {
         "queries": [
-          88,
-          88
+          87,
+          87
         ],
         "rows": [
           25,
@@ -1083,8 +1083,8 @@
       "worst_repeat": 2
     },
     "POST /policies/evaluate": {
-      "distinct_shapes": 21,
-      "queries": 37,
+      "distinct_shapes": 20,
+      "queries": 36,
       "worst_repeat": 3
     },
     "POST /policies/simulate": {

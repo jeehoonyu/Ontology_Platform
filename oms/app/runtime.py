@@ -14,7 +14,7 @@ from sqlalchemy import (Float, and_, case, cast, func, literal, null, or_, type_
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Session
 
-from . import models, models_action, templating
+from . import models, models_action, templating, type_hierarchy
 from .geo_bounds import bounds_of
 
 
@@ -2088,17 +2088,16 @@ def validate_link_instance_candidate(
     target: models.ObjectInstance,
     exclude_link_id: Optional[str] = None,
     holders: Optional[Dict[str, Dict[str, set]]] = None,
+    ancestry: Optional[type_hierarchy.Ancestry] = None,
 ) -> List[str]:
-    """`holders`, when given, is `link_end_holders` for the batch the caller is checking."""
-    errors: List[str] = []
-    if source.object_type_id != link_type.source_object_type_id:
-        errors.append(
-            f"Source object '{source.id}' has type '{source.object_type_id}', expected '{link_type.source_object_type_id}'"
-        )
-    if target.object_type_id != link_type.target_object_type_id:
-        errors.append(
-            f"Target object '{target.id}' has type '{target.object_type_id}', expected '{link_type.target_object_type_id}'"
-        )
+    """`holders`, when given, is `link_end_holders` for the batch the caller is checking, and
+    `ancestry` the batch's `type_hierarchy.Ancestry`, so a batch reads the hierarchy once.
+
+    An end takes an object of the end's type or of a type below it in the link type's project
+    (F2); an exact match reads nothing."""
+    if ancestry is None:
+        ancestry = type_hierarchy.Ancestry(db, link_type.project_id)
+    errors: List[str] = type_hierarchy.link_end_errors(ancestry, link_type, source, target)
 
     cardinality = (link_type.cardinality or "MANY_TO_MANY").upper()
 
@@ -2490,6 +2489,11 @@ def hydrate_links(
     holders = link_end_holders(
         db, link_type, [source_id for source_id, _ in pairs], [target_id for _, target_id in pairs],
     )
+    # The types of the records' objects that are not the link type's ends exactly: their parents
+    # are read once for the batch, level by level, so a subtype end costs no read per record (F2).
+    ancestry = type_hierarchy.Ancestry(db, link_type.project_id)
+    ancestry.load({row.object_type_id for row in objects_by_id.values()}
+                  - {link_type.source_object_type_id, link_type.target_object_type_id})
 
     for record in records:
         source_id = record.get(source_field)
@@ -2512,6 +2516,7 @@ def hydrate_links(
             target=target,
             exclude_link_id=link_id,
             holders=holders,
+            ancestry=ancestry,
         )
         if link_errors:
             skipped += 1
@@ -2992,6 +2997,27 @@ def validate_ontology_integrity(db: Session, project_id: Optional[str] = None) -
     saved_object_sets = {item.id: item for item in project_rows(models.SavedObjectSet)}
     map_layers = {item.id: item for item in project_rows(models.MapLayerDefinition)}
 
+    # Each object type's schema is resolved once, from profiles read in one statement, rather than
+    # one profile read per type that has objects (the suite-cost census at 0079).
+    schemas: Dict[str, Dict[str, Any]] = {}
+    profiles: Optional[Dict[str, Any]] = None
+    if object_types and object_writes._profiles_table_present(db):
+        from . import ontology_core
+
+        profiles = {row.object_type_id: row for row in db.query(ontology_core.ObjectTypeProfile).filter(
+            ontology_core.ObjectTypeProfile.object_type_id.in_(sorted(object_types))).all()}
+
+    def _schema_of(object_type: Any) -> Dict[str, Any]:
+        if object_type.id not in schemas:
+            if profiles is None:
+                schemas[object_type.id] = {name: spec for name, spec in (object_type.properties or {}).items()
+                                           if not str(name).startswith("__")}
+            else:
+                from . import ontology_runtime_v1
+
+                schemas[object_type.id] = ontology_runtime_v1._property_specs(db, object_type, profiles)[0]
+        return schemas[object_type.id]
+
     for object_type in object_types.values():
         if not isinstance(object_type.properties, dict):
             _validation_issue(
@@ -3066,7 +3092,7 @@ def validate_ontology_integrity(db: Session, project_id: Optional[str] = None) -
                 message="Object instance properties must be a dictionary.",
             )
             continue
-        for error in object_writes.validate(db, object_type, obj.properties or {}):
+        for error in object_writes._validate_against(object_type, obj.properties or {}, _schema_of(object_type)):
             _validation_issue(
                 issues,
                 severity="ERROR",
@@ -3086,6 +3112,17 @@ def validate_ontology_integrity(db: Session, project_id: Optional[str] = None) -
             )
 
     links = project_rows(models.LinkInstance)
+    # Each project's hierarchy, from the types already read: an end takes its type or a type below
+    # it in the link type's project (F2), with no further read.
+    types_by_project: Dict[str, List[Tuple[str, Any]]] = {}
+    for object_type in object_types.values():
+        types_by_project.setdefault(object_type.project_id, []).append((object_type.id, object_type.properties))
+    ancestries = {project: type_hierarchy.Ancestry(None, project, rows) for project, rows in types_by_project.items()}
+
+    def _end_ok(object_type_id: str, end_type_id: str, link_project: str) -> bool:
+        ancestry = ancestries.get(link_project)
+        return object_type_id == end_type_id or (ancestry is not None and ancestry.is_a(object_type_id, end_type_id))
+
     source_counts: Dict[Tuple[str, str], int] = {}
     target_counts: Dict[Tuple[str, str], int] = {}
     for link in links:
@@ -3120,23 +3157,23 @@ def validate_ontology_integrity(db: Session, project_id: Optional[str] = None) -
                 resource_id=link.id,
                 message=f"Target object '{link.target_object_id}' does not exist.",
             )
-        if source and source.object_type_id != link_type.source_object_type_id:
+        if source and not _end_ok(source.object_type_id, link_type.source_object_type_id, link_type.project_id):
             _validation_issue(
                 issues,
                 severity="ERROR",
                 code="link_source_type_mismatch",
                 resource_type="link_instance",
                 resource_id=link.id,
-                message=f"Source object type '{source.object_type_id}' does not match link source type '{link_type.source_object_type_id}'.",
+                message=f"Source object type '{source.object_type_id}' is not link source type '{link_type.source_object_type_id}' or a type below it.",
             )
-        if target and target.object_type_id != link_type.target_object_type_id:
+        if target and not _end_ok(target.object_type_id, link_type.target_object_type_id, link_type.project_id):
             _validation_issue(
                 issues,
                 severity="ERROR",
                 code="link_target_type_mismatch",
                 resource_type="link_instance",
                 resource_id=link.id,
-                message=f"Target object type '{target.object_type_id}' does not match link target type '{link_type.target_object_type_id}'.",
+                message=f"Target object type '{target.object_type_id}' is not link target type '{link_type.target_object_type_id}' or a type below it.",
             )
         source_counts[(link.link_type_id, link.source_object_id)] = source_counts.get((link.link_type_id, link.source_object_id), 0) + 1
         target_counts[(link.link_type_id, link.target_object_id)] = target_counts.get((link.link_type_id, link.target_object_id), 0) + 1
@@ -4315,6 +4352,17 @@ def _gateway_llm(db: Session, block: Dict[str, Any], scope: Dict[str, Any], *, l
     if provider is None or provider.project_id != project_id:
         raise ValueError(f"Model gateway provider '{block.get('provider_id')}' not found")
     tool_mask = model_gateway.tool_mask(db, principal, provider, [project_id])
+    # What anyone may read of the project, which the run is stored under (as `aip_agents` labels
+    # an agent's run). The model may hold raw values when its tools read them unmasked, or when
+    # the caller's own mask is empty and the prompt carries what earlier blocks read (F1 finding 4).
+    from . import property_masking
+    stored_mask = property_masking.uncleared(db, project_ids=[project_id])
+    if stored_mask.empty:
+        sensitive_context = "none"
+    elif tool_mask.empty or getattr(mask, "empty", False):
+        sensitive_context = "raw"
+    else:
+        sensitive_context = "masked"
     ctx = ontology_tools.ToolContext(db=db, principal=principal, mask=tool_mask, projects={project_id},
                                      origin=f"logic {logic_function.id}", allowed_tools=set(names))
     messages = []
@@ -4327,10 +4375,11 @@ def _gateway_llm(db: Session, block: Dict[str, Any], scope: Dict[str, Any], *, l
         execute=lambda name, arguments: ontology_tools.execute(ctx, name, arguments),
         origin=f"logic {logic_function.id}",
         parameters={key: block[key] for key in ("temperature", "max_tokens", "top_p", "seed") if key in block},
-        sensitive_context="masked" if not tool_mask.empty else "none",
+        sensitive_context=sensitive_context,
         commit=False,  # the Logic run's route commits or rolls back the whole run
     )
     return {"mode": "provider", "prompt": prompt, "response": outcome["content"], "provider_id": outcome["provider_id"],
+            "sensitive_context": sensitive_context,
             "model_name": outcome["model_name"], "gateway_run_id": outcome["run_id"], "rounds": outcome["rounds"],
             "citations": outcome["citations"],
             "tool_calls": [{"name": call["name"], "arguments": call["arguments"], "is_error": call["is_error"],

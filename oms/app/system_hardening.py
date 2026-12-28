@@ -42,6 +42,7 @@ from . import (
     modeling_evaluation_ops,
     modelops,
     model_gateway,
+    model_recordings,
     models,
     models_action,
     object_explorer_ops,
@@ -196,6 +197,7 @@ CORE_TABLES = [
     "pipeline_execution_plans",
     "model_gateway_providers",
     "model_gateway_runs",
+    "model_recordings",
     "decision_rules",
     "decision_scorecards",
     "decision_runs",
@@ -586,6 +588,7 @@ def _ensure_runtime_tables(db: Session) -> None:
             decision_intelligence.DecisionScenario.__table__,
             model_gateway.ModelGatewayProvider.__table__,
             model_gateway.ModelGatewayRun.__table__,
+            model_recordings.ModelRecording.__table__,
             event_outbox.EventOutbox.__table__,
             event_outbox.PlatformEventLog.__table__,
             event_outbox.EventTransportReceipt.__table__,
@@ -1006,6 +1009,13 @@ def _snapshot_collections(db: Session, project_id: Optional[str] = None) -> Dict
         "model_gateway_runs": lambda: [
             _row_dict(row, ["id", "project_id", "provider_id", "model_name", "status", "request_hash", "idempotency_key", "input_summary", "output", "usage", "policy_decision", "trace", "evidence", "error", "created_by", "created_at", "completed_at"])
             for row in _for_project(db.query(model_gateway.ModelGatewayRun), model_gateway.ModelGatewayRun.project_id, project_id).all()
+        ],
+        # A recording holds the request exactly as sent to the provider, so it carries what the
+        # provider was allowed to see, as a gateway run's input and output do. Exported the same
+        # way: as stored, behind the export's own check that the caller may see sensitive values.
+        "model_recordings": lambda: [
+            _row_dict(row, ["id", "project_id", "provider_id", "recording_set", "kind", "model_name", "request_hash", "request", "response", "created_at"])
+            for row in _for_project(db.query(model_recordings.ModelRecording), model_recordings.ModelRecording.project_id, project_id).all()
         ],
         "plugin_trust_keys": lambda: [
             _row_dict(row, ["id", "organization_id", "display_name", "algorithm", "public_key", "fingerprint", "status", "created_by", "created_at", "revoked_at"])
@@ -1855,6 +1865,7 @@ def _snapshot_coverage(snapshot: Dict[str, Any], *, count_rows: bool = True) -> 
         "pipeline_execution_plans",
         "model_gateway_providers",
         "model_gateway_runs",
+        "model_recordings",
         "import_jobs",
         "modeling_objectives",
         "model_submissions",
@@ -2587,23 +2598,34 @@ def _resolve_project_scope(
     raise HTTPException(status_code=422, detail="project_id is required when more than one project is accessible")
 
 
-def _validate_snapshot_secret_refs(snapshot: Dict[str, Any]) -> List[str]:
-    """A restored row may name only a variable made for its kind of secret.
+def _validate_snapshot_secret_refs(snapshot: Dict[str, Any], project_id: Optional[str] = None,
+                                   db: Optional[Session] = None) -> List[str]:
+    """A restored row may name only a variable made for its kind of secret and its project.
 
-    A model submission's endpoint token comes from MODEL_ENDPOINT_SECRET_<NAME> and a webhook's
-    signing key from WEBHOOK_SECRET_<NAME>, as their create routes require; an import must not
-    restore a reference those routes would refuse (DATABASE_URL, say), or the next call would
-    send that variable's value to the endpoint the snapshot names.
+    A model submission's endpoint token comes from MODEL_ENDPOINT_SECRET_<PROJECT>_<NAME> and a
+    webhook's signing key from WEBHOOK_SECRET_<PROJECT>_<NAME>, as their create routes require;
+    an import must not restore a reference those routes would refuse (DATABASE_URL, or another
+    project's variable), or the next call would send that variable's value to the endpoint the
+    snapshot names. A row is checked against the project it is restored into.
     """
+    from . import secret_refs
     from .model_adapters import SECRET_REF_PREFIX, secret_ref_allowed
 
     errors: List[str] = []
     for row in snapshot.get("model_submissions") or []:
-        if isinstance(row, dict) and row.get("secret_ref") and not secret_ref_allowed(row.get("secret_ref")):
-            errors.append(f"model submission '{row.get('id')}' has a secret_ref that is not {SECRET_REF_PREFIX}<NAME>")
+        if not (isinstance(row, dict) and row.get("secret_ref")):
+            continue
+        owner = project_id or row.get("project_id")
+        if not secret_ref_allowed(row.get("secret_ref"), owner, db):
+            errors.append(f"model submission '{row.get('id')}' has a secret_ref that is not "
+                          f"{secret_refs.form(SECRET_REF_PREFIX, owner)}")
     for row in snapshot.get("webhooks") or []:
-        if isinstance(row, dict) and row.get("secret_ref") and not webhooks_ops.SECRET_REF_PATTERN.match(str(row.get("secret_ref"))):
-            errors.append(f"webhook '{row.get('id')}' has a secret_ref that is not WEBHOOK_SECRET_<NAME>")
+        if not (isinstance(row, dict) and row.get("secret_ref")):
+            continue
+        owner = project_id or row.get("project_id")
+        if not webhooks_ops.secret_ref_allowed(row.get("secret_ref"), owner, db):
+            errors.append(f"webhook '{row.get('id')}' has a secret_ref that is not "
+                          f"{secret_refs.form(webhooks_ops.SECRET_REF_PREFIX, owner)}")
     return errors
 
 
@@ -2784,7 +2806,7 @@ def validate_project_import(
     errors = list(validation.get("errors") or [])
     errors.extend(_validate_plugin_snapshot(snapshot))
     errors.extend(_validate_snapshot_project_scope(snapshot, project_id, allow_legacy=body.allow_legacy))
-    errors.extend(_validate_snapshot_secret_refs(snapshot))
+    errors.extend(_validate_snapshot_secret_refs(snapshot, project_id, db))
     if snapshot.get("snapshot_version", 1) < PORTABLE_SNAPSHOT_VERSION and "*" not in principal.project_ids:
         errors.append("Only a system-wide administrator can restore an unscoped legacy snapshot")
     if principal.organization_id and scope.get("organization_id") and scope.get("organization_id") != principal.organization_id:
@@ -2807,7 +2829,7 @@ def import_project(
     project_id = _resolve_project_scope(db, principal, body.project_id or scope.get("project_id"), "restore")
     scope_errors = _validate_snapshot_project_scope(snapshot, project_id, allow_legacy=body.allow_legacy)
     scope_errors.extend(_validate_plugin_snapshot(snapshot))
-    scope_errors.extend(_validate_snapshot_secret_refs(snapshot))
+    scope_errors.extend(_validate_snapshot_secret_refs(snapshot, project_id, db))
     if snapshot.get("snapshot_version", 1) < PORTABLE_SNAPSHOT_VERSION and "*" not in principal.project_ids:
         scope_errors.append("Only a system-wide administrator can restore an unscoped legacy snapshot")
     if principal.organization_id and scope.get("organization_id") and scope.get("organization_id") != principal.organization_id:
@@ -3046,6 +3068,7 @@ def import_project(
         ("pipeline_execution_plans", data_plane.PipelineExecutionPlan, ["id", "project_id", "graph_id", "graph_updated_at", "status", "executor", "plan_hash", "logical_plan", "input_schema", "output_schema", "field_lineage", "validation", "created_by", "created_at"]),
         ("model_gateway_providers", model_gateway.ModelGatewayProvider, ["id", "project_id", "display_name", "provider_type", "base_url", "secret_ref", "allowed_models", "policy", "configuration", "status", "created_at", "updated_at"]),
         ("model_gateway_runs", model_gateway.ModelGatewayRun, ["id", "project_id", "provider_id", "model_name", "status", "request_hash", "idempotency_key", "input_summary", "output", "usage", "policy_decision", "trace", "evidence", "error", "created_by", "created_at", "completed_at"]),
+        ("model_recordings", model_recordings.ModelRecording, ["id", "project_id", "provider_id", "recording_set", "kind", "model_name", "request_hash", "request", "response", "created_at"]),
     ]
     for snapshot_key, model_class, fields in ontologyos_restore_specs:
         for item in _prefetched(db, model_class, snapshot.get(snapshot_key)):

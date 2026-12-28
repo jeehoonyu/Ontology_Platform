@@ -1,10 +1,11 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
+import { ThumbsDown, ThumbsUp } from "lucide-react";
 import {
-  decideApproval, invokeAgent, listPendingApprovals, runApproved,
+  decideApproval, invokeAgent, listPendingApprovals, rateAnswer, runApproved,
   type AgentAnswer, type Citation, type ModelAgent,
 } from "../../api/assistApi";
 import type { JsonObject } from "../../types";
-import { hrefFor, hrefForResource, navigateHref } from "../../utils/navigation";
+import { hrefFor, hrefForResource, navigate, navigateHref } from "../../utils/navigation";
 
 /**
  * AIP Assist's chat mode (A5 of PLAN_AIP_ROUND_2026-12-25): one agent that answers through a model,
@@ -15,6 +16,11 @@ import { hrefFor, hrefForResource, navigateHref } from "../../utils/navigation";
  * nothing: it is a pending approval request, which a person who may decide it approves or rejects here,
  * and an approved one runs only when Run is pressed (`POST /actions/execute` with its approval).
  */
+
+// Where an answer's Trace opens: ModelOps' Agents tab reads this entry (ModelOps.tsx, AGENT_HANDOFF),
+// kept in this tab's session storage because the route table names no param for a run.
+const TRACE_HANDOFF = "modelops.open-agent";
+const TRACE_HANDOFF_EVENT = "modelops:open-agent";
 
 // What travels with a turn: the last six turns, each cut to 1,500 characters.
 const EARLIER_TURNS = 6;
@@ -31,22 +37,55 @@ interface Proposal {
   note: string;
   error: string;
 }
+/** This person's rating of one answer's run, as the server last saved it (0: none yet). */
+interface Rating { saved: 0 | 1 | -1; busy: boolean; note: string; error: string }
 type Turn =
   | { id: number; role: "user"; text: string }
   | { id: number; role: "assistant"; text: string; citations: Citation[]; objectTypes: Record<string, string>;
-      functions: Record<string, { name: string; type: string }>; proposals: Proposal[]; unused: string };
+      functions: Record<string, { name: string; type: string }>; proposals: Proposal[]; unused: string;
+      runId: string | null; version: number | null; rating: Rating };
+
+/** The server's `detail` of a refused or failed request, when its body is JSON. */
+function detailOf(problem: unknown): unknown {
+  const message = problem instanceof Error ? problem.message : String(problem);
+  const answered = /^(\d{3}) ([^:]*):\s*([\s\S]*)$/.exec(message);
+  if (!answered) return undefined;
+  try {
+    return (JSON.parse(answered[3]) as { detail?: unknown }).detail;
+  } catch { return undefined; /* not JSON: the status says enough */ }
+}
 
 /** What a refused or failed request says: its status and the server's own detail, or that it was not reached. */
 export function problemOf(problem: unknown): string {
   const message = problem instanceof Error ? problem.message : String(problem);
-  const answered = /^(\d{3}) ([^:]*):\s*([\s\S]*)$/.exec(message);
+  const answered = /^(\d{3}) ([^:]*):/.exec(message);
   if (!answered) return "the backend could not be reached";
-  let detail = "";
-  try {
-    const body = JSON.parse(answered[3]) as { detail?: unknown };
-    if (typeof body.detail === "string") detail = body.detail;
-  } catch { /* not JSON: the status says enough */ }
+  const body = detailOf(problem);
+  const detail = typeof body === "string" ? body
+    : body && typeof body === "object" && typeof (body as { message?: unknown }).message === "string"
+      ? String((body as { message: string }).message) : "";
   return `${answered[1]} ${answered[2]}`.trim() + (detail ? ` (${detail.slice(0, 200)})` : "");
+}
+
+/** The approval requests a failed turn left waiting: a model that proposed actions and then failed
+ * keeps its proposals, and the server's 502 names them (`approval_request_ids`). */
+export function waitingApprovalsOf(problem: unknown): string[] {
+  const body = detailOf(problem);
+  const ids = body && typeof body === "object" ? (body as { approval_request_ids?: unknown }).approval_request_ids : undefined;
+  if (Array.isArray(ids)) return ids.filter((id): id is string => typeof id === "string" && id.length > 0);
+  // An error body is kept only to its first 400 characters, which can cut the JSON; the ids come
+  // before the error's text, so a whole list is still read from the start of it.
+  const message = problem instanceof Error ? problem.message : String(problem);
+  const listed = /"approval_request_ids":\s*\[([^\]]*)\]/.exec(message);
+  return listed ? [...listed[1].matchAll(/"([^"\\]+)"/g)].map((match) => match[1]) : [];
+}
+
+/** What a decision on a proposal came to, in the words of the status the server answered. */
+export function decisionNote(status: string): string {
+  if (status === "APPROVED") return "Approved. It has not run: press Run to run it.";
+  if (status === "REJECTED") return "Rejected. Nothing ran.";
+  if (status === "PENDING") return "Your decision was recorded; it still waits for another approval. Nothing ran.";
+  return `It is now ${status.toLowerCase().replace(/_/g, " ")}. Nothing ran here.`;
 }
 
 /** The ids an answer's tool results tie to an object type, so an object's link can name its type. */
@@ -83,16 +122,18 @@ export function AssistChat({ agent, onClose }: { agent: ModelAgent; onClose: () 
   const [pending, setPending] = useState(false);
   const [said, setSaid] = useState("");
   const [alert, setAlert] = useState("");
+  // Approval requests a failed turn proposed before the model failed: they wait in Approvals.
+  const [waiting, setWaiting] = useState<string[]>([]);
 
   // Focus comes here when the field it replaced held it; a choice in the picker keeps focus on the picker.
   useEffect(() => {
     const active = document.activeElement;
     if (!active || active === document.body || active.getAttribute("role") === "dialog") field.current?.focus();
   }, []);
-  // A new turn is shown at the foot of the conversation.
+  // A new turn, or an answer filling the last one in, is shown at the foot of the conversation.
   useEffect(() => {
     if (log.current) log.current.scrollTop = log.current.scrollHeight;
-  }, [turns.length]);
+  }, [turns]);
 
   const source = `Answers come from ${agent.model} through ${agent.providerName}, using this project's ontology tools; actions need approval`;
 
@@ -105,6 +146,7 @@ export function AssistChat({ agent, onClose }: { agent: ModelAgent; onClose: () 
   function send() {
     const prompt = draft.trim();
     setAlert("");
+    setWaiting([]);
     if (pending) return;
     if (!prompt) { setSaid("Type a question, then Send."); field.current?.focus(); return; }
     const earlier = earlierOf(turns);
@@ -123,7 +165,9 @@ export function AssistChat({ agent, onClose }: { agent: ModelAgent; onClose: () 
       const unused = answer.llm && !answer.llm.used
         ? `The model was not asked${answer.llm.reason ? `: ${answer.llm.reason}` : ""}. This answer is the agent's keyword selection.` : "";
       setTurns((all) => [...all, { id, role: "assistant", text: answer.answer ?? "", citations: dedupe(answer.citations ?? []),
-                                   ...typesOf(answer), proposals, unused }]);
+                                   ...typesOf(answer), proposals, unused, runId: answer.run_id ?? null,
+                                   version: typeof answer.agent_version === "number" ? answer.agent_version : null,
+                                   rating: { saved: 0, busy: false, note: "", error: "" } }]);
       setPending(false);
       setSaid(`${agent.name} answered.`);
       if (!proposals.some((item) => item.approvalId)) return;
@@ -132,7 +176,9 @@ export function AssistChat({ agent, onClose }: { agent: ModelAgent; onClose: () 
         proposals.forEach((item, index) => {
           if (!item.approvalId) return;
           const row = rows.get(item.approvalId);
-          patch(id, index, row ? { canDecide: row.can_decide === true } : { canDecide: false, note: "It is no longer pending." });
+          // Not among the pending ones: someone decided it already, so it no longer shows as pending here.
+          patch(id, index, row ? { canDecide: row.can_decide === true }
+            : { canDecide: false, status: "DECIDED", note: "It is no longer pending: it was decided elsewhere. Approvals shows how." });
         });
       }, (problem) => {
         proposals.forEach((item, index) => {
@@ -146,6 +192,7 @@ export function AssistChat({ agent, onClose }: { agent: ModelAgent; onClose: () 
       setPending(false);
       setSaid("");
       setAlert(`${agent.name} did not answer: ${problemOf(problem)}.`);
+      setWaiting(waitingApprovalsOf(problem));
     });
   }
 
@@ -153,8 +200,7 @@ export function AssistChat({ agent, onClose }: { agent: ModelAgent; onClose: () 
     if (!item.approvalId) return;
     patch(turnId, index, { busy: true, error: "" });
     decideApproval(item.approvalId, decision).then(
-      (row) => patch(turnId, index, { busy: false, status: row.status,
-                                      note: row.status === "APPROVED" ? "Approved. It has not run: press Run to run it." : "Rejected. Nothing ran." }),
+      (row) => patch(turnId, index, { busy: false, status: row.status, note: decisionNote(row.status) }),
       (problem) => patch(turnId, index, { busy: false, error: `The decision was not recorded: ${problemOf(problem)}.` }));
   }
 
@@ -164,6 +210,28 @@ export function AssistChat({ agent, onClose }: { agent: ModelAgent; onClose: () 
     runApproved(item.actionTypeId, item.parameters, item.approvalId).then(
       (result) => patch(turnId, index, { busy: false, status: "RAN", note: `Ran: ${result.status}${result.message ? `, ${result.message}` : ""}.` }),
       (problem) => patch(turnId, index, { busy: false, error: `It did not run: ${problemOf(problem)}.` }));
+  }
+
+  function rate(turnId: number, runId: string, rating: 1 | -1) {
+    const change = (next: Partial<Rating>) => setTurns((all) => all.map((turn) => (turn.id === turnId && turn.role === "assistant"
+      ? { ...turn, rating: { ...turn.rating, ...next } } : turn)));
+    change({ busy: true, error: "", note: "" });
+    rateAnswer(runId, rating).then(
+      (saved) => change({ busy: false, saved: saved.rating === -1 ? -1 : 1, note: saved.rating === -1 ? "Thumbs down saved." : "Thumbs up saved." }),
+      (problem) => change({ busy: false, error: `Your rating was not saved: ${problemOf(problem)}.` }));
+  }
+
+  /** Opens the answer's trace on ModelOps' Agents tab, and closes Assist as a citation's link does. */
+  function trace(runId: string, version: number | null) {
+    try {
+      window.sessionStorage.setItem(TRACE_HANDOFF, JSON.stringify({ projectId: agent.projectId, agentId: agent.id, runId, version, at: Date.now() }));
+    } catch {
+      setAlert("The trace could not be opened: this browser refused session storage. ModelOps' Agents tab lists the run.");
+      return;
+    }
+    navigate("models");
+    window.dispatchEvent(new Event(TRACE_HANDOFF_EVENT));
+    onClose();
   }
 
   function keys(event: KeyboardEvent<HTMLTextAreaElement>) {
@@ -210,6 +278,18 @@ export function AssistChat({ agent, onClose }: { agent: ModelAgent; onClose: () 
             <strong>{agent.name}</strong>
             <p>{turn.text || "The model gave no words."}</p>
             {turn.unused ? <p className="assist-note">{turn.unused}</p> : null}
+            {turn.runId ? (
+              <div className="assist-rate" role="group" aria-label={`Rate this answer of ${agent.name}`}>
+                <button type="button" aria-label="Thumbs up" title="Thumbs up" aria-pressed={turn.rating.saved === 1} disabled={turn.rating.busy}
+                        onClick={() => rate(turn.id, turn.runId as string, 1)}><ThumbsUp size={14} aria-hidden="true" /></button>
+                <button type="button" aria-label="Thumbs down" title="Thumbs down" aria-pressed={turn.rating.saved === -1} disabled={turn.rating.busy}
+                        onClick={() => rate(turn.id, turn.runId as string, -1)}><ThumbsDown size={14} aria-hidden="true" /></button>
+                <button type="button" title="Open this answer's trace in ModelOps"
+                        onClick={() => trace(turn.runId as string, turn.version)}>Trace</button>
+                <span className="assist-note" role="status">{turn.rating.note}</span>
+              </div>
+            ) : null}
+            {turn.rating.error ? <p className="assist-failure" role="alert">{turn.rating.error}</p> : null}
             {turn.citations.length ? (
               <ul className="assist-cites" aria-label="Sources">
                 {turn.citations.map((citation) => (
@@ -250,6 +330,13 @@ export function AssistChat({ agent, onClose }: { agent: ModelAgent; onClose: () 
         )))}
       </div>
       <p className="assist-alert" role="alert">{alert}</p>
+      {waiting.length ? (
+        <p className="assist-note">
+          {waiting.length === 1 ? "This proposal is" : "These proposals are"} waiting in{" "}
+          <a href={hrefFor("ops", { tab: "approvals" })} onClick={(event) => open(event, hrefFor("ops", { tab: "approvals" }))}>Approvals</a>
+          : {waiting.join(", ")}. Nothing has changed.
+        </p>
+      ) : null}
       <p className="assist-said" role="status">{said}</p>
       <div className="assist-field">
         <textarea ref={field} aria-label={`Message to ${agent.name}`} aria-describedby={sourceId} rows={2} maxLength={4000}

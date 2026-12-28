@@ -242,6 +242,10 @@ VIEW_WRITES = frozenset({"/ui-state/favorites", "/workshop-data/query",
                          # MCP's JSON-RPC is always a POST; the route asks `view`, and the one tool
                          # that writes (`propose_action`) asks `edit` in the action's project (A2).
                          "/mcp"})
+# Writes of the same kind on one resource: feedback on an agent run is a thumbs up or down by
+# anyone who may read the run (G1 of PLAN_EVALS_ROUND_2026-12-28); the route asks `view` in the
+# run's project. Without this the path's "/run" read as `execute`.
+_VIEW_WRITE_PATTERNS = (re.compile(r"^/aip/agents/runs/[^/]+/feedback/?$"),)
 
 # Inbound webhook delivery: `POST /listeners/{id}/events`, and its /api/v1 twin. The
 # handler authenticates the *sender* with the listener's own HMAC, bearer or API-key
@@ -504,7 +508,7 @@ def _permission_for_request(method: str, path: str) -> str:
         lowered = "/"
     elif lowered.startswith("/api/v1/"):
         lowered = lowered[len("/api/v1"):]
-    if lowered in VIEW_WRITES:
+    if lowered in VIEW_WRITES or any(pattern.match(lowered) for pattern in _VIEW_WRITE_PATTERNS):
         return "view"
     if (
         lowered.startswith("/runtime/workers/")

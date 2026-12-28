@@ -295,6 +295,9 @@ class ActionExecutionResponse(BaseModel):
     status: str
     message: str
     outbox_event_id: Optional[str] = None
+    # The outbox row's delivery state when the response was made (PENDING, DELIVERED or
+    # DEAD_LETTER); `GET /actions/outbox/{outbox_event_id}` reads it later.
+    outbox_status: Optional[str] = None
     approval_request_id: Optional[str] = None
     mutated_object_ids: List[str] = Field(default_factory=list)
 
@@ -679,6 +682,10 @@ class EvalRun(BaseModel):
     suite_id: str
     status: str
     score: int
+    # "keyword" (the planner) or "model" (the agent's model path); a model run's `summary` holds
+    # its pass rate, objectives and status (N2 of PLAN_EVALS_ROUND_2026-12-28).
+    mode: str = "keyword"
+    summary: Optional[Dict[str, Any]] = None
     results: List[Dict[str, Any]] = Field(default_factory=list)
     created_at: int
     completed_at: Optional[int] = None

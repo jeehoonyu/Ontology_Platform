@@ -15,6 +15,7 @@ interface GatewayProvider {
   status: string;
   allowed_models: string[];
   configuration: { external_calls_enabled?: boolean; agent_default?: boolean; default_model?: string };
+  answers_as_model?: boolean;
 }
 interface ToolConfig { model_provider_id?: string | null; model_name?: string | null }
 type ListedAgent = AgentDefinition & { project_id: string };
@@ -31,24 +32,42 @@ export interface ModelAgent {
 // How many agents' tool configurations are read at once on open, one request each.
 const AGENTS_READ = 12;
 
-/** As the server's `calls_out`: active, not deterministic, and its external calls enabled. */
-const callsOut = (provider: GatewayProvider) =>
-  provider.status === "ACTIVE" && provider.provider_type !== "deterministic" && provider.configuration?.external_calls_enabled === true;
+/** As the server's `answers_as_model`: a provider that calls out (active, not deterministic, its
+ *  external calls enabled), or an active scripted or replay provider, which answers as a model. */
+const answersAsModel = (provider: GatewayProvider) =>
+  provider.answers_as_model ??
+  (provider.status === "ACTIVE" && (["scripted", "replay"].includes(provider.provider_type) ||
+    (provider.provider_type !== "deterministic" && provider.configuration?.external_calls_enabled === true)));
 
 /** As the server's `provider_model`: the agent's model, else the provider's default, else its first allowed. */
 const modelOf = (provider: GatewayProvider, named?: string | null) =>
   named || provider.configuration?.default_model || provider.allowed_models?.[0] || "its default model";
 
+interface TenancyProject { id: string; permissions?: string[] }
+
+/** Whether this person may run an agent of the project: invoking needs `execute` there. A project
+ * the listing does not name (or a listing that could not be read) is not known, and the server decides. */
+const runnableIn = (listed: Map<string, string[]> | null, projectId: string) => {
+  const permissions = listed?.get(projectId);
+  return permissions === undefined || permissions.includes("*") || permissions.includes("execute");
+};
+
 /**
  * The agents, in projects this person can open, that would answer through a provider that calls out:
- * the one their tools name, or, naming none, their project's `agent_default`. With no such provider,
- * one request and nothing more. An agent whose configuration cannot be read is left out.
+ * the one their tools name, or, naming none, their project's `agent_default`, and that this person may
+ * run (`execute` in the agent's project, read from `/tenancy/projects`; a view-only reader would get 403
+ * on every question). With no such provider, one request and nothing more. An agent whose configuration
+ * cannot be read is left out.
  */
 export async function listModelAgents(): Promise<ModelAgent[]> {
   const { providers } = await api<{ providers: GatewayProvider[] }>("/models/gateway/providers");
-  const live = new Map(providers.filter(callsOut).map((provider) => [provider.id, provider]));
+  const live = new Map(providers.filter(answersAsModel).map((provider) => [provider.id, provider]));
   if (!live.size) return [];
-  const projects = new Set([...live.values()].map((provider) => provider.project_id));
+  const listed = await api<TenancyProject[]>("/tenancy/projects").then(
+    (rows) => new Map(rows.map((row) => [row.id, row.permissions ?? []])), () => null);
+  const projects = new Set([...live.values()].map((provider) => provider.project_id)
+    .filter((projectId) => runnableIn(listed, projectId)));
+  if (!projects.size) return [];
   // The server's default: the first active provider by id whose configuration says agent_default, if it calls out.
   const fallback = (projectId: string) => {
     const first = providers.filter((row) => row.project_id === projectId && row.status === "ACTIVE")
@@ -82,6 +101,8 @@ export interface Citation { type: string; id: string }
 export interface AgentAnswer {
   answer: string;
   run_id?: string;
+  /** The agent version that answered (G1 of PLAN_EVALS_ROUND_2026-12-28). */
+  agent_version?: number | null;
   citations?: Citation[];
   tool_calls?: Array<{ tool: string; input?: JsonObject; output?: JsonObject; citations?: Citation[] }>;
   proposed_actions?: Array<{ action_type_id: string; parameters: JsonObject; approval_request_id?: string | null; requires_approval?: boolean }>;
@@ -109,3 +130,8 @@ export const runApproved = (actionTypeId: string, parameters: JsonObject, approv
     action_type_id: actionTypeId, parameters, approval_request_id: approvalRequestId,
     actor: "aip-assist", idempotency_key: `aip-assist-${approvalRequestId}`,
   });
+
+/** A thumbs up (1) or down (-1) on one answer's run; rating again replaces it (G1's feedback). */
+export const rateAnswer = (runId: string, rating: 1 | -1) =>
+  postJson<{ run_id: string; rating: 1 | -1; agent_version: number | null }>(
+    `/aip/agents/runs/${encodeURIComponent(runId)}/feedback`, { rating, comment: null });

@@ -1,7 +1,7 @@
 """`POST /mcp` speaks the Model Context Protocol (A2 of PLAN_AIP_ROUND_2026-12-25).
 
 JSON-RPC 2.0 over streamable HTTP with JSON responses: `initialize`, `notifications/initialized`,
-`ping`, `tools/list` and `tools/call` for each of the five ontology tools, JSON-RPC errors, and
+`ping`, `tools/list` and `tools/call` for each of the ontology tools, JSON-RPC errors, and
 project tokens under AUTH_MODE=oidc: a token for project alpha reads alpha and nothing of beta,
 a view-only token reads but cannot propose, and a proposal stays pending with the object
 unchanged. The REST tool routes of `mcp_tools.py` still answer as before.
@@ -80,6 +80,7 @@ def token(*scopes):
 
 
 READER = token("project:alpha:view")
+RUNNER = token("project:alpha:view", "project:alpha:execute")
 EDITOR = token("project:alpha:view", "project:alpha:edit")
 BETA = token("project:beta:view")
 
@@ -122,8 +123,9 @@ try:
     check(response.status_code == 202 and not response.content, "a notification is accepted with no body", response.text)
     check(rpc("ping")["result"] == {}, "ping")
     listed = rpc("tools/list")["result"]["tools"]
-    check(sorted(t["name"] for t in listed) == ["aggregate", "get_object", "propose_action", "run_function", "search_objects"],
-          "tools/list names the five tools", listed)
+    check(sorted(t["name"] for t in listed) == ["aggregate", "get_object", "propose_action", "run_function",
+                                                "search_around", "search_objects", "semantic_search"],
+          "tools/list names the seven tools", listed)
     check(all(t["inputSchema"]["type"] == "object" and t["description"] for t in listed), "each tool has a JSON Schema", listed)
 
     # --- each tool, with a read-only alpha token ---------------------------------------------
@@ -146,8 +148,12 @@ try:
     check({g["group"]: g["count"] for g in agg["structuredContent"]["groups"]} == {"gold": 2, "silver": 2}, "aggregate", agg)
     refused = call("aggregate", {"object_type_id": "customer", "op": "max", "field": "salary"})
     check(refused["isError"] and refused["structuredContent"]["status"] == 403, "a bound over a masked property is refused", refused)
-    fn = call("run_function", {"function_id": "customer_count"})
-    check(fn["structuredContent"]["output"] == 4, "run_function", fn)
+    # F1 (PLAN_EVALS_ROUND_2026-12-28): running a function needs execute, as the REST route does.
+    viewer_run = call("run_function", {"function_id": "customer_count"})
+    check(viewer_run["isError"] and viewer_run["structuredContent"]["status"] == 403,
+          "a view-only token cannot run a function", viewer_run)
+    fn = call("run_function", {"function_id": "customer_count"}, bearer=RUNNER)
+    check(not fn["isError"] and fn["structuredContent"]["output"] == 4, "run_function with execute", fn)
     denied = call("propose_action", {"action_type_id": "flag_customer", "parameters": {"customer_id": "cust-0"}})
     check(denied["isError"] and denied["structuredContent"]["status"] == 403, "a view-only token cannot propose", denied)
     proposal = call("propose_action", {"action_type_id": "flag_customer", "parameters": {"customer_id": "cust-0"},
@@ -195,6 +201,22 @@ try:
     check(bad_args["error"]["code"] == -32602, "arguments that are not an object are -32602", bad_args)
     missing = call("get_object", {})
     check(missing["isError"] and missing["structuredContent"]["status"] == 422, "a missing argument is a tool error", missing)
+    # F1: an error that is not an HTTP refusal (a database error, say) is a JSON-RPC error with the
+    # request's id and nothing written, not a 500.
+    from app import ontology_tools  # noqa: E402
+    from sqlalchemy.exc import OperationalError  # noqa: E402
+    real_search = ontology_tools._DISPATCH["search_objects"]
+
+    def broken(_ctx, _args):
+        raise OperationalError("SELECT 1", {}, Exception("database is gone"))
+    ontology_tools._DISPATCH["search_objects"] = broken
+    try:
+        failed = rpc("tools/call", {"name": "search_objects", "arguments": {}})
+    finally:
+        ontology_tools._DISPATCH["search_objects"] = real_search
+    check(failed["error"]["code"] == -32603 and failed["id"] == counter["id"] and "database is gone" not in json.dumps(failed),
+          "a database error is a JSON-RPC internal error with the request's id", failed)
+    check(not call("search_objects", {})["isError"], "the next call works")
 
     # --- transport -----------------------------------------------------------------------------
     check(client.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "ping"}).status_code == 401, "no token: 401")

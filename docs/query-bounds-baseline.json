@@ -1,10 +1,10 @@
 {
   "provenance": {
-    "recorded_at": "2026-12-25T00:49:38Z",
+    "recorded_at": "2026-12-28T05:34:45Z",
     "stale_after": "migration head",
-    "migration_head": "0077_spt_snapshot_project"
+    "migration_head": "0079_agent_versions"
   },
   "note": "Ratchet. These counts may fall and must never rise. A new call site on an unbounded primitive, or a new unbounded read on a mutating route or a helper it calls, fails the build.",
   "unbounded_call_sites_ceiling": 0,
-  "write_path_unbounded_reads_ceiling": 23
+  "write_path_unbounded_reads_ceiling": 1
 }

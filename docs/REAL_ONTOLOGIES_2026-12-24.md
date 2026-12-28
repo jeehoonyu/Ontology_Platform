@@ -66,15 +66,22 @@ its values. Of its 16 fixed values (`sh:hasValue`), the 14 that are text are car
 ## FIBO's individuals as objects
 
 With all of FIBO installed (no `--individuals`), `add-data` with every module as input loads its
-individuals as objects (I64): 11,599 records give 11,237 objects and 799 links in 42 seconds,
-none failed. 13 records lack a value their type requires (a corporation without a legal name)
-and 349 are of classes FIBO uses but does not define; both are set aside and named. Of 1,308
-links, 509 are skipped and counted, where an end is an object of a subclass of the link's end
-type (decision D7) or was set aside.
+individuals as objects (I64): 11,599 records give 11,237 objects and 1,298 links in about 30
+seconds, none failed. 13 records lack a value their type requires (a corporation without a legal
+name) and 349 are of classes FIBO uses but does not define; both are set aside and named. Of
+1,308 links, 10 are skipped and counted, each because one of its ends was set aside.
 
-Those objects go back out with the installation's export (2.4 MB of Turtle, 1.3 s). Read back
+Until F2 (PLAN_EVALS_ROUND_2026-12-28) a link end took objects of its own type only, and 509 of
+the 1,308 were skipped, 499 of them because an end was an object of a subclass of the link's end
+type (a bank at a `Party` end), so 799 loaded. Since F2 an end takes its type or any type below it
+in the project, as OWL reads a property's domain and range; re-measured on 28 December with the
+same modules (`add-data`, every link row checked against the loaded objects afterwards): 1,298
+load and the 10 left out all name an object that was set aside. The health run finds no link
+joining the wrong types, before or after.
+
+Those objects go back out with the installation's export (2.5 MB of Turtle, 1.2 s). Read back
 against the package's own Turtle export, they give the same 11,237 records, each with the same
-type and values, and the same 799 links (I65).
+type and values, and the same 1,298 links (I65).
 
 ## SOSA's examples as data
 

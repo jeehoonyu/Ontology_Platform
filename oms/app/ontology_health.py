@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import Integer, JSON, String, and_, distinct, exists, func, or_
 from sqlalchemy.orm import Mapped, Session, aliased, mapped_column
 
-from . import models, models_action, object_views_ops, ontology_core, ontology_pitfalls, ops_control, pattern_rules, platform_core, property_masking, property_pairs, runtime, tenancy, workspace_routes
+from . import models, models_action, object_views_ops, ontology_core, ontology_pitfalls, ops_control, pattern_rules, platform_core, property_masking, property_pairs, runtime, tenancy, type_hierarchy, workspace_routes
 from .database import Base, get_db
 from .production_auth import Principal, require_permission
 
@@ -428,7 +428,13 @@ def _evaluate_health(db: Session, body: OntologyHealthRequest) -> tuple[List[Dic
                  recommendation="Nothing to do unless the project means to use them; load data into the ones it needs.",
                  count=len(unused_package_types))
 
-    link_types = db.query(models.LinkType).filter(models.LinkType.project_id == body.project_id).all()
+    # With a type named, only the link types that touch it are read; the project's otherwise,
+    # streamed (R18 of GOAL_REPAIR_2026-08-23).
+    link_type_query = db.query(models.LinkType).filter(models.LinkType.project_id == body.project_id)
+    if body.object_type_id:
+        link_type_query = link_type_query.filter(or_(models.LinkType.source_object_type_id.in_(sorted(type_ids)),
+                                                     models.LinkType.target_object_type_id.in_(sorted(type_ids))))
+    link_types = list(link_type_query.yield_per(500))
     scoped_links = [link for link in link_types if not body.object_type_id or link.source_object_type_id in type_ids or link.target_object_type_id in type_ids]
     # Orphans and cardinality are counted in SQL. The run used to hold every object id
     # and every link of the project, though each check needs only counts per link type.
@@ -471,19 +477,12 @@ def _evaluate_health(db: Session, body: OntologyHealthRequest) -> tuple[List[Dic
     # The write path (`runtime.validate_link_instance_candidate`) also refuses a link whose
     # ends are of the wrong types; links stored before a type changed, or by a writer that
     # skipped the check, are counted here, per link type, in one grouped read.
-    source_object, target_object = aliased(models.ObjectInstance), aliased(models.ObjectInstance)
-    mismatched = dict(link_query.join(models.LinkType, models.LinkType.id == models.LinkInstance.link_type_id).join(
-        source_object, and_(source_object.id == models.LinkInstance.source_object_id, source_object.project_id == body.project_id),
-    ).join(
-        target_object, and_(target_object.id == models.LinkInstance.target_object_id, target_object.project_id == body.project_id),
-    ).filter(or_(source_object.object_type_id != models.LinkType.source_object_type_id,
-                 target_object.object_type_id != models.LinkType.target_object_type_id)).with_entities(
-        per_type, func.count()).group_by(per_type).all())
+    mismatched = mismatched_link_ends(db, body.project_id, link_query)
     for link in scoped_links:
         if mismatched.get(link.id):
             _finding(findings, code="LINK_END_TYPE_MISMATCH", severity="ERROR", category="relationships", resource_type="link_type",
                      resource_id=link.id, object_type_id=link.source_object_type_id, title="Links join objects of the wrong types",
-                     detail=f"{mismatched[link.id]} links do not join a {link.source_object_type_id} to a {link.target_object_type_id}.",
+                     detail=f"{mismatched[link.id]} links do not join a {link.source_object_type_id} (or a type below it) to a {link.target_object_type_id} (or a type below it).",
                      recommendation="Remove or re-point these links; every write path refuses them.", count=mismatched[link.id])
     for link in scoped_links:
         # The same meanings as the write path, which reads the cardinality case-blind:
@@ -604,15 +603,38 @@ def link_rule_counts(db: Session, project_id: str, link_type_ids: List[str]) -> 
         pair_rows = links.with_entities(per_type, models.LinkInstance.source_object_id, models.LinkInstance.target_object_id).distinct().subquery()
         for link_id, pairs in db.query(pair_rows.c.link_type_id, func.count()).group_by(pair_rows.c.link_type_id):
             out[link_id]["pairs"] = pairs
-        source_object, target_object = aliased(models.ObjectInstance), aliased(models.ObjectInstance)
-        for link_id, mismatched in links.join(models.LinkType, models.LinkType.id == per_type).join(
-            source_object, and_(source_object.id == models.LinkInstance.source_object_id, source_object.project_id == project_id),
-        ).join(
-            target_object, and_(target_object.id == models.LinkInstance.target_object_id, target_object.project_id == project_id),
-        ).filter(or_(source_object.object_type_id != models.LinkType.source_object_type_id,
-                     target_object.object_type_id != models.LinkType.target_object_type_id)).with_entities(
-                per_type, func.count()).group_by(per_type):
+        for link_id, mismatched in mismatched_link_ends(db, project_id, links).items():
             out[link_id]["mismatched"] = mismatched
+    return out
+
+
+def mismatched_link_ends(db: Session, project_id: str, links) -> Dict[str, int]:
+    """Per link type, how many of `links` (a query of the project's link instances) join present
+    objects whose types are not the link type's ends or types below them (F2).
+
+    One grouped read gives each link type's (source type, target type) pairs that differ from its
+    ends exactly; those few pairs are then checked against the project's hierarchy, whose parents
+    are read once for all of them, not once per link."""
+    per_type = models.LinkInstance.link_type_id
+    source_object, target_object = aliased(models.ObjectInstance), aliased(models.ObjectInstance)
+    groups = links.join(models.LinkType, models.LinkType.id == per_type).join(
+        source_object, and_(source_object.id == models.LinkInstance.source_object_id, source_object.project_id == project_id),
+    ).join(
+        target_object, and_(target_object.id == models.LinkInstance.target_object_id, target_object.project_id == project_id),
+    ).filter(or_(source_object.object_type_id != models.LinkType.source_object_type_id,
+                 target_object.object_type_id != models.LinkType.target_object_type_id)).with_entities(
+        per_type, models.LinkType.source_object_type_id, models.LinkType.target_object_type_id,
+        source_object.object_type_id, target_object.object_type_id, func.count(),
+    ).group_by(per_type, models.LinkType.source_object_type_id, models.LinkType.target_object_type_id,
+               source_object.object_type_id, target_object.object_type_id).all()
+    if not groups:
+        return {}
+    ancestry = type_hierarchy.Ancestry(db, project_id)
+    ancestry.load({row[3] for row in groups} | {row[4] for row in groups})
+    out: Dict[str, int] = {}
+    for link_id, source_end, target_end, source_type, target_type, count in groups:
+        if not (ancestry.is_a(source_type, source_end) and ancestry.is_a(target_type, target_end)):
+            out[link_id] = out.get(link_id, 0) + count
     return out
 
 
@@ -786,7 +808,7 @@ def generate_standard_object_view(object_type_id: str, body: StandardViewGenerat
     tenancy.assert_project_permission(db, principal, object_type.project_id, "edit")
     result = _create_standard_view(db, object_type, principal.id, body.replace, body.publish)
     db.add(models_action.AuditLog(id=uuid.uuid4().hex, actor=principal.id, event_type="ontology.object_view.generated", subject_type="object_view", subject_id=result["view_id"], payload=result))
-    ops_control.record_ops_event(db, source="ontology", event_type="ontology.object_view.generated", severity="info", title=f"Standard view generated for {object_type.display_name}", subject_type="object_view", subject_id=result["view_id"], object_type_id=object_type.id, payload=result, evaluate_alerts=False)
+    ops_control.record_ops_event(db, source="ontology", event_type="ontology.object_view.generated", severity="info", title=f"Standard view generated for {object_type.display_name}", subject_type="object_view", subject_id=result["view_id"], object_type_id=object_type.id, payload=result, evaluate_alerts=False, project_id=object_type.project_id)
     db.commit()
     return result
 
@@ -801,7 +823,8 @@ def simulate_object_type_policy(object_type_id: str, body: OntologyPolicySimulat
         principal=body.principal, action=body.action, resource_kind="object_type", resource_id=body.resource_id or object_type_id,
         object_type_id=object_type_id, purpose=body.purpose, context=body.context, hypothetical_rules=body.hypothetical_rules, persist=False,
     )
-    existing = db.query(platform_core.PolicyRule).filter(platform_core.PolicyRule.active == True).all()  # noqa: E712
+    evaluation = platform_core.PolicyEvaluateRequest(**request.model_dump(exclude={"hypothetical_rules", "persist"}))
+    existing = platform_core._candidate_policy_rules(db, evaluation)
     now = _now()
     hypothetical = [platform_core.PolicyRule(
         id=rule.id or f"hypothetical_{index}", display_name=rule.display_name, description=rule.description,
@@ -810,6 +833,5 @@ def simulate_object_type_policy(object_type_id: str, body: OntologyPolicySimulat
         condition=rule.condition, mask_properties=rule.mask_properties, row_filter=rule.row_filter, approval=rule.approval,
         break_glass_allowed=rule.break_glass_allowed, priority=rule.priority, active=rule.active, created_at=now, updated_at=now,
     ) for index, rule in enumerate(request.hypothetical_rules)]
-    evaluation = platform_core.PolicyEvaluateRequest(**request.model_dump(exclude={"hypothetical_rules", "persist"}))
     result = platform_core._evaluate_policy_rules(existing + hypothetical, evaluation)
     return {"object_type_id": object_type_id, "persisted": False, "decision": result, "hypothetical_rule_count": len(hypothetical)}

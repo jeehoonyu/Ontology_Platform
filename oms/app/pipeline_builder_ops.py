@@ -2274,6 +2274,7 @@ def validate_graph(graph_id: str, principal: Principal = Depends(require_permiss
             subject_type="pipeline_builder_graph",
             subject_id=graph.id,
             payload=validation,
+            project_id=graph.project_id,
         )
         db.commit()
     except Exception:

@@ -584,8 +584,11 @@ def _audit(
         payload=payload,
     ))
     if emit_ops:
+        named_project = (payload or {}).get("project_id") if isinstance(payload, dict) else None
         db.add(ops_control.OpsEvent(
             id=_id("event"),
+            # Unnamed: kept in "default" by the column default, and never pushed to its webhooks.
+            project_id=str(named_project) if named_project else None,
             source="platform_runtime",
             event_type=event_type,
             severity="info",
@@ -2820,12 +2823,33 @@ def _release_job_lease(db: Session, job_id: str, lease: Optional[PlatformJobLeas
         db.delete(lease)
 
 
+# The sweeps that claim, list and complete run read at most this many jobs of one status a
+# call (R18 of GOAL_REPAIR_2026-08-23). Each sweep starts after the last job the previous one
+# read and wraps round to the first, so every RUNNING or BLOCKED job is still visited, within
+# ceil(jobs / JOB_SWEEP_BATCH) calls; at or under the batch a call covers them all, as before.
+JOB_SWEEP_BATCH = 500
+_sweep_after: Dict[str, str] = {}
+
+
+def _sweep_window(db: Session, status: str) -> List[PlatformJob]:
+    """The next window of at most JOB_SWEEP_BATCH jobs in `status`, in id order, locked as read."""
+    after = _sweep_after.get(status, "")
+
+    def window(*predicates, limit: int) -> List[PlatformJob]:
+        return (db.query(PlatformJob).filter(PlatformJob.status == status, *predicates)
+                .order_by(PlatformJob.id).limit(limit).with_for_update(skip_locked=True).all())
+
+    rows = window(PlatformJob.id > after, limit=JOB_SWEEP_BATCH)
+    if after and len(rows) < JOB_SWEEP_BATCH:
+        rows += window(PlatformJob.id <= after, limit=JOB_SWEEP_BATCH - len(rows))
+    _sweep_after[status] = rows[-1].id if len(rows) >= JOB_SWEEP_BATCH else ""
+    return rows
+
+
 def _reap_stale_jobs(db: Session) -> int:
     now = _now()
     reaped = 0
-    running = db.query(PlatformJob).filter(
-        PlatformJob.status == "RUNNING",
-    ).with_for_update(skip_locked=True).all()
+    running = _sweep_window(db, "RUNNING")
     # Each running job's lease, read 500 jobs a query, in place of one query per job (K10 of
     # GOAL_CONTINUOUS: GET /jobs/summary repeated the lease read 20 times for 20 running jobs).
     leases: Dict[str, PlatformJobLease] = {}
@@ -2891,6 +2915,7 @@ def _reap_stale_jobs(db: Session) -> int:
             subject_type="platform_job",
             subject_id=row.id,
             payload=evidence,
+            project_id=row.project_id,
         )
         reaped += 1
     return reaped
@@ -2916,7 +2941,7 @@ def _release_blocked_jobs(db: Session) -> Dict[str, int]:
     now = _now()
     released = 0
     failed = 0
-    blocked = db.query(PlatformJob).filter(PlatformJob.status == "BLOCKED").with_for_update(skip_locked=True).all()
+    blocked = _sweep_window(db, "BLOCKED")
     for row in blocked:
         dependency_ids = [str(item) for item in (_execution(row).get("depends_on") or []) if str(item)]
         dependencies = _dependency_rows(db, row)
