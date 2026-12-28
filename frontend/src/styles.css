@@ -5954,10 +5954,18 @@ pre {
   gap: calc(2 * var(--space));
 }
 
+/* The global textarea's 150px floor left the conversation a strip; the field
+   starts at about three lines and the log takes the rest of the dialog. */
 .assist-field textarea {
   flex: 1;
   min-width: 0;
+  min-height: 4.5rem;
+  margin-bottom: 0;
   resize: vertical;
+}
+
+.assist-field button {
+  align-self: flex-end;
 }
 
 /* The narrow menu's directory (GOAL_HOME H7): every app by category. */
@@ -8675,12 +8683,13 @@ pre {
   background: var(--surface-selected);
 }
 
-.eval-run-row span,
-.eval-case-toggle span {
+.eval-run-row > button > span:first-child,
+.eval-case-toggle > span:not(:last-child) {
   min-width: 0;
   display: grid;
   gap: 3px;
   overflow-wrap: anywhere;
+  white-space: normal;
 }
 
 .eval-run-row small,

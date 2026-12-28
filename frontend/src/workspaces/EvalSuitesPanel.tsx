@@ -556,8 +556,8 @@ function RunHistory({ runs, limit, error, openId, opening, picked, busy, onOpen,
               <input type="checkbox" aria-label={`Compare run ${run.id} from ${when}`} checked={picked.includes(run.id)} onChange={() => onPick(run.id)} />
               <button className={run.id === openId ? "selected" : ""} aria-current={run.id === openId ? "true" : undefined} disabled={opening === run.id} onClick={() => onOpen(run.id)}>
                 <span>
-                  <strong>Run {run.id} · score {run.score}</strong>
-                  <small>{when} · {run.mode} · pass rate {percent(rate)}{opening === run.id ? " · opening..." : ""}</small>
+                  <strong>{when} · score {run.score}</strong>
+                  <small>Run {run.id} · {run.mode} · pass rate {percent(rate)}{opening === run.id ? " · opening..." : ""}</small>
                 </span>
                 <StatusBadge value={run.status} intent={statusIntent(run.status)} />
               </button>

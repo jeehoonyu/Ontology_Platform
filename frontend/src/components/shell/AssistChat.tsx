@@ -121,10 +121,10 @@ export function AssistChat({ agent, onClose }: { agent: ModelAgent; onClose: () 
     const active = document.activeElement;
     if (!active || active === document.body || active.getAttribute("role") === "dialog") field.current?.focus();
   }, []);
-  // A new turn is shown at the foot of the conversation.
+  // A new turn, or an answer filling the last one in, is shown at the foot of the conversation.
   useEffect(() => {
     if (log.current) log.current.scrollTop = log.current.scrollHeight;
-  }, [turns.length]);
+  }, [turns]);
 
   const source = `Answers come from ${agent.model} through ${agent.providerName}, using this project's ontology tools; actions need approval`;
 

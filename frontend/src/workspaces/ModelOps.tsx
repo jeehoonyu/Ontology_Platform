@@ -195,7 +195,7 @@ export function ModelOps() {
   };
 
   return (
-    <Page title="ModelOps" subtitle="Train, evaluate, release, deploy, monitor, and query deterministic models through governed lifecycle controls.">
+    <Page title="ModelOps" subtitle="Train, evaluate, release, deploy, monitor, and query models, connect language models, and evaluate agents, through governed lifecycle controls.">
       <div className="modelops-topbar">
         <label><span>Objective</span><select aria-label="Selected objective" value={objectiveId} onChange={(event) => void changeObjective(event.target.value)}><option value="">Choose objective</option>{objectives.map((item) => <option key={item.id} value={item.id}>{item.display_name}</option>)}</select></label>
         <label><span>Submission</span><select aria-label="Selected submission" value={submissionId} onChange={(event) => void changeSubmission(event.target.value)}><option value="">Choose submission</option>{submissions.map((item) => <option key={item.id} value={item.id}>{item.algorithm} · {item.status}</option>)}</select></label>

@@ -227,7 +227,7 @@ test.describe("ModelOps' Agent Evals tab (N6)", () => {
     await expect(run).toContainText("Mean pass rate");
     await expect(run).toContainText("not met");
     await expect(run.getByRole("note").filter({ hasText: "No approval request was opened and nothing was written" })).toBeVisible();
-    await expect(page.getByRole("button", { name: /^Run new00002 · score 75/ }), "the run is not in the history").toBeVisible();
+    await expect(page.getByRole("button", { name: /score 75.*Run new00002/ }), "the run is not in the history").toBeVisible();
 
     await run.getByRole("button", { name: /^flag-late/ }).click();
     await expect(run.getByRole("button", { name: /^flag-late/ })).toHaveAttribute("aria-expanded", "true");
@@ -262,7 +262,7 @@ test.describe("ModelOps' Agent Evals tab (N6)", () => {
     await expect(comparison).toContainText("+100 points");
     await expect(comparison).toContainText("expect_proposed_action 100% to 50%");
 
-    await history.getByRole("button", { name: /^Run old00001/ }).click();
+    await history.getByRole("button", { name: /Run old00001/ }).click();
     await expect.poll(() => routes.opened).toEqual(["old00001"]);
     await expect(page.getByRole("region", { name: "Eval run" })).toContainText("old00001");
 
@@ -297,7 +297,7 @@ test.describe("ModelOps' Agent Evals tab (N6)", () => {
     await history.getByRole("checkbox", { name: /^Compare run old00001/ }).check();
     await history.getByRole("button", { name: "Compare selected" }).click();
     await expect(page.getByRole("region", { name: "Run comparison" })).toBeVisible();
-    await history.getByRole("button", { name: /^Run new00002/ }).click();
+    await history.getByRole("button", { name: /Run new00002/ }).click();
     const run = page.getByRole("region", { name: "Eval run" });
     await run.getByRole("button", { name: /^flag-late/ }).click();
     await expect(run.getByRole("region", { name: "Iteration 2" }).first()).toBeVisible();
