@@ -123,7 +123,13 @@ class _ModelSpec:
 
     def embed(self, db: Session, texts: List[str], purpose: str) -> List[List[float]]:
         if self.principal is None:
-            return model_gateway.embed(self.provider, self.model, texts)
+            pending: list = []
+            vectors = model_gateway.embed(self.provider, self.model, texts, db=db, pending=pending)
+            if pending:  # a recording provider's exchanges, written apart from a read's session
+                with Session(bind=db.get_bind()) as writer:
+                    model_gateway.write_recordings(writer, self.provider, pending)
+                    writer.commit()
+            return vectors
         return model_gateway.embed_as(db, self.principal, self.provider, self.model, texts, purpose)
 
 
@@ -413,8 +419,11 @@ def _ingest_source(db: Session, source: AcsSource, content: str, event_type: str
         try:
             vectors: List[List[float]] = []
             texts = [c["text"] for c in parsed]
+            pending: list = []
             for start in range(0, len(texts), model_gateway.EMBED_TEXTS_MAX):
-                vectors.extend(model_gateway.embed(spec.provider, spec.model, texts[start:start + model_gateway.EMBED_TEXTS_MAX]))
+                vectors.extend(model_gateway.embed(spec.provider, spec.model, texts[start:start + model_gateway.EMBED_TEXTS_MAX],
+                                                    db=db, pending=pending))
+            model_gateway.write_recordings(db, spec.provider, pending)  # kept with the ingestion
             embeddings = [{"key": spec.key, "vector": vector} for vector in vectors]
         except model_gateway.EmbeddingUnavailable as exc:
             embedding_note = f"embedding provider unavailable, hashed embeddings kept: {exc}"[:500]

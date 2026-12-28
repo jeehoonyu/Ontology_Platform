@@ -25,7 +25,7 @@ from sqlalchemy import Integer, JSON, String, UniqueConstraint
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
-from . import models, outbound_guard, property_masking, semantic_scope, tenancy
+from . import model_recordings, models, outbound_guard, property_masking, semantic_scope, tenancy
 from .database import Base, get_db
 from .production_auth import Principal, require_permission
 from .runtime import create_audit_log
@@ -80,7 +80,7 @@ class ProviderCreate(BaseModel):
     id: Optional[str] = None
     project_id: str = "default"
     display_name: str = Field(min_length=1, max_length=200)
-    provider_type: str = Field(default="deterministic", pattern="^(deterministic|openai_compatible|local_http)$")
+    provider_type: str = Field(default="deterministic", pattern="^(deterministic|openai_compatible|local_http|scripted|replay)$")
     base_url: Optional[str] = None
     secret_ref: Optional[str] = None
     allowed_models: List[str] = Field(default_factory=list)
@@ -193,15 +193,23 @@ class _SafeModelRedirectHandler(urllib.request.HTTPRedirectHandler):
 
 
 class OpenAICompatibleAdapter:
+    """An OpenAI-shaped chat request, sent to the provider's endpoint or, for a scripted or replay
+    provider, answered by `ask_model` without leaving the gateway."""
+
+    def __init__(self, db: Optional[Session] = None):
+        self.db = db
+
     def infer(self, provider: ModelGatewayProvider, request: GatewayInferenceRequest, context: List[Dict[str, Any]]) -> Dict[str, Any]:
-        if not bool((provider.configuration or {}).get("external_calls_enabled")):
-            raise RuntimeError("External model calls are disabled for this provider")
-        if not provider.base_url:
-            raise RuntimeError("Provider base_url is required")
-        secret_name = provider.secret_ref or ""
-        token = os.getenv(secret_name) if secret_name else None
-        if not token:
-            raise RuntimeError("Configured provider secret reference is unavailable")
+        token = None
+        if provider.provider_type not in model_recordings.LOCAL_MODEL_TYPES:
+            if not bool((provider.configuration or {}).get("external_calls_enabled")):
+                raise RuntimeError("External model calls are disabled for this provider")
+            if not provider.base_url:
+                raise RuntimeError("Provider base_url is required")
+            secret_name = provider.secret_ref or ""
+            token = os.getenv(secret_name) if secret_name else None
+            if not token:
+                raise RuntimeError("Configured provider secret reference is unavailable")
         context_message = {
             "role": "system",
             "content": "Governed ontology context:\n" + json.dumps(context, sort_keys=True, default=str),
@@ -213,23 +221,27 @@ class OpenAICompatibleAdapter:
         }
         if request.response_schema:
             payload["response_format"] = {"type": "json_schema", "json_schema": request.response_schema}
-        body = json.dumps(payload).encode("utf-8")
-        endpoint = provider.base_url.rstrip("/")
-        if not endpoint.endswith("/chat/completions"):
-            endpoint += "/chat/completions"
-        _validate_model_url(endpoint)
-        http_request = urllib.request.Request(
-            endpoint,
-            data=body,
-            headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
-            method="POST",
-        )
-        timeout = max(1, min(int((provider.configuration or {}).get("timeout_seconds", 60)), 300))
-        try:
-            with _model_opener().open(http_request, timeout=timeout) as response:
-                result = json.loads(response.read().decode("utf-8"))
-        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
-            raise RuntimeError(f"Provider request failed: {exc}") from exc
+        if provider.provider_type in model_recordings.LOCAL_MODEL_TYPES or model_recordings.records(provider):
+            # Scripted, replayed or recorded: through `ask_model`, which keeps the exchange.
+            result = ask_model(self.db, provider, payload)
+        else:
+            body = json.dumps(payload).encode("utf-8")
+            endpoint = provider.base_url.rstrip("/")
+            if not endpoint.endswith("/chat/completions"):
+                endpoint += "/chat/completions"
+            _validate_model_url(endpoint)
+            http_request = urllib.request.Request(
+                endpoint,
+                data=body,
+                headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+                method="POST",
+            )
+            timeout = max(1, min(int((provider.configuration or {}).get("timeout_seconds", 60)), 300))
+            try:
+                with _model_opener().open(http_request, timeout=timeout) as response:
+                    result = json.loads(response.read().decode("utf-8"))
+            except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
+                raise RuntimeError(f"Provider request failed: {exc}") from exc
         choices = result.get("choices") or []
         content = (((choices[0] if choices else {}).get("message") or {}).get("content") or "")
         return {
@@ -287,7 +299,7 @@ def _policy(provider: ModelGatewayProvider, request: GatewayInferenceRequest) ->
         "reasons": reasons,
         "input_chars": input_chars,
         "max_input_chars": max_input_chars,
-        "external_call": provider.provider_type != "deterministic",
+        "external_call": provider.provider_type in model_recordings.RECORDING_TYPES,
         "action_mode": "PROPOSE_ONLY" if request.proposed_action_type_id else "NONE",
     }
 
@@ -421,46 +433,63 @@ def _deterministic_embed(texts: List[str]) -> List[List[float]]:
     return [hashed_bag(text) for text in texts]
 
 
-def _openai_compatible_embed(provider: ModelGatewayProvider, model_name: str, texts: List[str], batch: int) -> List[List[float]]:
-    if not bool((provider.configuration or {}).get("external_calls_enabled")):
-        raise EmbeddingUnavailable("External model calls are disabled for this provider")
-    if not provider.base_url:
-        raise EmbeddingUnavailable("Provider base_url is required")
-    secret_name = provider.secret_ref or ""
-    token = os.getenv(secret_name) if secret_name else None
-    if not token:
-        raise EmbeddingUnavailable("Configured provider secret reference is unavailable")
-    endpoint = provider.base_url.rstrip("/")
-    if endpoint.endswith("/chat/completions"):
-        endpoint = endpoint[: -len("/chat/completions")]
-    if not endpoint.endswith("/embeddings"):
-        endpoint += "/embeddings"
-    try:
-        _validate_model_url(endpoint)
-    except RuntimeError as exc:
-        raise EmbeddingUnavailable(str(exc)) from exc
-    timeout = max(1, min(int((provider.configuration or {}).get("timeout_seconds", 60)), 300))
+def _openai_compatible_embed(provider: ModelGatewayProvider, model_name: str, texts: List[str], batch: int,
+                             db: Optional[Session] = None, pending: Optional[list] = None) -> List[List[float]]:
+    """Embed through the provider's `/embeddings`, or, for a replay provider, from its recordings.
+
+    A provider that records hands each batch's exchange to its caller in `pending`, to be written
+    with `write_recordings` in whichever transaction suits the caller (a read route's session
+    stays read-only); without `pending` it is not kept."""
+    replaying = provider.provider_type == "replay"
+    if not replaying:
+        if not bool((provider.configuration or {}).get("external_calls_enabled")):
+            raise EmbeddingUnavailable("External model calls are disabled for this provider")
+        if not provider.base_url:
+            raise EmbeddingUnavailable("Provider base_url is required")
+        secret_name = provider.secret_ref or ""
+        token = os.getenv(secret_name) if secret_name else None
+        if not token:
+            raise EmbeddingUnavailable("Configured provider secret reference is unavailable")
+        endpoint = provider.base_url.rstrip("/")
+        if endpoint.endswith("/chat/completions"):
+            endpoint = endpoint[: -len("/chat/completions")]
+        if not endpoint.endswith("/embeddings"):
+            endpoint += "/embeddings"
+        try:
+            _validate_model_url(endpoint)
+        except RuntimeError as exc:
+            raise EmbeddingUnavailable(str(exc)) from exc
+        timeout = max(1, min(int((provider.configuration or {}).get("timeout_seconds", 60)), 300))
     vectors: List[List[float]] = []
     dimensions: Optional[int] = None
     for start in range(0, len(texts), batch):
         part = texts[start:start + batch]
-        http_request = urllib.request.Request(
-            endpoint,
-            data=json.dumps({"model": model_name, "input": part}).encode("utf-8"),
-            headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
-            method="POST",
-        )
-        try:
-            with _model_opener().open(http_request, timeout=timeout) as response:
-                raw = response.read(EMBED_RESPONSE_BYTES_MAX + 1)
-            if len(raw) > EMBED_RESPONSE_BYTES_MAX:
-                raise EmbeddingUnavailable("Embedding response is larger than the gateway accepts")
-            result = json.loads(raw.decode("utf-8"))
-        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, UnicodeDecodeError, RuntimeError) as exc:
-            if isinstance(exc, EmbeddingUnavailable):
-                raise
-            # The reason names no secret: the token is only ever in the request header.
-            raise EmbeddingUnavailable(f"Embedding request failed: {type(exc).__name__}") from exc
+        body = {"model": model_name, "input": part}
+        if replaying:
+            try:
+                result = model_recordings.replay(db, provider, "embedding", body)
+            except model_recordings.ReplayMiss as exc:
+                raise EmbeddingUnavailable(str(exc)) from exc
+        else:
+            http_request = urllib.request.Request(
+                endpoint,
+                data=json.dumps(body).encode("utf-8"),
+                headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+                method="POST",
+            )
+            try:
+                with _model_opener().open(http_request, timeout=timeout) as response:
+                    raw = response.read(EMBED_RESPONSE_BYTES_MAX + 1)
+                if len(raw) > EMBED_RESPONSE_BYTES_MAX:
+                    raise EmbeddingUnavailable("Embedding response is larger than the gateway accepts")
+                result = json.loads(raw.decode("utf-8"))
+            except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, UnicodeDecodeError, RuntimeError) as exc:
+                if isinstance(exc, EmbeddingUnavailable):
+                    raise
+                # The reason names no secret: the token is only ever in the request header.
+                raise EmbeddingUnavailable(f"Embedding request failed: {type(exc).__name__}") from exc
+            if model_recordings.records(provider) and isinstance(result, dict) and pending is not None:
+                pending.append(("embedding", body, result))
         data = result.get("data") if isinstance(result, dict) else None
         if not isinstance(data, list) or len(data) != len(part):
             raise EmbeddingUnavailable("Embedding response does not hold one vector per input")
@@ -478,8 +507,12 @@ def _openai_compatible_embed(provider: ModelGatewayProvider, model_name: str, te
     return vectors
 
 
-def embed(provider: ModelGatewayProvider, model_name: str, texts: List[str]) -> List[List[float]]:
-    """One vector per text, through the provider. Raises EmbeddingUnavailable; never returns the secret."""
+def embed(provider: ModelGatewayProvider, model_name: str, texts: List[str], *, db: Optional[Session] = None,
+          pending: Optional[list] = None) -> List[List[float]]:
+    """One vector per text, through the provider. Raises EmbeddingUnavailable; never returns the secret.
+
+    `db` lets a replay provider read its recordings; `pending` collects a recording provider's
+    exchanges for the caller to write (`write_recordings`)."""
     if provider.status != "ACTIVE":
         raise EmbeddingUnavailable("Provider is not active")
     allowed_models = set(provider.allowed_models or [])
@@ -493,7 +526,15 @@ def embed(provider: ModelGatewayProvider, model_name: str, texts: List[str]) -> 
     cut = [(text or "")[:max_chars] for text in texts]
     if provider.provider_type == "deterministic":
         return _deterministic_embed(cut)
-    return _openai_compatible_embed(provider, model_name, cut, batch)
+    if provider.provider_type == "scripted":
+        return [model_recordings.scripted_vector(text) for text in cut]  # hashed, not semantic
+    return _openai_compatible_embed(provider, model_name, cut, batch, db=db, pending=pending)
+
+
+def write_recordings(session: Session, provider: ModelGatewayProvider, pending: Optional[list]) -> None:
+    """Write the exchanges `embed` collected in `pending` (see `model_recordings.save`)."""
+    for kind, payload, response in pending or []:
+        model_recordings.save(session, provider, kind, payload, response)
 
 
 class EmbeddingNotPermitted(EmbeddingUnavailable):
@@ -503,11 +544,12 @@ class EmbeddingNotPermitted(EmbeddingUnavailable):
 def may_embed(db: Session, principal: Any, provider: ModelGatewayProvider) -> bool:
     """Whether a provider may embed on `principal`'s behalf (review finding 5).
 
-    The deterministic provider calls nothing and spends nothing, so any reader may use it. Any
+    The deterministic, scripted and replay providers call nothing and spend nothing, so any reader
+    may use them. Any
     other provider sends text out with the provider's secret: that is running a model, so it
     needs `execute` in the provider's project, as inference does; a view-only caller gets the
     scoring used when a project has no embedding provider."""
-    if provider.provider_type == "deterministic":
+    if provider.provider_type == "deterministic" or provider.provider_type in model_recordings.LOCAL_MODEL_TYPES:
         return True
     try:
         semantic_scope.assert_project(db, principal, provider.project_id, "execute")
@@ -517,9 +559,11 @@ def may_embed(db: Session, principal: Any, provider: ModelGatewayProvider) -> bo
 
 
 def _record_embedding_run(db: Session, principal: Any, provider: ModelGatewayProvider, model_name: str,
-                          texts: List[str], purpose: str, status: str, error: Optional[str]) -> None:
+                          texts: List[str], purpose: str, status: str, error: Optional[str],
+                          recordings: Optional[list] = None) -> None:
     """One `ModelGatewayRun` per embedding call, written in its own short transaction so a read
-    route's session stays read-only and the record survives the caller's rollback."""
+    route's session stays read-only and the record survives the caller's rollback. The exchanges
+    a recording provider made (`recordings`) are written with it."""
     now = int(time.time())
     run_id = f"model_run_{uuid.uuid4().hex}"
     # Not a digest of the texts: a reader of the project's runs could hash a guess (a name, a
@@ -537,6 +581,7 @@ def _record_embedding_run(db: Session, principal: Any, provider: ModelGatewayPro
             trace=[{"step": "embedding", "purpose": purpose, "at": now}], evidence=[], error=error,
             created_by=semantic_scope.principal_id(principal), created_at=now, completed_at=now,
         ))
+        write_recordings(writer, provider, recordings)
         writer.commit()
 
 
@@ -548,14 +593,15 @@ def embed_as(db: Session, principal: Any, provider: ModelGatewayProvider, model_
         raise EmbeddingNotPermitted("Embedding with this project's model needs execute in the project")
     if not texts:
         return []
-    if provider.provider_type == "deterministic":
+    if provider.provider_type in {"deterministic", "scripted"}:
         return embed(provider, model_name, texts)
+    recordings: list = []
     try:
-        vectors = embed(provider, model_name, texts)
+        vectors = embed(provider, model_name, texts, db=db, pending=recordings)
     except EmbeddingUnavailable as exc:
-        _record_embedding_run(db, principal, provider, model_name, texts, purpose, "FAILED", str(exc)[:500])
+        _record_embedding_run(db, principal, provider, model_name, texts, purpose, "FAILED", str(exc)[:500], recordings)
         raise
-    _record_embedding_run(db, principal, provider, model_name, texts, purpose, "SUCCEEDED", None)
+    _record_embedding_run(db, principal, provider, model_name, texts, purpose, "SUCCEEDED", None, recordings)
     return vectors
 
 
@@ -563,10 +609,14 @@ def embed_as(db: Session, principal: Any, provider: ModelGatewayProvider, model_
 @router.get("/api/v1/models/gateway/catalog")
 def gateway_catalog():
     return {
-        "provider_types": ["deterministic", "openai_compatible", "local_http"],
+        "provider_types": ["deterministic", "openai_compatible", "local_http", "scripted", "replay"],
         "default_provider_type": "deterministic",
         "secret_contract": "Environment variable reference only; secret values are never persisted or returned",
         "action_contract": "Model output may propose ontology actions but cannot directly execute mutations",
+        "tool_calling": list(model_recordings.TOOL_CALLING_MODES),
+        "recording_contract": ("A provider with configuration.record saves each exchange (request as sent, after "
+                               "masking; response) under configuration.recording_set; a replay provider answers "
+                               "from that set by request hash; a scripted provider answers from configuration.script"),
     }
 
 
@@ -577,10 +627,19 @@ def create_provider(body: ProviderCreate, principal: Principal = Depends(require
     provider_id = body.id or f"model_provider_{uuid.uuid4().hex}"
     if db.get(ModelGatewayProvider, provider_id):
         raise HTTPException(status_code=409, detail="Model gateway provider already exists")
-    if body.provider_type != "deterministic" and not body.base_url:
+    calls = body.provider_type in model_recordings.RECORDING_TYPES
+    if calls and not body.base_url:
         raise HTTPException(status_code=422, detail="External and local HTTP providers require base_url")
-    if body.provider_type != "deterministic" and not body.secret_ref:
+    if calls and not body.secret_ref:
         raise HTTPException(status_code=422, detail="External and local HTTP providers require an environment secret reference")
+    problems = model_recordings.configuration_errors(body.provider_type, body.configuration or {})
+    source = (body.configuration or {}).get("source_provider_id")
+    if body.provider_type == "replay" and source:
+        found = db.get(ModelGatewayProvider, str(source))
+        if found is None or found.project_id != body.project_id:
+            problems.append("configuration.source_provider_id names no provider in this project")
+    if problems:
+        raise HTTPException(status_code=422, detail="; ".join(problems))
     if body.base_url:
         try:
             _validate_model_url(body.base_url, resolve=False)
@@ -668,7 +727,10 @@ def infer(body: GatewayInferenceRequest, principal: Principal = Depends(require_
     try:
         # The deterministic adapter sends nothing out, but its digest is stored where any viewer of
         # the project reads it; a digest over a raw salary is an offline oracle for it.
-        result = _adapter(provider).infer(provider, body, _readable(sensitive, context)
+        adapter = _adapter(provider)
+        if isinstance(adapter, OpenAICompatibleAdapter):
+            adapter.db = db  # a replay reads, and a recording provider writes, the request's session
+        result = adapter.infer(provider, body, _readable(sensitive, context)
                                           if provider.provider_type == "deterministic" else context)
         action_proposal = None
         if body.proposed_action_type_id:
@@ -732,6 +794,97 @@ def _reader_run(run: Dict[str, Any], cleared: bool) -> Dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
+# Recordings (N1 of PLAN_EVALS_ROUND_2026-12-28): see `model_recordings`.
+# ---------------------------------------------------------------------------
+
+def _recordings_scope(db: Session, provider: ModelGatewayProvider, recording_set: Optional[str]):
+    """A provider's recordings: those it made, or, for a replay provider, the set it answers from."""
+    query = db.query(model_recordings.ModelRecording).filter(
+        model_recordings.ModelRecording.project_id == provider.project_id)
+    if provider.provider_type == "replay":
+        query = query.filter(model_recordings.ModelRecording.recording_set == (recording_set or model_recordings.recording_set_of(provider)))
+    else:
+        query = query.filter(model_recordings.ModelRecording.provider_id == provider.id)
+        if recording_set:
+            query = query.filter(model_recordings.ModelRecording.recording_set == recording_set)
+    return query
+
+
+@router.get("/models/gateway/providers/{provider_id}/recordings")
+@router.get("/api/v1/models/gateway/providers/{provider_id}/recordings")
+def list_recordings(provider_id: str, recording_set: Optional[str] = None, limit: int = 100,
+                    principal: Principal = Depends(require_permission("view")), db: Session = Depends(get_db)):
+    """A provider's recordings, newest first. A request can hold raw values (a cleared caller's
+    context, or tool results from a provider whose policy allows sensitive context), so the
+    request and response bodies are shown only to a caller with `view_sensitive`."""
+    provider = _provider_for(db, principal, provider_id, "view")
+    rows = (_recordings_scope(db, provider, recording_set)
+            .order_by(model_recordings.ModelRecording.created_at.desc(), model_recordings.ModelRecording.id)
+            .limit(max(1, min(limit, model_recordings.RECORDINGS_LIST_MAX))).all())
+    with_bodies = property_masking.can_view_sensitive(principal)
+    return {"provider_id": provider.id, "project_id": provider.project_id, "bodies_withheld": not with_bodies,
+            "recordings": [model_recordings.recording_dict(row, with_bodies) for row in rows]}
+
+
+class RecordingIn(BaseModel):
+    kind: str = Field(pattern="^(chat|embedding)$")
+    request: Dict[str, Any]
+    response: Dict[str, Any]
+
+
+class RecordingsImport(BaseModel):
+    recording_set: str = Field(min_length=1, max_length=model_recordings.RECORDING_SET_MAX)
+    recordings: List[RecordingIn] = Field(min_length=1, max_length=model_recordings.RECORDINGS_IMPORT_MAX)
+
+
+@router.post("/models/gateway/providers/{provider_id}/recordings", status_code=201)
+@router.post("/api/v1/models/gateway/providers/{provider_id}/recordings", status_code=201)
+def import_recordings(provider_id: str, body: RecordingsImport,
+                      principal: Principal = Depends(require_permission("edit")), db: Session = Depends(get_db)):
+    """Load recordings made elsewhere (a developer's run against a local model, read back with
+    `GET .../recordings` by a caller with `view_sensitive`) into this provider's project, so a
+    replay provider in CI answers from them. Each request's hash is computed here, never taken
+    from the file; a request already in the set is replaced."""
+    provider = _provider_for(db, principal, provider_id, "edit")
+    configured = model_recordings.recording_set_of(provider)
+    if provider.provider_type == "replay" and body.recording_set != configured:
+        raise HTTPException(status_code=422, detail=f"This replay provider answers from the set '{configured}'")
+    target = model_recordings.importing_provider(provider, body.recording_set)
+    for item in body.recordings:
+        model_recordings.save(db, target, item.kind, item.request, item.response)
+    create_audit_log(db, actor=principal.id, event_type="model_gateway.recordings.imported",
+                     subject_type="model_gateway_provider", subject_id=provider.id,
+                     payload={"project_id": provider.project_id, "recording_set": body.recording_set,
+                              "recordings": len(body.recordings)})
+    db.commit()
+    return {"provider_id": provider.id, "recording_set": body.recording_set, "imported": len(body.recordings)}
+
+
+@router.delete("/models/gateway/providers/{provider_id}/recordings")
+@router.delete("/api/v1/models/gateway/providers/{provider_id}/recordings")
+def delete_recording_set(provider_id: str, recording_set: str,
+                         principal: Principal = Depends(require_permission("edit")), db: Session = Depends(get_db)):
+    """Delete what a provider recorded (or, for a replay provider, what was imported into it) in
+    one set, to record it again. Another provider's recordings in the same set are kept."""
+    provider = _provider_for(db, principal, provider_id, "edit")
+    if not recording_set.strip():
+        raise HTTPException(status_code=422, detail="recording_set is required")
+    Recording = model_recordings.ModelRecording
+    ids = [row_id for (row_id,) in db.query(Recording.id).filter(
+        Recording.project_id == provider.project_id, Recording.provider_id == provider.id,
+        Recording.recording_set == recording_set).limit(100_000).all()]
+    for start in range(0, len(ids), 500):
+        (db.query(model_recordings.ModelRecording)
+         .filter(model_recordings.ModelRecording.id.in_(ids[start:start + 500]))
+         .delete(synchronize_session=False))
+    create_audit_log(db, actor=principal.id, event_type="model_gateway.recordings.deleted",
+                     subject_type="model_gateway_provider", subject_id=provider.id,
+                     payload={"project_id": provider.project_id, "recording_set": recording_set, "deleted": len(ids)})
+    db.commit()
+    return {"provider_id": provider.id, "recording_set": recording_set, "deleted": len(ids)}
+
+
+# ---------------------------------------------------------------------------
 # Tool calling (A1 of PLAN_AIP_ROUND_2026-12-25)
 #
 # An agent or a Logic block hands the gateway its messages and the ontology tools it may use;
@@ -751,8 +904,49 @@ SKIPPED_CALLS_NAME = "tool_call_limit"
 
 def calls_out(provider: Optional[ModelGatewayProvider]) -> bool:
     """Whether the provider sends requests to a model: active, not deterministic, and enabled."""
-    return bool(provider is not None and provider.status == "ACTIVE" and provider.provider_type != "deterministic"
+    return bool(provider is not None and provider.status == "ACTIVE"
+                and provider.provider_type in model_recordings.RECORDING_TYPES
                 and (provider.configuration or {}).get("external_calls_enabled"))
+
+
+def answers_as_model(provider: Optional[ModelGatewayProvider]) -> bool:
+    """Whether an agent or Logic block may ask the provider as a model: one that calls out, or an
+    active scripted or replay provider, which answer as a model without calling anything."""
+    return calls_out(provider) or bool(provider is not None and provider.status == "ACTIVE"
+                                       and provider.provider_type in model_recordings.LOCAL_MODEL_TYPES)
+
+
+def _tool_calling(db: Optional[Session], provider: ModelGatewayProvider) -> str:
+    """The provider's tool-calling mode; a replay provider that sets none takes its source's, so
+    a replay sends what the recording run sent."""
+    configuration = provider.configuration or {}
+    source = configuration.get("source_provider_id")
+    if provider.provider_type == "replay" and not configuration.get("tool_calling") and source and db is not None:
+        found = db.get(ModelGatewayProvider, str(source))
+        if found is not None and found.project_id == provider.project_id:
+            return model_recordings.tool_calling(found.configuration)
+    return model_recordings.tool_calling(configuration)
+
+
+def ask_model(db: Optional[Session], provider: ModelGatewayProvider, payload: Dict[str, Any], *,
+              round_index: int = 0, tool_loop: bool = False) -> Dict[str, Any]:
+    """One chat request, answered as the provider's type answers it: from its script, from its
+    recordings, or by its endpoint (and recorded when it records). In a tool loop with
+    `tool_calling: "prompted"` the request is rewritten for a model without native tool calls and
+    the reply read back into tool calls (`model_recordings.prompted_payload`); the recording and
+    its hash are of the request as sent."""
+    prompted = tool_loop and _tool_calling(db, provider) == "prompted"
+    sent = model_recordings.prompted_payload(payload) if prompted else payload
+    if provider.provider_type == "scripted":
+        response = model_recordings.scripted_response(provider.configuration or {}, payload.get("messages") or [],
+                                                      round_index, prompted)
+    elif provider.provider_type == "replay":
+        response = model_recordings.replay(db, provider, "chat", sent)
+    else:
+        response = _chat_completion(provider, sent)
+        if model_recordings.records(provider) and db is not None:
+            model_recordings.save(db, provider, "chat", sent, response)
+    return model_recordings.prompted_response(response, round_index) if prompted else response
 
 
 def provider_model(provider: ModelGatewayProvider, requested: Optional[str] = None) -> Optional[str]:
@@ -941,7 +1135,7 @@ def run_tool_loop(
                 if offer_tools:
                     payload["tools"] = tools
                     payload["tool_choice"] = "auto"
-                response = _chat_completion(provider, payload)
+                response = ask_model(db, provider, payload, round_index=rounds - 1, tool_loop=True)
                 _add_usage(usage, response.get("usage"))
                 choices = response.get("choices") or []
                 message = ((choices[0] if choices else {}) or {}).get("message") or {}

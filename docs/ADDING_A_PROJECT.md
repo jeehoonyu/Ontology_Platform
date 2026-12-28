@@ -392,6 +392,59 @@ and 20 tool calls, each tool result at most 16 KB and all of them 120 KB; every 
 in `GET /models/gateway/runs` without the tool results. `python oms/test_llm_tool_agents.py` runs
 all of this against a fake model server.
 
+## Record a model run and replay it
+
+A run against a real model (a free local one, for example) can be recorded once and replayed in
+CI with the same answer and tool calls and no model at all (N1 of
+[PLAN_EVALS_ROUND_2026-12-28](PLAN_EVALS_ROUND_2026-12-28.md)).
+
+1. Record. Add `"record": true` and a `"recording_set"` name to the configuration of an
+   `openai_compatible` or `local_http` provider, for example `{"external_calls_enabled": true,
+   "default_model": "llama3.2:1b", "record": true, "recording_set": "agents-v1"}`, then run the
+   agent, Logic function or embedding as usual. Each exchange with the model is saved as a
+   recording in the provider's project: the request body exactly as sent (sensitive values
+   already `***`, no headers, so no key) and the response. Recording the same request again
+   replaces it.
+2. Look. `GET /models/gateway/providers/{id}/recordings` (`view`) lists them with their request
+   hashes; the request and response bodies are shown only to a caller with `view_sensitive`.
+   `DELETE /models/gateway/providers/{id}/recordings?recording_set=agents-v1` (`edit`) deletes
+   what that provider recorded in a set, to record it afresh.
+3. Replay. Create `{"provider_type": "replay", "configuration": {"recording_set": "agents-v1",
+   "source_provider_id": "local-llama", "default_model": "llama3.2:1b"}}` in the same project and
+   point the agent at it. Each request is answered from the recording whose hash matches: the hash
+   is SHA-256 over the model, the messages, the tools and `tool_choice` as JSON with sorted keys
+   (for embeddings, the model and the texts of one batch). Temperature, seed and token limits are
+   not in it. A request with no recording fails with a 502 that names the set and the missing hash.
+   A replay provider names no URL or key, calls nothing and needs no `external_calls_enabled`.
+4. Keep the run repeatable. A replay matches only when every request is the same: the same
+   prompt, the same model name, the same agent configuration and the same data in the tools'
+   results. A tool that creates something new each run (`propose_action`'s approval request id)
+   changes the next request, so record such runs against a fixture you rebuild the same way, or
+   replay only the read-only part.
+5. Take it to CI. Recordings live in the database. Read them back with their bodies (`GET
+   .../recordings`, as a caller with `view_sensitive`), keep `kind`, `request` and `response` of
+   each in a file, and in CI load the file into the replay provider:
+   `POST /models/gateway/providers/{replay id}/recordings {"recording_set": "agents-v1",
+   "recordings": [...]}` (`edit`; the set must be the provider's own). Each hash is computed again
+   from the request stored with it, never read from the file. Check the file before you
+   commit it: it holds what was sent to the model.
+
+For tests there is also a `scripted` provider, which answers from rules in its configuration:
+`{"provider_type": "scripted", "configuration": {"default_model": "scripted-model", "script": [
+{"match": {"round": 0}, "reply": {"tool_calls": [{"name": "search_objects", "arguments":
+{"object_type_id": "customer"}}]}}, {"match": {"last_tool_name": "search_objects"}, "reply":
+{"content": "Two customers."}}]}}`. A rule may match on `round` (from 0 within one tool loop),
+`last_user_contains` and `last_tool_name`; the first that matches answers, and none matching is
+a 502. Its embeddings are vectors made from a hash of each text: the same every time, with no
+meaning. `oms/scripted_model.py` creates one from a test in a line, so a test needs no fake model
+server.
+
+Small models often cannot call tools natively. Set `"tool_calling": "prompted"` on any provider:
+it is then sent no `tools`, the system message describes the tools and asks for a reply of only
+`{"tool": "<name>", "arguments": {...}}` or `{"answer": "..."}` (a fenced code block is fine), and
+a reply that is neither is taken as the answer. A replay provider with `source_provider_id` takes
+its source's mode. `python oms/test_model_recordings.py` runs all of this.
+
 ## Bring your own prediction model
 
 Training (`POST /modeling/objectives/{id}/train`, `execute`) may name an HTTP endpoint instead

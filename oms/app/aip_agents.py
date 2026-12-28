@@ -741,7 +741,8 @@ def _agent_provider(db: Session, agent, cfg) -> tuple:
 
     The agent's own configuration names it; failing that, a provider in the agent's project whose
     `configuration.agent_default` is true. Only a provider that calls out (`external_calls_enabled`,
-    not deterministic, active) is asked; any other leaves the keyword selection in place."""
+    not deterministic, active), or an active scripted or replay provider, is asked; any other leaves
+    the keyword selection in place."""
     from . import model_gateway
 
     Provider = model_gateway.ModelGatewayProvider
@@ -757,7 +758,7 @@ def _agent_provider(db: Session, agent, cfg) -> tuple:
         provider = next((row for row in candidates if (row.configuration or {}).get("agent_default")), None)
         if provider is None:
             return None, None
-    if not model_gateway.calls_out(provider):
+    if not model_gateway.answers_as_model(provider):
         return None, {"used": False, "provider_id": provider.id,
                       "reason": "provider does not call out (deterministic, inactive or external_calls_enabled is off)"}
     return provider, None
