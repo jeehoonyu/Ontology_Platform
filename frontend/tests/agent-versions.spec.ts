@@ -6,7 +6,7 @@ import AxeBuilder from "@axe-core/playwright";
  * the current and released ones marked, a version recorded, released (refused in plain words, then
  * released), two versions compared, feedback by version, recent runs that say when they are cut, a run's
  * trace (one the reader may not fully see among them), "save as eval case", and from AIP Assist a thumbs
- * up and down on an answer and its Trace. Every route the screens ask of G1 and G2 is stood in for, and
+ * up and down on an answer (taken back by pressing it again) and its Trace, and the agent changed in Edit agent. Every route the screens ask of G1 and G2 is stood in for, and
  * what they sent is kept.
  */
 
@@ -103,9 +103,29 @@ function fakeAgentRoutes(page: Page) {
     runLimits: [] as number[],
     cases: [] as Array<{ runId: string; body: Record<string, unknown> }>,
     invokes: 0,
+    removals: [] as string[],
+    agent: { ...AGENT, description: "Finds late shipments", system_prompt: "Answer in one line.", approval_required: true } as Record<string, unknown>,
+    tools: { agent_id: "dispatcher", tools: [{ name: "late", type: "object_query", object_type_id: "shipment", filters: { status: "late" } }],
+             retrieval: { ontology: ["shipment"] }, model_provider_id: "local-llama", model_name: null as string | null, created_at: 1, updated_at: 1 },
+    patches: [] as Array<Record<string, unknown>>,
+    toolPuts: [] as Array<Record<string, unknown>>,
+    patchRefusal: "",
   };
   void page.route((url) => url.pathname === "/tenancy/projects", (route) => json(route, [PROJECT]));
-  void page.route((url) => url.pathname === "/agents", (route) => json(route, [AGENT]));
+  void page.route((url) => url.pathname === "/agents", (route) => json(route, [state.agent]));
+  void page.route((url) => url.pathname === "/aip/agents/dispatcher", (route) => {
+    const body = route.request().postDataJSON();
+    state.patches.push(body);
+    if (state.patchRefusal) return json(route, { detail: state.patchRefusal }, 404);
+    state.agent = { ...state.agent, ...body };
+    const behaviour = Object.keys(body).some((key) => key !== "description");
+    if (behaviour) {
+      state.current += 1;
+      SNAPSHOTS[state.current] = SNAPSHOTS[3];
+      state.versions.unshift(version(state.current));
+    }
+    return json(route, { ...state.agent, version: state.versions[0], version_created: behaviour });
+  });
   void page.route((url) => url.pathname === "/eval-suites", (route) => json(route, SUITES));
   void page.route((url) => url.pathname === "/action-types" && url.searchParams.get("project_id") === "depot",
     (route) => json(route, [{ id: "flag_shipment", display_name: "Flag shipment", project_id: "depot", parameters: {}, rules: {} }]));
@@ -177,6 +197,12 @@ function fakeAgentRoutes(page: Page) {
   });
   void page.route((url) => /^\/aip\/agents\/runs\/[^/]+\/feedback$/.test(url.pathname), (route) => {
     const id = pathOf(route).split("/")[4];
+    if (route.request().method() === "DELETE") {
+      state.removals.push(id);
+      if (!state.mine[id]) return json(route, { detail: `You have no feedback on agent run '${id}'` }, 404);
+      delete state.mine[id];
+      return json(route, { run_id: id, agent_id: "dispatcher", removed: true, mine: null, up: 4, down: 1 });
+    }
     if (route.request().method() === "POST") {
       const body = route.request().postDataJSON();
       state.ratings.push({ runId: id, body });
@@ -206,8 +232,18 @@ function fakeAgentRoutes(page: Page) {
   void page.route((url) => url.pathname === "/models/gateway/providers", (route) => json(route, { providers: [{
     id: "local-llama", project_id: "depot", display_name: "Local Llama", provider_type: "openai_compatible", status: "ACTIVE",
     allowed_models: ["llama3"], policy: {}, configuration: { external_calls_enabled: true, default_model: "llama3" } }] }));
-  void page.route((url) => url.pathname === "/aip/agents/dispatcher/tools",
-    (route) => json(route, { agent_id: "dispatcher", tools: [], retrieval: {}, model_provider_id: "local-llama", model_name: null, created_at: 1, updated_at: 1 }));
+  void page.route((url) => url.pathname === "/aip/agents/dispatcher/tools", (route) => {
+    if (route.request().method() === "PUT") {
+      const body = route.request().postDataJSON();
+      state.toolPuts.push(body);
+      state.tools = { ...state.tools, ...body };
+      state.current += 1;
+      SNAPSHOTS[state.current] = SNAPSHOTS[3];
+      state.versions.unshift(version(state.current));
+      return json(route, { ...state.tools, agent_version: state.current });
+    }
+    return json(route, state.tools);
+  });
   void page.route((url) => url.pathname === "/aip/agents/dispatcher/invoke", (route) => {
     state.invokes += 1;
     return json(route, { answer: "Shipment s-17 is late [s-17].", run_id: "run_a", agent_version: 3, citations: [], tool_calls: [], proposed_actions: [],
@@ -358,6 +394,15 @@ test.describe("ModelOps' Agents tab and a run's trace (G5)", () => {
     await expect(rating.getByRole("status")).toHaveText("Thumbs up saved with your comment.");
     expect(routes.ratings).toEqual([{ runId: "run_a", body: { rating: 1, comment: null } }, { runId: "run_a", body: { rating: 1, comment: "Right shipment, too long" } }]);
 
+    // Pressing the saved thumb again takes the rating and its comment back.
+    await rating.getByRole("button", { name: "Thumbs up" }).click();
+    await expect(rating.getByRole("status")).toHaveText("Your thumbs up was removed.");
+    await expect(rating.getByRole("button", { name: "Thumbs up" })).toHaveAttribute("aria-pressed", "false");
+    await expect(rating).toContainText("4 up, 1 down on this run. You have not rated it.");
+    await expect(rating.getByLabel("Feedback comment")).toHaveValue("");
+    expect(routes.removals).toEqual(["run_a"]);
+    expect(routes.ratings).toHaveLength(2);
+
     // Save as an eval case: the keyword suite is not offered; a taken id is refused in the server's words.
     const save = tracePanel.getByRole("group", { name: "Save as eval case" });
     const suitePicker = save.getByLabel("Suite for the case");
@@ -436,6 +481,17 @@ test.describe("ModelOps' Agents tab and a run's trace (G5)", () => {
     await expect(rate.getByRole("status")).toHaveText("Thumbs down saved.");
     expect(routes.ratings.map((item) => item.body)).toEqual([{ rating: 1, comment: null }, { rating: -1, comment: null }]);
 
+    // Pressing the saved thumbs down again takes it back; pressing it once more rates again.
+    await down.click();
+    await expect(down).toHaveAttribute("aria-pressed", "false");
+    await expect(up).toHaveAttribute("aria-pressed", "false");
+    await expect(rate.getByRole("status")).toHaveText("Rating removed.");
+    expect(routes.removals).toEqual(["run_a"]);
+    await down.click();
+    await expect(down).toHaveAttribute("aria-pressed", "true");
+    await expect(rate.getByRole("status")).toHaveText("Thumbs down saved.");
+    expect(routes.ratings.map((item) => item.body)).toEqual([{ rating: 1, comment: null }, { rating: -1, comment: null }, { rating: -1, comment: null }]);
+
     // The log keeps its room: the rating row is one short line under the answer.
     const box = await log.boundingBox();
     expect(box?.height ?? 0, "the conversation lost its room").toBeGreaterThan(150);
@@ -451,6 +507,52 @@ test.describe("ModelOps' Agents tab and a run's trace (G5)", () => {
     await expect(tracePanel.getByRole("heading", { name: "Trace of run run_a" })).toBeVisible();
     await expect(kvRow(tracePanel, "version")).toContainText("version 3");
     await expect(tracePanel.getByRole("group", { name: "Your feedback on this run" })).toContainText("Your rating: thumbs down.");
+  });
+
+  test("Edit agent: only what changed is sent, the version it recorded is named, the model keeps the tools, and a refusal is in the server's words", async ({ page }) => {
+    const routes = fakeAgentRoutes(page);
+    await openAgents(page);
+    const edit = page.getByRole("region", { name: "Edit agent" });
+    await expect(edit.getByLabel("Display name", { exact: true })).toHaveValue("Dispatcher");
+    await expect(edit.getByLabel("Description", { exact: true })).toHaveValue("Finds late shipments");
+    await expect(edit.getByLabel("System prompt", { exact: true })).toHaveValue("Answer in one line.");
+    await expect(edit.getByLabel("Model provider", { exact: true })).toHaveValue("local-llama");
+    await expect(edit.getByLabel("Approval required", { exact: true })).toBeChecked();
+    const saveButton = edit.getByRole("button", { name: "Save agent" });
+    await expect(saveButton).toBeDisabled();
+
+    // The description alone is not behaviour: saved, and no version recorded.
+    await edit.getByLabel("Description", { exact: true }).fill("Finds and flags late shipments");
+    await saveButton.click();
+    await expect(edit.getByRole("status")).toHaveText("Saved. Nothing that decides behaviour changed, so no version was recorded; the agent is still version 3.");
+    expect(routes.patches).toEqual([{ description: "Finds and flags late shipments" }]);
+    expect(routes.toolPuts).toEqual([]);
+
+    // The prompt and the actions: one PATCH with those two, version 4 recorded and shown.
+    await edit.getByLabel("System prompt", { exact: true }).fill("Answer in two lines.");
+    await edit.getByLabel("Actions it may propose", { exact: true }).selectOption([]);
+    await edit.getByLabel("Approval required", { exact: true }).uncheck();
+    await saveButton.click();
+    await expect(edit.getByRole("status")).toHaveText("Saved. Version 4 recorded.");
+    expect(routes.patches.at(-1)).toEqual({ system_prompt: "Answer in two lines.", allowed_actions: [], approval_required: false });
+    await expect(panel(page, "Versions").getByRole("button", { name: /^Version 4 · current/ })).toBeVisible();
+    await expect(page.getByRole("region", { name: "Agent version" }).getByRole("heading", { name: "Version 4" })).toBeVisible();
+    await expect(saveButton).toBeDisabled();
+
+    // The model: the tools and retrieval are read and sent back as they are.
+    await edit.getByLabel("Model", { exact: true }).fill("llama3.1");
+    await saveButton.click();
+    await expect(edit.getByRole("status")).toHaveText("Saved. Version 5 recorded.");
+    expect(routes.toolPuts).toEqual([{ tools: [{ name: "late", type: "object_query", object_type_id: "shipment", filters: { status: "late" } }],
+      retrieval: { ontology: ["shipment"] }, model_provider_id: "local-llama", model_name: "llama3.1" }]);
+    expect(routes.patches).toHaveLength(2);
+
+    // A refusal comes back in the server's words, and nothing is said to be saved.
+    routes.patchRefusal = "ObjectType 'gone' not found";
+    await edit.getByLabel("Display name", { exact: true }).fill("Dispatcher two");
+    await saveButton.click();
+    await expect(edit.locator(".error-state")).toHaveText("ObjectType 'gone' not found (404)");
+    await expect(edit.getByRole("status")).toHaveText("");
   });
 
   test("the tab is accessible with a trace open", async ({ page }) => {

@@ -137,7 +137,7 @@ A view that leaves out what someone hid, read by the name of the set it drops. I
 | `components/shell/AssistChat.tsx` | 64 | `problemOf` | `detail` | text |
 | `lib/builderKernel.ts` | 17 | `duplicateSelection` | `crypto.randomUUID()` | text |
 | `lib/builderKernel.ts` | 22 | `duplicateSelection` | `crypto.randomUUID()` | text |
-| `workspaces/AgentRunTrace.tsx` | 360 | `SaveAsCase` | `trace.run_id` | text |
+| `workspaces/AgentRunTrace.tsx` | 375 | `SaveAsCase` | `trace.run_id` | text |
 | `workspaces/Analytics.tsx` | 62 | `truncate` | `text` | text |
 | `workspaces/Automate.tsx` | 316 | `Automate` | `run.id` | text |
 | `workspaces/EvalSuitesPanel.tsx` | 269 | `EvalSuitesPanel` | `[...current, id]` | prefix dropped |

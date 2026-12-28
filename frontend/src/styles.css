@@ -8836,6 +8836,22 @@ pre {
   font-size: var(--font-size-small);
 }
 
+/* The Agents tab's Edit agent form: one full-width panel under the versions. */
+.agent-edit-row {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.agent-edit-form .agent-edit-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 400;
+}
+
+.agent-edit-form .agent-edit-check input {
+  width: auto;
+}
+
 .agent-feedback-totals {
   display: flex;
   flex-wrap: wrap;

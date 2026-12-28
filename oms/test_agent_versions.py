@@ -14,7 +14,8 @@ suite passes or fails on what it is written to check. Against it:
   a failing run, for a keyword suite and for a suite that targets another agent, and allowed with
   a passing model-mode run on exactly that version; releases are kept and the last one is the
   release;
-- feedback is one per person per run, and posting again replaces it;
+- feedback is one per person per run, and posting again replaces it; a person takes back only
+  their own (404 with none), and the counts follow;
 - another project's caller reads versions, feedback and runs as not found; a viewer reads but
   cannot record, release or edit; an editor without publish cannot release.
 
@@ -275,6 +276,36 @@ try:
        "a long comment", 422)
     ok(client.post("/aip/agents/runs/no-such-run/feedback", json={"rating": 1}, headers=VIEWER), "a missing run", 404)
 
+    # Taking feedback back: only one's own, 404 with none, other projects read it as not found.
+    ok(client.delete(f"/aip/agents/runs/{run_id}/feedback", headers=BETA), "beta cannot take it back", 404)
+    ok(client.delete(f"/aip/agents/runs/{run_id}/feedback", headers=H),
+       "the editor has none on this run, and cannot remove another person's", 404)
+    still = ok(client.get(f"/aip/agents/runs/{run_id}/feedback", headers=VIEWER), "untouched by the refusals")
+    check(still["mine"]["rating"] == -1 and still["up"] == 1 and still["down"] == 1, "both still there", still)
+    removed = ok(client.delete(f"/aip/agents/runs/{run_id}/feedback", headers=VIEWER), "the viewer takes theirs back")
+    check(removed["removed"] is True and removed["mine"] is None and removed["up"] == 1 and removed["down"] == 0,
+          "the run's counts drop the removed thumbs down", removed)
+    after = ok(client.get(f"/aip/agents/runs/{run_id}/feedback", headers=VIEWER), "mine after removal")
+    check(after["mine"] is None and after["up"] == 1 and after["down"] == 0, "mine is gone", after)
+    seconds = ok(client.get(f"/aip/agents/runs/{run_id}/feedback", headers=SECOND), "the second person's")
+    check(seconds["mine"]["rating"] == 1, "another person's feedback stays", seconds)
+    ok(client.delete(f"/aip/agents/runs/{run_id}/feedback", headers=VIEWER), "none left to remove", 404)
+    ok(client.delete(f"/aip/agents/runs/{fresh_run['run_id']}/feedback", headers=VIEWER), "a run with none", 404)
+    ok(client.delete("/aip/agents/runs/no-such-run/feedback", headers=VIEWER), "a missing run", 404)
+    agent_counts = ok(client.get("/aip/agents/helper/feedback", headers=VIEWER), "the agent's counts after removal")
+    check(len(agent_counts["feedback"]) == 2 and agent_counts["up"] == 2 and agent_counts["down"] == 0,
+          "the agent's counts update", agent_counts)
+    ok(client.post(f"/aip/agents/runs/{run_id}/feedback", json={"rating": -1}, headers=VIEWER), "rated again")
+    ok(client.delete(f"/api/v1/aip/agents/runs/{run_id}/feedback", headers=BETA), "v1: beta reads it as missing", 404)
+    ok(client.delete(f"/api/v1/aip/agents/runs/{run_id}/feedback", headers=VIEWER), "and removed through /api/v1")
+    ok(client.post(f"/aip/agents/runs/{run_id}/feedback", json={"rating": -1}, headers=VIEWER), "rated once more")
+    with SessionLocal() as db:
+        from app import models_action
+        events = [row.event_type for row in db.query(models_action.AuditLog)
+                  .filter(models_action.AuditLog.subject_id == run_id,
+                          models_action.AuditLog.event_type == "aip.agent.feedback_removed").all()]
+        check(len(events) == 2, "each removal is audited", events)
+
     # --- 7. project scope and permissions -----------------------------------------------------------
     for method, path, body in (
         ("get", "/aip/agents/helper/versions", None),
@@ -286,6 +317,7 @@ try:
         ("get", "/aip/agents/helper/feedback", None),
         ("get", f"/aip/agents/runs/{run_id}/feedback", None),
         ("post", f"/aip/agents/runs/{run_id}/feedback", {"rating": 1}),
+        ("delete", f"/aip/agents/runs/{run_id}/feedback", None),
     ):
         kwargs = {"headers": BETA, **({"json": body} if body is not None else {})}
         ok(getattr(client, method)(path, **kwargs), f"beta {method} {path} reads as not found", 404)
@@ -306,4 +338,4 @@ finally:
     os.environ["AUTH_MODE"] = "local"
 
 print(f"Agent versions verified: {passed} checks (versions on change, diff, lazy and drift versions, "
-      "release gated on a passing model-mode run of that version, feedback replace, project scope).")
+      "release gated on a passing model-mode run of that version, feedback replace and removal, project scope).")
