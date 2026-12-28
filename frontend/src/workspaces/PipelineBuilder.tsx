@@ -21,6 +21,7 @@ import {
   runPipelineJob
 } from "../api/jobApi";
 import { getPipelineOntologyContracts } from "../api/pipelineOntologyApi";
+import { answersAsModel, defaultModelOf, listProviders, type GatewayProvider } from "../api/modelProvidersApi";
 import {
   createPipelineNode,
   deletePipelineNode,
@@ -1184,6 +1185,7 @@ export function PipelineBuilder() {
               }} />
               <PipelineNodeConfig
                 details={details}
+                projectId={canvas?.graph.project_id}
                 draft={nodeDrafts[`${selectedGraphId}/${details.node_id}`]}
                 onDraft={(draft) => setNodeDrafts((current) => {
                   const key = `${selectedGraphId}/${details.node_id}`;
@@ -1339,6 +1341,11 @@ interface ConfigFieldDefinition {
   options?: string[];
   minimum?: number;
   maximum?: number;
+  /** How the form offers the value, where the server says (`type` stays what the value is):
+   *  `model_provider` picks one of the project's providers that answer as a model, or none;
+   *  `model_name` picks a model of the provider in the field `provider_field` names. */
+  widget?: string;
+  provider_field?: string;
 }
 
 type NodeDraft = { label: string; values: Record<string, string> };
@@ -1373,8 +1380,10 @@ type HistoryEntry =
   | { kind: "connect"; graphId: string; label: string; source: string; target: string }
   | { kind: "insert"; graphId: string; label: string; source: string; target: string; nodeId: string };
 
-function PipelineNodeConfig({ details, draft, onDraft, onSave }: {
+function PipelineNodeConfig({ details, projectId, draft, onDraft, onSave }: {
   details: PipelineNodeDetails;
+  /** The pipeline's project: a provider picker offers that project's providers only. */
+  projectId?: string;
   /** What was typed and not saved, kept by the caller so a remount does not lose it. */
   draft?: NodeDraft;
   onDraft: (draft: NodeDraft | null) => void;
@@ -1387,6 +1396,7 @@ function PipelineNodeConfig({ details, draft, onDraft, onSave }: {
   const [values, setValues] = useState<Record<string, string>>(draft?.values ?? {});
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  const providers = useModelProviders(fields.some((field) => MODEL_WIDGETS.has(field.widget || "")) ? projectId : undefined);
 
   useEffect(() => {
     // A draft for this node wins over what the server holds: it is what the person
@@ -1416,6 +1426,14 @@ function PipelineNodeConfig({ details, draft, onDraft, onSave }: {
 
   function changeValue(name: string, value: string) {
     const next = { ...values, [name]: value };
+    // A model chosen for one provider is cleared when the provider changes to one that does not
+    // allow it, or to none (the stand-in asks no model).
+    for (const field of fields) {
+      if (field.widget !== "model_name" || field.provider_field !== name || !next[field.name]) continue;
+      const provider = providers.list.find((item) => item.id === value);
+      const allowed = provider?.allowed_models || [];
+      if (!value || (provider && allowed.length && !allowed.includes(next[field.name]))) next[field.name] = "";
+    }
     setValues(next);
     onDraft(differs(label, next) ? { label, values: next } : null);
   }
@@ -1446,7 +1464,14 @@ function PipelineNodeConfig({ details, draft, onDraft, onSave }: {
       {fields.map((field) => (
         <label key={field.name}>
           {field.label}{field.required ? " *" : ""}
-          {field.type === "select" ? (
+          {field.widget === "model_provider" && !providers.failed ? (
+            <ProviderPicker field={field} value={values[field.name] || ""} providers={providers.list} loaded={providers.loaded}
+                            onChange={(next) => changeValue(field.name, next)} />
+          ) : field.widget === "model_name" && !providers.failed ? (
+            <ModelPicker field={field} value={values[field.name] || ""} onChange={(next) => changeValue(field.name, next)}
+                         provider={providers.list.find((item) => item.id === values[field.provider_field || ""])}
+                         providerId={values[field.provider_field || ""] || ""} />
+          ) : field.type === "select" ? (
             <select value={values[field.name] || ""} required={field.required} onChange={(event) => changeValue(field.name, event.target.value)}>
               <option value="">Choose...</option>
               {(field.options || []).map((option) => <option value={option} key={option}>{option.replace(/_/g, " ")}</option>)}
@@ -1466,9 +1491,68 @@ function PipelineNodeConfig({ details, draft, onDraft, onSave }: {
           )}
         </label>
       ))}
+      {providers.failed ? <p className="panel-description" role="note">The project's model providers could not be loaded; type the provider id.</p> : null}
       {error ? <div className="inline-form-error" role="alert">{error}</div> : null}
       <button className="primary-action" type="submit" disabled={saving}>{saving ? "Saving..." : "Save configuration"}</button>
     </form>
+  );
+}
+
+const MODEL_WIDGETS = new Set(["model_provider", "model_name"]);
+
+/** The project's active providers that answer as a model, loaded once per project. */
+function useModelProviders(projectId: string | undefined) {
+  const [state, setState] = useState<{ projectId: string; list: GatewayProvider[]; failed: boolean } | null>(null);
+  useEffect(() => {
+    if (!projectId) return;
+    let cancelled = false;
+    listProviders(projectId)
+      .then((rows) => !cancelled && setState({ projectId, failed: false,
+        list: rows.filter((row) => row.status === "ACTIVE" && answersAsModel(row)) }))
+      .catch(() => !cancelled && setState({ projectId, list: [], failed: true }));
+    return () => {
+      cancelled = true;
+    };
+  }, [projectId]);
+  return state && state.projectId === projectId ? { ...state, loaded: true } : { list: [] as GatewayProvider[], failed: false, loaded: false };
+}
+
+/** A provider, or none: the node's deterministic stand-in. A saved provider that is not offered
+ *  (disabled, gone, or not answering as a model) stays listed so it is not dropped unseen. */
+function ProviderPicker({ field, value, providers, loaded, onChange }: {
+  field: ConfigFieldDefinition; value: string; providers: GatewayProvider[]; loaded: boolean; onChange: (value: string) => void;
+}) {
+  return (
+    <select aria-label={field.label} value={value} required={field.required} onChange={(event) => onChange(event.target.value)}>
+      <option value="">No provider: deterministic stand-in</option>
+      {providers.map((provider) => <option key={provider.id} value={provider.id}>{provider.display_name || provider.id}</option>)}
+      {value && !providers.some((provider) => provider.id === value) ? <option value={value}>{loaded ? `${value} (not available)` : value}</option> : null}
+    </select>
+  );
+}
+
+/** The chosen provider's allowed models, or free text when it allows any. Empty is the provider's
+ *  default model. With no provider there is nothing to choose. */
+function ModelPicker({ field, value, provider, providerId, onChange }: {
+  field: ConfigFieldDefinition; value: string; provider?: GatewayProvider; providerId: string; onChange: (value: string) => void;
+}) {
+  if (!providerId) return (
+    <select aria-label={field.label} value="" disabled onChange={(event) => onChange(event.target.value)}>
+      <option value="">No provider chosen</option>
+    </select>
+  );
+  const fallback = provider ? defaultModelOf(provider) : "";
+  const models = provider?.allowed_models || [];
+  if (!models.length) return (
+    <input aria-label={field.label} value={value} required={field.required} onChange={(event) => onChange(event.target.value)}
+           placeholder={fallback ? `Provider default (${fallback})` : "Model name"} />
+  );
+  return (
+    <select aria-label={field.label} value={value} required={field.required} onChange={(event) => onChange(event.target.value)}>
+      <option value="">{fallback ? `Provider default (${fallback})` : "Provider default"}</option>
+      {models.map((model) => <option key={model} value={model}>{model}</option>)}
+      {value && !models.includes(value) ? <option value={value}>{value} (not allowed)</option> : null}
+    </select>
   );
 }
 

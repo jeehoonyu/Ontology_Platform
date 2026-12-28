@@ -146,3 +146,7 @@ export const runApproved = (actionTypeId: string, parameters: JsonObject, approv
 export const rateAnswer = (runId: string, rating: 1 | -1) =>
   postJson<{ run_id: string; rating: 1 | -1; agent_version: number | null }>(
     `/aip/agents/runs/${encodeURIComponent(runId)}/feedback`, { rating, comment: null });
+
+/** Takes back this person's own rating of the run (404 when they have none). */
+export const unrateAnswer = (runId: string) =>
+  api<{ run_id: string; removed: boolean }>(`/aip/agents/runs/${encodeURIComponent(runId)}/feedback`, { method: "DELETE" });

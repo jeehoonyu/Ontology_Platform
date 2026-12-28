@@ -78,6 +78,16 @@ The first two parts went into one pull request while the day still had hours lef
 | H3 | Pipeline Builder's LLM Assist node asks a gateway provider per row, bounded and masked, instead of only the deterministic stand-in | medium |
 | H4 | Assist sends the conversation's earlier turns with each question, so a follow-up question works | medium |
 
+## Fourth part
+
+The third part reached dev with time left, so the round takes three more items. None needs a migration.
+
+| # | Item | Size |
+| --- | --- | --- |
+| I1 | Edit an agent from the Agents tab, so versions can be made without the API; take back a thumbs up or down | small |
+| I2 | GOAL_REPAIR R16: the property-masking audit counted 18 handlers it could not tell apart from ones that leak; make it tell them apart so the ceiling can fall | medium |
+| I3 | Provider and model pickers for the Pipeline Builder's LLM Assist node, and its call summary in the preview | small |
+
 ## State
 
 | # | State | Where |
@@ -102,4 +112,7 @@ The first two parts went into one pull request while the day still had hours lef
 | H2 | Done. `POST /osdk/generate-client` returns `typescript_client` (one file, built-in `fetch` only, typed objects, links, actions and functions); `tsc --strict` accepts it and Node runs it against the app in the test when both are installed | `oms/app/osdk_typescript_client.py`; `test_typescript_client.py` |
 | H3 | Done. `provider_id`, `model`, `prompt`, `max_rows` (1 to 500) on the node; one recorded gateway run per row; sensitive fields masked unless the provider allows them; a failing row gets an error column and the rest carry on; without a provider the node is the deterministic stand-in as before | `test_pipeline_llm_assist.py` |
 | H4 | Done. Invoke takes `history` (user and assistant turns only, at most 20 messages and 8,000 characters); Assist sends the last ten answered pairs that fit, says when older ones were left out, and has a New conversation button; the trace shows the turns used | `test_assist_history.py`, `assist-chat.spec.ts` |
+| I1 | Done. An Edit agent form on the Agents tab (`PATCH /aip/agents/{id}`, and the tools route for provider and model) says which version it recorded; `DELETE /aip/agents/runs/{id}/feedback` removes the caller's own rating, and the thumbs toggle off | `test_agent_versions.py`, `agent-versions.spec.ts` |
+| I2 | Done. The audit now follows what a handler returns; 13 of the 18 return no value, 2 are masked through Notepad's scope, and 3 recovery-mark handlers are allowlisted with their source pinned. Ceiling 18 to 0; R16 met on its measure, with what the audit still cannot see listed in GOAL_REPAIR | `oms/audit_property_masking.py`; `test_property_masking_audit.py` |
+| I3 | Done. The node's schema declares `model_provider` and `model_name` widgets; the form draws them as pickers of the project's providers that answer as a model and their allowed models; the preview says how many calls ran, failed or were skipped | `pipeline-llm-assist.spec.ts`, `test_pipeline_llm_assist.py` |
 | E1, E2 | Waiting for Jeehoon | above |

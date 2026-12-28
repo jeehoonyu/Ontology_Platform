@@ -244,7 +244,8 @@ VIEW_WRITES = frozenset({"/ui-state/favorites", "/workshop-data/query",
                          "/mcp"})
 # Writes of the same kind on one resource: feedback on an agent run is a thumbs up or down by
 # anyone who may read the run (G1 of PLAN_EVALS_ROUND_2026-12-28); the route asks `view` in the
-# run's project. Without this the path's "/run" read as `execute`.
+# run's project, and so does taking one's own back (DELETE). Without this the path's "/run" read
+# as `execute`.
 _VIEW_WRITE_PATTERNS = (re.compile(r"^/aip/agents/runs/[^/]+/feedback/?$"),)
 
 # Inbound webhook delivery: `POST /listeners/{id}/events`, and its /api/v1 twin. The

@@ -205,6 +205,61 @@ export const getRunFeedback = (runId: string) => api<RunFeedback>(`${runPath(run
 export const rateRun = (runId: string, rating: 1 | -1, comment: string | null) =>
   postJson<Feedback>(`${runPath(runId)}/feedback`, { rating, comment });
 
+/** Takes back this person's own rating (and comment) of the run; 404 when they have none. */
+export const unrateRun = (runId: string) =>
+  api<RunFeedback & { removed: boolean }>(`${runPath(runId)}/feedback`, { method: "DELETE" });
+
+/** The agent's own fields that `PATCH /aip/agents/{id}` takes; any left out keep their value. */
+export interface AgentChanges {
+  display_name?: string;
+  description?: string | null;
+  system_prompt?: string | null;
+  allowed_object_types?: string[];
+  allowed_actions?: string[];
+  approval_required?: boolean;
+}
+
+export interface AgentUpdated {
+  id: string;
+  display_name: string;
+  version: AgentVersion;
+  version_created: boolean;
+}
+
+/** The agent's tool configuration as `GET /aip/agents/{id}/tools` answers it. */
+export interface AgentTools {
+  agent_id: string;
+  tools: JsonValue[];
+  retrieval: JsonObject;
+  model_provider_id?: string | null;
+  model_name?: string | null;
+  agent_version?: number | null;
+}
+
+/** Records a version when what decides behaviour changed (`version_created`). */
+export const updateAgent = (agentId: string, changes: AgentChanges) =>
+  api<AgentUpdated>(agentPath(agentId), { method: "PATCH", body: JSON.stringify(changes) });
+
+/** The agent's tool configuration, or null when it has none yet (the GET answers 404 then). */
+export const getAgentTools = (agentId: string) =>
+  api<AgentTools>(`${agentPath(agentId)}/tools`).catch((cause: unknown) => {
+    if (cause instanceof Error && /^404 /.test(cause.message)) return null;
+    throw cause;
+  });
+
+/**
+ * Sets the agent's model provider and model. The PUT replaces the whole configuration, so the tools and
+ * retrieval are read just before and sent back as they are. Answers the agent version it recorded or kept.
+ */
+export async function setAgentModel(agentId: string, providerId: string | null, modelName: string | null): Promise<AgentTools> {
+  const existing = await getAgentTools(agentId);
+  return api<AgentTools>(`${agentPath(agentId)}/tools`, {
+    method: "PUT",
+    body: JSON.stringify({ tools: existing?.tools ?? [], retrieval: existing?.retrieval ?? {},
+                           model_provider_id: providerId || null, model_name: modelName || null }),
+  });
+}
+
 export const listRunSummaries = (agentId: string, limit: number) =>
   api<{ agent_id: string; project_id: string; runs: RunSummary[] }>(`${agentPath(agentId)}/runs/summary?limit=${limit}`)
     .then((body) => body.runs);

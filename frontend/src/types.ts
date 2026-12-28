@@ -452,6 +452,8 @@ export interface NodePreview {
   rows: TableRow[];
   schema: { fields?: TableRow[] };
   columns: TableRow[];
+  /** The run's steps; an LLM Assist step carries its `llm` summary (calls, rows not sent, failures). */
+  lineage?: { steps?: Array<JsonObject & { node_id?: string; llm?: JsonObject }> };
 }
 
 export interface NodeSuggestions {
