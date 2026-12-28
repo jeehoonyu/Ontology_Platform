@@ -209,6 +209,25 @@ with SessionLocal() as db:
     stored = db.get(W.WhDelivery, action_row["id"])
     truth(stored.payload["parameters"]["amount"] == SECRET_PAY, "the stored delivery keeps the real value for retries")
 
+# The executions log of a webhook that is not live shows the same request, masked the same way.
+use(ADMIN)
+ok(client.post("/connections/webhooks", json={
+    "id": "hook_flat", "project_id": "alpha", "display_name": "Flat", "mode": "side_effect",
+    "url": BASE + "/flat",
+    "request_config": {"path": "/tickets/{ticket}", "headers": {"X-Kind": "ticket"},
+                       "body_template": {"amount": "{amount}", "fixed": "static"}},
+}), "a webhook that is not live")
+use(VIEWER)
+client.post("/connections/webhooks/hook_flat/invoke-side-effect",
+            json={"parameter_sets": [{"ticket": "T-7", "amount": 5555, "who": "Cy"}]})
+runs = ok(client.get("/connections/webhooks/hook_flat/executions"), "the uncleared reader lists executions")
+truth(len(runs) >= 1, "the invoke left an execution", runs)
+truth(not holds(runs, [5555, "T-7"]) and runs[-1]["request_payload"]["body"]["fixed"] == "static",
+      "the executions log masks what a parameter filled and keeps the template", runs[-1])
+use(CLEARED)
+truth(holds(ok(client.get("/connections/webhooks/hook_flat/executions"), "cleared executions"), [5555]),
+      "a cleared reader sees the real request")
+
 # ---------------------------------------------------------------------------
 # Finding 6: parameter_sets has a maximum; inline delivery has an overall budget
 # ---------------------------------------------------------------------------

@@ -1444,12 +1444,27 @@ def test_webhook(webhook_id: str, body: WebhookInvoke, db: Session = Depends(get
 @router.get("/connections/webhooks/{webhook_id}/executions", response_model=List[ExecutionRead])
 def list_executions(webhook_id: str, db: Session = Depends(get_db), principal: production_auth.Principal = Depends(production_auth.require_permission("view"))):
     wh = _get_webhook(db, webhook_id, principal)
-    return (
+    rows = (
         db.query(WhExecution)
         .filter(WhExecution.project_id == wh.project_id, WhExecution.webhook_id == webhook_id)
         .order_by(WhExecution.created_at)
         .all()
     )
+    # The request was built from the caller's parameters; a reader without `view_sensitive`, in a
+    # project with sensitive properties, sees `***` wherever a parameter filled it, as in the
+    # delivery reads. What was sent and what is stored are unchanged.
+    from . import property_masking
+
+    reader = semantic_scope.effective_principal(principal)
+    if property_masking.can_view_sensitive(reader) or property_masking.for_principal(
+            db, reader, project_ids=[wh.project_id]).empty:
+        return rows
+    shown = []
+    for row in rows:
+        item = ExecutionRead.model_validate(row).model_dump()
+        item["request_payload"] = _masked_side_effect_request(wh, row.request_payload or {})
+        shown.append(item)
+    return shown
 
 
 # ---------------------------------------------------------------------------
