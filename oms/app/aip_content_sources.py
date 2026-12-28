@@ -114,7 +114,8 @@ class _ModelSpec:
 
     `principal` is whom a read embeds for: with one, every call goes through
     `model_gateway.embed_as` (needs `execute` for a provider that calls out, and is recorded as
-    a run). Ingestion, a write route, embeds without one, as it did."""
+    a run). Ingestion, a write route, embeds without one, as it did, after `_ingest_source` has
+    checked that its caller may run the project's embedding model (`model_gateway.may_embed`)."""
 
     def __init__(self, provider, model: str, key: str, query_vector: Optional[List[float]] = None,
                  principal: Any = None):
@@ -390,13 +391,25 @@ class QueryWithSourcesRequest(BaseModel):
 # ---------------------------------------------------------------------------
 
 
-def _ingest_source(db: Session, source: AcsSource, content: str, event_type: str) -> Dict[str, Any]:
-    """(Re)ingest a source's content into chunks. Returns a summary dict."""
+def _ingest_source(db: Session, source: AcsSource, content: str, event_type: str,
+                   principal: Principal) -> Dict[str, Any]:
+    """(Re)ingest a source's content into chunks. Returns a summary dict.
+
+    When the source's project has an embedding provider and there is text to embed, the chunks
+    are sent to that model with the provider's secret: running a model on the caller's behalf, so
+    a provider that calls out needs `execute` in the project, as semantic search and every other
+    gateway embedding does (`model_gateway.may_embed`). A caller without it gets 403 before
+    anything is changed or sent; the ingest routes themselves need only `edit`, so ingest that
+    calls no model (no provider, a local provider, or nothing to chunk) is unchanged."""
     now = int(time.time())
+    parsed = _chunk_markdown(content)
+    spec = _model_specs(db, [source.project_id], None).get(source.project_id) if source.project_id and parsed else None
+    if spec is not None and not model_gateway.may_embed(db, principal, spec.provider):
+        raise HTTPException(status_code=403, detail="Ingesting this content source calls its project's embedding "
+                                                    "model, which needs execute in the project")
     # Wipe prior chunks.
     db.query(AcsChunk).filter(AcsChunk.source_id == source.id).delete()
 
-    parsed = _chunk_markdown(content)
     if not parsed:
         source.ingestion_status = "FAILED"
         source.raw_content = content
@@ -412,7 +425,6 @@ def _ingest_source(db: Session, source: AcsSource, content: str, event_type: str
 
     embeddings: List[Any] = [_embed(c["text"]) for c in parsed]
     embedding_note: Optional[str] = None
-    spec = _model_specs(db, [source.project_id], None).get(source.project_id) if source.project_id else None
     if spec is not None:
         # The project's embedding model, through the gateway; if it cannot embed, the chunks keep
         # the hashed bag and the next retrieval embeds them again.
@@ -555,7 +567,7 @@ def create_source(body: SourceCreate, db: Session = Depends(get_db),
         resource_ids=[], updated_at=now,
     ))
 
-    summary = _ingest_source(db, src, body.content or "", event_type="registered")
+    summary = _ingest_source(db, src, body.content or "", event_type="registered", principal=principal)
 
     db.add(models_action.AuditLog(
         id=uuid.uuid4().hex, actor=semantic_scope.principal_id(principal),
@@ -680,7 +692,7 @@ def update_source(source_id: str, body: SourceUpdate, db: Session = Depends(get_
     if body.description is not None:
         src.description = body.description
     if body.content is not None:
-        _ingest_source(db, src, body.content, event_type="updated")
+        _ingest_source(db, src, body.content, event_type="updated", principal=principal)
     src.updated_at = now
     db.commit()
     db.refresh(src)
@@ -770,7 +782,7 @@ def reingest_source(source_id: str, body: Optional[SourceUpdate] = None, db: Ses
         principal: Principal = Depends(production_auth.current_principal)):
     src = source_for(db, principal, source_id, "edit")
     content = (body.content if body and body.content is not None else src.raw_content) or ""
-    summary = _ingest_source(db, src, content, event_type="reingested")
+    summary = _ingest_source(db, src, content, event_type="reingested", principal=principal)
     db.commit()
     return {"source_id": source_id, **summary}
 

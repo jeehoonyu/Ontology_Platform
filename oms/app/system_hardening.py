@@ -27,6 +27,7 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from . import (
+    agent_versions,
     aip_evals,
     apps,
     connectivity,
@@ -198,6 +199,8 @@ CORE_TABLES = [
     "model_gateway_providers",
     "model_gateway_runs",
     "model_recordings",
+    "agent_versions",
+    "agent_feedback",
     "decision_rules",
     "decision_scorecards",
     "decision_runs",
@@ -589,6 +592,8 @@ def _ensure_runtime_tables(db: Session) -> None:
             model_gateway.ModelGatewayProvider.__table__,
             model_gateway.ModelGatewayRun.__table__,
             model_recordings.ModelRecording.__table__,
+            agent_versions.AgentVersion.__table__,
+            agent_versions.AgentFeedback.__table__,
             event_outbox.EventOutbox.__table__,
             event_outbox.PlatformEventLog.__table__,
             event_outbox.EventTransportReceipt.__table__,
@@ -1016,6 +1021,17 @@ def _snapshot_collections(db: Session, project_id: Optional[str] = None) -> Dict
         "model_recordings": lambda: [
             _row_dict(row, ["id", "project_id", "provider_id", "recording_set", "kind", "model_name", "request_hash", "request", "response", "created_at"])
             for row in _for_project(db.query(model_recordings.ModelRecording), model_recordings.ModelRecording.project_id, project_id).all()
+        ],
+        # An agent's versions are snapshots of its own configuration (prompt, tools, model), so they
+        # travel as the agent definition does. Feedback comments are user text, exported as stored
+        # like review and check comments; they are shown as text and never followed.
+        "agent_versions": lambda: [
+            _row_dict(row, ["id", "project_id", "agent_id", "version", "snapshot", "snapshot_hash", "note", "created_by", "created_at", "released", "released_at", "released_by", "release_eval_run_id", "release_sequence", "releases"])
+            for row in _for_project(db.query(agent_versions.AgentVersion), agent_versions.AgentVersion.project_id, project_id).all()
+        ],
+        "agent_feedback": lambda: [
+            _row_dict(row, ["id", "project_id", "agent_id", "agent_run_id", "agent_version", "rating", "comment", "created_by", "created_at", "updated_at"])
+            for row in _for_project(db.query(agent_versions.AgentFeedback), agent_versions.AgentFeedback.project_id, project_id).all()
         ],
         "plugin_trust_keys": lambda: [
             _row_dict(row, ["id", "organization_id", "display_name", "algorithm", "public_key", "fingerprint", "status", "created_by", "created_at", "revoked_at"])
@@ -1866,6 +1882,8 @@ def _snapshot_coverage(snapshot: Dict[str, Any], *, count_rows: bool = True) -> 
         "model_gateway_providers",
         "model_gateway_runs",
         "model_recordings",
+        "agent_versions",
+        "agent_feedback",
         "import_jobs",
         "modeling_objectives",
         "model_submissions",
@@ -3069,6 +3087,8 @@ def import_project(
         ("model_gateway_providers", model_gateway.ModelGatewayProvider, ["id", "project_id", "display_name", "provider_type", "base_url", "secret_ref", "allowed_models", "policy", "configuration", "status", "created_at", "updated_at"]),
         ("model_gateway_runs", model_gateway.ModelGatewayRun, ["id", "project_id", "provider_id", "model_name", "status", "request_hash", "idempotency_key", "input_summary", "output", "usage", "policy_decision", "trace", "evidence", "error", "created_by", "created_at", "completed_at"]),
         ("model_recordings", model_recordings.ModelRecording, ["id", "project_id", "provider_id", "recording_set", "kind", "model_name", "request_hash", "request", "response", "created_at"]),
+        ("agent_versions", agent_versions.AgentVersion, ["id", "project_id", "agent_id", "version", "snapshot", "snapshot_hash", "note", "created_by", "created_at", "released", "released_at", "released_by", "release_eval_run_id", "release_sequence", "releases"]),
+        ("agent_feedback", agent_versions.AgentFeedback, ["id", "project_id", "agent_id", "agent_run_id", "agent_version", "rating", "comment", "created_by", "created_at", "updated_at"]),
     ]
     for snapshot_key, model_class, fields in ontologyos_restore_specs:
         for item in _prefetched(db, model_class, snapshot.get(snapshot_key)):
