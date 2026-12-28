@@ -199,8 +199,12 @@ NODE_CONFIGURATION_SCHEMAS: Dict[str, Dict[str, Any]] = {
         # A model gateway provider in the pipeline's project. Without one the node stays the
         # deterministic stand-in; with one, `prompt` is a template whose `{field}` placeholders
         # take each row's values and each row up to `max_rows` is one model call.
-        {"name": "provider_id", "label": "Model provider", "type": "string"},
-        {"name": "model", "label": "Model", "type": "string"},
+        # `widget` says how a form offers the value; `type` stays what the value is, so a form that
+        # knows no widget still shows a text box. `model_provider`: the project's active providers
+        # that answer as a model, and none (the stand-in). `model_name`: the allowed models of the
+        # provider in the field `provider_field` names, or free text when it allows any.
+        {"name": "provider_id", "label": "Model provider", "type": "string", "widget": "model_provider"},
+        {"name": "model", "label": "Model", "type": "string", "widget": "model_name", "provider_field": "provider_id"},
         {"name": "max_rows", "label": "Rows sent to the model", "type": "integer", "minimum": 1, "maximum": 500},
         {"name": "sensitive_fields", "label": "Also mask these fields", "type": "field_list"},
     ]},

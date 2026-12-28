@@ -477,7 +477,12 @@ or a hosted one. Nothing calls out until an administrator creates a provider and
    The view-only canvas and node details, and a preview of a node it does not feed, ask nothing.
    Without `provider_id` the node is the deterministic stand-in it always was (prompt and fields
    joined) and its step says so. `python oms/test_pipeline_llm_assist.py` runs this on a scripted
-   provider.
+   provider. In the React node form, `provider_id` is a picker of the project's active providers
+   that answer as a model (or none, the stand-in) and `model` one of that provider's allowed
+   models (free text when it allows any), because the node's configuration schema declares
+   `"widget": "model_provider"` and `"widget": "model_name"`; a node's preview says what its step
+   did (calls, failures, rows not sent). The older hand-written form in `oms/app/ui/app.js` still
+   takes both as text.
 
 The tools: `search_objects` (one type, at most 50; without a type it lists the types, link
 types and actions), `get_object`, `search_around` (from up to 50 objects of one type, the objects a
