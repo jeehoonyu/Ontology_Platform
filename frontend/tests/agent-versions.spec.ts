@@ -284,15 +284,15 @@ test.describe("ModelOps' Agents tab and a run's trace (G5)", () => {
 
     // Compare two versions.
     const compare = page.getByRole("region", { name: "Version comparison" });
-    await compare.getByLabel("From version").selectOption("2");
-    await compare.getByLabel("To version").selectOption("3");
+    await compare.getByLabel("From version", { exact: true }).selectOption("2");
+    await compare.getByLabel("To version", { exact: true }).selectOption("3");
     await compare.getByRole("button", { name: "Compare versions" }).click();
     const changes = compare.getByRole("group", { name: "Changes from version 2 to version 3" });
     await expect(changes).toContainText("2 fields changed from version 2 (no note) to version 3 (shorter answers).");
     await expect(changes.getByLabel("system_prompt before")).toHaveText("Answer fully.");
     await expect(changes.getByLabel("system_prompt after")).toHaveText("Answer in one line.");
     await expect(changes).toContainText("added: hold_shipment");
-    await compare.getByLabel("To version").selectOption("2");
+    await compare.getByLabel("To version", { exact: true }).selectOption("2");
     await compare.getByRole("button", { name: "Compare versions" }).click();
     await expect(compare.getByRole("note")).toHaveText("Versions 2 and 2 are the same in everything that decides behaviour.");
   });
