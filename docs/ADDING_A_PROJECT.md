@@ -347,6 +347,67 @@ routes under `/api/v1`: `POST /object-sets/search`, `GET /objects/{type}/{id}`,
 `POST /ontology-functions/{id}/run`. `python oms/test_python_client.py` generates one for a
 small ontology and runs every call against the app.
 
+## Use the TypeScript client
+
+The same route writes the client in TypeScript too: one `.ts` file with no imports, which needs
+only the built-in `fetch` (Node 18 or later, or a browser). Ask for `"language": "typescript"`
+(or leave `language` out, which answers both); the file is under `typescript_client`, its name
+(`ontology_client.ts`) under `typescript_client_filename`. The older per-type `sdk[].typescript`
+strings are still in the response, unchanged; they are declarations only and do not compile.
+
+1. Give the project a token, as in step 1 of the Python client.
+2. Generate the file:
+   `curl -s -X POST http://localhost:8000/api/v1/osdk/generate-client -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" -d '{"language": "typescript", "project_id": "depot"}' | python -c "import json,sys; open('ontology_client.ts','w').write(json.load(sys.stdin)['typescript_client'])"`.
+   It covers the types, links, actions and functions the token sees in that project, and
+   nothing of another project's. Generate it again after the ontology changes.
+3. Use it:
+
+```typescript
+import { Client, ClientError } from "./ontology_client";
+
+const client = new Client("http://localhost:8000", TOKEN, { projectId: "depot" });
+const page = await client.shipment.where({ status: "open", weight: { gt: 10 } }).fetchPage({ pageSize: 50 });
+for (const shipment of page.data) {
+  console.log(shipment.objectId, shipment.properties.weight);   // number | null | undefined
+}
+const more = await client.shipment.fetchPage({ pageSize: 50, pageToken: page.nextPageToken }); // null on the last page
+for await (const s of client.shipment.iterate(100)) { /* every object, a page at a time */ }
+const one = await client.shipment.get("shp-1");                // by object id
+const trucks = await one.links("carried_by");                   // typed: the type at the other end
+const total = await client.shipment.aggregate("sum", "weight"); // count, sum, avg, min, max
+try {
+  const result = await client.applyAction_close_shipment({ shipment_id: "shp-1" });
+  if (result.requiresApproval) {
+    // Nothing changed yet: run it again with { approvalRequestId: result.approval_request_id }
+    // once that approval request is approved.
+  }
+} catch (error) {
+  if (error instanceof ClientError) console.log(error.status, error.detail); // 403 without execute
+}
+const counted = await client.runFunction_open_count();          // the function's output
+```
+
+Each object type is a getter of `Client` named after its id (`client.objects("shipment")` does the
+same, and takes an id the file does not know); objects carry `objectId`, `objectTypeId`,
+`projectId` and `properties`, typed per type: a required property is its type, any other is
+optional and may be null. Each action is `applyAction_<id>(params, {idempotencyKey,
+approvalRequestId})` with its parameters typed and required as the action declares them, and
+returns the server's answer plus `requiresApproval`; each function is `runFunction_<id>(inputs)`,
+typed when the function declares an input schema. A refused call throws `ClientError` with the
+HTTP `status` and the server's `detail`. Property and parameter names keep their own spelling
+(`properties["weight-kg"]`); an id that names a getter or a method is renamed as in the Python
+client (`order-line` becomes `order_line`, `class` becomes `class_`, a leading digit gets a
+prefix), and the type names are the id in PascalCase (`OrderLine`, `OrderLineProperties`,
+`OrderLineObjectSet`). Pass `{ fetch }` to the constructor to use another HTTP client, and
+`{ timeoutMs }` to change the 30-second limit.
+
+`python oms/test_typescript_client.py` generates one for a small ontology with awkward and hostile
+names, checks it with `tsc --strict` (ES2020, the DOM library, stricter flags, and Node's own types),
+compiles a driver whose wrong calls must fail to type-check, and runs it with node against the app
+to list, get, aggregate, follow links, apply actions (one that needs approval) and run functions.
+It uses `frontend/node_modules/.bin/tsc` and `node`, and skips those checks, saying so, when they
+are missing.
+
 ## Connect a language model
 
 Agents and the AIP Logic "Use LLM" block can ask a real model, which answers by calling five
