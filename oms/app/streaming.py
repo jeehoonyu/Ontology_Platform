@@ -348,6 +348,7 @@ def archive_stream(
         subject_type="stream",
         subject_id=stream_id,
         payload={"target_asset_id": body.target_asset_id, "archived": len(new_records)},
+        project_id=stream.project_id,
     )
     db.commit()
     return ArchiveResponse(archived=len(new_records))
@@ -439,6 +440,7 @@ def replay_stream(stream_id: str, body: StreamReplayRequest, principal: Principa
         subject_type="stream",
         subject_id=stream_id,
         payload={"published": len(records), "archived": archived, "target_asset_id": target_asset_id},
+        project_id=stream.project_id,
     )
     db.commit()
     return {

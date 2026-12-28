@@ -4315,6 +4315,17 @@ def _gateway_llm(db: Session, block: Dict[str, Any], scope: Dict[str, Any], *, l
     if provider is None or provider.project_id != project_id:
         raise ValueError(f"Model gateway provider '{block.get('provider_id')}' not found")
     tool_mask = model_gateway.tool_mask(db, principal, provider, [project_id])
+    # What anyone may read of the project, which the run is stored under (as `aip_agents` labels
+    # an agent's run). The model may hold raw values when its tools read them unmasked, or when
+    # the caller's own mask is empty and the prompt carries what earlier blocks read (F1 finding 4).
+    from . import property_masking
+    stored_mask = property_masking.uncleared(db, project_ids=[project_id])
+    if stored_mask.empty:
+        sensitive_context = "none"
+    elif tool_mask.empty or getattr(mask, "empty", False):
+        sensitive_context = "raw"
+    else:
+        sensitive_context = "masked"
     ctx = ontology_tools.ToolContext(db=db, principal=principal, mask=tool_mask, projects={project_id},
                                      origin=f"logic {logic_function.id}", allowed_tools=set(names))
     messages = []
@@ -4327,10 +4338,11 @@ def _gateway_llm(db: Session, block: Dict[str, Any], scope: Dict[str, Any], *, l
         execute=lambda name, arguments: ontology_tools.execute(ctx, name, arguments),
         origin=f"logic {logic_function.id}",
         parameters={key: block[key] for key in ("temperature", "max_tokens", "top_p", "seed") if key in block},
-        sensitive_context="masked" if not tool_mask.empty else "none",
+        sensitive_context=sensitive_context,
         commit=False,  # the Logic run's route commits or rolls back the whole run
     )
     return {"mode": "provider", "prompt": prompt, "response": outcome["content"], "provider_id": outcome["provider_id"],
+            "sensitive_context": sensitive_context,
             "model_name": outcome["model_name"], "gateway_run_id": outcome["run_id"], "rounds": outcome["rounds"],
             "citations": outcome["citations"],
             "tool_calls": [{"name": call["name"], "arguments": call["arguments"], "is_error": call["is_error"],

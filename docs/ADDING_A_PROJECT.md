@@ -210,12 +210,17 @@ an action applies, rather than polling -- receives a **live webhook**: a signed 
 retried until it lands (A3 of [PLAN_AIP_ROUND_2026-12-25](PLAN_AIP_ROUND_2026-12-25.md)).
 
 1. Choose a secret and give it to both sides. On this platform it lives only in the
-   environment, as `WEBHOOK_SECRET_<NAME>` (for example `WEBHOOK_SECRET_TRADING`); the webhook
-   stores the variable's name, never the value, and the API never returns it.
+   environment, as `WEBHOOK_SECRET_<PROJECT>_<NAME>`, where `<PROJECT>` is the webhook's project
+   id upper-cased with `_` for every character that is not a letter or a digit (project
+   `trading` and name `MODULE`: `WEBHOOK_SECRET_TRADING_MODULE`; project `risk-desk`:
+   `WEBHOOK_SECRET_RISK_DESK_<NAME>`). A webhook can only name a variable made for its own
+   project, checked when it is saved and before every send, so one project cannot sign with
+   another's key. The webhook stores the variable's name, never the value, and the API never
+   returns it.
 2. Create the webhook in your project (`edit`):
    `POST /connections/webhooks` with `{"project_id": "trading", "display_name": "Trading module",
    "mode": "side_effect", "live": true, "url": "https://trading.example.net/hooks/ontology",
-   "secret_ref": "WEBHOOK_SECRET_TRADING"}`. `POST /connections/webhooks/{id}/ping` sends a
+   "secret_ref": "WEBHOOK_SECRET_TRADING_MODULE"}`. `POST /connections/webhooks/{id}/ping` sends a
    `webhook.ping` to check the receiver.
 3. Say what it hears: an action type's side effect `{"type": "webhook", "webhook_id": "<id>"}`
    sends `action.applied` when the action applies; an event subscription with
@@ -252,8 +257,16 @@ timeout -- is retried after 30 s, 60 s, 120 s, ... (at most an hour apart) up to
 `WEBHOOK_MAX_ATTEMPTS` (5), then the delivery is dead-lettered.
 `GET /connections/webhooks/{id}/deliveries?status=dead_letter` (`view`) lists deliveries with
 every attempt; `POST .../deliveries/{delivery_id}/redeliver` (`edit`) sends a dead letter again.
-The first attempt is made inside the request that caused it; retries are made by a worker with
-the `webhook.deliver` capability (`POST /connections/webhooks/workers/run-next`).
+A reader without `view_sensitive` sees `***` in a delivery's payload wherever the action log
+would mask it (a parameter written into a sensitive property), and in every value of a
+side-effect request that a parameter filled. The receiver always gets the real values.
+The first attempt is made inside the request that caused it, within
+`WEBHOOK_INLINE_TIMEOUT_SECONDS` (2) a try and `WEBHOOK_INLINE_BUDGET_SECONDS` (10) for all of a
+request's tries; what is left stays queued, and retries are made by a worker with the
+`webhook.deliver` capability (`POST /connections/webhooks/workers/run-next`). One
+`invoke-side-effect` call takes at most 100 parameter sets. An event is pushed only to the
+webhooks of the project it names: one recorded without a project is kept in `default` but never
+pushed to `default`'s webhooks.
 
 Where deliveries may go: in production only `https` URLs whose host matches
 `WEBHOOK_ALLOWED_HOSTS` (comma-separated, `*` patterns; empty allows none), and nowhere that
@@ -383,11 +396,16 @@ all of this against a fake model server.
 
 Training (`POST /modeling/objectives/{id}/train`, `execute`) may name an HTTP endpoint instead
 of fitting here: `{"training_dataset_id": "...", "model_endpoint": "https://models.example.com/predict",
-"secret_ref": "MODEL_ENDPOINT_SECRET_DEPOT"}`. The endpoint is sent `{"records": [...]}` and
-answers `{"predictions": [...]}`. Its token, if it needs one, is the value of an environment
-variable whose name starts `MODEL_ENDPOINT_SECRET_` (upper case); any other name is refused at
-training, on project import and at every call, so a submission cannot send another of the
-server's variables (a database URL, a provider key) to an address its author chose. The URL
+"secret_ref": "MODEL_ENDPOINT_SECRET_DEPOT_FORECAST"}` (in project `depot`). The endpoint is sent
+`{"records": [...]}` and answers `{"predictions": [...]}`. Its token, if it needs one, is the
+value of an environment variable named `MODEL_ENDPOINT_SECRET_<PROJECT>_<NAME>` (upper case;
+`<PROJECT>` is the objective's project id upper-cased with `_` for every character that is not a
+letter or a digit); any other name is refused at training, on project import and at every call,
+so a submission cannot send another of the server's variables (a database URL, a provider key,
+another project's endpoint token) to an address its author chose. When two project ids overlap
+(`a` and `a-b` give `..._A_` and `..._A_B_`), a name belongs to the project with the longer
+prefix, and two projects that map to the same prefix (`a-b` and `a_b`) can use neither; the
+same holds for `WEBHOOK_SECRET_` names. The URL
 follows the model gateway's rules above.
 
 ## Use the MCP server

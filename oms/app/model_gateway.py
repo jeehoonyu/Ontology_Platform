@@ -521,10 +521,14 @@ def _record_embedding_run(db: Session, principal: Any, provider: ModelGatewayPro
     """One `ModelGatewayRun` per embedding call, written in its own short transaction so a read
     route's session stays read-only and the record survives the caller's rollback."""
     now = int(time.time())
-    digest = hashlib.sha256(json.dumps([provider.id, model_name, texts], default=str).encode("utf-8")).hexdigest()
+    run_id = f"model_run_{uuid.uuid4().hex}"
+    # Not a digest of the texts: a reader of the project's runs could hash a guess (a name, a
+    # salary in a query) and confirm it. The run's own id makes every hash unique and says nothing
+    # of what was embedded (F1, PLAN_EVALS_ROUND_2026-12-28); nothing looks an embedding run up by it.
+    digest = hashlib.sha256(json.dumps([run_id, provider.id, model_name, len(texts)]).encode("utf-8")).hexdigest()
     with Session(bind=db.get_bind()) as writer:
         writer.add(ModelGatewayRun(
-            id=f"model_run_{uuid.uuid4().hex}", project_id=provider.project_id, provider_id=provider.id,
+            id=run_id, project_id=provider.project_id, provider_id=provider.id,
             model_name=model_name, status=status, request_hash=digest, idempotency_key=None,
             input_summary={"kind": "embedding", "purpose": purpose, "texts": len(texts),
                            "input_chars": sum(len(text or "") for text in texts)},
@@ -698,7 +702,33 @@ def list_runs(project_id: Optional[str] = None, provider_id: Optional[str] = Non
         provider = _provider_for(db, principal, provider_id, "view")
         query = query.filter(ModelGatewayRun.provider_id == provider.id, ModelGatewayRun.project_id == provider.project_id)
     rows = query.order_by(ModelGatewayRun.created_at.desc()).limit(max(1, min(limit, 1000))).all()
-    return {"runs": [_run_dict(row) for row in rows]}
+    cleared = property_masking.can_view_sensitive(semantic_scope.effective_principal(principal))
+    return {"runs": [_reader_run(_run_dict(row), cleared) for row in rows]}
+
+
+RAW_ANSWER_HIDDEN = ("[hidden: the model read sensitive values for a caller cleared to see them; "
+                     "only such a caller reads this answer]")
+
+
+def _reader_run(run: Dict[str, Any], cleared: bool) -> Dict[str, Any]:
+    """A run as a reader of the project's runs may see it (F1 finding 4, PLAN_EVALS_ROUND_2026-12-28).
+
+    A run whose `policy_decision.sensitive_context` is "raw" sent sensitive values to the model for
+    a caller cleared to see them, so the model's answer, its structured output and the arguments
+    of its tool calls may quote them: a reader without `view_sensitive` reads a note in their
+    place, as an agent run's answer is hidden (`aip_agents._masked_run`)."""
+    if cleared or (run.get("policy_decision") or {}).get("sensitive_context") != "raw":
+        return run
+    output = dict(run.get("output") or {})
+    if "content" in output:
+        output["content"] = RAW_ANSWER_HIDDEN
+    if output.get("structured_output"):
+        output["structured_output"] = {"hidden": RAW_ANSWER_HIDDEN}
+    if isinstance(output.get("tool_calls"), list):
+        output["tool_calls"] = [{**call, "arguments": property_masking.MASK_VALUE}
+                                if isinstance(call, dict) and call.get("arguments") is not None else call
+                                for call in output["tool_calls"]]
+    return {**run, "output": output}
 
 
 # ---------------------------------------------------------------------------
@@ -715,6 +745,8 @@ TOOL_LOOP_MAX_ROUNDS = 6
 TOOL_LOOP_MAX_CALLS = 20
 TOOL_RESULT_MAX_BYTES = 16_000
 TOOL_RESULTS_MAX_BYTES = 120_000
+# The name of the one entry that records the calls a round asked for past TOOL_LOOP_MAX_CALLS.
+SKIPPED_CALLS_NAME = "tool_call_limit"
 
 
 def calls_out(provider: Optional[ModelGatewayProvider]) -> bool:
@@ -888,6 +920,7 @@ def run_tool_loop(
     rounds = 0
     stopped = "answered"
     bytes_used = 0
+    executed = 0  # tool calls run so far (not the skipped-calls note)
     try:
         if provider.provider_type == "deterministic":
             result = DeterministicAdapter().infer(provider, request, [])
@@ -904,7 +937,6 @@ def run_tool_loop(
             while True:
                 rounds += 1
                 payload: Dict[str, Any] = {"model": model, "messages": conversation, **allowed}
-                executed = len([call for call in calls if not call["skipped"]])
                 offer_tools = bool(tools) and executed < max_tool_calls and rounds < max_rounds
                 if offer_tools:
                     payload["tools"] = tools
@@ -923,29 +955,29 @@ def run_tool_loop(
                     if requested:
                         stopped = "max_rounds" if rounds >= max_rounds else "max_tool_calls"
                     break
-                conversation.append({"role": "assistant", "content": message.get("content"), "tool_calls": requested})
-                for item in requested:
+                # Calls past the cap are not run, one by one or at all: the model's turn keeps only
+                # the calls that run (each needs its tool answer), and one entry says how many
+                # were dropped (F1 finding 7, PLAN_EVALS_ROUND_2026-12-28).
+                accepted = requested[:max(0, max_tool_calls - executed)]
+                dropped = len(requested) - len(accepted)
+                conversation.append({"role": "assistant", "content": message.get("content"), "tool_calls": accepted})
+                for item in accepted:
                     call_id = str((item or {}).get("id") or f"call_{len(calls)}")
                     function = (item or {}).get("function") or {}
                     name = str(function.get("name") or "")
                     raw_arguments = function.get("arguments")
                     started = time.perf_counter()
-                    skipped = len([call for call in calls if not call["skipped"]]) >= max_tool_calls
+                    executed += 1
                     arguments: Any = None
-                    if skipped:
-                        outcome = {"result": {"error": "tool call limit reached for this run", "status": 429},
+                    try:
+                        arguments = json.loads(raw_arguments) if isinstance(raw_arguments, str) else (raw_arguments or {})
+                    except json.JSONDecodeError:
+                        arguments = None
+                    if not isinstance(arguments, dict):
+                        outcome = {"result": {"error": "arguments are not a JSON object", "status": 422},
                                    "citations": [], "is_error": True}
-                        stopped = "max_tool_calls"
                     else:
-                        try:
-                            arguments = json.loads(raw_arguments) if isinstance(raw_arguments, str) else (raw_arguments or {})
-                        except json.JSONDecodeError:
-                            arguments = None
-                        if not isinstance(arguments, dict):
-                            outcome = {"result": {"error": "arguments are not a JSON object", "status": 422},
-                                       "citations": [], "is_error": True}
-                        else:
-                            outcome = run_tool(name, arguments)
+                        outcome = run_tool(name, arguments)
                     text = ontology_tools.compact(outcome["result"], max_result_bytes)
                     if bytes_used + len(text.encode("utf-8")) > max_total_bytes:
                         outcome = {"result": {"error": "tool result budget for this run is spent", "status": 429},
@@ -956,11 +988,17 @@ def run_tool_loop(
                     conversation.append({"role": "tool", "tool_call_id": call_id, "content": text})
                     calls.append({"id": call_id, "name": name, "arguments": arguments, "result": outcome["result"],
                                   "citations": outcome["citations"], "is_error": outcome["is_error"],
-                                  "skipped": skipped, "bytes": len(text.encode("utf-8")),
+                                  "skipped": False, "bytes": len(text.encode("utf-8")),
                                   "duration_ms": max(1, round((time.perf_counter() - started) * 1000))})
                     for citation in outcome["citations"]:
                         if citation not in citations:
                             citations.append(citation)
+                if dropped:
+                    stopped = "max_tool_calls"
+                    calls.append({"id": f"skipped_round_{rounds}", "name": SKIPPED_CALLS_NAME, "arguments": None,
+                                  "result": {"error": f"tool call limit reached for this run: {dropped} more "
+                                                      f"call(s) were not run", "status": 429, "skipped_calls": dropped},
+                                  "citations": [], "is_error": True, "skipped": True, "bytes": 0, "duration_ms": 0})
         run.output = {"content": content, "citations": citations, "stopped": stopped, "rounds": rounds,
                       "tool_calls": [{"id": call["id"], "name": call["name"], "arguments": call["arguments"],
                                       "is_error": call["is_error"], "skipped": call["skipped"],
@@ -992,13 +1030,20 @@ def run_tool_loop(
              **({"approval_request_id": call["result"].get("approval_request_id")}
                 if call["name"] == "propose_action" and not call["is_error"] and isinstance(call["result"], dict) else {})}
             for call in calls]}
+        # Proposals made before the provider failed are kept (and committed with the run), so the
+        # caller is told where they wait (F1, PLAN_EVALS_ROUND_2026-12-28).
+        approval_request_ids = [item["approval_request_id"] for item in run.output["tool_calls"]
+                                if item.get("approval_request_id")]
         run.trace = [*(run.trace or []), {"step": "provider", "status": "FAILED", "error_type": type(exc).__name__,
                                           "at": int(time.time())}]
         create_audit_log(db, actor=actor, event_type="model_gateway.inference.failed", subject_type="model_gateway_run",
                          subject_id=run.id, payload={"project_id": project_id, "provider_id": provider.id,
                                                      "error_type": type(exc).__name__, "origin": origin})
         db.commit() if commit else db.flush()
+        # The ids go before the error, whose text can be long, so a client that keeps only the start
+        # of an error body still reads them.
         raise HTTPException(status_code=502, detail={"message": "Model provider inference failed", "run_id": run.id,
+                                                     "approval_request_ids": approval_request_ids if commit else [],
                                                      "error": str(exc)}) from exc
     return {"content": content, "tool_calls": calls, "citations": citations, "run_id": run.id, "rounds": rounds,
             "stopped": stopped, "usage": usage, "provider_id": provider.id, "model_name": model,

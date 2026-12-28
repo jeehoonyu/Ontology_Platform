@@ -135,7 +135,7 @@ A view that leaves out what someone hid, read by the name of the set it drops. I
 | `components/canvas/PipelineCanvas.tsx` | 604 | `MiniGraph` | `asString(node.kind || node.type || "?")` | text |
 | `components/layout/Pane.tsx` | 389 | `usePaneLayout` | `active` | prefix dropped |
 | `components/layout/Pane.tsx` | 390 | `usePaneLayout` | `over` | prefix dropped |
-| `components/shell/AssistChat.tsx` | 49 | `problemOf` | `detail` | text |
+| `components/shell/AssistChat.tsx` | 58 | `problemOf` | `detail` | text |
 | `lib/builderKernel.ts` | 17 | `duplicateSelection` | `crypto.randomUUID()` | text |
 | `lib/builderKernel.ts` | 22 | `duplicateSelection` | `crypto.randomUUID()` | text |
 | `workspaces/Analytics.tsx` | 62 | `truncate` | `text` | text |

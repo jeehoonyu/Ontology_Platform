@@ -19,6 +19,7 @@ mode stays the substring search in platform_core.
 from __future__ import annotations
 
 import hashlib
+import threading
 from array import array
 from collections import OrderedDict
 from typing import Any, Dict, List, Optional, Tuple
@@ -41,6 +42,10 @@ _CACHE_BYTES_MAX = 64 * 1024 * 1024  # 4-byte floats: e.g. 4,096 vectors of 4,09
 # bounded both in entries and in bytes, least recently used out first.
 _vector_cache: "OrderedDict[Tuple[str, str], array]" = OrderedDict()
 _cache_bytes = 0
+# Requests run on a thread pool: a `get` then `move_to_end` from one thread and an eviction from
+# another raised KeyError, and two `_cache_bytes +=` could lose one (F1, PLAN_EVALS_ROUND_2026-12-28).
+# Every read and write of the cache and its byte count holds this lock; no embedding call does.
+_cache_lock = threading.Lock()
 
 
 def _cache_put(key: Tuple[str, str], vector: List[float]) -> None:
@@ -49,14 +54,25 @@ def _cache_put(key: Tuple[str, str], vector: List[float]) -> None:
     size = packed.itemsize * len(packed)
     if size > _CACHE_BYTES_MAX:
         return
-    old = _vector_cache.pop(key, None)
-    if old is not None:
-        _cache_bytes -= old.itemsize * len(old)
-    _vector_cache[key] = packed
-    _cache_bytes += size
-    while _vector_cache and (len(_vector_cache) > _CACHE_MAX or _cache_bytes > _CACHE_BYTES_MAX):
-        _, evicted = _vector_cache.popitem(last=False)
-        _cache_bytes -= evicted.itemsize * len(evicted)
+    with _cache_lock:
+        old = _vector_cache.pop(key, None)
+        if old is not None:
+            _cache_bytes -= old.itemsize * len(old)
+        _vector_cache[key] = packed
+        _cache_bytes += size
+        while _vector_cache and (len(_vector_cache) > _CACHE_MAX or _cache_bytes > _CACHE_BYTES_MAX):
+            _, evicted = _vector_cache.popitem(last=False)
+            _cache_bytes -= evicted.itemsize * len(evicted)
+
+
+def _cache_get(key: Tuple[str, str]) -> Optional[List[float]]:
+    """The cached vector, marked as just used; None when it is not (or no longer) cached."""
+    with _cache_lock:
+        cached = _vector_cache.get(key)
+        if cached is None:
+            return None
+        _vector_cache.move_to_end(key)
+        return list(cached)
 
 
 def _cosine(a: List[float], b: List[float]) -> float:
@@ -70,7 +86,9 @@ def _cosine(a: List[float], b: List[float]) -> float:
 
 def _vectors(db: Session, principal: Any, provider: Any, model: str, key: str, texts: List[str]) -> List[List[float]]:
     digests = [hashlib.sha256(text.encode("utf-8")).hexdigest() for text in texts]
-    missing = sorted({digest: text for digest, text in zip(digests, texts) if (key, digest) not in _vector_cache}.items())
+    with _cache_lock:
+        missing = sorted({digest: text for digest, text in zip(digests, texts)
+                          if (key, digest) not in _vector_cache}.items())
     fresh: Dict[str, List[float]] = {}
     if missing:
         vectors = model_gateway.embed_as(db, principal, provider, model, [text for _, text in missing], "semantic_search")
@@ -81,10 +99,7 @@ def _vectors(db: Session, principal: Any, provider: Any, model: str, key: str, t
     for digest in digests:
         vector = fresh.get(digest)
         if vector is None:
-            cached = _vector_cache.get((key, digest))
-            if cached is not None:
-                _vector_cache.move_to_end((key, digest))
-                vector = list(cached)
+            vector = _cache_get((key, digest))
         if vector is None:  # evicted by a very large search: embed it on its own
             vector = model_gateway.embed_as(db, principal, provider, model, [texts[digests.index(digest)]],
                                             "semantic_search")[0]

@@ -5,7 +5,7 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import JSON, Boolean, ForeignKey, Integer, String
+from sqlalchemy import JSON, Boolean, ForeignKey, Integer, String, func
 from sqlalchemy.orm import Mapped, Session, mapped_column, relationship
 
 from . import models, models_action, production_auth, semantic_scope
@@ -390,6 +390,15 @@ def _manager_grants(db: Session, marking_id: str) -> List[MarkingGrant]:
     )
 
 
+def _manager_count(db: Session, marking_id: str) -> int:
+    """The manager grants the database holds now, read in the caller's transaction."""
+    return (
+        db.query(func.count(MarkingGrant.id))
+        .filter(MarkingGrant.marking_id == marking_id, MarkingGrant.permission.in_(MANAGER_PERMISSIONS))
+        .scalar()
+    ) or 0
+
+
 def _require_manage(db: Session, principal: production_auth.Principal, marking_id: str) -> None:
     if not principal_has_marking_permission(db, principal.id, marking_id, "manage"):
         raise HTTPException(
@@ -566,6 +575,12 @@ def revoke_marking_grant(
     grant that carries `manage` cannot be revoked, so a marking is never left with no one
     to govern it; grant `manage` to its next manager first."""
     _get_marking(db, marking_id)
+    # Two managers revoking each other at once could each see the other still there and leave the
+    # marking with none (F1, PLAN_EVALS_ROUND_2026-12-28). The marking's row is locked for the
+    # rest of the transaction where the database can (Postgres: SELECT ... FOR UPDATE), so revokes
+    # on one marking take turns; and the rule is checked again after the delete is written, in
+    # the same transaction, so it holds where no lock is taken.
+    db.query(Marking).filter(Marking.id == marking_id).with_for_update().populate_existing().first()
     _require_manage(db, principal, marking_id)
     grant = (
         db.query(MarkingGrant)
@@ -574,11 +589,12 @@ def revoke_marking_grant(
     )
     if not grant:
         raise HTTPException(status_code=404, detail=f"Grant '{grant_id}' not found on marking '{marking_id}'")
+    last_manager = HTTPException(
+        status_code=409,
+        detail="This is the marking's last manager grant; grant 'manage' to someone else first",
+    )
     if grant.permission in MANAGER_PERMISSIONS and len(_manager_grants(db, marking_id)) <= 1:
-        raise HTTPException(
-            status_code=409,
-            detail="This is the marking's last manager grant; grant 'manage' to someone else first",
-        )
+        raise last_manager
     db.add(
         models_action.AuditLog(
             id=uuid.uuid4().hex,
@@ -591,6 +607,10 @@ def revoke_marking_grant(
         )
     )
     db.delete(grant)
+    db.flush()
+    if grant.permission in MANAGER_PERMISSIONS and _manager_count(db, marking_id) < 1:
+        db.rollback()
+        raise last_manager
     db.commit()
     return {"revoked": grant_id, "marking_id": marking_id}
 

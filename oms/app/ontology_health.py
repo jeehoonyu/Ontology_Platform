@@ -786,7 +786,7 @@ def generate_standard_object_view(object_type_id: str, body: StandardViewGenerat
     tenancy.assert_project_permission(db, principal, object_type.project_id, "edit")
     result = _create_standard_view(db, object_type, principal.id, body.replace, body.publish)
     db.add(models_action.AuditLog(id=uuid.uuid4().hex, actor=principal.id, event_type="ontology.object_view.generated", subject_type="object_view", subject_id=result["view_id"], payload=result))
-    ops_control.record_ops_event(db, source="ontology", event_type="ontology.object_view.generated", severity="info", title=f"Standard view generated for {object_type.display_name}", subject_type="object_view", subject_id=result["view_id"], object_type_id=object_type.id, payload=result, evaluate_alerts=False)
+    ops_control.record_ops_event(db, source="ontology", event_type="ontology.object_view.generated", severity="info", title=f"Standard view generated for {object_type.display_name}", subject_type="object_view", subject_id=result["view_id"], object_type_id=object_type.id, payload=result, evaluate_alerts=False, project_id=object_type.project_id)
     db.commit()
     return result
 

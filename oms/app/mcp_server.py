@@ -32,6 +32,7 @@ The REST tool surface in `mcp_tools.py` (`/mcp/tools`, `/mcp/tools/{name}/call`)
 from __future__ import annotations
 
 import json
+import logging
 import os
 from typing import Any, Dict, Optional
 from urllib.parse import urlsplit
@@ -42,6 +43,8 @@ from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
 from . import ontology_tools, property_masking, semantic_scope
+
+logger = logging.getLogger(__name__)
 from .database import get_db
 from .production_auth import Principal, require_permission
 
@@ -61,6 +64,7 @@ PARSE_ERROR = -32700
 INVALID_REQUEST = -32600
 METHOD_NOT_FOUND = -32601
 INVALID_PARAMS = -32602
+INTERNAL_ERROR = -32603
 
 
 def _error(request_id: Any, code: int, message: str, data: Any = None, status: int = 200) -> JSONResponse:
@@ -198,11 +202,16 @@ def _call_tool(request_id: Any, params: Dict[str, Any], project_id: Optional[str
         db=db, principal=principal, projects=projects, origin="mcp client",
         mask=property_masking.for_principal(db, principal, project_ids=sorted(projects) if projects is not None else None),
     )
-    outcome = ontology_tools.execute(ctx, name, arguments)
-    if outcome["is_error"]:
+    try:
+        outcome = ontology_tools.execute(ctx, name, arguments)
+        if outcome["is_error"]:
+            db.rollback()
+        else:
+            db.commit()
+    except Exception:  # a database error, say: a JSON-RPC error with the request's id, never a bare 500
         db.rollback()
-    else:
-        db.commit()
+        logger.exception("MCP tool %s failed", name)
+        return _error(request_id, INTERNAL_ERROR, f"Internal error while running tool {name}; nothing was changed")
     result = outcome["result"]
     return _result(request_id, {
         "content": [{"type": "text", "text": json.dumps(result, default=str, sort_keys=True)}],

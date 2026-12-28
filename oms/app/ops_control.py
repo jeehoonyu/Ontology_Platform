@@ -657,7 +657,8 @@ def record_ops_event(
 ) -> OpsEvent:
     _ensure_tables(db)
     event_payload = payload or {}
-    effective_project_id = str(project_id or event_payload.get("project_id") or "default")
+    named_project = project_id or event_payload.get("project_id")
+    effective_project_id = str(named_project or "default")
     event = OpsEvent(
         id=_new_id("ops_evt"),
         project_id=effective_project_id,
@@ -674,6 +675,9 @@ def record_ops_event(
         payload=event_payload,
         created_at=_now(),
     )
+    # An event that named no project is kept in "default", but it is not "default"'s news: it
+    # is not pushed to "default"'s live webhooks (F1 finding 5, PLAN_EVALS_ROUND_2026-12-28).
+    event.project_defaulted = not named_project
     db.add(event)
     if evaluate_alerts:
         _evaluate_alert_rules(db, [event])

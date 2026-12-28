@@ -973,6 +973,11 @@ def _graph_overview(db: Session, limit: int, principal: Optional[production_auth
 def publish_event(body: EventPublishRequest, db: Session = Depends(get_db),
                   principal: production_auth.Principal = Depends(production_auth.require_permission("execute"))):
     _ensure_tables(db)
+    named_project = (body.payload or {}).get("project_id")
+    if named_project:
+        # The payload's project decides where the event is kept and whose live webhooks hear it,
+        # so the caller must be able to publish there.
+        semantic_scope.assert_project(db, principal, str(named_project), "execute")
     event = ops_control.record_ops_event(
         db,
         source=body.source,

@@ -483,6 +483,7 @@ def generate_import_job_from_source(source_id: str, body: SourceGenerateImportJo
         subject_type="import_job",
         subject_id=job.id,
         payload={"source_id": source.id, "record_count": len(rows)},
+        project_id=source.project_id,
     )
     db.commit()
     db.refresh(job)
@@ -614,6 +615,7 @@ def run_sync(sync_id: str, actor: str = Query(default="system"), principal: Prin
         subject_type="connection_sync",
         subject_id=sync_id,
         payload={"records_in": run.records_in, "records_out": run.records_out, "target_asset_id": sync.target_asset_id},
+        project_id=sync.project_id,
     )
     db.commit()
     db.refresh(run)
@@ -652,6 +654,7 @@ def validate_sync(sync_id: str, body: SyncValidateRequest = SyncValidateRequest(
         subject_type="connection_sync",
         subject_id=sync.id,
         payload={"checks": checks},
+        project_id=sync.project_id,
     )
     db.commit()
     return {

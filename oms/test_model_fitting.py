@@ -20,7 +20,8 @@ os.environ["APP_ENV"] = "test"
 os.environ.pop("MODEL_GATEWAY_ALLOWED_HOSTS", None)
 
 from fastapi.testclient import TestClient  # noqa: E402
-from app import model_adapters  # noqa: E402
+from app import model_adapters, modeling  # noqa: E402
+from app.database import SessionLocal  # noqa: E402
 from app.main import app  # noqa: E402
 
 client = TestClient(app)
@@ -209,12 +210,12 @@ server = ThreadingHTTPServer(("127.0.0.1", 0), ModelHandler)
 threading.Thread(target=server.serve_forever, daemon=True).start()
 base = f"http://127.0.0.1:{server.server_address[1]}"
 TOKEN = "byom-token-value-7f3a"
-os.environ["MODEL_ENDPOINT_SECRET_BYOM_TEST"] = TOKEN
+os.environ["MODEL_ENDPOINT_SECRET_DEFAULT_BYOM_TEST"] = TOKEN
 os.environ["MODEL_GATEWAY_ALLOW_PRIVATE_NETWORKS"] = "true"
 try:
     byom = ok(client.post("/modeling/objectives/fit_obj/train", json={
         "algorithm": "my-gbm", "training_dataset_id": "fit_train",
-        "model_endpoint": f"{base}/biased", "secret_ref": "MODEL_ENDPOINT_SECRET_BYOM_TEST"}), "train an endpoint model")
+        "model_endpoint": f"{base}/biased", "secret_ref": "MODEL_ENDPOINT_SECRET_DEFAULT_BYOM_TEST"}), "train an endpoint model")
     check(len(calls) == 1 and calls[0]["authorization"] == f"Bearer {TOKEN}" and len(calls[0]["records"]) == 60,
           "the endpoint is called with the bearer token on every row with a target")
     check(all("y" not in r and set(r) == {"a", "b", "line"} for r in calls[0]["records"]),
@@ -224,7 +225,7 @@ try:
           and abs(byom["metrics"]["mae"] - expected_mae) < 1e-4 and byom["model_artifact"]["measured_on"]["rows"] == 60,
           f"the endpoint's answers are measured: {byom['metrics']} vs mae {expected_mae}")
     raw = json.dumps(byom) + ok(client.get(f"/modeling/submissions/{byom['id']}"), "read endpoint submission").__repr__()
-    check(TOKEN not in raw and byom["secret_ref"] == "MODEL_ENDPOINT_SECRET_BYOM_TEST" and byom["secret_configured"] is True,
+    check(TOKEN not in raw and byom["secret_ref"] == "MODEL_ENDPOINT_SECRET_DEFAULT_BYOM_TEST" and byom["secret_configured"] is True,
           "the token is never returned; only its variable's name")
     exact = ok(client.post("/modeling/objectives/fit_obj/train", json={
         "training_dataset_id": "fit_train", "model_endpoint": f"{base}/exact"}), "train an exact endpoint model")
@@ -245,14 +246,14 @@ try:
 
     ok(client.post("/modeling/objectives/fit_obj/train", json={
         "training_dataset_id": "fit_train", "model_endpoint": f"{base}/short"}), "an answer of the wrong length", 502)
-    os.environ.pop("MODEL_ENDPOINT_SECRET_BYOM_TEST")
+    os.environ.pop("MODEL_ENDPOINT_SECRET_DEFAULT_BYOM_TEST")
     missing = ok(client.post("/modeling/deployments/byom_dep/infer", json={"records": [{"a": 1, "b": 1, "line": "P"}]}),
                  "infer with the secret unset", 503)
     check("BYOM" not in json.dumps(missing) and TOKEN not in json.dumps(missing), "the refusal names no secret")
-    os.environ["MODEL_ENDPOINT_SECRET_BYOM_TEST"] = TOKEN
+    os.environ["MODEL_ENDPOINT_SECRET_DEFAULT_BYOM_TEST"] = TOKEN
     ok(client.post("/modeling/objectives/fit_obj/train", json={
         "model_endpoint": f"{base}/exact", "secret_ref": "not a variable"}), "a secret_ref that is not a name", 422)
-    ok(client.post("/modeling/objectives/fit_obj/train", json={"secret_ref": "MODEL_ENDPOINT_SECRET_BYOM_TEST"}),
+    ok(client.post("/modeling/objectives/fit_obj/train", json={"secret_ref": "MODEL_ENDPOINT_SECRET_DEFAULT_BYOM_TEST"}),
        "a secret_ref without an endpoint", 422)
 
     # Review finding 1: only a MODEL_ENDPOINT_SECRET_ variable may be sent, never any variable
@@ -270,7 +271,7 @@ try:
         check(exc.status_code == 409 and len(calls) == before, f"call-time refusal, nothing sent: {exc}")
     snapshot = ok(client.get("/project/export?project_id=default"), "export with an endpoint submission")
     sub_rows = [r for r in snapshot.get("model_submissions") or [] if r.get("id") == byom["id"]]
-    check(len(sub_rows) == 1 and sub_rows[0]["secret_ref"] == "MODEL_ENDPOINT_SECRET_BYOM_TEST",
+    check(len(sub_rows) == 1 and sub_rows[0]["secret_ref"] == "MODEL_ENDPOINT_SECRET_DEFAULT_BYOM_TEST",
           "the export carries the variable's name")
     check(ok(client.post("/project/import/validate", json={"snapshot": snapshot}), "validate clean snapshot")["status"] == "VALID",
           "a snapshot with an allowed secret_ref validates")
@@ -286,12 +287,68 @@ try:
           f"import validation refuses a secret_ref that names another variable: {invalid['errors']}")
     ok(client.post("/project/import", json={"snapshot": tampered, "mode": "merge"}), "import tampered snapshot", 400)
     check(ok(client.get(f"/modeling/submissions/{byom['id']}"), "re-read submission")["secret_ref"]
-          == "MODEL_ENDPOINT_SECRET_BYOM_TEST", "a refused import changes nothing")
+          == "MODEL_ENDPOINT_SECRET_DEFAULT_BYOM_TEST", "a refused import changes nothing")
     os.environ["DATABASE_URL_PROBE"] = "x"
-    check(model_adapters.secret_ref_allowed("MODEL_ENDPOINT_SECRET_BYOM_TEST")
-          and not model_adapters.secret_ref_allowed("DATABASE_URL_PROBE"),
+    check(model_adapters.secret_ref_allowed("MODEL_ENDPOINT_SECRET_DEFAULT_BYOM_TEST", "default")
+          and not model_adapters.secret_ref_allowed("DATABASE_URL_PROBE", "default"),
           "secret_configured can no longer probe arbitrary variables")
     os.environ.pop("DATABASE_URL_PROBE")
+
+    # F1 finding 2 (PLAN_EVALS_ROUND_2026-12-28): the variable is bound to the project. A caller
+    # in "default" may not name another project's MODEL_ENDPOINT_SECRET_<P>_<NAME>, at training
+    # or (for a reference stored before, or copied in) at the call itself.
+    OTHER_TOKEN = "other-project-token-91c2"
+    os.environ["MODEL_ENDPOINT_SECRET_RISK_DESK_KEY"] = OTHER_TOKEN
+    before = len(calls)
+    for name in ("MODEL_ENDPOINT_SECRET_RISK_DESK_KEY", "MODEL_ENDPOINT_SECRET_BYOM_TEST",
+                 "MODEL_ENDPOINT_SECRET_DEFAULT_"):
+        refused = ok(client.post("/modeling/objectives/fit_obj/train", json={
+            "training_dataset_id": "fit_train", "model_endpoint": f"{base}/exact", "secret_ref": name}),
+            f"secret_ref {name} is refused in project default", 422)
+        check("MODEL_ENDPOINT_SECRET_DEFAULT_<NAME>" in json.dumps(refused),
+              f"the refusal says the name this project must use: {refused}")
+    check(len(calls) == before, "another project's variable never reaches the endpoint")
+    check(model_adapters.secret_ref_allowed("MODEL_ENDPOINT_SECRET_RISK_DESK_KEY", "risk-desk")
+          and model_adapters.secret_ref_allowed("MODEL_ENDPOINT_SECRET_RISK_DESK_KEY", "risk.desk")
+          and not model_adapters.secret_ref_allowed("MODEL_ENDPOINT_SECRET_RISK_DESK_KEY", "desk"),
+          "the project part is the id upper-cased with _ for every other character")
+    with SessionLocal() as db:
+        row = db.get(modeling.ModelSubmission, byom["id"])
+        row.secret_ref = "MODEL_ENDPOINT_SECRET_RISK_DESK_KEY"
+        db.commit()
+    stolen = ok(client.post("/modeling/deployments/byom_dep/infer", json={"records": [{"a": 1, "b": 1, "line": "P"}]}),
+                "infer with another project's stored reference", 409)
+    check(len(calls) == before and OTHER_TOKEN not in json.dumps(stolen),
+          f"a stored reference to another project's variable is refused at the call, nothing sent: {stolen}")
+    check(ok(client.get(f"/modeling/submissions/{byom['id']}"), "re-read moved submission")["secret_configured"] is False,
+          "secret_configured is false for another project's variable")
+    # Overlapping project names: once a project "default-x" exists, its prefix is the longer
+    # match, so "default" may no longer use MODEL_ENDPOINT_SECRET_DEFAULT_X_<NAME>.
+    os.environ["MODEL_ENDPOINT_SECRET_DEFAULT_X_KEY"] = OTHER_TOKEN
+    check(model_adapters.secret_ref_allowed("MODEL_ENDPOINT_SECRET_DEFAULT_X_KEY", "default"),
+          "without a project default-x the name is default's")
+    with SessionLocal() as db:
+        from app import tenancy
+        if db.get(tenancy.PlatformOrganization, "fit-org") is None:
+            db.add(tenancy.PlatformOrganization(id="fit-org", display_name="Fit org", created_at=1, updated_at=1))
+        db.add(tenancy.PlatformProject(id="default-x", organization_id="fit-org", display_name="Default X",
+                                       created_at=1, updated_at=1))
+        db.commit()
+        check(not model_adapters.secret_ref_allowed("MODEL_ENDPOINT_SECRET_DEFAULT_X_KEY", "default", db)
+              and model_adapters.secret_ref_allowed("MODEL_ENDPOINT_SECRET_DEFAULT_X_KEY", "default-x", db),
+              "the longer project prefix owns an overlapping name")
+    ok(client.post("/modeling/objectives/fit_obj/train", json={
+        "training_dataset_id": "fit_train", "model_endpoint": f"{base}/exact",
+        "secret_ref": "MODEL_ENDPOINT_SECRET_DEFAULT_X_KEY"}), "an overlapping name is refused at training", 422)
+    check(len(calls) == before, "nothing sent for an overlapping name")
+    with SessionLocal() as db:
+        db.delete(db.get(tenancy.PlatformProject, "default-x"))
+        db.delete(db.get(tenancy.PlatformOrganization, "fit-org"))
+        row = db.get(modeling.ModelSubmission, byom["id"])
+        row.secret_ref = "MODEL_ENDPOINT_SECRET_DEFAULT_BYOM_TEST"
+        db.commit()
+    os.environ.pop("MODEL_ENDPOINT_SECRET_RISK_DESK_KEY")
+    os.environ.pop("MODEL_ENDPOINT_SECRET_DEFAULT_X_KEY")
     ok(client.post("/modeling/objectives/fit_obj/train", json={
         "model_endpoint": f"http://user:pw@127.0.0.1:{server.server_address[1]}/exact"}), "credentials in the URL", 422)
     ok(client.post("/modeling/objectives/fit_obj/train", json={"model_endpoint": "file:///etc/passwd"}), "a file URL", 422)
@@ -347,6 +404,6 @@ try:
 finally:
     server.shutdown()
     os.environ.pop("MODEL_GATEWAY_ALLOW_PRIVATE_NETWORKS", None)
-    os.environ.pop("MODEL_ENDPOINT_SECRET_BYOM_TEST", None)
+    os.environ.pop("MODEL_ENDPOINT_SECRET_DEFAULT_BYOM_TEST", None)
 
 print(f"Model fitting and bring-your-own models verified: {passed} checks passed.")

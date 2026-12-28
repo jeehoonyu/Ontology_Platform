@@ -331,6 +331,7 @@ def _run_pipeline_inline(db: Session, pipeline_id: str, *, actor: str) -> Dict[s
         subject_type="pipeline_run",
         subject_id=run.id,
         payload={"pipeline_id": pipeline.id, "actor": actor},
+        project_id=pipeline.project_id,
     )
     try:
         output_records, lineage, metrics = execute_pipeline_steps(db, pipeline=pipeline, run_id=run.id, input_asset=input_asset)
@@ -368,6 +369,7 @@ def _run_pipeline_inline(db: Session, pipeline_id: str, *, actor: str) -> Dict[s
             subject_type="pipeline_run",
             subject_id=run.id,
             payload={"pipeline_id": pipeline.id, "records_out": len(output_records), "metrics": metrics},
+            project_id=pipeline.project_id,
         )
     except Exception as exc:
         run.status = "FAILED"
@@ -382,6 +384,7 @@ def _run_pipeline_inline(db: Session, pipeline_id: str, *, actor: str) -> Dict[s
             subject_type="pipeline_run",
             subject_id=run.id,
             payload={"pipeline_id": pipeline.id, "error": str(exc)},
+            project_id=pipeline.project_id,
         )
     db.commit()
     db.refresh(run)

@@ -10,7 +10,7 @@ reads as not found or is refused, exactly as the same request from the caller wo
                    the object types and action types the caller can use
   get_object       one object by id
   aggregate        count, sum, avg, min or max over a type, optionally grouped
-  run_function     an ontology function (`/ontology-functions`), read-only
+  run_function     an ontology function (`/ontology-functions`), read-only; needs `execute`, as the route does
   propose_action   stages an approval request (`/approvals`) for a person to decide; it
                    never applies an action
 
@@ -372,16 +372,26 @@ def _run_function(ctx: ToolContext, args: Dict[str, Any]) -> Dict[str, Any]:
     fn = ctx.db.get(ontology_functions.OntologyFunction, function_id)
     if fn is None:
         raise ToolRefused(404, f"function '{function_id}' not found")
+    # Running a function needs `execute`, as `POST /ontology-functions/{id}/run` does: a view-only
+    # MCP token reads objects, it does not run functions (F1, PLAN_EVALS_ROUND_2026-12-28). A bound
+    # function's project is checked first, so another project's function still reads as not found.
+    def needs_execute(project: Optional[str]) -> None:
+        if project is not None:
+            ctx.check(project, "execute")
+        if not semantic_scope.effective_principal(ctx.principal).allows("execute"):
+            raise ToolRefused(403, "Permission 'execute' is required to run a function")
     expression = fn.expression or {}
     op = str(expression.get("op", "count")).lower()
     base = {"function_id": fn.id, "display_name": fn.display_name, "kind": fn.kind, "object_type_id": fn.object_type_id}
     if not fn.object_type_id:
         # An unbound function is shared and reads no objects (as `/ontology-functions/{id}/run`).
+        needs_execute(None)
         return {**base, "output": 0 if fn.kind != "query" and op == "count" else None, "rows_considered": 0}
     try:
         object_type, project = _object_type(ctx, fn.object_type_id)
     except ToolRefused as exc:
         raise ToolRefused(exc.status, f"function '{function_id}' not found" if exc.status == 404 else exc.message)
+    needs_execute(project)
     instance_projects = semantic_scope.instance_projects(object_type, project)
     if fn.kind == "query":
         rows, total = runtime._logic_object_rows(ctx.db, object_type.id, {}, limit=SEARCH_LIMIT_MAX,

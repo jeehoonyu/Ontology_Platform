@@ -584,8 +584,11 @@ def _audit(
         payload=payload,
     ))
     if emit_ops:
+        named_project = (payload or {}).get("project_id") if isinstance(payload, dict) else None
         db.add(ops_control.OpsEvent(
             id=_id("event"),
+            # Unnamed: kept in "default" by the column default, and never pushed to its webhooks.
+            project_id=str(named_project) if named_project else None,
             source="platform_runtime",
             event_type=event_type,
             severity="info",
@@ -2891,6 +2894,7 @@ def _reap_stale_jobs(db: Session) -> int:
             subject_type="platform_job",
             subject_id=row.id,
             payload=evidence,
+            project_id=row.project_id,
         )
         reaped += 1
     return reaped

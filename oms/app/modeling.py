@@ -29,7 +29,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from .database import Base, get_db
 from . import models, models_action, semantic_scope, tenancy
 from .production_auth import Principal, require_permission
-from . import model_adapters
+from . import model_adapters, secret_refs
 
 # Where a submission's metrics came from (R9 of GOAL_REPAIR_2026-08-23, plan P7).
 # "placeholder": made by training from a hash of the objective and algorithm, never measured.
@@ -197,7 +197,8 @@ class ModelSubmissionRead(BaseModel):
 
     @model_validator(mode="after")
     def _secret_state(self) -> "ModelSubmissionRead":
-        self.secret_configured = bool(model_adapters.secret_ref_allowed(self.secret_ref) and os.getenv(self.secret_ref))
+        self.secret_configured = bool(model_adapters.secret_ref_allowed(self.secret_ref, self.project_id)
+                                      and os.getenv(self.secret_ref))
         return self
 
 
@@ -558,14 +559,15 @@ def _train(db: Session, objective: ModelingObjective, body: TrainRequest, proble
             _validate_model_url(body.model_endpoint, resolve=False)
         except RuntimeError as exc:
             raise HTTPException(status_code=422, detail=f"model_endpoint refused: {exc}") from exc
-        if body.secret_ref and not model_adapters.secret_ref_allowed(body.secret_ref):
-            raise HTTPException(status_code=422, detail=(
-                f"secret_ref must name an environment variable {model_adapters.SECRET_REF_PREFIX}<NAME> (upper case)"))
+        if body.secret_ref and not model_adapters.secret_ref_allowed(body.secret_ref, objective.project_id, db):
+            raise HTTPException(status_code=422, detail=secret_refs.refusal(
+                model_adapters.SECRET_REF_PREFIX, objective.project_id))
         if not rows:
             # Declared but not measured: no hash-made numbers for a real model.
             return model_adapters.KIND_ENDPOINT, {"kind": model_adapters.KIND_ENDPOINT, "measured_on": None}, {}, METRICS_PLACEHOLDER
         adapter = model_adapters.EndpointAdapter(body.model_endpoint, body.secret_ref,
-                                                 list(objective.feature_fields or []), target)
+                                                 list(objective.feature_fields or []), target,
+                                                 project_id=objective.project_id, db=db)
         try:
             predicted = adapter.predict(rows)
         except model_adapters.ModelError as exc:
