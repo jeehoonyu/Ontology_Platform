@@ -26,7 +26,8 @@ on exactly version `v`; otherwise 409 with the reason. Releasing needs `publish`
 do. Each release is kept in the version's `releases`; "the release" is the version released last (the highest `release_sequence`).
 
 **Feedback**: one thumbs up (+1) or down (-1), with an optional comment, per person per agent run.
-Posting again replaces it. Comments are user text: shown as text, never followed.
+Posting again replaces it; `DELETE` takes the caller's own back. Comments are user text: shown
+as text, never followed.
 """
 from __future__ import annotations
 
@@ -554,6 +555,28 @@ def post_feedback(run_id: str, body: FeedbackCreate, principal: Principal = Depe
                                     "has_comment": comment is not None, "replaced": replaced}))
     db.commit()
     return {**feedback_dict(row), "replaced": replaced}
+
+
+@router.delete("/aip/agents/runs/{run_id}/feedback")
+def delete_feedback(run_id: str, principal: Principal = Depends(require_permission("view")),
+                    db: Session = Depends(get_db)):
+    """Take back the caller's own thumbs up or down (and its comment) on a run. Only the caller's
+    own feedback is removed; with none, 404. Answers the run's counts after the removal."""
+    run = _run(db, run_id, principal)
+    row = db.query(AgentFeedback).filter(AgentFeedback.agent_run_id == run.id,
+                                         AgentFeedback.project_id == run.project_id,
+                                         AgentFeedback.created_by == principal.id).first()
+    if row is None:
+        raise HTTPException(status_code=404, detail=f"You have no feedback on agent run '{run_id}'")
+    rating = row.rating
+    db.delete(row)
+    db.add(models_action.AuditLog(
+        id=uuid.uuid4().hex, actor=principal.id, event_type="aip.agent.feedback_removed", subject_type="agent_run",
+        subject_id=run.id, payload={"project_id": run.project_id, "agent_id": run.agent_id, "rating": rating}))
+    db.commit()
+    counts = _counts(db, db.query(AgentFeedback).filter(AgentFeedback.agent_run_id == run.id,
+                                                        AgentFeedback.project_id == run.project_id))
+    return {"run_id": run.id, "agent_id": run.agent_id, "removed": True, "mine": None, **counts}
 
 
 @router.get("/aip/agents/runs/{run_id}/feedback")

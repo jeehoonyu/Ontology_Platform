@@ -8,6 +8,7 @@ import {
   getRunFeedback,
   getRunTrace,
   rateRun,
+  unrateRun,
   saveRunAsCase,
   type RunFeedback,
   type RunTrace,
@@ -273,6 +274,20 @@ function RunRating({ runId }: { runId: string }) {
       .finally(() => setBusy(false));
   };
 
+  /** Pressing the saved rating again takes it back, with its comment; the other one replaces it. */
+  const press = (rating: 1 | -1) => {
+    if (mine !== rating) { rate(rating, comment); return; }
+    setBusy(true); setError(""); setNotice("");
+    unrateRun(runId)
+      .then((body) => {
+        setFeedback({ run_id: body.run_id, agent_id: body.agent_id, mine: null, up: body.up, down: body.down });
+        setComment("");
+        setNotice(`Your ${rating === 1 ? "thumbs up" : "thumbs down"} was removed.`);
+      })
+      .catch((cause) => setError(serverMessage(cause)))
+      .finally(() => setBusy(false));
+  };
+
   return (
     <div className="trace-section" role="group" aria-label="Your feedback on this run">
       <h3 className="eval-subheading">Feedback</h3>
@@ -281,8 +296,8 @@ function RunRating({ runId }: { runId: string }) {
         {feedback ? `${feedback.up} up, ${feedback.down} down on this run. ${mine ? `Your rating: ${mine === 1 ? "thumbs up" : "thumbs down"}.` : "You have not rated it."}` : "Reading the run's feedback..."}
       </p>
       <div className="button-row">
-        <button aria-pressed={mine === 1} disabled={busy || !feedback} onClick={() => rate(1, comment)}><ThumbsUp size={14} />Thumbs up</button>
-        <button aria-pressed={mine === -1} disabled={busy || !feedback} onClick={() => rate(-1, comment)}><ThumbsDown size={14} />Thumbs down</button>
+        <button aria-pressed={mine === 1} disabled={busy || !feedback} title={mine === 1 ? "Press again to take back your thumbs up" : undefined} onClick={() => press(1)}><ThumbsUp size={14} />Thumbs up</button>
+        <button aria-pressed={mine === -1} disabled={busy || !feedback} title={mine === -1 ? "Press again to take back your thumbs down" : undefined} onClick={() => press(-1)}><ThumbsDown size={14} />Thumbs down</button>
       </div>
       <label className="trace-comment"><span>Comment (optional, kept with your rating)</span>
         <textarea aria-label="Feedback comment" rows={2} maxLength={COMMENT_MAX} value={comment} onChange={(event) => setComment(event.target.value)} />

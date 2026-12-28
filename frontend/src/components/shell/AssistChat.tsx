@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
 import { ThumbsDown, ThumbsUp } from "lucide-react";
 import {
-  decideApproval, HISTORY_MAX_CHARS, HISTORY_MAX_PAIRS, invokeAgent, listPendingApprovals, rateAnswer, runApproved,
+  decideApproval, HISTORY_MAX_CHARS, HISTORY_MAX_PAIRS, invokeAgent, listPendingApprovals, rateAnswer, runApproved, unrateAnswer,
   type AgentAnswer, type Citation, type HistoryTurn, type ModelAgent,
 } from "../../api/assistApi";
 import type { JsonObject } from "../../types";
@@ -244,10 +244,17 @@ export function AssistChat({ agent, onClose }: { agent: ModelAgent; onClose: () 
       (problem) => patch(turnId, index, { busy: false, error: `It did not run: ${problemOf(problem)}.` }));
   }
 
-  function rate(turnId: number, runId: string, rating: 1 | -1) {
+  /** Pressing the saved rating again takes it back; pressing the other one replaces it. */
+  function rate(turnId: number, runId: string, rating: 1 | -1, saved: Rating["saved"]) {
     const change = (next: Partial<Rating>) => setTurns((all) => all.map((turn) => (turn.id === turnId && turn.role === "assistant"
       ? { ...turn, rating: { ...turn.rating, ...next } } : turn)));
     change({ busy: true, error: "", note: "" });
+    if (saved === rating) {
+      unrateAnswer(runId).then(
+        () => change({ busy: false, saved: 0, note: "Rating removed." }),
+        (problem) => change({ busy: false, error: `Your rating was not removed: ${problemOf(problem)}.` }));
+      return;
+    }
     rateAnswer(runId, rating).then(
       (saved) => change({ busy: false, saved: saved.rating === -1 ? -1 : 1, note: saved.rating === -1 ? "Thumbs down saved." : "Thumbs up saved." }),
       (problem) => change({ busy: false, error: `Your rating was not saved: ${problemOf(problem)}.` }));
@@ -321,10 +328,10 @@ export function AssistChat({ agent, onClose }: { agent: ModelAgent; onClose: () 
             {turn.unused ? <p className="assist-note">{turn.unused}</p> : null}
             {turn.runId ? (
               <div className="assist-rate" role="group" aria-label={`Rate this answer of ${agent.name}`}>
-                <button type="button" aria-label="Thumbs up" title="Thumbs up" aria-pressed={turn.rating.saved === 1} disabled={turn.rating.busy}
-                        onClick={() => rate(turn.id, turn.runId as string, 1)}><ThumbsUp size={14} aria-hidden="true" /></button>
-                <button type="button" aria-label="Thumbs down" title="Thumbs down" aria-pressed={turn.rating.saved === -1} disabled={turn.rating.busy}
-                        onClick={() => rate(turn.id, turn.runId as string, -1)}><ThumbsDown size={14} aria-hidden="true" /></button>
+                <button type="button" aria-label="Thumbs up" title={turn.rating.saved === 1 ? "Take back your thumbs up" : "Thumbs up"} aria-pressed={turn.rating.saved === 1} disabled={turn.rating.busy}
+                        onClick={() => rate(turn.id, turn.runId as string, 1, turn.rating.saved)}><ThumbsUp size={14} aria-hidden="true" /></button>
+                <button type="button" aria-label="Thumbs down" title={turn.rating.saved === -1 ? "Take back your thumbs down" : "Thumbs down"} aria-pressed={turn.rating.saved === -1} disabled={turn.rating.busy}
+                        onClick={() => rate(turn.id, turn.runId as string, -1, turn.rating.saved)}><ThumbsDown size={14} aria-hidden="true" /></button>
                 <button type="button" title="Open this answer's trace in ModelOps"
                         onClick={() => trace(turn.runId as string, turn.version)}>Trace</button>
                 <span className="assist-note" role="status">{turn.rating.note}</span>

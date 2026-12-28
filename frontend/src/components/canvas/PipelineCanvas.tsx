@@ -521,6 +521,7 @@ export function BottomDrawer({
 }) {
   const [tab, setTab] = useState("preview");
   const rows = drawerRows(tab, preview, selectedNode, suggestions, validation, details);
+  const llmSummary = describeLlmStep(preview);
   // How many rows the node holds, from the same source as the rows shown: a preview of the
   // first 50 of 60 rows read as the node's whole output.
   const heldRows = tab !== "preview" ? null
@@ -543,10 +544,36 @@ export function BottomDrawer({
           <DataTable rows={details?.preview.columns || selectedNode.schema?.fields || []} empty="No columns found for this node." />
         </div>
       ) : null}
+      {tab === "preview" && llmSummary ? <p className="panel-description" role="note" aria-label="LLM Assist summary">{llmSummary}</p> : null}
       {tab === "preview" && typeof heldRows === "number" && heldRows > rows.length ? <p className="table-truncated" role="note">Previewing the first {rows.length.toLocaleString()} of {heldRows.toLocaleString()} rows</p> : null}
       {tab !== "selection_preview" ? <DataTable rows={rows} empty="No preview rows, suggestions, or warnings for this node." /> : null}
     </section>
   );
+}
+
+const count = (value: unknown) => (typeof value === "number" && Number.isFinite(value) ? value : 0);
+const plural = (n: number, one: string, many: string) => `${n.toLocaleString()} ${n === 1 ? one : many}`;
+
+/**
+ * The `llm` summary the server adds to an LLM Assist node's step in a preview, as one plain
+ * sentence: which provider and model, how many calls and how they went, how many rows were not
+ * sent (past `max_rows`, or a preview the node does not feed), or that the stand-in answered.
+ */
+export function describeLlmStep(preview: NodePreview | null): string {
+  const step = preview?.lineage?.steps?.find((item) => item.node_id === preview.node_id);
+  const llm = step?.llm;
+  if (!llm || typeof llm !== "object") return "";
+  if (llm.mode !== "provider") return `LLM Assist: ${asString(llm.note) || "deterministic stand-in, no model called"}.`;
+  const model = asString(llm.model_name);
+  const parts = [
+    `LLM Assist asked ${asString(llm.provider_id)}${model ? ` (${model})` : ""}: ${plural(count(llm.calls), "call", "calls")}`,
+    `${count(llm.succeeded).toLocaleString()} succeeded`,
+    `${count(llm.failed).toLocaleString()} failed`,
+  ];
+  const notSent = count(llm.not_sent);
+  if (notSent) parts.push(`${plural(notSent, "row", "rows")} not sent${llm.skipped ? "" : ` (past max_rows ${count(llm.max_rows)})`}`);
+  const sentence = `${parts.join(", ")}.`;
+  return llm.skipped ? `${sentence} ${asString(llm.skipped)}.` : sentence;
 }
 
 function drawerRows(

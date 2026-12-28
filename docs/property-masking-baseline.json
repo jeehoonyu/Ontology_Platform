@@ -1,10 +1,13 @@
 {
   "provenance": {
-    "recorded_at": "2026-12-13T07:06:44Z",
+    "recorded_at": "2026-12-28T08:47:15Z",
     "stale_after": "recomputed each run"
   },
-  "masked_readers_reference": 53,
-  "note": "Ratchet, R16 of GOAL_REPAIR. Route handlers that name an object store or reader and never name property_masking. Coarse in both directions; what it can honestly say is that the count fell, and that a new raw reader cannot arrive unnoticed.",
-  "object_readers_reference": 71,
-  "unmasked_object_readers_ceiling": 18
+  "allowlisted_readers_reference": 3,
+  "masked_readers_reference": 59,
+  "note": "Ratchet, R16 of GOAL_REPAIR. Route handlers that name an object store or reader, never consult property_masking, and can hand back something they read that the audit follows into their answer (not a count, an id, whether a row exists, or the caller's own input); allowlisted handlers aside. It reads one module at a time and does not follow a value that only steers a branch.",
+  "object_readers_reference": 75,
+  "unmasked_object_readers_ceiling": 0,
+  "unmasked_readers_reference": 16,
+  "value_free_readers_reference": 13
 }

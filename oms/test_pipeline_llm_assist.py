@@ -209,6 +209,14 @@ try:
           "and the node's form says the maximum", errors)
     check({"provider_id", "model", "max_rows"} <= {field["name"] for field in node["metadata"]["configuration_schema"]["fields"]},
           "the node's form lists the new fields", node["metadata"]["configuration_schema"])
+    by_name = {field["name"]: field for field in node["metadata"]["configuration_schema"]["fields"]}
+    check(by_name["provider_id"].get("widget") == "model_provider" and by_name["provider_id"]["type"] == "string",
+          "the provider field declares the provider picker and stays a string", by_name["provider_id"])
+    check(by_name["model"].get("widget") == "model_name" and by_name["model"].get("provider_field") == "provider_id",
+          "the model field declares the model picker and names the provider field it follows", by_name["model"])
+    catalog = ok(client.get("/pipeline-builder/node-types"), "node types")["node_types"]
+    check(next(item for item in catalog if item["type"] == "llm_assist")["configuration_schema"]
+          == node["metadata"]["configuration_schema"], "the palette's schema is the node's")
 
     # --- 5. refusals before any call -----------------------------------------------------------------
     graph("foreign", {"provider_id": "beta_script", "prompt": "{name}"})

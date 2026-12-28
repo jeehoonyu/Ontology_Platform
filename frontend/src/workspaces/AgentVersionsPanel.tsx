@@ -1,12 +1,24 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { GitCompareArrows, History, Plus, RefreshCw, Rocket } from "lucide-react";
+import { GitCompareArrows, History, PencilLine, Plus, RefreshCw, Rocket, Save } from "lucide-react";
 import { DataTable, EmptyState, ErrorBanner, KeyValueGrid, LoadingState, Panel, StatusBadge } from "../components/data/DataDisplay";
 import { serverMessage } from "../lib/serverMessage";
 import type { JsonValue, TableRow } from "../types";
-import { listProjectAgents, listProjectsForModels, type ProjectAgent, type TenancyProjectRow } from "../api/modelProvidersApi";
+import {
+  defaultModelOf,
+  listProjectActionTypes,
+  listProjectAgents,
+  listProjectObjectTypes,
+  listProjectsForModels,
+  listProviders,
+  type GatewayProvider,
+  type OntologyChoice,
+  type ProjectAgent,
+  type TenancyProjectRow
+} from "../api/modelProvidersApi";
 import { listEvalSuites, type EvalSuite } from "../api/evalSuitesApi";
 import {
   diffVersions,
+  getAgentTools,
   getVersion,
   LIST_MAX,
   listAgentFeedback,
@@ -15,7 +27,11 @@ import {
   recordVersion,
   refusalOf,
   releaseVersion,
+  setAgentModel,
+  updateAgent,
+  type AgentChanges,
   type AgentFeedback,
+  type AgentTools,
   type AgentVersion,
   type ReleaseRefusal,
   type RunSummary,
@@ -29,7 +45,8 @@ import { AgentRunTrace, type TraceTarget } from "./AgentRunTrace";
  * ModelOps' Agents tab (G5 of PLAN_EVALS_ROUND_2026-12-28): one agent's versions (G1), the current and
  * the released one marked, two versions compared, a version recorded with a note, and a version released
  * on the evidence of a passing model-mode eval run of it; the feedback people gave its runs, by version;
- * and its recent runs, each opening its trace (G2), from which a run can be kept as an eval case.
+ * and its recent runs, each opening its trace (G2), from which a run can be kept as an eval case. The agent
+ * itself is changed in "Edit agent", which says which version the change recorded.
  *
  * It is reached from the tab, from an eval run's version on Agent Evals, and from an answer's Trace in
  * AIP Assist, each of which says which project, agent, version or run to open (`AgentFocus`).
@@ -304,6 +321,13 @@ export function AgentVersionsPanel({ focus, onOpenSuites }: { focus: AgentFocus 
                 }
               })} />
           </div>
+          <div className="modelops-layout eval-row agent-edit-row">
+            <EditAgent agent={agent} projectId={projectId} current={current} canEdit={can("edit")} locked={!!busy}
+              onSaved={async (version) => {
+                setSelected(version); setVersionsTick((tick) => tick + 1);
+                try { setAgents(await listProjectAgents(projectId)); } catch (cause) { setError(serverMessage(cause)); }
+              }} />
+          </div>
           <div className="modelops-layout eval-row">
             <Panel title="Compare versions" ariaLabel="Version comparison" action={<GitCompareArrows size={16} />}>
               <div className="form-grid">
@@ -366,6 +390,156 @@ export function AgentVersionsPanel({ focus, onOpenSuites }: { focus: AgentFocus 
         </>
       ) : null}
     </>
+  );
+}
+
+const sameIds = (a: string[], b: string[]) => [...a].sort().join("\n") === [...b].sort().join("\n");
+const choicesWith = (choices: OntologyChoice[], kept: string[]): OntologyChoice[] =>
+  [...choices, ...kept.filter((id) => !choices.some((item) => item.id === id)).map((id) => ({ id, display_name: `${id} (not found in this project)` }))];
+
+/**
+ * The selected agent's own fields (`PATCH /aip/agents/{id}`) and its model provider and model (`PUT
+ * /aip/agents/{id}/tools`, which replaces the whole configuration, so the tools and retrieval are read
+ * first and sent back unchanged). Only what was changed is sent. Says which version was recorded.
+ */
+function EditAgent({ agent, projectId, current, canEdit, locked, onSaved }: {
+  agent: ProjectAgent; projectId: string; current: number | null; canEdit: boolean; locked: boolean;
+  onSaved: (version: number) => Promise<void>;
+}) {
+  const [objectTypes, setObjectTypes] = useState<OntologyChoice[]>([]);
+  const [actionTypes, setActionTypes] = useState<OntologyChoice[]>([]);
+  const [providers, setProviders] = useState<GatewayProvider[]>([]);
+  const [tools, setTools] = useState<AgentTools | null>(null);
+  const [loaded, setLoaded] = useState(false);
+  const [loadError, setLoadError] = useState("");
+  const [tick, setTick] = useState(0);
+
+  const [name, setName] = useState("");
+  const [description, setDescription] = useState("");
+  const [prompt, setPrompt] = useState("");
+  const [types, setTypes] = useState<string[]>([]);
+  const [actions, setActions] = useState<string[]>([]);
+  const [approval, setApproval] = useState(true);
+  const [providerId, setProviderId] = useState("");
+  const [model, setModel] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+
+  // What the agent may choose from, and its model as configured now.
+  useEffect(() => {
+    let open = true;
+    setLoaded(false); setLoadError("");
+    Promise.allSettled([listProjectObjectTypes(projectId), listProjectActionTypes(projectId), listProviders(projectId), getAgentTools(agent.id)])
+      .then(([typeRows, actionRows, providerRows, config]) => {
+        if (!open) return;
+        setObjectTypes(typeRows.status === "fulfilled" ? typeRows.value : []);
+        setActionTypes(actionRows.status === "fulfilled" ? actionRows.value : []);
+        setProviders(providerRows.status === "fulfilled" ? providerRows.value : []);
+        setTools(config.status === "fulfilled" ? config.value : null);
+        const failed = [typeRows, actionRows, providerRows, config].find((item) => item.status === "rejected");
+        if (failed && failed.status === "rejected") setLoadError(`Some choices could not be read: ${serverMessage(failed.reason)}`);
+        setLoaded(config.status === "fulfilled");
+      });
+    return () => { open = false; };
+  }, [projectId, agent.id, tick]);
+
+  const baseTypes = useMemo(() => agent.allowed_object_types || [], [agent]);
+  const baseActions = useMemo(() => agent.allowed_actions || [], [agent]);
+  // The form starts from the agent as it is, again whenever it is read again.
+  useEffect(() => {
+    setName(agent.display_name || ""); setDescription(agent.description || ""); setPrompt(agent.system_prompt || "");
+    setTypes(baseTypes); setActions(baseActions); setApproval(agent.approval_required !== false);
+  }, [agent, baseTypes, baseActions]);
+  useEffect(() => { setProviderId(tools?.model_provider_id || ""); setModel(tools?.model_name || ""); }, [tools]);
+  useEffect(() => { setError(""); setNotice(""); }, [agent.id]);
+
+  const changes: AgentChanges = {};
+  if (name.trim() !== (agent.display_name || "")) changes.display_name = name.trim();
+  if (description.trim() !== (agent.description || "").trim()) changes.description = description.trim() || null;
+  if (prompt.trim() !== (agent.system_prompt || "").trim()) changes.system_prompt = prompt.trim() || null;
+  if (!sameIds(types, baseTypes)) changes.allowed_object_types = types;
+  if (!sameIds(actions, baseActions)) changes.allowed_actions = actions;
+  if (approval !== (agent.approval_required !== false)) changes.approval_required = approval;
+  const modelChanged = loaded && (providerId !== (tools?.model_provider_id || "") || model.trim() !== (tools?.model_name || ""));
+  const changed = Object.keys(changes).length > 0 || modelChanged;
+  const chosen = providers.find((item) => item.id === providerId) || null;
+  const picked = (event: React.ChangeEvent<HTMLSelectElement>) => Array.from(event.target.selectedOptions, (option) => option.value);
+
+  const save = async () => {
+    if (!name.trim()) { setError("The agent needs a display name."); return; }
+    setSaving(true); setError(""); setNotice("");
+    let version: number | null = null;
+    let created = false;
+    try {
+      if (Object.keys(changes).length) {
+        const updated = await updateAgent(agent.id, changes);
+        version = updated.version.version; created = updated.version_created;
+      }
+      if (modelChanged) {
+        const before = version ?? current;
+        try {
+          const saved = await setAgentModel(agent.id, providerId, model.trim());
+          if (typeof saved.agent_version === "number") {
+            created = created || (before !== null && saved.agent_version !== before);
+            version = saved.agent_version;
+          }
+        } catch (cause) {
+          const words = serverMessage(cause);
+          setError(version !== null ? `The agent's fields were saved (version ${version}), but its model was not: ${words}` : words);
+          if (version !== null) await onSaved(version);
+          setTick((value) => value + 1);
+          return;
+        }
+      }
+      if (version !== null) await onSaved(version);
+      setTick((value) => value + 1);
+      setNotice(version === null ? "Saved."
+        : created ? `Saved. Version ${version} recorded.`
+        : `Saved. Nothing that decides behaviour changed, so no version was recorded; the agent is still version ${version}.`);
+    } catch (cause) {
+      setError(serverMessage(cause));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const disabled = !canEdit || saving || locked;
+  return (
+    <Panel title="Edit agent" ariaLabel="Edit agent" className="agent-edit-form" action={<PencilLine size={16} />}>
+      <p className="panel-description">
+        Change {agent.display_name} ({agent.id}). Saving a change to anything that decides behaviour records a new version; the description alone does not.
+      </p>
+      {!canEdit ? <p className="panel-description" role="note">Editing the agent needs edit in this project.</p> : null}
+      <ErrorBanner message={loadError} />
+      <div className="form-grid">
+        <label><span>Display name</span><input aria-label="Display name" maxLength={200} value={name} disabled={disabled} onChange={(event) => setName(event.target.value)} /></label>
+        <label><span>Description (not behaviour)</span><input aria-label="Description" maxLength={4000} value={description} disabled={disabled} onChange={(event) => setDescription(event.target.value)} /></label>
+        <label className="span-2"><span>System prompt</span><textarea aria-label="System prompt" maxLength={20000} value={prompt} disabled={disabled} onChange={(event) => setPrompt(event.target.value)} /></label>
+        <label><span>Object types it reads</span><select aria-label="Object types it reads" multiple size={4} value={types} disabled={disabled} onChange={(event) => setTypes(picked(event))}>
+          {choicesWith(objectTypes, types).map((item) => <option key={item.id} value={item.id}>{item.display_name || item.id}</option>)}
+        </select></label>
+        <label><span>Actions it may propose</span><select aria-label="Actions it may propose" multiple size={4} value={actions} disabled={disabled} onChange={(event) => setActions(picked(event))}>
+          {choicesWith(actionTypes, actions).map((item) => <option key={item.id} value={item.id}>{item.display_name || item.id}</option>)}
+        </select></label>
+        <label><span>Model provider</span><select aria-label="Model provider" value={providerId} disabled={disabled || !loaded} onChange={(event) => setProviderId(event.target.value)}>
+          <option value="">The project's agent default</option>
+          {providers.map((item) => <option key={item.id} value={item.id}>{item.display_name}</option>)}
+          {providerId && !providers.some((item) => item.id === providerId) ? <option value={providerId}>{providerId} (not listed)</option> : null}
+        </select></label>
+        <label><span>Model (optional)</span><input aria-label="Model" maxLength={200} value={model} disabled={disabled || !loaded} onChange={(event) => setModel(event.target.value)}
+          placeholder={chosen ? defaultModelOf(chosen) || "provider default" : "provider default"} /></label>
+        <label className="span-2 agent-edit-check"><input type="checkbox" aria-label="Approval required" checked={approval} disabled={disabled} onChange={(event) => setApproval(event.target.checked)} />
+          Every action it proposes waits for a person's approval</label>
+      </div>
+      {!loaded && !loadError ? <LoadingState label="Reading the agent's model..." /> : null}
+      <div className="button-row">
+        <button className="primary" disabled={disabled || !changed} onClick={() => void save()}><Save size={14} />Save agent</button>
+        {!changed ? <span className="panel-description">No unsaved changes.</span> : null}
+      </div>
+      <ErrorBanner message={error} />
+      <p className="inline-success" role="status">{notice}</p>
+    </Panel>
   );
 }
 
