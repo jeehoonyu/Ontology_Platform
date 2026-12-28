@@ -32,7 +32,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from .database import Base, get_db
 from . import models, models_action, object_writes, property_masking, templating
-from . import production_auth, runtime, semantic_scope, tenancy, workspace_routes
+from . import production_auth, runtime, semantic_scope, tenancy, type_hierarchy, workspace_routes
 
 router = APIRouter(tags=["ontology_core"])
 
@@ -1675,6 +1675,8 @@ def _apply_mutation_set(mutations: List[Dict[str, Any]], params: Dict[str, Any],
                         mutated_objects: List[str], links_changed: List[str],
                         reversal: List[Dict[str, Any]], actor: str = "system") -> None:
     """Apply the documented mutation set, capturing before-values for undo."""
+    # Read only if a link's end is not the link type's end exactly; then once for the whole set.
+    ancestry = type_hierarchy.Ancestry(db, project_id)
     for m in mutations:
         op = m.get("op", "modify-object")
         if op in ("create-object", "modify-object"):
@@ -1749,6 +1751,10 @@ def _apply_mutation_set(mutations: List[Dict[str, Any]], params: Dict[str, Any],
                     raise HTTPException(status_code=422, detail="Link mutation references missing resources")
                 if any(row.project_id != project_id for row in (link_type, source, target)):
                     raise HTTPException(status_code=409, detail="Link mutation crosses a project boundary")
+                # The same end rule as every other link write: the end's type or a type below it (F2).
+                end_errors = type_hierarchy.link_end_errors(ancestry, link_type, source, target)
+                if end_errors:
+                    raise HTTPException(status_code=422, detail=end_errors)
                 if not db.get(models.LinkInstance, link_id):
                     db.add(models.LinkInstance(
                         id=link_id, project_id=project_id, link_type_id=ltype, source_object_id=str(src),
