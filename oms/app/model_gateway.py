@@ -759,7 +759,7 @@ def set_agent_default(provider_id: str, body: AgentDefaultRequest, principal: Pr
         if row.status != "ACTIVE":
             raise HTTPException(status_code=409, detail="A disabled provider cannot be the agent default; enable it first")
         others = (db.query(ModelGatewayProvider)
-                  .filter(ModelGatewayProvider.project_id == row.project_id, ModelGatewayProvider.id != row.id).all())
+                  .filter(ModelGatewayProvider.project_id == row.project_id, ModelGatewayProvider.id != row.id).yield_per(200))
         for other in others:
             if (other.configuration or {}).get("agent_default"):
                 other.configuration = {key: value for key, value in (other.configuration or {}).items() if key != "agent_default"}

@@ -8,6 +8,7 @@ import uuid
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field, field_serializer
 from sqlalchemy import String, Integer, JSON, Boolean, ForeignKey
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Mapped, mapped_column, Session, relationship
 
 from .database import Base, get_db
@@ -324,6 +325,8 @@ router = APIRouter(tags=["connectivity"])
 @router.post("/connections/sources", response_model=ConnectionSourceRead)
 def create_source(body: ConnectionSourceCreate, principal: Principal = Depends(require_permission("edit")), db: Session = Depends(get_db)):
     tenancy.assert_project_permission(db, principal, body.project_id, "edit")
+    if body.id and db.get(ConnectionSource, body.id) is not None:
+        raise HTTPException(status_code=409, detail=f"A connection source with id '{body.id}' already exists")
     row = ConnectionSource(
         id=body.id or uuid.uuid4().hex,
         project_id=body.project_id,
@@ -335,7 +338,11 @@ def create_source(body: ConnectionSourceCreate, principal: Principal = Depends(r
         created_at=int(time.time()),
     )
     db.add(row)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail=f"A connection source with id '{row.id}' already exists")
     db.refresh(row)
     return row
 

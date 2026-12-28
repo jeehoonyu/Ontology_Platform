@@ -101,6 +101,13 @@ def _label(path: Path, root: Path = FRONTEND) -> str:
     try:
         return str(path.relative_to(root)).replace("\\", "/")
     except ValueError:
+        pass
+    # A package sheet reached through a `node_modules` that is a symlink (a shared
+    # install) resolves outside the frontend; name it as the import does.
+    try:
+        modules = (root / "node_modules").resolve()
+        return ("node_modules/" + str(path.relative_to(modules))).replace("\\", "/")
+    except (ValueError, OSError):
         return str(path).replace("\\", "/")
 
 
