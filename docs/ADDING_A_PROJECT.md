@@ -534,6 +534,85 @@ shows a run's status, score, objectives against their thresholds and each case's
 a case to each iteration's answer, checks, tool calls and sandboxed proposals, lists the suite's
 run history (saying when it is cut), and compares two ticked runs, the older as the baseline.
 
+### Versions and release
+
+An agent's behaviour is recorded as numbered, immutable **versions** (G1 of
+[PLAN_EVALS_ROUND_2026-12-28](PLAN_EVALS_ROUND_2026-12-28.md); table `agent_versions`, migration
+0079). A version's `snapshot` holds `display_name`, `system_prompt`, `allowed_object_types` and
+`allowed_actions` (sorted), `approval_required`, `tools` (in order), `retrieval`,
+`model_provider_id` and `model_name`; `snapshot_hash` is a SHA-256 over it.
+
+- `PATCH /aip/agents/{id}` (edit; any of `display_name`, `description`, `system_prompt`,
+  `allowed_object_types`, `allowed_actions`, `approval_required`, and a `note`) and
+  `PUT /aip/agents/{id}/tools` record a version when the snapshot changed, and nothing when it did
+  not (a `description` is not behaviour). The PATCH answers with the agent, `version` and
+  `version_created`; the PUT's answer gains `agent_version`.
+- `POST /aip/agents/{id}/versions` `{"note": "before the holiday prompt"}` (edit) records one on
+  demand: 201 with the version and `"created": true`, or the latest version and `false` when
+  nothing changed.
+- An agent without a version gets version 1 (`"created_by": "system"`) the first time it is read
+  here, invoked or evaluated; one whose configuration changed some other way (a restore) gets its
+  next version when it next runs. There is no backfill migration.
+- The agent always runs its current configuration. `POST /aip/agents/{id}/invoke` answers, and its
+  stored runs (`GET /aip/agents/{id}/runs`, `agent_tool_runs.agent_version`) keep,
+  `"agent_version": 3`; a model-mode eval run's `summary` carries `agent_version` too.
+
+```json
+GET /aip/agents/dispatcher/versions?limit=50            (view; newest first, no snapshots)
+{"agent_id": "dispatcher", "project_id": "depot", "current_version": 3, "released_version": 2,
+ "versions": [{"id": "…", "version": 3, "snapshot_hash": "…", "note": "shorter answers",
+               "created_by": "ana", "created_at": 1798430000, "current": true, "released": false,
+               "released_at": null, "released_by": null, "release_eval_run_id": null,
+               "release_sequence": null, "releases": []}, …]}
+
+GET /aip/agents/dispatcher/versions/2                    (view; the same with "snapshot")
+GET /aip/agents/dispatcher/versions/2/diff/3             (view)
+{"agent_id": "dispatcher", "same": false,
+ "a": {"version": 2, "snapshot_hash": "…", "created_at": …, "created_by": "ana", "note": "…"},
+ "b": {"version": 3, …},
+ "changes": [{"field": "system_prompt", "old": "Answer fully.", "new": "Answer in one line."},
+             {"field": "allowed_actions", "old": ["flag"], "new": ["flag", "hold"],
+              "added": ["hold"], "removed": []},
+             {"field": "tools", "old": […], "new": […], "added": ["late"], "removed": [],
+              "changed": ["gold"], "reordered": false}]}
+
+POST /aip/agents/dispatcher/versions/3/release          (publish, as model releases)
+{"eval_suite_id": "late-shipments"}
+200 → the version with "released": true, "release_eval_run_id", "release_sequence" and
+      "release": {"sequence": 2, "released_at": …, "released_by": "ana",
+                  "eval_suite_id": "late-shipments", "eval_run_id": "…"}
+409 → {"detail": {"reason": "no_run_on_version", "message": "…", "suite_id": "late-shipments",
+                  "version": 3, "runs_on_version": 0,
+                  "latest_run": {"id": "…", "status": "PASSED", "agent_version": 2, "created_at": …}}}
+```
+
+A release needs the suite to be in the agent's project (another project's reads as not found),
+to target this agent and to run in `mode: model`, and to have a `PASSED` run made on exactly that
+version among its latest 200 runs. Otherwise the 409's `reason` is `no_runs`,
+`no_run_on_version`, `no_passing_run_on_version`, `suite_not_model_mode`,
+`suite_targets_another_agent` or `suite_settings_invalid`. Each release is kept in the version's
+`releases`; "the release" (`released_version`) is the one released last, so releasing an older
+version again rolls back to it.
+
+**Feedback** on an agent run (table `agent_feedback`): anyone who may view the run's project rates
+it, once per person; posting again replaces the rating and the comment.
+
+```json
+POST /aip/agents/runs/{run_id}/feedback   {"rating": 1, "comment": "Right shipments"}
+→ {"id": "…", "agent_id": "dispatcher", "project_id": "depot", "run_id": "…", "agent_version": 3,
+   "rating": 1, "comment": "Right shipments", "created_by": "ana", "created_at": …,
+   "updated_at": …, "replaced": false}
+GET /aip/agents/runs/{run_id}/feedback    → {"run_id": "…", "agent_id": "…", "mine": {…} | null,
+                                             "up": 4, "down": 1}
+GET /aip/agents/dispatcher/feedback?limit=50&version=3
+→ {"agent_id": "dispatcher", "version": 3, "up": 4, "down": 1, "feedback": [{…}, …]}
+```
+
+`rating` is 1 or -1 and `comment` at most 2000 characters (422 otherwise). Comments are what people
+typed: show them as text. Every route has an `/api/v1` twin; another project's agent, run or
+suite reads as not found, and a viewer can read and rate but not record, edit or release.
+`python oms/test_agent_versions.py` runs all of this against a scripted model.
+
 ## Bring your own prediction model
 
 Training (`POST /modeling/objectives/{id}/train`, `execute`) may name an HTTP endpoint instead

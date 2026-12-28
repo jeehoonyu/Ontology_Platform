@@ -513,7 +513,7 @@ def summarize(cases: List[Dict[str, Any]], run_settings: Dict[str, Any]) -> Dict
 # ---------------------------------------------------------------------------
 def run_model_suite(db: Session, suite: models.EvalSuite, agent: models.AgentDefinition, principal: Principal,
                     run_settings: Dict[str, Any]) -> Dict[str, Any]:
-    from . import aip_agents, model_gateway, ontology_tools
+    from . import agent_versions, aip_agents, model_gateway, ontology_tools
     from .runtime import create_audit_log
 
     cfg = aip_agents._tool_config(db, agent)
@@ -525,6 +525,8 @@ def run_model_suite(db: Session, suite: models.EvalSuite, agent: models.AgentDef
         raise _invalid("mode 'model' needs the target agent to have a model provider that calls out "
                        "(its tool configuration's model_provider_id, or its project's agent_default provider)",
                        llm=note or {"used": False, "reason": "no provider named"})
+    # The version every case runs on (G1): a release names a run made on exactly that version.
+    agent_version = agent_versions.current_version(db, agent, cfg)
     cases = list(suite.cases or [])
     graders = [g for case in cases for g in (case.get("graders") or [])]
     check_judge_providers(db, suite.project_id, graders)
@@ -541,7 +543,8 @@ def run_model_suite(db: Session, suite: models.EvalSuite, agent: models.AgentDef
             out, error = None, None
             try:
                 out = aip_agents._invoke_with_model(db, agent, cfg, body, principal=principal, provider=provider,
-                                                    tools=tools, retrieval_cfg=retrieval_cfg, sandbox=sandbox)
+                                                    tools=tools, retrieval_cfg=retrieval_cfg, sandbox=sandbox,
+                                                    agent_version=agent_version)
             except HTTPException as exc:
                 detail = exc.detail if isinstance(exc.detail, dict) else {"message": str(exc.detail)}
                 error = {"status": exc.status_code, "message": str(detail.get("message") or detail)[:ERROR_MAX_CHARS],
@@ -549,7 +552,7 @@ def run_model_suite(db: Session, suite: models.EvalSuite, agent: models.AgentDef
             iterations.append(_iteration(number, case, out, error, sandbox, judge))
         case_results.append(_case_result(index, case, iterations))
     summary = summarize(case_results, run_settings)
-    summary.update({"agent_id": agent.id, "provider_id": provider.id,
+    summary.update({"agent_id": agent.id, "agent_version": agent_version, "provider_id": provider.id,
                     "model_name": model_gateway.provider_model(provider, cfg.model_name if cfg is not None else None),
                     "invocations": {"agent": sum(c["total_iterations"] for c in case_results),
                                     "judge": judge.calls if judge else 0},

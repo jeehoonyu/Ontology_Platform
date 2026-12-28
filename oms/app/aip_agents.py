@@ -21,7 +21,7 @@ from sqlalchemy.orm import Mapped, mapped_column, Session
 from pydantic import BaseModel, ConfigDict, Field
 
 from .database import Base, get_db
-from . import models, models_action, ops_control, platform_runtime, property_masking, runtime, semantic_scope, tenancy
+from . import agent_versions, models, models_action, ops_control, platform_runtime, property_masking, runtime, semantic_scope, tenancy
 from .production_auth import Principal, require_permission
 
 router = APIRouter(tags=["aip_agents"])
@@ -128,6 +128,8 @@ class AgentToolRun(Base):
     execution_job_id: Mapped[Optional[str]] = mapped_column(String, nullable=True, unique=True, index=True)
     answer: Mapped[str] = mapped_column(String, default="")
     created_at: Mapped[int] = mapped_column(Integer)
+    # The agent version the run used (`agent_versions`, migration 0079); none before versions.
+    agent_version: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
 
 
 # ---------------------------------------------------------------------------
@@ -163,6 +165,8 @@ class ToolConfigRead(BaseModel):
     model_name: Optional[str] = None
     created_at: int
     updated_at: int
+    # The agent version this configuration is (G1); a save that changed nothing keeps it.
+    agent_version: Optional[int] = None
 
 
 class InvokeRequest(BaseModel):
@@ -216,10 +220,12 @@ def configure_agent_tools(agent_id: str, body: ToolConfigUpsert, principal: Prin
                               retrieval=body.retrieval, model_provider_id=body.model_provider_id,
                               model_name=body.model_name, created_at=now, updated_at=now)
         db.add(cfg)
+    version, _ = agent_versions.record(db, agent, cfg, actor=principal.id, use_cfg=True)
     db.add(models_action.AuditLog(id=uuid.uuid4().hex, actor=principal.id, event_type="aip.agent.tools_configured",
-                                  subject_type="agent", subject_id=agent_id, payload={"project_id": agent.project_id, "tools": len(tools)}))
+                                  subject_type="agent", subject_id=agent_id, payload={"project_id": agent.project_id, "tools": len(tools),
+                                                                                      "agent_version": version.version}))
     db.commit(); db.refresh(cfg)
-    return cfg
+    return {**ToolConfigRead.model_validate(cfg).model_dump(), "agent_version": version.version}
 
 
 @router.get("/aip/agents/{agent_id}/tools", response_model=ToolConfigRead)
@@ -368,6 +374,7 @@ def _run_dict(run: AgentToolRun) -> Dict[str, Any]:
         "project_id": run.project_id,
         "execution_job_id": run.execution_job_id,
         "created_at": run.created_at,
+        "agent_version": run.agent_version,
     }
 
 
@@ -576,12 +583,13 @@ def _invoke_agent(
     tools = (cfg.tools if cfg else []) or []
     retrieval_cfg = (cfg.retrieval if cfg else {}) or {}
     _assert_tool_resources(db, agent.project_id, tools, retrieval_cfg)
+    agent_version = agent_versions.current_version(db, agent, cfg)
     llm_note: Optional[Dict[str, Any]] = None
     if principal is not None and not execution_job_id:
         provider, llm_note = _agent_provider(db, agent, cfg)
         if provider is not None:
             return _invoke_with_model(db, agent, cfg, body, principal=principal, provider=provider, tools=tools,
-                                      retrieval_cfg=retrieval_cfg)
+                                      retrieval_cfg=retrieval_cfg, agent_version=agent_version)
     prompt_lc = body.prompt.lower()
 
     # 1) retrieval context
@@ -698,6 +706,7 @@ def _invoke_agent(
         execution_job_id=execution_job_id,
         answer=answer,
         created_at=_now(),
+        agent_version=agent_version,
     )
     db.add(run)
     db.add(models_action.AuditLog(id=uuid.uuid4().hex, actor=actor, event_type="aip.agent.invoked",
@@ -766,11 +775,14 @@ def _agent_provider(db: Session, agent, cfg) -> tuple:
 
 def _invoke_with_model(db: Session, agent, cfg, body: InvokeRequest, *, principal: Principal, provider,
                        tools: List[Dict[str, Any]], retrieval_cfg: Dict[str, Any],
-                       sandbox: Any = None) -> Dict[str, Any]:
+                       sandbox: Any = None, agent_version: Optional[int] = None) -> Dict[str, Any]:
     """`sandbox` (an `ontology_tools.EvalSandbox`, from an eval run) records proposals instead
-    of opening approval requests (N3 of PLAN_EVALS_ROUND_2026-12-28)."""
+    of opening approval requests (N3 of PLAN_EVALS_ROUND_2026-12-28). `agent_version` is the
+    version the run uses (G1), read here when the caller has not."""
     from . import model_gateway, ontology_tools
 
+    if agent_version is None:
+        agent_version = agent_versions.current_version(db, agent, cfg)
     project_id = agent.project_id
     object_types = {str(item) for item in (retrieval_cfg.get("ontology") or agent.allowed_object_types or []) if item}
     object_types |= {str(tool["object_type_id"]) for tool in tools if tool.get("object_type_id")}
@@ -848,6 +860,7 @@ def _invoke_with_model(db: Session, agent, cfg, body: InvokeRequest, *, principa
         id=uuid.uuid4().hex, agent_id=agent.id, project_id=project_id, prompt=body.prompt,
         tool_calls=tool_calls, proposed_actions=proposed_actions, retrieval=retrieval,
         policy_summary=policy_summary, execution_job_id=None, answer=outcome["content"] or "", created_at=_now(),
+        agent_version=agent_version,
     )
     db.add(run)
     db.add(models_action.AuditLog(id=uuid.uuid4().hex, actor=principal.id, event_type="aip.agent.invoked",
@@ -904,6 +917,8 @@ def enqueue_agent_task_graph(
         "select": body.select,
         "task_graph_id": group_id,
         "agent_config_hash": config_hash,
+        # The version the graph was planned on (G1); its run records it.
+        "agent_version": agent_versions.current_version(db, agent, cfg),
     }
     context = platform_runtime.create_job(platform_runtime.JobCreate(
         project_id=agent.project_id,
@@ -1131,6 +1146,7 @@ def _synthesize_agent_task_graph(
         execution_job_id=execution_job_id,
         answer=answer,
         created_at=_now(),
+        agent_version=payload.get("agent_version"),
     )
     db.add(run)
     db.add(models_action.AuditLog(
