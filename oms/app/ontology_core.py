@@ -1843,7 +1843,7 @@ def execute_action_faithful(
 
     # 4) side effects
     fired = []
-    live_hooks = []  # (webhook, payload) for effects that name a live webhook of this project
+    webhook_effects = []  # (outbox row, live webhook or None, payload), one row per webhook effect
     for eff in side_effects:
         etype = eff.get("type")
         if etype == "notification":
@@ -1851,29 +1851,40 @@ def execute_action_faithful(
                    {"recipient": eff.get("recipient"), "message": _resolve(eff.get("message"), params)})
             fired.append("notification")
         elif etype == "webhook":
-            db.add(models_action.OutboxEvent(
+            outbox = models_action.OutboxEvent(
                 id=uuid.uuid4().hex, project_id=project_id, action_type_id=action_type_id,
                 payload={"url": eff.get("url"), "payload": eff.get("payload", params)},
-                status="PENDING", created_at=now))
+                status="PENDING", created_at=now)
+            db.add(outbox)
             fired.append("webhook")
+            hook = None
             if eff.get("webhook_id"):
                 from . import webhooks_ops
                 hook = webhooks_ops.live_webhook_for(db, eff.get("webhook_id"), project_id)
-                if hook is not None:
-                    live_hooks.append((hook, eff.get("payload", params)))
+            webhook_effects.append((outbox, hook, eff.get("payload", params)))
 
     # 5) queryable action log (Act/act_) + control-plane audit
     log_id = uuid.uuid4().hex
     # A live webhook is owed `action.applied` in the same commit as the change it reports (A3).
+    # Each effect's outbox row lists the delivery it owes, and moves with it (R8): with no live
+    # webhook nothing in the app is owed, so the row is DELIVERED at once and says so.
     delivery_ids = []
-    if live_hooks:
-        from . import webhooks_ops
-        for hook, payload in live_hooks:
-            delivery_ids.append(webhooks_ops.enqueue_delivery(db, hook, "action.applied", {
-                "action_type_id": action_type_id, "action_log_id": log_id, "actor": actor,
-                "parameters": params, "mutated_object_ids": mutated_objects,
-                "links_changed": links_changed, "payload": payload,
-            }, source="action", source_id=log_id, now=now).id)
+    outbox_ids = []
+    if webhook_effects:
+        from . import action_outbox, webhooks_ops
+        for outbox, hook, payload in webhook_effects:
+            outbox.payload = {**outbox.payload, "action_log_id": log_id}
+            owed = []
+            if hook is not None:
+                delivery = webhooks_ops.enqueue_delivery(db, hook, "action.applied", {
+                    "action_type_id": action_type_id, "action_log_id": log_id, "actor": actor,
+                    "parameters": params, "mutated_object_ids": mutated_objects,
+                    "links_changed": links_changed, "payload": payload, "outbox_event_id": outbox.id,
+                }, source="action", source_id=log_id, now=now)
+                delivery_ids.append(delivery.id)
+                owed.append(delivery)
+            action_outbox.record_consumers(outbox, owed, now=now)
+            outbox_ids.append(outbox.id)
     db.add(ActionLog(
         id=log_id, project_id=project_id, action_type_id=action_type_id, actor=actor,
         parameters=params, mutated_object_ids=mutated_objects, reversal=reversal,
@@ -1888,6 +1899,8 @@ def execute_action_faithful(
         "side_effects_fired": fired, "submission": {"submittable": True},
         "action_log_id": log_id, "function_backed": bool(function_id),
     }
+    if outbox_ids:
+        result["outbox_event_ids"] = outbox_ids
     if delivery_ids:
         from . import webhooks_ops
         webhooks_ops.attempt_inline(db, delivery_ids)

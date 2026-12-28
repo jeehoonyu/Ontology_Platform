@@ -932,6 +932,9 @@ def deliver_due(db: Session, now: Optional[int] = None, *, limit: int = 50,
             _audit(db, "webhooks.delivery.dead_lettered", "webhook", row.webhook_id,
                    {"delivery_id": row.id, "project_id": row.project_id, "attempts": row.attempts,
                     "last_error": outcome["error"]})
+        # The action this delivery reports, if any, moves with it in the same commit (R8).
+        from . import action_outbox
+        action_outbox.settle_for_delivery(db, row, now=now)
         db.commit()
         db.refresh(row)
         results.append(_delivery_dict(row))
@@ -1024,8 +1027,11 @@ def _push_events_to_live_webhooks(session: Session, _flush_context, _instances) 
             hook = hooks.get((project_id, subscription_webhook_id(sub.target)))
             if hook is None or not platform_core._matches_event_filters(event_dict, sub.filters or {}):
                 continue
-            enqueue_delivery(session, hook, row.event_type, {"subscription_id": sub.id, "event": event_dict},
-                             source="event_subscription", source_id=sub.id)
+            delivery = enqueue_delivery(session, hook, row.event_type, {"subscription_id": sub.id, "event": event_dict},
+                                        source="event_subscription", source_id=sub.id)
+            if (row.payload or {}).get("outbox_event_id"):
+                # Read by the action that wrote the event, to list what it owes (R8).
+                session.info.setdefault("ops_event_deliveries", {}).setdefault(row.id, []).append(delivery)
 
 
 # ---------------------------------------------------------------------------
@@ -1171,6 +1177,8 @@ def redeliver(webhook_id: str, delivery_id: str, db: Session = Depends(get_db), 
     row.updated_at = now
     _audit(db, "webhooks.delivery.redelivered", "webhook", webhook_id,
            {"delivery_id": delivery_id, "project_id": wh.project_id}, actor=semantic_scope.principal_id(principal))
+    from . import action_outbox
+    action_outbox.settle_for_delivery(db, row, now=now)  # a dead-lettered action is owed again
     db.commit()
     attempt_inline(db, [delivery_id])
     return _reader_deliveries(db, principal, [_delivery_for(db, wh, delivery_id)])[0]

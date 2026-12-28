@@ -7,6 +7,10 @@ class ActionStatus(str, enum.Enum):
     PENDING = "PENDING"
     COMPLETED = "COMPLETED"
     FAILED = "FAILED"
+    # An action outbox row's delivery state (app/action_outbox.py): every consumer took it, or
+    # one gave up after its last attempt.
+    DELIVERED = "DELIVERED"
+    DEAD_LETTER = "DEAD_LETTER"
 
 class ApprovalStatus(str, enum.Enum):
     PENDING = "PENDING"
@@ -22,7 +26,9 @@ class OutboxEvent(Base):
     id = Column(String, primary_key=True) # UUID
     project_id = Column(String, default="default", index=True, nullable=False)
     action_type_id = Column(String, index=True)
-    payload = Column(JSON) # The parameters of the action
+    payload = Column(JSON) # The parameters of the action; "delivery" holds its consumers' state
+    # PENDING until every consumer the app owes it to has it (DELIVERED, also when it owes
+    # none), DEAD_LETTER once one gives up. Moved by app/action_outbox.py (R8).
     status = Column(String, default=ActionStatus.PENDING.value)
     created_at = Column(Integer, default=lambda: int(time.time()))
 

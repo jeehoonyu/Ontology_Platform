@@ -295,6 +295,9 @@ class ActionExecutionResponse(BaseModel):
     status: str
     message: str
     outbox_event_id: Optional[str] = None
+    # The outbox row's delivery state when the response was made (PENDING, DELIVERED or
+    # DEAD_LETTER); `GET /actions/outbox/{outbox_event_id}` reads it later.
+    outbox_status: Optional[str] = None
     approval_request_id: Optional[str] = None
     mutated_object_ids: List[str] = Field(default_factory=list)
 

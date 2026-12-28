@@ -8,7 +8,7 @@ from pathlib import Path
 import time
 import os
 
-from . import models, models_action, object_writes, property_masking, schemas, semantic_scope, type_hierarchy
+from . import action_outbox, models, models_action, object_writes, property_masking, schemas, semantic_scope, type_hierarchy
 # New Foundry tool-equivalent modules (self-contained routers + ORM models).
 # Importing them here registers their tables on the shared Base before create_all().
 from . import workspace_routes
@@ -1795,7 +1795,7 @@ def execute_action(request: schemas.ActionExecutionRequest, db: Session = Depend
             subject_id=request.action_type_id,
             payload={"project_id": action_type.project_id, **response_data},
         )
-        ops_control.record_ops_event(
+        executed_event = ops_control.record_ops_event(
             db,
             source="action",
             event_type="action.executed",
@@ -1805,7 +1805,14 @@ def execute_action(request: schemas.ActionExecutionRequest, db: Session = Depend
             subject_id=request.action_type_id,
             payload={"project_id": action_type.project_id, **response_data},
         )
-        
+        # What this action owes: the `action.executed` event pushed to each live webhook an
+        # active subscription of the project points at, added by the flush that writes the
+        # event. The outbox row lists them and moves as they are delivered (R8); with none it
+        # is DELIVERED now. `GET /actions/outbox/{outbox_event_id}` reads it.
+        db.flush()
+        owed = (db.info.get("ops_event_deliveries") or {}).pop(executed_event.id, [])
+        outbox_status = action_outbox.record_consumers(outbox_event, owed, now=now)
+
         # Atomic commit
         db.commit()
     except Exception as e:
@@ -1816,9 +1823,31 @@ def execute_action(request: schemas.ActionExecutionRequest, db: Session = Depend
         status="SUCCESS",
         message="Action processed and outbox event queued.",
         outbox_event_id=outbox_id,
+        outbox_status=outbox_status,
         approval_request_id=request.approval_request_id,
         mutated_object_ids=mutated_object_ids,
     )
+
+
+@app.get("/actions/outbox/{outbox_event_id}")
+def get_action_outbox_event(outbox_event_id: str, project_id: Optional[str] = None,
+                            principal: production_auth.Principal = Depends(production_auth.require_permission("view")),
+                            db: Session = Depends(get_db)):
+    """The execution handle `POST /actions/execute` returns: whether what the action owes went
+    out (PENDING, DELIVERED or DEAD_LETTER, with each consumer and the last error), not its
+    parameters. `view` in the row's project; another project's row answers as missing."""
+    if project_id:
+        tenancy.assert_project_permission(db, principal, project_id, "view")
+    projects = tenancy.accessible_project_ids(db, principal, "view")
+    query = db.query(models_action.OutboxEvent).filter(models_action.OutboxEvent.id == outbox_event_id)
+    if project_id:
+        query = query.filter(models_action.OutboxEvent.project_id == project_id)
+    if projects is not None:
+        query = query.filter(models_action.OutboxEvent.project_id.in_(sorted(projects)))
+    row = query.first()
+    if row is None:
+        raise HTTPException(status_code=404, detail=f"Action outbox event '{outbox_event_id}' not found")
+    return action_outbox.handle_dict(row)
 
 
 @app.get("/approvals")

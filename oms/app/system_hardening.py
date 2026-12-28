@@ -42,6 +42,7 @@ from . import (
     modeling_evaluation_ops,
     modelops,
     model_gateway,
+    model_recordings,
     models,
     models_action,
     object_explorer_ops,
@@ -196,6 +197,7 @@ CORE_TABLES = [
     "pipeline_execution_plans",
     "model_gateway_providers",
     "model_gateway_runs",
+    "model_recordings",
     "decision_rules",
     "decision_scorecards",
     "decision_runs",
@@ -586,6 +588,7 @@ def _ensure_runtime_tables(db: Session) -> None:
             decision_intelligence.DecisionScenario.__table__,
             model_gateway.ModelGatewayProvider.__table__,
             model_gateway.ModelGatewayRun.__table__,
+            model_recordings.ModelRecording.__table__,
             event_outbox.EventOutbox.__table__,
             event_outbox.PlatformEventLog.__table__,
             event_outbox.EventTransportReceipt.__table__,
@@ -1006,6 +1009,13 @@ def _snapshot_collections(db: Session, project_id: Optional[str] = None) -> Dict
         "model_gateway_runs": lambda: [
             _row_dict(row, ["id", "project_id", "provider_id", "model_name", "status", "request_hash", "idempotency_key", "input_summary", "output", "usage", "policy_decision", "trace", "evidence", "error", "created_by", "created_at", "completed_at"])
             for row in _for_project(db.query(model_gateway.ModelGatewayRun), model_gateway.ModelGatewayRun.project_id, project_id).all()
+        ],
+        # A recording holds the request exactly as sent to the provider, so it carries what the
+        # provider was allowed to see, as a gateway run's input and output do. Exported the same
+        # way: as stored, behind the export's own check that the caller may see sensitive values.
+        "model_recordings": lambda: [
+            _row_dict(row, ["id", "project_id", "provider_id", "recording_set", "kind", "model_name", "request_hash", "request", "response", "created_at"])
+            for row in _for_project(db.query(model_recordings.ModelRecording), model_recordings.ModelRecording.project_id, project_id).all()
         ],
         "plugin_trust_keys": lambda: [
             _row_dict(row, ["id", "organization_id", "display_name", "algorithm", "public_key", "fingerprint", "status", "created_by", "created_at", "revoked_at"])
@@ -1855,6 +1865,7 @@ def _snapshot_coverage(snapshot: Dict[str, Any], *, count_rows: bool = True) -> 
         "pipeline_execution_plans",
         "model_gateway_providers",
         "model_gateway_runs",
+        "model_recordings",
         "import_jobs",
         "modeling_objectives",
         "model_submissions",
@@ -3057,6 +3068,7 @@ def import_project(
         ("pipeline_execution_plans", data_plane.PipelineExecutionPlan, ["id", "project_id", "graph_id", "graph_updated_at", "status", "executor", "plan_hash", "logical_plan", "input_schema", "output_schema", "field_lineage", "validation", "created_by", "created_at"]),
         ("model_gateway_providers", model_gateway.ModelGatewayProvider, ["id", "project_id", "display_name", "provider_type", "base_url", "secret_ref", "allowed_models", "policy", "configuration", "status", "created_at", "updated_at"]),
         ("model_gateway_runs", model_gateway.ModelGatewayRun, ["id", "project_id", "provider_id", "model_name", "status", "request_hash", "idempotency_key", "input_summary", "output", "usage", "policy_decision", "trace", "evidence", "error", "created_by", "created_at", "completed_at"]),
+        ("model_recordings", model_recordings.ModelRecording, ["id", "project_id", "provider_id", "recording_set", "kind", "model_name", "request_hash", "request", "response", "created_at"]),
     ]
     for snapshot_key, model_class, fields in ontologyos_restore_specs:
         for item in _prefetched(db, model_class, snapshot.get(snapshot_key)):
