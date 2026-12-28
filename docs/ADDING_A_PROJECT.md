@@ -447,6 +447,24 @@ or a hosted one. Nothing calls out until an administrator creates a provider and
 5. In Logic, a block `{"type": "llm", "provider_id": "local-llama", "model_name": "llama3.1",
    "prompt": "$prompt", "tools": true}` asks the model; leave out `tools` for a plain completion, or
    list the tool names it may call.
+6. In Pipeline Builder, an `llm_assist` node with `{"provider_id": "local-llama", "model":
+   "llama3.1", "prompt": "Summarize {name}'s note: {note}", "source_fields": ["team"],
+   "output_field": "summary", "max_rows": 50}` asks the model once per row, with no tools: each
+   `{field}` takes the row's value (a dotted path reads a nested one, a missing field is empty) and
+   source fields the prompt does not name follow as `field: value` lines. At most `max_rows` rows
+   are sent (default 50, at most 500); the rest pass through with `summary` empty and a note in
+   `summary_note`. A row whose call fails keeps going with the error in `summary_error`, as the
+   validate node annotates rather than fails. The provider must be in the pipeline's project and
+   the caller needs `execute` there, both checked before any call; each call is a gateway run whose
+   origin is `pipeline {graph} node {node}`, committed with the preview or the delivery (a delivery
+   that fails takes them with it, as a Logic run does), and the node's step in `lineage.steps`
+   lists the run ids. A value of a property marked `sensitive` on any of the project's object
+   types, of a field an `ontology_output` node of the graph maps onto one, or of a field in the
+   node's `sensitive_fields`, goes to the model as `***`, under the same rule as the tools below.
+   The view-only canvas and node details, and a preview of a node it does not feed, ask nothing.
+   Without `provider_id` the node is the deterministic stand-in it always was (prompt and fields
+   joined) and its step says so. `python oms/test_pipeline_llm_assist.py` runs this on a scripted
+   provider.
 
 The tools: `search_objects` (one type, at most 50; without a type it lists the types, link
 types and actions), `get_object`, `search_around` (from up to 50 objects of one type, the objects a
