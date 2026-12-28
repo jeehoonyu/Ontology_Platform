@@ -1170,6 +1170,7 @@ def validate_import_job(job_id: str, body: ImportValidateRequest, principal: Pri
         subject_type="import_job",
         subject_id=job.id,
         payload=validation,
+        project_id=job.project_id,
     )
     db.commit()
     db.refresh(job)
@@ -1231,6 +1232,7 @@ def apply_import_transforms(job_id: str, body: ImportTransformRequest, principal
         subject_type="import_job",
         subject_id=job.id,
         payload={"summary": transformed["summary"], "warnings": transformed["warnings"]},
+        project_id=job.project_id,
     )
     db.commit()
     db.refresh(job)

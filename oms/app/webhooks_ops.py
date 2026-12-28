@@ -17,13 +17,16 @@ Live (`live` true, A3 of docs/PLAN_AIP_ROUND_2026-12-25.md): the webhook is POST
 headers X-Ontology-Event, X-Ontology-Delivery (stable across retries),
 X-Ontology-Timestamp and X-Ontology-Signature = "sha256=" + hex HMAC-SHA256 of
 "<timestamp>.<body>". The key is the value of the environment variable named by
-`secret_ref` (WEBHOOK_SECRET_<NAME>); only the name is stored or returned.
+`secret_ref` (WEBHOOK_SECRET_<PROJECT>_<NAME>, where <PROJECT> is the webhook's project id
+upper-cased with `_` for every character that is not a letter or a digit; checked when stored
+and before every send, see `secret_refs`); only the name is stored or returned.
   - writeback invoke: one synchronous signed POST; a non-2xx is the blocking 422 as before,
     and output_parameters are read from the receiver's JSON answer.
   - side-effect invoke, action side effects ({"type": "webhook", "webhook_id": ...}),
     event subscriptions with target {"type": "webhook", "webhook_id": ...}, and ping:
     a `wh_deliveries` row committed with the change it reports, tried once inline
-    (WEBHOOK_INLINE_DELIVERY, WEBHOOK_INLINE_TIMEOUT_SECONDS), then by `deliver_due`
+    (WEBHOOK_INLINE_DELIVERY, WEBHOOK_INLINE_TIMEOUT_SECONDS a try, WEBHOOK_INLINE_BUDGET_SECONDS
+    for all of a request's tries; what the budget leaves stays queued), then by `deliver_due`
     (worker job `webhook.deliver`, POST /connections/webhooks/workers/run-next) with
     backoff WEBHOOK_RETRY_BASE_SECONDS * 2^(n-1) (30 s, capped at 1 h) up to
     WEBHOOK_MAX_ATTEMPTS (5), then dead_letter; redeliver puts it back.
@@ -33,6 +36,8 @@ X-Ontology-Timestamp and X-Ontology-Signature = "sha256=" + hex HMAC-SHA256 of
     when made live and before every attempt, and each attempt connects only to an address
     checked as it connects; redirects are not followed. Through a forward proxy the proxy
     resolves the name (a known limit, see `outbound_guard`).
+  - a side-effect invoke takes at most MAX_PARAMETER_SETS (100) parameter sets.
+  - a reader without `view_sensitive` reads a delivery's payload masked (`_reader_deliveries`).
   - an attempt is over within WEBHOOK_TIMEOUT_SECONDS in all and reads at most
     WEBHOOK_MAX_RESPONSE_BYTES (256 KB) of the answer; the claim's lease is that plus 30 s, and
     the outcome is written only if the claim still holds, so a delivery is not sent twice by
@@ -49,7 +54,7 @@ Tables (all prefixed Wh / wh_ to avoid collisions on the shared Base):
 """
 
 from .database import Base, get_db
-from . import models, models_action, outbound_guard, production_auth, semantic_scope
+from . import models, models_action, outbound_guard, production_auth, secret_refs, semantic_scope
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy import String, Integer, JSON, Boolean, Float, ForeignKey, inspect, or_, false, event
 from sqlalchemy.orm import Mapped, mapped_column, Session
@@ -69,6 +74,8 @@ router = APIRouter(tags=["webhooks"])
 WEBHOOK_MODES = {"writeback", "side_effect"}
 CREDENTIAL_TYPES = {"api_key", "oauth2"}
 LISTENER_AUTH_TYPES = {"hmac", "bearer", "api_key", "none"}
+# The most parameter sets one side-effect invoke takes (F1 finding 6, PLAN_EVALS_ROUND_2026-12-28).
+MAX_PARAMETER_SETS = 100
 
 
 class WhWebhook(Base):
@@ -99,7 +106,8 @@ class WhWebhook(Base):
 
     @property
     def secret_configured(self) -> bool:
-        return bool(self.secret_ref and os.getenv(self.secret_ref))
+        return bool(self.secret_ref and secret_ref_allowed(self.secret_ref, self.project_id)
+                    and os.getenv(self.secret_ref))
 
 
 class WhExecution(Base):
@@ -221,14 +229,14 @@ class WebhookCreate(BaseModel):
     mock_response: Dict[str, Any] = Field(default_factory=dict)
     live: bool = False
     url: Optional[str] = Field(default=None, max_length=2048)
-    secret_ref: Optional[str] = Field(default=None, max_length=128)
+    secret_ref: Optional[str] = Field(default=None, max_length=secret_refs.MAX_NAME_LENGTH)
 
 
 class WebhookPatch(BaseModel):
     display_name: Optional[str] = None
     live: Optional[bool] = None
     url: Optional[str] = Field(default=None, max_length=2048)
-    secret_ref: Optional[str] = Field(default=None, max_length=128)
+    secret_ref: Optional[str] = Field(default=None, max_length=secret_refs.MAX_NAME_LENGTH)
     mock_response: Optional[Dict[str, Any]] = None
 
 
@@ -261,7 +269,9 @@ class WebhookInvoke(BaseModel):
 
 class WebhookSideEffectInvoke(BaseModel):
     # batch list of parameter sets -> one WhExecution each
-    parameter_sets: List[Dict[str, Any]] = Field(default_factory=list)
+    # At most MAX_PARAMETER_SETS in one call (422 above): each set is a stored execution or a
+    # queued delivery, written in the request.
+    parameter_sets: List[Dict[str, Any]] = Field(default_factory=list, max_length=MAX_PARAMETER_SETS)
     actor: Optional[str] = "system"
 
 
@@ -540,8 +550,15 @@ def _audit(db: Session, event_type: str, subject_type: str, subject_id: str, pay
 logger = logging.getLogger(__name__)
 
 DELIVERY_STATUSES = ("pending", "delivering", "delivered", "dead_letter")
-SECRET_REF_PATTERN = re.compile(r"^WEBHOOK_SECRET_[A-Z0-9_]{1,100}$")
+SECRET_REF_PREFIX = secret_refs.WEBHOOK_PREFIX
+
+
+def secret_ref_allowed(secret_ref: Optional[str], project_id: Optional[str], db: Optional[Session] = None) -> bool:
+    """WEBHOOK_SECRET_<PROJECT>_<NAME>, made for the webhook's own project (`secret_refs`)."""
+    return secret_refs.allowed(SECRET_REF_PREFIX, secret_ref, project_id, db)
 USER_AGENT = "Ontology-Platform-Webhooks/1"
+# An attempt given less than this of an inline budget is not started.
+MIN_ATTEMPT_SECONDS = 0.5
 RESPONSE_EXCERPT_CHARS = 200
 
 
@@ -623,9 +640,9 @@ def _max_response_bytes() -> int:
     return _env_int("WEBHOOK_MAX_RESPONSE_BYTES", 256 * 1024, 1024, 10 * 1024 * 1024)
 
 
-def _validate_secret_ref(secret_ref: Optional[str]) -> None:
-    if not secret_ref or not SECRET_REF_PATTERN.match(secret_ref):
-        raise ValueError("secret_ref must name an environment variable WEBHOOK_SECRET_<NAME> (upper case)")
+def _validate_secret_ref(secret_ref: Optional[str], project_id: str, db: Optional[Session] = None) -> None:
+    if not secret_ref_allowed(secret_ref, project_id, db):
+        raise ValueError(secret_refs.refusal(SECRET_REF_PREFIX, project_id))
 
 
 def webhook_signature(secret: str, timestamp: str, body: bytes) -> str:
@@ -634,15 +651,16 @@ def webhook_signature(secret: str, timestamp: str, body: bytes) -> str:
     return "sha256=" + mac.hexdigest()
 
 
-def _validate_live_config(live: bool, url: Optional[str], secret_ref: Optional[str]) -> None:
+def _validate_live_config(live: bool, url: Optional[str], secret_ref: Optional[str], project_id: str,
+                          db: Optional[Session] = None) -> None:
     try:
         if url:
             validate_webhook_url(url, resolve=live)
         if live:
             validate_webhook_url(url)
-            _validate_secret_ref(secret_ref)
+            _validate_secret_ref(secret_ref, project_id, db)
         elif secret_ref:
-            _validate_secret_ref(secret_ref)
+            _validate_secret_ref(secret_ref, project_id, db)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -657,6 +675,101 @@ def _delivery_dict(row: WhDelivery) -> Dict[str, Any]:
         "attempt_log": row.attempt_log or [], "created_at": row.created_at,
         "updated_at": row.updated_at, "delivered_at": row.delivered_at,
     }
+
+
+def _masked_like_template(template: Any, built: Any) -> Any:
+    """`built` with every value a parameter may have filled replaced by the mask.
+
+    A side-effect request is the webhook's `request_config` with `{name}` tokens replaced by
+    the caller's parameters. A leaf is kept only when its template is a plain value equal to
+    what was sent; one built from a token, or one that no longer matches the template (the
+    webhook was changed since), is masked.
+    """
+    from .property_masking import MASK_VALUE
+
+    if isinstance(built, dict):
+        template = template if isinstance(template, dict) else {}
+        return {key: _masked_like_template(template.get(key), value) for key, value in built.items()}
+    if isinstance(built, list):
+        template = template if isinstance(template, list) else []
+        return [_masked_like_template(template[i] if i < len(template) else None, value)
+                for i, value in enumerate(built)]
+    if isinstance(template, str) and "{" in template:
+        return MASK_VALUE
+    if template is None or template != built:
+        return MASK_VALUE
+    return built
+
+
+def _masked_side_effect_request(webhook: Optional[WhWebhook], request: Any) -> Any:
+    from .property_masking import MASK_VALUE
+
+    if not isinstance(request, dict):
+        return MASK_VALUE if request not in (None, {}) else request
+    cfg = (webhook.request_config or {}) if webhook is not None else {}
+    templates = {"method": cfg.get("method", "POST"), "path": cfg.get("path", ""),
+                 "headers": cfg.get("headers", {}) or {}, "query": cfg.get("query", {}) or {},
+                 "body": cfg.get("body_template", {}) or {}}
+    if webhook is None:
+        templates = {}
+    return {key: _masked_like_template(templates.get(key), value) for key, value in request.items()}
+
+
+def _reader_deliveries(db: Session, principal: Any, rows: List[WhDelivery]) -> List[Dict[str, Any]]:
+    """Deliveries as this reader may see them (F1 finding 1 of PLAN_EVALS_ROUND_2026-12-28).
+
+    An `action.applied` delivery carries the action's parameters, and a parameter written into
+    a sensitive property is that property's value: a reader without `view_sensitive` sees `***`
+    there, by the action log's rule (`ontology_core._masked_parameter_names`). A side-effect
+    invoke carries the request built from its caller's parameters; there every value a
+    parameter filled reads `***` for such a reader in a project that has sensitive properties,
+    since nothing says which parameter holds which property. What is sent is unchanged.
+    """
+    from . import property_masking
+
+    payloads = [_delivery_dict(row) for row in rows]
+    if not rows:
+        return payloads
+    reader = semantic_scope.effective_principal(principal)
+    if property_masking.can_view_sensitive(reader):
+        return payloads
+    masks = {project: property_masking.for_principal(db, reader, project_ids=[project])
+             for project in sorted({row.project_id for row in rows})}
+    if all(mask.empty for mask in masks.values()):
+        return payloads
+    from .ontology_core import _masked_parameter_names
+
+    action_ids = sorted({str(row.payload.get("action_type_id")) for row in rows
+                         if row.source == "action" and isinstance(row.payload, dict) and row.payload.get("action_type_id")})
+    actions = {(action.project_id or "default", action.id): action for action in
+               db.query(models.ActionType).filter(
+                   models.ActionType.id.in_(action_ids),
+                   models.ActionType.project_id.in_(sorted(masks))).all()} if action_ids else {}
+    hook_ids = sorted({row.webhook_id for row in rows if row.source == "side_effect_invoke"})
+    hooks = {(hook.project_id, hook.id): hook for hook in db.query(WhWebhook).filter(
+        WhWebhook.id.in_(hook_ids), WhWebhook.project_id.in_(sorted(masks))).all()} if hook_ids else {}
+    for row, payload in zip(rows, payloads):
+        mask = masks[row.project_id]
+        data = payload.get("payload")
+        if mask.empty or not isinstance(data, dict):
+            continue
+        if row.source == "action":
+            names = _masked_parameter_names(actions.get((row.project_id, str(data.get("action_type_id")))), mask)
+            if not names:
+                continue
+            masked = dict(data)
+            for key in ("parameters", "payload"):
+                value = data.get(key)
+                if isinstance(value, dict):
+                    masked[key] = {name: (property_masking.MASK_VALUE if "*" in names or name in names else item)
+                                   for name, item in value.items()}
+                elif value is not None and "*" in names:
+                    masked[key] = property_masking.MASK_VALUE
+            payload["payload"] = masked
+        elif row.source == "side_effect_invoke":
+            payload["payload"] = {**data, "request": _masked_side_effect_request(
+                hooks.get((row.project_id, row.webhook_id)), data.get("request"))}
+    return payloads
 
 
 def enqueue_delivery(db: Session, webhook: WhWebhook, event_type: str, data: Dict[str, Any], *,
@@ -692,6 +805,11 @@ def _post_signed(webhook: WhWebhook, delivery_id: str, event_type: str, body: by
     if not webhook.live:
         raise ValueError("Webhook is not live")
     validate_webhook_url(webhook.url)
+    # Checked again at every send: a reference stored for one project never signs with another's key.
+    from sqlalchemy.orm import object_session
+    if not secret_ref_allowed(webhook.secret_ref, webhook.project_id, object_session(webhook)):
+        raise ValueError("The webhook's secret reference is not a variable made for its project "
+                         f"({secret_refs.form(SECRET_REF_PREFIX, webhook.project_id)})")
     secret = os.getenv(webhook.secret_ref or "") if webhook.secret_ref else None
     if not secret:
         raise ValueError("The webhook's secret reference is not set in this environment")
@@ -748,7 +866,7 @@ def _due_query(db: Session, now: int, projects: Optional[set] = None, ids: Optio
 
 def deliver_due(db: Session, now: Optional[int] = None, *, limit: int = 50,
                 projects: Optional[set] = None, ids: Optional[List[str]] = None,
-                timeout: Optional[float] = None) -> List[Dict[str, Any]]:
+                timeout: Optional[float] = None, budget_seconds: Optional[float] = None) -> List[Dict[str, Any]]:
     """Attempt every delivery that is due at `now` (default: the clock), at most `limit`.
 
     A worker calls this (or the run-next route); the clock is a parameter so a test can step
@@ -756,6 +874,8 @@ def deliver_due(db: Session, now: Optional[int] = None, *, limit: int = 50,
     before its request, so two workers never send the same attempt; the claim counts the
     attempt and holds a lease, so a worker that dies mid-request leaves it due again once the
     lease ends. `projects` limits the claim to those projects (None: every project).
+    `budget_seconds` bounds the whole call: no delivery is claimed once it is spent, and no
+    attempt runs past it; what is left stays due for the next call.
     """
     now = _now() if now is None else int(now)
     timeout = float(timeout if timeout is not None else _env_int("WEBHOOK_TIMEOUT_SECONDS", 10, 1, 60))
@@ -764,7 +884,14 @@ def deliver_due(db: Session, now: Optional[int] = None, *, limit: int = 50,
                   for row in _due_query(db, now, projects, ids).limit(max(1, min(limit, 500))).all()]
     db.commit()
     results: List[Dict[str, Any]] = []
+    started = time.monotonic()
     for delivery_id, project_id, status, attempts in candidates:
+        attempt_timeout = timeout
+        if budget_seconds is not None:
+            remaining = budget_seconds - (time.monotonic() - started)
+            if remaining < MIN_ATTEMPT_SECONDS:
+                break  # the rest stay pending, due now, for the delivery worker
+            attempt_timeout = min(timeout, remaining)
         claimed = db.query(WhDelivery).filter(
             WhDelivery.id == delivery_id, WhDelivery.project_id == project_id,
             WhDelivery.status == status, WhDelivery.attempts == attempts,
@@ -775,7 +902,7 @@ def deliver_due(db: Session, now: Optional[int] = None, *, limit: int = 50,
             continue  # another worker took it
         row = db.query(WhDelivery).filter(WhDelivery.id == delivery_id, WhDelivery.project_id == project_id).one()
         webhook = db.query(WhWebhook).filter(WhWebhook.id == row.webhook_id, WhWebhook.project_id == project_id).first()
-        outcome = _attempt(webhook, row, now, timeout)
+        outcome = _attempt(webhook, row, now, attempt_timeout)
         outcome["attempt"] = len(row.attempt_log or []) + 1
         values: Dict[str, Any] = {
             "attempt_log": [*(row.attempt_log or []), outcome],
@@ -805,6 +932,9 @@ def deliver_due(db: Session, now: Optional[int] = None, *, limit: int = 50,
             _audit(db, "webhooks.delivery.dead_lettered", "webhook", row.webhook_id,
                    {"delivery_id": row.id, "project_id": row.project_id, "attempts": row.attempts,
                     "last_error": outcome["error"]})
+        # The action this delivery reports, if any, moves with it in the same commit (R8).
+        from . import action_outbox
+        action_outbox.settle_for_delivery(db, row, now=now)
         db.commit()
         db.refresh(row)
         results.append(_delivery_dict(row))
@@ -812,14 +942,18 @@ def deliver_due(db: Session, now: Optional[int] = None, *, limit: int = 50,
 
 
 def attempt_inline(db: Session, delivery_ids: List[str]) -> List[Dict[str, Any]]:
-    """The first attempt of fresh deliveries, inside the request that made them, bounded by
-    `WEBHOOK_INLINE_TIMEOUT_SECONDS` (default 2). Off with `WEBHOOK_INLINE_DELIVERY=false`;
-    a failure is left to `deliver_due`, never raised to the caller whose change already kept."""
+    """The first attempt of fresh deliveries, inside the request that made them: each bounded by
+    `WEBHOOK_INLINE_TIMEOUT_SECONDS` (default 2) and all of them together by
+    `WEBHOOK_INLINE_BUDGET_SECONDS` (default 10), so a batch to a slow receiver cannot hold the
+    request for 2 s a delivery; what the budget leaves stays queued for the delivery worker.
+    Off with `WEBHOOK_INLINE_DELIVERY=false`; a failure is left to `deliver_due`, never raised to
+    the caller whose change already kept."""
     if not delivery_ids or not _env_flag("WEBHOOK_INLINE_DELIVERY", "true"):
         return []
     try:
         return deliver_due(db, ids=list(delivery_ids), limit=len(delivery_ids),
-                           timeout=_env_int("WEBHOOK_INLINE_TIMEOUT_SECONDS", 2, 1, 10))
+                           timeout=_env_int("WEBHOOK_INLINE_TIMEOUT_SECONDS", 2, 1, 10),
+                           budget_seconds=_env_int("WEBHOOK_INLINE_BUDGET_SECONDS", 10, 1, 60))
     except Exception:  # the change is committed; the worker retries what this did not send
         db.rollback()
         logger.exception("Inline webhook delivery failed; left to the delivery worker")
@@ -862,14 +996,18 @@ def _push_events_to_live_webhooks(session: Session, _flush_context, _instances) 
     platform_core = sys.modules.get(__package__ + ".platform_core")
     if ops_control is None or platform_core is None:
         return
-    events = [row for row in session.new if isinstance(row, ops_control.OpsEvent) and getattr(row, "id", None)]
+    # Only an event whose project was named is pushed: one that `record_ops_event` filled in with
+    # the "default" fallback (or that was added with no project at all) belongs to no project's
+    # subscribers, and pushing it would hand another project's news to "default"'s receivers.
+    events = [row for row in session.new if isinstance(row, ops_control.OpsEvent) and getattr(row, "id", None)
+              and row.project_id and not getattr(row, "project_defaulted", False)]
     if not events:
         return
     with session.no_autoflush:
         if not _push_tables_present(session, platform_core):
             return
         Sub = platform_core.EventSubscription
-        project_ids = sorted({row.project_id or "default" for row in events})
+        project_ids = sorted({row.project_id for row in events})
         subscriptions = [sub for sub in session.query(Sub).filter(
             Sub.project_id.in_(project_ids), Sub.active.is_(True)).limit(1000).all()
             if subscription_webhook_id(sub.target)]
@@ -881,7 +1019,7 @@ def _push_events_to_live_webhooks(session: Session, _flush_context, _instances) 
     for row in events:
         if row.created_at is None:
             row.created_at = _now()
-        project_id = row.project_id or "default"
+        project_id = row.project_id
         event_dict = ops_control._event_dict(row)
         for sub in subscriptions:
             if sub.project_id != project_id:
@@ -889,8 +1027,11 @@ def _push_events_to_live_webhooks(session: Session, _flush_context, _instances) 
             hook = hooks.get((project_id, subscription_webhook_id(sub.target)))
             if hook is None or not platform_core._matches_event_filters(event_dict, sub.filters or {}):
                 continue
-            enqueue_delivery(session, hook, row.event_type, {"subscription_id": sub.id, "event": event_dict},
-                             source="event_subscription", source_id=sub.id)
+            delivery = enqueue_delivery(session, hook, row.event_type, {"subscription_id": sub.id, "event": event_dict},
+                                        source="event_subscription", source_id=sub.id)
+            if (row.payload or {}).get("outbox_event_id"):
+                # Read by the action that wrote the event, to list what it owes (R8).
+                session.info.setdefault("ops_event_deliveries", {}).setdefault(row.id, []).append(delivery)
 
 
 # ---------------------------------------------------------------------------
@@ -903,7 +1044,7 @@ def create_webhook(body: WebhookCreate, db: Session = Depends(get_db), principal
     _validate_source_project(db, body.source_id, body.project_id)
     if body.mode not in WEBHOOK_MODES:
         raise HTTPException(status_code=422, detail=f"mode must be one of {sorted(WEBHOOK_MODES)}")
-    _validate_live_config(body.live, body.url, body.secret_ref)
+    _validate_live_config(body.live, body.url, body.secret_ref, body.project_id, db)
     wh_id = body.id or uuid.uuid4().hex
     if db.query(WhWebhook).filter(WhWebhook.id == wh_id).first():
         raise HTTPException(status_code=400, detail="Webhook already exists")
@@ -955,7 +1096,7 @@ def update_webhook(webhook_id: str, body: WebhookPatch, db: Session = Depends(ge
     live = changes.get("live", wh.live)
     url = changes.get("url", wh.url)
     secret_ref = changes.get("secret_ref", wh.secret_ref)
-    _validate_live_config(bool(live), url, secret_ref)
+    _validate_live_config(bool(live), url, secret_ref, wh.project_id, db)
     for key, value in changes.items():
         setattr(wh, key, value if key != "mock_response" else (value or {}))
     wh.updated_at = _now()
@@ -986,7 +1127,8 @@ def run_next_delivery(body: DeliveryWorkerRequest, db: Session = Depends(get_db)
     done = deliver_due(db, limit=1, projects=projects)
     if not done:
         return {"claimed": False}
-    return {"claimed": True, "delivery": done[0]}
+    row = db.query(WhDelivery).filter(WhDelivery.id == done[0]["id"], WhDelivery.project_id == done[0]["project_id"]).one()
+    return {"claimed": True, "delivery": _reader_deliveries(db, principal, [row])[0]}
 
 
 @router.get("/connections/webhooks/{webhook_id}/deliveries")
@@ -1000,7 +1142,7 @@ def list_deliveries(webhook_id: str, status: Optional[str] = None, limit: int = 
     if status is not None:
         query = query.filter(WhDelivery.status == status)
     rows = query.order_by(WhDelivery.created_at.desc(), WhDelivery.id.desc()).limit(limit).all()
-    return {"count": len(rows), "deliveries": [_delivery_dict(row) for row in rows]}
+    return {"count": len(rows), "deliveries": _reader_deliveries(db, principal, rows)}
 
 
 def _delivery_for(db: Session, wh: WhWebhook, delivery_id: str) -> WhDelivery:
@@ -1015,7 +1157,7 @@ def _delivery_for(db: Session, wh: WhWebhook, delivery_id: str) -> WhDelivery:
 @router.get("/connections/webhooks/{webhook_id}/deliveries/{delivery_id}")
 def get_delivery(webhook_id: str, delivery_id: str, db: Session = Depends(get_db), principal: production_auth.Principal = Depends(production_auth.require_permission("view"))):
     wh = _get_webhook(db, webhook_id, principal, "view")
-    return _delivery_dict(_delivery_for(db, wh, delivery_id))
+    return _reader_deliveries(db, principal, [_delivery_for(db, wh, delivery_id)])[0]
 
 
 @router.post("/connections/webhooks/{webhook_id}/deliveries/{delivery_id}/redeliver")
@@ -1035,9 +1177,11 @@ def redeliver(webhook_id: str, delivery_id: str, db: Session = Depends(get_db), 
     row.updated_at = now
     _audit(db, "webhooks.delivery.redelivered", "webhook", webhook_id,
            {"delivery_id": delivery_id, "project_id": wh.project_id}, actor=semantic_scope.principal_id(principal))
+    from . import action_outbox
+    action_outbox.settle_for_delivery(db, row, now=now)  # a dead-lettered action is owed again
     db.commit()
     attempt_inline(db, [delivery_id])
-    return _delivery_dict(_delivery_for(db, wh, delivery_id))
+    return _reader_deliveries(db, principal, [_delivery_for(db, wh, delivery_id)])[0]
 
 
 @router.post("/connections/webhooks/{webhook_id}/ping")
@@ -1308,12 +1452,27 @@ def test_webhook(webhook_id: str, body: WebhookInvoke, db: Session = Depends(get
 @router.get("/connections/webhooks/{webhook_id}/executions", response_model=List[ExecutionRead])
 def list_executions(webhook_id: str, db: Session = Depends(get_db), principal: production_auth.Principal = Depends(production_auth.require_permission("view"))):
     wh = _get_webhook(db, webhook_id, principal)
-    return (
+    rows = (
         db.query(WhExecution)
         .filter(WhExecution.project_id == wh.project_id, WhExecution.webhook_id == webhook_id)
         .order_by(WhExecution.created_at)
         .all()
     )
+    # The request was built from the caller's parameters; a reader without `view_sensitive`, in a
+    # project with sensitive properties, sees `***` wherever a parameter filled it, as in the
+    # delivery reads. What was sent and what is stored are unchanged.
+    from . import property_masking
+
+    reader = semantic_scope.effective_principal(principal)
+    if property_masking.can_view_sensitive(reader) or property_masking.for_principal(
+            db, reader, project_ids=[wh.project_id]).empty:
+        return rows
+    shown = []
+    for row in rows:
+        item = ExecutionRead.model_validate(row).model_dump()
+        item["request_payload"] = _masked_side_effect_request(wh, row.request_payload or {})
+        shown.append(item)
+    return shown
 
 
 # ---------------------------------------------------------------------------

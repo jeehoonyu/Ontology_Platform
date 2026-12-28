@@ -28,7 +28,8 @@ os.environ.pop("WEBHOOK_ALLOWED_HOSTS", None)
 os.environ.pop("WEBHOOK_MAX_ATTEMPTS", None)
 os.environ.pop("WEBHOOK_RETRY_BASE_SECONDS", None)
 SECRET = "test-signing-value-" + hashlib.sha256(os.urandom(16)).hexdigest()[:16]
-os.environ["WEBHOOK_SECRET_TEST"] = SECRET
+os.environ["WEBHOOK_SECRET_DEFAULT_TEST"] = SECRET
+os.environ["WEBHOOK_SECRET_ALPHA_TEST"] = SECRET
 
 from fastapi.testclient import TestClient  # noqa: E402
 
@@ -152,24 +153,24 @@ check(client.post("/connections/webhooks/mock_hook/ping"), "a mock webhook canno
 # 2. Making a webhook live needs a url that passes and a secret reference
 # ---------------------------------------------------------------------------
 check(client.post("/connections/webhooks", json={"id": "bad1", "display_name": "B", "live": True,
-                                                 "secret_ref": "WEBHOOK_SECRET_TEST"}), "live without a url", 422)
+                                                 "secret_ref": "WEBHOOK_SECRET_DEFAULT_TEST"}), "live without a url", 422)
 check(client.post("/connections/webhooks", json={"id": "bad2", "display_name": "B", "live": True,
                                                  "url": BASE + "/ok"}), "live without a secret_ref", 422)
 check(client.post("/connections/webhooks", json={"id": "bad3", "display_name": "B", "live": True,
                                                  "url": BASE + "/ok", "secret_ref": "DATABASE_URL"}),
       "a secret_ref outside WEBHOOK_SECRET_*", 422)
 check(client.post("/connections/webhooks", json={"id": "bad4", "display_name": "B", "live": True,
-                                                 "url": "ftp://127.0.0.1/x", "secret_ref": "WEBHOOK_SECRET_TEST"}),
+                                                 "url": "ftp://127.0.0.1/x", "secret_ref": "WEBHOOK_SECRET_DEFAULT_TEST"}),
       "a non-http url", 422)
 check(client.post("/connections/webhooks", json={"id": "bad5", "display_name": "B", "live": True,
-                                                 "url": "http://user:pw@127.0.0.1/x", "secret_ref": "WEBHOOK_SECRET_TEST"}),
+                                                 "url": "http://user:pw@127.0.0.1/x", "secret_ref": "WEBHOOK_SECRET_DEFAULT_TEST"}),
       "credentials in the url", 422)
 
 hook = check(client.post("/connections/webhooks", json={
     "id": "hook_ok", "display_name": "Trading module", "mode": "side_effect", "live": True,
-    "url": BASE + "/ok", "secret_ref": "WEBHOOK_SECRET_TEST",
+    "url": BASE + "/ok", "secret_ref": "WEBHOOK_SECRET_DEFAULT_TEST",
 }), "create a live webhook")
-truth(hook["live"] is True and hook["secret_ref"] == "WEBHOOK_SECRET_TEST" and hook["secret_configured"] is True,
+truth(hook["live"] is True and hook["secret_ref"] == "WEBHOOK_SECRET_DEFAULT_TEST" and hook["secret_configured"] is True,
       "the API names the variable and says it is set", hook)
 
 # ---------------------------------------------------------------------------
@@ -177,7 +178,7 @@ truth(hook["live"] is True and hook["secret_ref"] == "WEBHOOK_SECRET_TEST" and h
 # ---------------------------------------------------------------------------
 for label, response in [
     ("create", client.post("/connections/webhooks", json={"id": "hook_secret_probe", "display_name": "P", "live": True,
-                                                          "url": BASE + "/probe", "secret_ref": "WEBHOOK_SECRET_TEST"})),
+                                                          "url": BASE + "/probe", "secret_ref": "WEBHOOK_SECRET_DEFAULT_TEST"})),
     ("get", client.get("/connections/webhooks/hook_ok")),
     ("list", client.get("/connections/webhooks")),
     ("patch", client.patch("/connections/webhooks/hook_ok", json={"display_name": "Trading module (live)"})),
@@ -211,7 +212,7 @@ truth(SECRET.encode() not in body, "the secret is not in the body")
 # 5. Retry with backoff, then success; the clock is injected
 # ---------------------------------------------------------------------------
 check(client.post("/connections/webhooks", json={"id": "hook_flaky", "display_name": "Flaky", "mode": "side_effect",
-                                                 "live": True, "url": BASE + "/flaky", "secret_ref": "WEBHOOK_SECRET_TEST"}),
+                                                 "live": True, "url": BASE + "/flaky", "secret_ref": "WEBHOOK_SECRET_DEFAULT_TEST"}),
       "create a flaky receiver's webhook")
 SCRIPT["/flaky"] = [(500, {"e": 1}), (503, {"e": 2}), (200, {"ok": True})]
 flaky = check(client.post("/connections/webhooks/hook_flaky/ping"), "ping the flaky receiver")
@@ -238,7 +239,7 @@ truth(all(verify(h, b) for _, h, b in flaky_requests), "every retry is signed af
 # 6. Dead letter after the last failure, visible through the API
 # ---------------------------------------------------------------------------
 check(client.post("/connections/webhooks", json={"id": "hook_down", "display_name": "Down", "mode": "side_effect",
-                                                 "live": True, "url": BASE + "/down", "secret_ref": "WEBHOOK_SECRET_TEST"}),
+                                                 "live": True, "url": BASE + "/down", "secret_ref": "WEBHOOK_SECRET_DEFAULT_TEST"}),
       "create a down receiver's webhook")
 SCRIPT["/down"] = [(500, {"down": True})]
 down = check(client.post("/connections/webhooks/hook_down/ping"), "ping the down receiver")
@@ -320,7 +321,7 @@ try:
                 "http://localhost/x"):
         refused(url, f"{url} is refused")
     check(client.post("/connections/webhooks", json={"id": "hook_private", "display_name": "P", "live": True,
-                                                     "url": BASE + "/ok", "secret_ref": "WEBHOOK_SECRET_TEST"}),
+                                                     "url": BASE + "/ok", "secret_ref": "WEBHOOK_SECRET_DEFAULT_TEST"}),
           "a live webhook to loopback is refused", 422)
     before = len(received("/ok"))
     with SessionLocal() as db:
@@ -408,7 +409,7 @@ queued = check(client.post("/connections/webhooks/hook_ok/invoke-side-effect",
 truth(queued["count"] == 2 and queued["succeeded"] == 2 and queued["queued"] == 0, "both delivered inline", queued)
 check(client.post("/connections/webhooks", json={
     "id": "hook_writeback", "display_name": "Ticketing", "mode": "writeback", "live": True,
-    "url": BASE + "/tickets", "secret_ref": "WEBHOOK_SECRET_TEST", "output_parameters": ["external_id"],
+    "url": BASE + "/tickets", "secret_ref": "WEBHOOK_SECRET_DEFAULT_TEST", "output_parameters": ["external_id"],
     "request_config": {"body_template": {"title": "{title}"}}, "input_parameters": [{"name": "title", "required": True}],
 }), "create a live writeback webhook")
 SCRIPT["/tickets"] = [(201, {"external_id": "T-77", "extra": 1})]
@@ -428,7 +429,7 @@ truth(failed["detail"]["response_status"] == 500, "its status is reported", fail
 # ---------------------------------------------------------------------------
 check(client.post("/connections/webhooks", json={"id": "hook_alpha", "project_id": "alpha", "display_name": "Alpha",
                                                  "mode": "side_effect", "live": True, "url": BASE + "/alpha",
-                                                 "secret_ref": "WEBHOOK_SECRET_TEST"}), "an alpha webhook")
+                                                 "secret_ref": "WEBHOOK_SECRET_ALPHA_TEST"}), "an alpha webhook")
 alpha_ping = check(client.post("/connections/webhooks/hook_alpha/ping"), "ping alpha")
 use(alpha_viewer)
 listed = check(client.get("/connections/webhooks/hook_alpha/deliveries"), "an alpha viewer lists deliveries")
@@ -495,7 +496,7 @@ try:
     use(admin)
     check(client.post("/connections/webhooks", json={
         "id": "hook_rebind", "display_name": "Rebind", "mode": "side_effect", "live": True,
-        "url": f"http://rebind.example:{PORT}/ok", "secret_ref": "WEBHOOK_SECRET_TEST"}), "a live webhook on a public name")
+        "url": f"http://rebind.example:{PORT}/ok", "secret_ref": "WEBHOOK_SECRET_DEFAULT_TEST"}), "a live webhook on a public name")
     os.environ["WEBHOOK_ALLOW_PRIVATE_NETWORKS"] = "false"
     before = len(received("/ok"))
     with SessionLocal() as db:
@@ -520,7 +521,7 @@ finally:
 # A receiver that trickles its answer cannot hold an attempt past its timeout (and the lease).
 check(client.post("/connections/webhooks", json={
     "id": "hook_slow", "display_name": "Slow", "mode": "side_effect", "live": True,
-    "url": BASE + "/slow", "secret_ref": "WEBHOOK_SECRET_TEST"}), "a live webhook to a slow receiver")
+    "url": BASE + "/slow", "secret_ref": "WEBHOOK_SECRET_DEFAULT_TEST"}), "a live webhook to a slow receiver")
 with SessionLocal() as db:
     slow = W.enqueue_delivery(db, db.get(W.WhWebhook, "hook_slow"), "webhook.ping", {}, source="ping", now=6000)
     db.commit()

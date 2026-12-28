@@ -20,8 +20,10 @@ drift monitors, server-side evaluation, training's own held-out measurement) goe
   production, and no private or loopback address unless
   `MODEL_GATEWAY_ALLOW_PRIVATE_NETWORKS` is on), and redirects to another host are refused.
   The token is read from the environment at call time and never stored or returned, and only
-  from a variable named ``MODEL_ENDPOINT_SECRET_<NAME>`` (upper case), checked at training, on
-  project import and again at every call.
+  from a variable named ``MODEL_ENDPOINT_SECRET_<PROJECT>_<NAME>`` (upper case; ``<PROJECT>``
+  is the submission's project id upper-cased with ``_`` for every character that is not a
+  letter or a digit, see ``secret_refs``), checked at training, on project import and again
+  at every call, so a reference made for one project never reads another project's token.
 * ``stand_in`` -- the deterministic stand-in that existed before: the mean of the numeric
   features for regression, an md5 bucket for classification. Used only for a submission
   that declares no model (trained without data, or on too little to fit and hold out), and
@@ -39,10 +41,10 @@ import json
 import math
 import os
 import random
-import re
 import urllib.error
 import urllib.request
 from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Tuple
+from . import secret_refs
 
 KIND_STAND_IN = "stand_in"
 KIND_LOCAL_FIT = "local_fit"
@@ -62,15 +64,15 @@ DEFAULT_LOGISTIC_RIDGE = 1e-3
 DEFAULT_MAX_ITER = 30
 ENDPOINT_BATCH = 500
 ENDPOINT_MAX_RESPONSE_BYTES = 10 * 1024 * 1024
-# A submission's token may come only from a variable made for it, never from any variable the
-# server happens to have (DATABASE_URL, a provider key): whoever can train names the endpoint,
-# so an open name would send that value to an address of their choosing.
-SECRET_REF_PREFIX = "MODEL_ENDPOINT_SECRET_"
-SECRET_REF_PATTERN = re.compile(r"^MODEL_ENDPOINT_SECRET_[A-Z0-9_]{1,100}$")
+# A submission's token may come only from a variable made for it and for its project, never
+# from any variable the server happens to have (DATABASE_URL, a provider key) or from another
+# project's: whoever can train names the endpoint, so an open name would send that value to an
+# address of their choosing. The name is MODEL_ENDPOINT_SECRET_<PROJECT>_<NAME> (`secret_refs`).
+SECRET_REF_PREFIX = secret_refs.MODEL_ENDPOINT_PREFIX
 
 
-def secret_ref_allowed(secret_ref: Optional[str]) -> bool:
-    return bool(secret_ref) and bool(SECRET_REF_PATTERN.match(str(secret_ref)))
+def secret_ref_allowed(secret_ref: Optional[str], project_id: Optional[str], db: Any = None) -> bool:
+    return secret_refs.allowed(SECRET_REF_PREFIX, secret_ref, project_id, db)
 
 
 class ModelError(Exception):
@@ -434,9 +436,13 @@ class EndpointAdapter:
 
     kind = KIND_ENDPOINT
 
-    def __init__(self, url: str, secret_ref: Optional[str], feature_fields: List[str], target_field: Optional[str]):
+    def __init__(self, url: str, secret_ref: Optional[str], feature_fields: List[str], target_field: Optional[str],
+                 project_id: Optional[str] = None, db: Any = None):
         self.url = url
         self.secret_ref = secret_ref
+        # The project the submission belongs to: its secret reference must be made for it.
+        self.project_id = project_id
+        self.db = db
         self.feature_fields = list(feature_fields or [])
         self.target_field = target_field
 
@@ -487,8 +493,9 @@ class EndpointAdapter:
     def predict(self, records: List[Any]) -> Prediction:
         token = None
         if self.secret_ref:
-            if not secret_ref_allowed(self.secret_ref):
-                raise ModelError(f"the submission's secret reference must name a variable {SECRET_REF_PREFIX}<NAME>", 409)
+            if not secret_ref_allowed(self.secret_ref, self.project_id, self.db):
+                raise ModelError("the submission's secret reference must name a variable "
+                                 f"{secret_refs.form(SECRET_REF_PREFIX, self.project_id)} of its own project", 409)
             token = os.getenv(self.secret_ref)
             if not token:
                 raise ModelError("the submission's secret reference is not set in this environment", 503)
@@ -510,8 +517,11 @@ def adapter_for(objective: Any, submission: Any = None):
     if kind == KIND_ENDPOINT:
         if not submission.model_endpoint:
             raise ModelError("the submission declares an endpoint model with no URL", 409)
+        from sqlalchemy.orm import object_session
         return EndpointAdapter(submission.model_endpoint, submission.secret_ref,
-                               list(objective.feature_fields or []), objective.target_field)
+                               list(objective.feature_fields or []), objective.target_field,
+                               project_id=getattr(submission, "project_id", None),
+                               db=object_session(submission) if hasattr(submission, "_sa_instance_state") else None)
     return StandInAdapter(objective)
 
 

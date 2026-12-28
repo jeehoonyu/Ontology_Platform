@@ -223,8 +223,9 @@ try:
     check(first["auth"] == "Bearer fake-key-for-tests", "the bearer comes from the provider's secret_ref", first["auth"])
     check(first["body"]["model"] == "fake-model", "the configured model is asked", first["body"]["model"])
     offered = sorted(tool["function"]["name"] for tool in first["body"]["tools"])
-    check(offered == ["aggregate", "get_object", "propose_action", "run_function", "search_objects"],
-          "an agent with an allowed action is offered all five tools", offered)
+    check(offered == ["aggregate", "get_object", "propose_action", "run_function", "search_around", "search_objects",
+                      "semantic_search"],
+          "an agent with an allowed action is offered all seven tools", offered)
     check(all(tool["type"] == "function" and isinstance(tool["function"]["parameters"], dict) for tool in first["body"]["tools"]),
           "tools go out as OpenAI function definitions with a JSON Schema")
     # What the platform wrote to the model: system, user and tool messages (the model's own
@@ -353,7 +354,7 @@ try:
            final_message("There are 4 customers.")])
     logic = ok(client.post("/logic-functions/ask_model_tools/run", json={"inputs": {"prompt": "How many?"}}, headers=H), "logic tools")
     offered_logic = sorted(t["function"]["name"] for t in Fake.requests[0]["body"]["tools"])
-    check(offered_logic == ["aggregate", "get_object", "run_function", "search_objects"],
+    check(offered_logic == ["aggregate", "get_object", "run_function", "search_around", "search_objects", "semantic_search"],
           "tools: true offers the read tools only", offered_logic)
     llm = logic["outputs"]["llm"]
     check(llm["response"] == "There are 4 customers." and llm["tool_calls"][0]["citations"] == [{"type": "object_type", "id": "customer"}]

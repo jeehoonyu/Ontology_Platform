@@ -1,0 +1,90 @@
+# Plan: the evals round (28 December 2026)
+
+Asked 28 December, 12:14 Seoul time: "1. research our repo about what we can improve. 2. make a plan for that improvement. Perform this for at least 8 hours." The round runs until at least 20:15 Seoul time (11:15 UTC) and builds the plan, as the 24 December round did.
+
+## Where things stand
+
+- master and dev are the same tree (release PR 86, 13/13 checks). Every item of PLAN_AIP_ROUND_2026-12-25 and PLAN_MIDTERM_2026-12-24 is done, and the code agrees.
+- The repo's own tracker (`iteration_state.build()`) counts 259 conditions: 229 met, 24 open, 6 blocked.
+- Three reads were done for this plan: the open conditions in every GOAL and PLAN document, checked against the code; a fresh correctness and security review of the AIP round (commit bc06f36); and a comparison with what Palantir's public AIP and Foundry documentation describes.
+
+## What the research found
+
+1. **The AI features can't be measured.** `POST /eval-suites/{id}/run` scores the keyword planner (`runtime.plan_agent_session`), never the model agent that Assist uses. `llm_judge` is a keyword-overlap stand-in. Runs happen once, so there is no pass rate. An eval run with a model would also put real approval requests in the queue every time. Nothing has been tried with a real language model, and there is no cheap way to repeat a run in CI.
+2. **The AIP round has eight new defects**, two of them high:
+   - an action's masked parameters come back unmasked from the webhook delivery reads;
+   - a project's caller can name another project's `MODEL_ENDPOINT_SECRET_*` (or `WEBHOOK_SECRET_*`) and send its token to their own URL.
+   The rest are medium or low (listed under F1).
+3. **The agent tools are thin.** Search filters by equality only, there is no link traversal or semantic-search tool, and models without native tool calling (many small local models) can't use the tools at all.
+4. **There is no screen to set up a model provider, an agent or an eval suite.** Connecting a real model means calling the API by hand. The security screen can't revoke a marking grant or name a first manager.
+5. **Older open conditions worth doing now:** link ends reject subtypes (509 of FIBO's 1,308 links are skipped for this); a duplicate connection source id gives a 500; the style-tokens audit fails when `node_modules` is a symlink.
+
+## Items
+
+### Fixes
+
+| # | Item | Size |
+| --- | --- | --- |
+| F1 | The eight review findings: mask webhook delivery payloads for readers without `view_sensitive`; bind `MODEL_ENDPOINT_SECRET_*` and `WEBHOOK_SECRET_*` names to the project; label and hide raw model answers in gateway runs and Logic responses; don't push events whose project was only filled in by the "default" fallback; cap `parameter_sets` and give inline delivery a time budget; stop processing tool calls past the cap; plus the small ones (semantic cache lock, MCP `run_function` needs `execute`, MCP database errors as JSON-RPC errors, approval ids in the 502 detail, revoke race, salted embedding hash, Assist wording, agents a viewer can't run) | medium |
+| F2 | Link ends accept subtypes of the declared end type (`type_hierarchy`), in link creation and in package import; FIBO import re-measured | medium |
+| F3 | `POST /connections/sources` with an existing id answers 409, not 500 | small |
+| F4 | The style-tokens audit writes package paths relative to `node_modules` even when it is a symlink | small |
+
+### New features
+
+| # | Item | Size |
+| --- | --- | --- |
+| N1 | A `replay` provider type that answers from recorded exchanges (matched by a request hash), a `record` setting on real providers that saves the exchanges they make, and a `scripted` type whose answers are written in the test. A run against a free local model can then be recorded once and re-checked in CI with the same result every time | medium |
+| N2 | Evals that run the real paths: `mode` `model` runs the model agent (or the Logic function) instead of the keyword planner; `iterations` per case with pass rate; graders on what the agent did (tools called and not called, tool arguments, proposed action and its parameters, cited ids came from a tool); objectives with thresholds; a stored record per case; comparing two runs | large |
+| N3 | Eval runs work in a sandbox: `propose_action` records the proposal in the run instead of opening an approval request | medium |
+| N4 | A real LLM-as-a-judge grader that asks a named provider with a rubric; the keyword stand-in stays under its own name | small |
+| N5 | Agent tools: range and contains filters, search-around over link types, semantic search; prompted tool calling for models without native tool calls | medium |
+| N6 | Screens: model providers (create, test, set the agent default), eval suites and runs (run, pass rate, compare), and marking grant revoke and first-manager controls on the security screen | medium |
+| N7 | A look at the Assist chat and the new screens in a real browser on GitHub Actions, with screenshots I read, against a scripted model | small |
+
+### Decisions for Jeehoon
+
+| # | Decision | Recommendation |
+| --- | --- | --- |
+| E1 | Try the agents with a real small open model (for example through Ollama with a model under 1 GB) on GitHub Actions, free, recorded with N1 so CI can replay it. It installs software you haven't approved on GitHub's machine, not yours, so it waits for your yes | Yes. It is the only way to find out how the agents behave with a real model before you connect one |
+| E2 | Automations that fire on their own (time and object-change triggers) and run Logic, with edits staged as approval requests | Later. It is the next step after evals, because unattended runs should first be measurable |
+
+Not in this round: the TypeScript OSDK client, value types, Postgres reference runs, the 41 repeat-query pairs, and the Foundry UI waves 3 to 5. They stay open in their own documents.
+
+## Order
+
+F1 first (security), then N1, N2 with N3 and N4, N5, N6, F2 to F4, N7. One branch (`claude/ontology-interop`), one PR into dev, one release PR into master, merged when all checks pass.
+
+## Second part
+
+The first part was built by 04:50 UTC, well inside the eight hours, so the round goes on with the next items the research ranked, as the request asked ("perform this for at least 8 hours").
+
+| # | Item | Size |
+| --- | --- | --- |
+| G1 | Versions for agents: an immutable snapshot of an agent's prompt, object types, actions, tools and model each time it is saved; invoke and eval runs record the version they used; a version is released only when a named eval suite has a passing model-mode run on it. Feedback (thumbs up or down, a comment) on an agent run. Migration 0079 | medium |
+| G2 | A trace for each agent run: every model round and tool call in order, with time, tokens, errors and the gateway run; and "save as eval case", which turns a run into a case of a suite with the tools it called as expectations | medium |
+| G3 | Fewer unbounded reads on write paths (GOAL_REPAIR R18, 23 today): `generate_client` reads every project's types and filters in Python; `compile_ontology` and the job sweeps read without bounds. And the `link_count` filter of `POST /decision/evaluate`, which makes one statement per object | medium |
+| G4 | The action outbox status changes when an event is delivered or fails (it stays PENDING forever today), and model recordings join the project export and backup | small to medium |
+| G5 | Screens for G1 and G2: versions and release on the agent, feedback buttons and a trace link in Assist, a trace view, and "save as eval case" | medium |
+
+## State
+
+| # | State | Where |
+| --- | --- | --- |
+| F1 | Done. All eight findings fixed, each with a test that failed before the fix. Secret variables are now `MODEL_ENDPOINT_SECRET_<PROJECT>_<NAME>` and `WEBHOOK_SECRET_<PROJECT>_<NAME>`, checked when set and before every call; `/events/publish` needs `execute` in the project it names. Also found and fixed: the executions log of a webhook that is not live showed the request unmasked | `oms/app/secret_refs.py`; `test_webhook_review_fixes.py`, `test_model_gateway_review_fixes.py` |
+| F2 | Done. A link end takes its type or any type below it in the same project, in `POST /links`, pipeline link loads, validation, health and action `add-link` (which checked no end types before). FIBO's 11 modules now load 1,298 of 1,308 links (799 before); the 10 left name objects set aside | `oms/app/type_hierarchy.py`; `test_link_end_subtypes.py`; REAL_ONTOLOGIES_2026-12-24 |
+| F3 | Done. A taken connection source id answers 409 | `test_connection_source_duplicate.py` |
+| F4 | Done. The style-token audit names package sheets `node_modules/...` even through a symlinked install | `oms/audit_style_tokens.py` |
+| N1 | Done. `scripted` and `replay` provider types, a `record` setting on HTTP providers, recordings in a new table (migration 0078), import and delete routes, and `tool_calling: "prompted"` for models without native tool calls | `oms/app/model_recordings.py`, `oms/scripted_model.py`; `test_model_recordings.py` |
+| N2 | Done. `criteria.mode: "model"` runs each case `iterations` times through the agent's model path; graders on tools called and not called, tool arguments, the proposed action, and citations that came from a tool; objectives decide the status; `GET /eval-runs/{a}/compare/{b}` | `oms/app/aip_eval_runs.py`; `test_eval_model_runs.py` |
+| N3 | Done. A model-mode run is a sandbox: `propose_action` is checked and recorded in the run, and no approval request is opened | `test_eval_model_runs.py` |
+| N4 | Done. `llm_judge` with a `judge_provider_id` asks that provider with a rubric (score 1 to 5); without one it is the keyword-overlap grader and says so | `oms/app/aip_evals.py` |
+| N5 | Done. Seven agent and MCP tools: filter operators (`ne`, `lt`, `lte`, `gt`, `gte`, `contains`, `in`), `search_around` over link types, and `semantic_search` (needs `execute`) | `oms/app/ontology_tool_filters.py`; `test_agent_tools_richer.py` |
+| N6 | Done. ModelOps gains Language Models (providers: create, edit, disable, test, agent default; create a model agent) and Agent Evals (suites, runs, iterations, compare); Security gains grant revoke and "Name a first manager". Two new routes: `PATCH /models/gateway/providers/{id}` and `POST .../agent-default` | `ModelProvidersPanel.tsx`, `EvalSuitesPanel.tsx`; `test_model_provider_admin.py` |
+| N7 | Done. `ai-real-stack.spec.ts` drives Assist, Language Models and Agent Evals against the real backend with a scripted model; I read its screenshots from GitHub Actions. They showed Approve and Reject cut off in Assist and run rows overlapping their status; both fixed and checked again. The run also found that scripted providers could not be edited and that their agents were left out of Assist; both fixed | `frontend/tests/ai-real-stack.spec.ts` |
+| G1 | Done. Table `agent_versions` (migration 0079): a version is recorded when a behaviour-deciding field changes, or on demand; diff; release needs a PASSED model-mode run of that version in a named suite (409 with the reason otherwise); invoke answers, stored runs, run summaries, traces and eval summaries name the version. Feedback on runs (table `agent_feedback`), one per person per run. New `PATCH /aip/agents/{id}` | `oms/app/agent_versions.py`; `test_agent_versions.py` |
+| G2 | Done. `GET /aip/agents/runs/{id}/trace` (model rounds with tokens and time, tool calls, proposals, answer, totals; masked like the run), `GET /aip/agents/{id}/runs/summary`, and `POST /aip/agents/runs/{id}/eval-case` (refused when the run holds masked values) | `oms/app/agent_traces.py`; `test_agent_traces.py` |
+| G3 | Done in part. Write-path unbounded reads 23 to 1; the one left is the asset-reliability report, which scores every active asset of its type, so bounding it would change what the report says. `link_count` in `POST /decision/evaluate`: 2,774 statements to 11 for 3,000 objects | `test_write_path_bounds_r18.py`, `test_decision_link_count_bounds.py`; GOAL_REPAIR R18 |
+| G4 | Done. An action's outbox row moves PENDING to DELIVERED (or DEAD_LETTER with the error) as its live webhook deliveries land or give up; `GET /actions/outbox/{id}`; model recordings are in the project export, backup and restore. Debezium, which reads the table from outside, is not tracked | `oms/app/action_outbox.py`; `test_action_outbox_delivery.py`, `test_model_recordings_snapshot.py`; GOAL_REPAIR R8 |
+| G5 | Done. ModelOps tab Agents (versions, release, compare, feedback by version, recent runs) and a run trace view with feedback and "save as eval case"; Assist answers get thumbs up and down and a Trace button; eval runs link to their version and each iteration's trace | `AgentVersionsPanel.tsx`, `AgentRunTrace.tsx`; `agent-versions.spec.ts` |
+| E1, E2 | Waiting for Jeehoon | above |

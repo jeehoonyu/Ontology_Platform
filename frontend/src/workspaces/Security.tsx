@@ -12,9 +12,11 @@ import {
   StatusBadge
 } from "../components/data/DataDisplay";
 import { useAsyncState } from "../hooks/useAsyncState";
-import { getAuthSession } from "../api/authApi";
+import { getAuthSession, isPlatformAdministrator } from "../api/authApi";
+import { serverMessage } from "../lib/serverMessage";
 import {
   assignResourceMarking,
+  bootstrapMarkingManager,
   checkClassificationAccess,
   checkProjectAccess,
   cipherDecrypt,
@@ -33,17 +35,21 @@ import {
   grantMarking,
   listCipherChannels,
   listClassifications,
+  listMarkingGrants,
   listMarkings,
   listProjectGrants,
   listProjects,
   listRoles,
   listSchemes,
+  MARKING_MANAGER_PERMISSIONS,
+  revokeMarkingGrant,
   type AccessDecisionResult,
   type ClassificationCheckResult,
   type ClearanceResult,
   type DecryptResult,
   type EncryptResult,
   type HashResult,
+  type Marking,
   type ProjectAccessCheckResult
 } from "../api/securityApi";
 
@@ -277,6 +283,7 @@ function MarkingsSection({ refreshKey, onChange }: SectionProps) {
           </div>
         </Panel>
       </div>
+      <MarkingGrantsPanel markings={markingOptions} refreshKey={refreshKey} onChange={onChange} />
       <Panel title="Access Decision (resource markings vs. principal grants)">
         <div className="metadata-edit-grid">
           <Field label="Principal">
@@ -329,6 +336,126 @@ function MarkingsSection({ refreshKey, onChange }: SectionProps) {
         ) : null}
       </Panel>
     </>
+  );
+}
+
+/**
+ * Who holds what on one marking, with a Revoke on each grant (N6 of PLAN_EVALS_ROUND_2026-12-28). The
+ * server refuses to revoke a marking's last manager grant (409) and refuses anyone without `manage` on
+ * it (403); either way its sentence is shown. A marking with no manager -- one made before creators
+ * became its managers -- offers "Name a first manager", which only a platform-wide administrator may
+ * use: hidden when the session says the caller is not one, shown (and the server's 403 with it) when
+ * the session could not be read.
+ */
+function MarkingGrantsPanel({ markings, refreshKey, onChange }: { markings: Marking[]; refreshKey: number; onChange: () => void }) {
+  const [chosen, setChosen] = useState("");
+  const [version, setVersion] = useState(0);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [busy, setBusy] = useState("");
+  const [manager, setManager] = useState("");
+  const markingId = markings.some((marking) => marking.id === chosen) ? chosen : markings[0]?.id || "";
+  const marking = markings.find((item) => item.id === markingId);
+  const grants = useAsyncState(
+    () => (markingId ? listMarkingGrants(markingId) : Promise.resolve([])),
+    [markingId, refreshKey, version]
+  );
+  const session = useAsyncState(getAuthSession, []);
+  const rows = grants.value || [];
+  const managed = rows.some((grant) => MARKING_MANAGER_PERMISSIONS.includes(grant.permission));
+  // Unknown when the session could not be read: the control stays, and the server decides.
+  const mayBootstrap = session.value ? isPlatformAdministrator(session.value) : !session.loading;
+  const label = marking ? marking.display_name || marking.id : markingId;
+
+  async function act(name: string, operation: () => Promise<string>) {
+    setBusy(name); setError(""); setNotice("");
+    try {
+      setNotice(await operation());
+      setVersion((value) => value + 1);
+      onChange();
+    } catch (cause) {
+      setError(serverMessage(cause));
+    } finally {
+      setBusy("");
+    }
+  }
+
+  return (
+    <Panel title="Marking Grants">
+      <div className="metadata-edit-grid">
+        <Field label="Marking">
+          <select aria-label="Marking whose grants are shown" value={markingId} onChange={(event) => { setChosen(event.target.value); setError(""); setNotice(""); }}>
+            {!markings.length ? <option value="">No markings</option> : null}
+            {markings.map((item) => (
+              <option key={item.id} value={item.id}>
+                {item.display_name} ({item.id})
+              </option>
+            ))}
+          </select>
+        </Field>
+      </div>
+      <ErrorBanner message={error || grants.error} />
+      <div className="inline-success" role="status">{notice}</div>
+      {grants.loading ? <LoadingState label="Loading grants..." /> : null}
+      {markingId && !grants.loading && !grants.error ? (
+        rows.length ? (
+          <div className="table-wrap" tabIndex={0} role="region" aria-label="Scrollable grants table">
+            <table aria-label={`Grants on ${label}`}>
+              <thead>
+                <tr><th>Principal</th><th>Permission</th><th>Granted</th><th>Revoke</th></tr>
+              </thead>
+              <tbody>
+                {rows.map((grant) => (
+                  <tr key={grant.id}>
+                    <td>{grant.principal}</td>
+                    <td>{grant.permission === "*" ? "full (*)" : grant.permission}</td>
+                    <td>{grant.created_at ? new Date(grant.created_at * 1000).toLocaleString() : "not recorded"}</td>
+                    <td>
+                      <button
+                        aria-label={`Revoke ${grant.permission === "*" ? "full" : grant.permission} grant of ${grant.principal}`}
+                        disabled={!!busy}
+                        onClick={() => void act("revoke", async () => {
+                          await revokeMarkingGrant(markingId, grant.id);
+                          return `Revoked ${grant.principal}'s ${grant.permission === "*" ? "full" : grant.permission} grant on ${label}`;
+                        })}
+                      >
+                        Revoke
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <EmptyState inline>No grants on {label}.</EmptyState>
+        )
+      ) : null}
+      {markingId && grants.value && !grants.loading && !grants.error && !managed ? (
+        <div className="metadata-edit-grid">
+          <p role="note">No one manages {label}, so no one can grant or revoke on it.{mayBootstrap ? "" : " Only a platform-wide administrator can name its first manager."}</p>
+          {mayBootstrap ? (
+            <>
+              <Field label="First manager">
+                <input aria-label="First manager" value={manager} onChange={(event) => setManager(event.target.value)} placeholder="user:alice (blank: you)" />
+              </Field>
+              <div className="button-row">
+                <button
+                  disabled={!!busy}
+                  onClick={() => void act("bootstrap", async () => {
+                    const grant = await bootstrapMarkingManager(markingId, manager);
+                    setManager("");
+                    return `${grant.principal} now manages ${label}`;
+                  })}
+                >
+                  Name a first manager
+                </button>
+              </div>
+            </>
+          ) : null}
+        </div>
+      ) : null}
+    </Panel>
   );
 }
 

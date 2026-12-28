@@ -17,10 +17,9 @@ installed failed in four ways, each fixed here and checked on a small model of t
 
 `add-data` also sets aside, and names, what would fail a whole file: individuals of classes the
 package did not install, and records without a value their type requires. All of FIBO's
-individuals now load: 11,237 objects and 799 links into the full FIBO package, none failed. A
-link whose end is an object of a subclass of the link's end type is still skipped and counted,
-since a link end takes objects of its own type only; whether it should take subtypes is
-decision D7.
+individuals now load: 11,237 objects into the full FIBO package, none failed. A link whose end
+is an object of a subclass of the link's end type loads too since F2 of PLAN_EVALS_ROUND_2026-12-28
+(a link end takes its type or a type below it); before, it was skipped and counted.
 
   python oms/test_records_from_modules.py
 """
@@ -254,10 +253,11 @@ check({"fx:CAD", "fx:Loonie", "fx:RBC", "fx:TD", "fx:Both", "fx:Mint"} <= set(ob
       "the rest loads", sorted(objects))
 check(objects["fx:Loonie"]["object_type_id"] == "fx__Currency" and objects["fx:CAD"]["object_type_id"] == "fx__Currency_2",
       "each currency is on its own module's type", [objects["fx:Loonie"], objects["fx:CAD"]])
-# A link type's ends are the property's domain and range. A bank is a Party in the model, but its
-# object is of type Bank, and a link end takes objects of its own type only (decision D7), so the
-# two banks' links are skipped and counted; the Party's loads.
-check(sum(item["links_created"] for item in loaded["loaded"]) == 1
-      and sum(item["links_skipped"] for item in loaded["loaded"]) == 2, "the Party's link loads, the banks' are counted", loaded["loaded"])
+# A link type's ends are the property's domain and range. A bank is a Party in the model and its
+# object is of type Bank, a type below Party; a link end takes objects of its type or of a type
+# below it (F2 of PLAN_EVALS_ROUND_2026-12-28), so the two banks' links load with the Party's.
+# Until F2 an end took its own type only, and the banks' links were skipped and counted.
+check(sum(item["links_created"] for item in loaded["loaded"]) == 3
+      and sum(item["links_skipped"] for item in loaded["loaded"]) == 0, "the banks' links load with the Party's", loaded["loaded"])
 
 print(f"test_records_from_modules: {passed} checks passed")

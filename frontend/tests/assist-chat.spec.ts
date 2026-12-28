@@ -34,28 +34,40 @@ const json = (route: Route, body: unknown, status = 200) =>
   route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
 
 /** Stands in for every route chat mode asks, and keeps what was sent. */
-function fakeAgentRoutes(page: Page, { calls }: { calls: boolean }) {
+function fakeAgentRoutes(page: Page, { calls, permissions = ["view", "edit", "execute"] }: { calls: boolean; permissions?: string[] }) {
   const state = {
     invokes: [] as Array<{ prompt: string; parameters: Record<string, unknown> }>,
     decisions: [] as Array<{ id: string; decision: string }>,
     executions: [] as Array<Record<string, unknown>>,
     canDecide: true,
+    // What the invoke route answers instead of the answer, when set: [status, body].
+    failure: null as null | [number, unknown],
+    // The status the decision route answers; by default the decision asked for.
+    decided: null as null | string,
+    // Whether apr_1 is still among the project's pending approvals.
+    stillPending: true,
   };
   void page.route((url) => url.pathname === "/models/gateway/providers", (route) => json(route, { providers: [provider(calls)] }));
+  // The projects this person can open, each with what they may do there (F1: only agents they may run are offered).
+  void page.route((url) => url.pathname === "/tenancy/projects",
+    (route) => json(route, [{ id: "depot", organization_id: "org", display_name: "Depot", status: "ACTIVE", permissions }]));
   void page.route((url) => url.pathname === "/agents", (route) => json(route, [agent]));
   void page.route((url) => url.pathname === `/aip/agents/${agent.id}/tools`,
     (route) => json(route, { agent_id: agent.id, tools: [], retrieval: {}, model_provider_id: "local-llama", model_name: null, created_at: 1, updated_at: 1 }));
   void page.route((url) => url.pathname === `/aip/agents/${agent.id}/invoke`, (route) => {
     state.invokes.push(route.request().postDataJSON());
-    return json(route, answer);
+    return state.failure ? json(route, state.failure[1], state.failure[0]) : json(route, answer);
   });
   void page.route((url) => url.pathname === "/approvals" && url.searchParams.get("project_id") === "depot",
-    (route) => json(route, { count: 1, limit: 100, total: 1,
-                             approvals: [{ id: "apr_1", status: "PENDING", action_type_id: "flag_shipment", can_decide: state.canDecide }] }));
+    (route) => json(route, state.stillPending
+      ? { count: 1, limit: 100, total: 1,
+          approvals: [{ id: "apr_1", status: "PENDING", action_type_id: "flag_shipment", can_decide: state.canDecide }] }
+      : { count: 0, limit: 100, total: 0, approvals: [] }));
   void page.route((url) => url.pathname === "/approvals/apr_1/decision", (route) => {
     const body = route.request().postDataJSON();
     state.decisions.push({ id: "apr_1", decision: body.decision });
-    return json(route, { id: "apr_1", status: body.decision, action_type_id: "flag_shipment", requester: "local", parameters: {}, created_at: 1 });
+    return json(route, { id: "apr_1", status: state.decided ?? body.decision, action_type_id: "flag_shipment", requester: "local",
+                         parameters: {}, created_at: 1 });
   });
   void page.route((url) => url.pathname === "/actions/execute", (route) => {
     state.executions.push(route.request().postDataJSON());
@@ -146,6 +158,52 @@ test.describe("AIP Assist chat mode (A5)", () => {
     await page.waitForTimeout(300);
     await expect(dialog(page).getByRole("combobox", { name: "Answer with" }), "a picker shows with no model agent").toHaveCount(0);
     expect(routes.invokes.length).toBe(0);
+  });
+
+  test("an agent in a project where this person may only view is not offered: invoking it would be refused", async ({ page }) => {
+    const routes = fakeAgentRoutes(page, { calls: true, permissions: ["view"] });
+    await openAssist(page);
+    await expect(dialog(page).locator(".assist-source")).toHaveText(KEYWORD_SOURCE);
+    await page.waitForTimeout(300);
+    await expect(dialog(page).getByRole("combobox", { name: "Answer with" }), "a view-only reader is offered an agent").toHaveCount(0);
+    expect(routes.invokes.length).toBe(0);
+  });
+
+  test("a turn that failed after proposing says where its proposals wait", async ({ page }) => {
+    const routes = fakeAgentRoutes(page, { calls: true });
+    routes.failure = [502, { detail: { message: "Model provider inference failed", run_id: "gw_2",
+                                       approval_request_ids: ["apr_7", "apr_8"], error: "provider timed out ".repeat(40) } }];
+    await openAssist(page);
+    const field = dialog(page).getByRole("textbox", { name: "Message to Depot agent" });
+    await field.fill("Flag every late shipment");
+    await field.press("Enter");
+    await expect(dialog(page).getByRole("alert").first()).toContainText("Depot agent did not answer: 502");
+    const note = dialog(page).locator(".assist-note", { hasText: "waiting in" });
+    await expect(note).toContainText("These proposals are waiting in Approvals: apr_7, apr_8. Nothing has changed.");
+    await expect(note.getByRole("link", { name: "Approvals" })).toHaveAttribute("href", "/workspace/ops?tab=approvals");
+    await expect(field, "the question goes back to the field").toHaveValue("Flag every late shipment");
+  });
+
+  test("a decision is worded by the status it came to, and one decided elsewhere does not read as pending", async ({ page }) => {
+    const routes = fakeAgentRoutes(page, { calls: true });
+    routes.decided = "PENDING";
+    await openAssist(page);
+    const field = dialog(page).getByRole("textbox", { name: "Message to Depot agent" });
+    await field.fill("Flag s1");
+    await field.press("Enter");
+    const first = dialog(page).getByRole("region", { name: "Proposed action flag_shipment" });
+    await first.getByRole("button", { name: "Reject" }).click();
+    await expect(first).toContainText("still waits for another approval");
+    await expect(first).not.toContainText("Rejected. Nothing ran.");
+    routes.stillPending = false;
+    await field.fill("Flag s1 again");
+    await field.press("Enter");
+    const second = dialog(page).getByRole("region", { name: "Proposed action flag_shipment" }).nth(1);
+    await expect(second).toContainText("It is no longer pending");
+    await expect(second).not.toContainText("Waiting for approval");
+    await expect(second).not.toContainText("listed in");
+    await expect(second.getByRole("button", { name: "Approve" })).toHaveCount(0);
+    await expect(second.getByRole("button", { name: "Run" })).toHaveCount(0);
   });
 
   test("keyword matching stays one choice away in chat mode", async ({ page }) => {

@@ -4,6 +4,7 @@ from __future__ import annotations
 from typing import Dict, Optional, Set, Tuple, Type, TypeVar
 
 from fastapi import HTTPException
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from . import models, production_auth, tenancy
@@ -156,6 +157,23 @@ def object_type_projects(db: Session, object_type_ids) -> Dict[str, str]:
         ):
             projects[row.id] = object_type_project(row)
     return projects
+
+
+def object_types_in(query, projects: Optional[Set[str]], batch: int = 500) -> list:
+    """The ``ObjectType`` rows of ``query`` that ``object_type_project`` places in ``projects``.
+
+    ``projects`` is what ``visible_projects`` answers: None means every project. The query is
+    narrowed in SQL to the rows that can belong to those projects -- a column naming one of them,
+    or a column left at "default" (or empty), whose owner the ``__manager`` record may name -- and
+    streamed ``batch`` rows at a time; the second record is then read here, as everywhere else.
+    So a project-scoped read touches its own project's types and the default ones, never another
+    project's (R18 of GOAL_REPAIR_2026-08-23), and keeps exactly the rows the old whole-table read
+    kept, in the order the table returns them."""
+    if projects is not None:
+        column = models.ObjectType.project_id
+        query = query.filter(or_(column.in_(sorted(projects)), column.in_(("default", "")), column.is_(None)))
+    return [row for row in query.yield_per(batch)
+            if projects is None or object_type_project(row) in projects]
 
 
 def rows_by_id(db: Session, model, ids) -> Dict[str, object]:

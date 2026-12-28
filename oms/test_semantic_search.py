@@ -323,10 +323,64 @@ try:
         check(semantic_search._vector_cache[("k", "9")].itemsize == 4, "vectors are stored as 4-byte floats")
         semantic_search._cache_put(("k", "huge"), [0.5] * 5000)
         check(("k", "huge") not in semantic_search._vector_cache, "a vector larger than the budget is not cached")
+
+        # F1 (PLAN_EVALS_ROUND_2026-12-28): the cache is shared by the request threads, so a read
+        # (get, then move_to_end) and a write (pop, insert, evict, count bytes) each hold one lock.
+        import threading  # noqa: E402
+        lock = getattr(semantic_search, "_cache_lock", None)
+        check(lock is not None, "the vector cache has a lock")
+        done = []
+        with lock:
+            writer = threading.Thread(target=lambda: done.append(semantic_search._cache_put(("k", "w"), [0.1] * 10)))
+            reader = threading.Thread(target=lambda: done.append(semantic_search._cache_get(("k", "9"))))
+            writer.start()
+            reader.start()
+            writer.join(0.3)
+            reader.join(0.3)
+            check(not done, "a write and a read wait while the cache is held")
+        writer.join(5)
+        reader.join(5)
+        check(len(done) == 2 and ("k", "w") in semantic_search._vector_cache, "both finish once it is let go")
+        semantic_search._CACHE_BYTES_MAX, semantic_search._CACHE_MAX = 64 * 1024 * 1024, 8
+        semantic_search._vector_cache.clear()
+        semantic_search._cache_bytes = 0
+        failures = []
+
+        def churn(worker):
+            try:
+                for i in range(400):
+                    semantic_search._cache_put(("c", f"{worker}-{i % 12}"), [float(i)] * 4)
+                    semantic_search._cache_get(("c", f"{(worker + 1) % 6}-{i % 12}"))
+            except Exception as exc:  # noqa: BLE001 - any error is the finding
+                failures.append(repr(exc))
+        workers = [threading.Thread(target=churn, args=(n,)) for n in range(6)]
+        for thread in workers:
+            thread.start()
+        for thread in workers:
+            thread.join(30)
+        counted = sum(vector.itemsize * len(vector) for vector in semantic_search._vector_cache.values())
+        check(not failures and semantic_search._cache_bytes == counted and len(semantic_search._vector_cache) <= 8,
+              f"six threads reading and writing keep the cache whole: {failures[:2]}, {semantic_search._cache_bytes} vs {counted}")
     finally:
         semantic_search._CACHE_BYTES_MAX, semantic_search._CACHE_MAX = saved
         semantic_search._vector_cache.clear()
         semantic_search._cache_bytes = 0
+
+    # F1 (PLAN_EVALS_ROUND_2026-12-28): an embedding run's request_hash is not a digest of what was
+    # embedded, so a reader of the project's runs cannot confirm a guessed query by hashing it.
+    import hashlib  # noqa: E402
+    import json as _json  # noqa: E402
+    guess = ["Ana Secret earns 123456"]
+    with SessionLocal() as db:
+        row = db.get(model_gateway.ModelGatewayProvider, "alpha_embed")
+        for _ in range(2):
+            model_gateway._record_embedding_run(db, None, row, "fake-embed", guess, "probe", "SUCCEEDED", None)
+        probes = [r.request_hash for r in db.query(model_gateway.ModelGatewayRun)
+                  .filter(model_gateway.ModelGatewayRun.input_summary.isnot(None)).all()
+                  if (r.input_summary or {}).get("purpose") == "probe"]
+    oracle = hashlib.sha256(_json.dumps([row.id, "fake-embed", guess], default=str).encode("utf-8")).hexdigest()
+    check(len(probes) == 2 and oracle not in probes and probes[0] != probes[1],
+          f"two runs over the same text hash differently, and neither is the text's digest: {probes}")
 
     # --- caps and refusals at the gateway ---------------------------------------------------------
     with SessionLocal() as db:

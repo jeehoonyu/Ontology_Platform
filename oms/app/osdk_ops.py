@@ -16,6 +16,7 @@ from . import models, osdk_python_client, production_auth, semantic_scope
 from .production_auth import Principal
 
 router = APIRouter(tags=["osdk_ops"])
+_BATCH = 500
 
 _TS = {"string": "string", "integer": "number", "number": "number", "double": "number",
        "long": "number", "boolean": "boolean", "geometry": "GeoJSON", "json": "unknown",
@@ -51,23 +52,32 @@ def generate_client(body: GenerateClientRequest, db: Session = Depends(get_db),
     def visible(project_id) -> bool:
         return projects is None or project_id in projects
 
+    # Each read is narrowed in SQL to the caller's projects and streamed (R18 of
+    # GOAL_REPAIR_2026-08-23): another project's definitions are never loaded to be dropped.
     q = db.query(models.ObjectType)
     if body.object_type_ids:
         q = q.filter(models.ObjectType.id.in_(body.object_type_ids))
-    object_types = [ot for ot in q.all() if visible(semantic_scope.object_type_project(ot))]
+    object_types = semantic_scope.object_types_in(q, projects)
     ot_ids = {o.id for o in object_types}
-    visible_type_ids = {ot.id for ot in db.query(models.ObjectType).all()
-                        if visible(semantic_scope.object_type_project(ot))}
-    link_types = [lt for lt in db.query(models.LinkType).all() if visible(lt.project_id)]
-    action_types = [at for at in db.query(models.ActionType).all() if visible(at.project_id)]
+    link_q = db.query(models.LinkType)
+    action_q = db.query(models.ActionType)
+    if projects is not None:
+        link_q = link_q.filter(models.LinkType.project_id.in_(sorted(projects)))
+        action_q = action_q.filter(models.ActionType.project_id.in_(sorted(projects)))
+    link_types = list(link_q.yield_per(_BATCH))
+    action_types = list(action_q.yield_per(_BATCH))
     try:
         from . import ontology_functions as _of
-        functions = db.query(_of.OntologyFunction).all()
+        functions = list(db.query(_of.OntologyFunction).yield_per(_BATCH))
     except Exception:
         functions = []
-    # Functions record no project; one bound to an object type goes with that type.
+    # Functions record no project; one bound to an object type goes with that type, if the
+    # type exists and is visible. Only the types functions name are read, in batches.
+    bound_types = semantic_scope.object_type_projects(
+        db, {fn.object_type_id for fn in functions if getattr(fn, "object_type_id", None)})
     functions = [fn for fn in functions
-                 if not getattr(fn, "object_type_id", None) or fn.object_type_id in visible_type_ids]
+                 if not getattr(fn, "object_type_id", None)
+                 or (fn.object_type_id in bound_types and visible(bound_types[fn.object_type_id]))]
 
     def pascal(s: str) -> str:
         return "".join(p.capitalize() for p in str(s).replace("-", "_").split("_"))

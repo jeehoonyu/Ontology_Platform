@@ -6,8 +6,10 @@ mergeable, scenario-aware records without relying on external services.
 """
 from __future__ import annotations
 
+import contextvars
 import copy
 import difflib
+import itertools
 import heapq
 import os
 import re
@@ -17,7 +19,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
-from sqlalchemy import Boolean, Integer, JSON, String, func, or_
+from sqlalchemy import Boolean, Integer, JSON, String, func, or_, select, union
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from . import models, models_action, production_auth, property_masking, tenancy
@@ -529,7 +531,75 @@ def _compare(left: Any, op: str, right: Any) -> bool:
     return False
 
 
+# Link counts read ahead for a batch of objects, while a filtered evaluation scans its scope:
+# {(project, link type or None, direction): (ids covered, {object id: count})}. Unset, each
+# object's links are counted with their own statement, as `_linked_count` always did.
+_PREFETCHED_LINK_COUNTS: contextvars.ContextVar[Optional[Dict[tuple, tuple]]] = contextvars.ContextVar(
+    "decision_prefetched_link_counts", default=None)
+
+
+def _link_count_key(project_id: Any, expression: Dict[str, Any]) -> tuple:
+    direction = str(expression.get("direction", "both")).lower()
+    if direction not in {"outgoing", "incoming"}:
+        direction = "both"
+    return (project_id, expression.get("link_type_id") or None, direction)
+
+
+def _link_count_expressions(filters: Any) -> List[Dict[str, Any]]:
+    """Every `link_count` expression a list of filters can evaluate, however deeply nested."""
+    found: List[Dict[str, Any]] = []
+    pending = [item for item in filters if isinstance(item, dict)] if isinstance(filters, list) else []
+    while pending:
+        expression = pending.pop()
+        op = str(expression.get("op", "eq")).lower()
+        if op == "link_count":
+            found.append(expression)
+        elif op in {"and", "or"}:
+            pending.extend(item for item in expression.get("conditions", []) or [] if isinstance(item, dict))
+        elif op == "not" and isinstance(expression.get("condition"), dict):
+            pending.append(expression["condition"])
+    return found
+
+
+def _prefetch_link_counts(db: Session, objects: List[models.ObjectInstance],
+                          expressions: List[Dict[str, Any]]) -> Dict[tuple, tuple]:
+    """Each batch object's link count for each distinct `link_count` expression: one grouped
+    statement per expression and project, in place of one statement per object. A link from
+    an object to itself counts once, as the OR in `_linked_count` counts it."""
+    L = models.LinkInstance
+    by_project: Dict[Any, List[str]] = {}
+    for obj in objects:
+        by_project.setdefault(obj.project_id, []).append(obj.id)
+    keys = {_link_count_key(project_id, expression)
+            for project_id in by_project for expression in expressions}
+    prefetched: Dict[tuple, tuple] = {}
+    for key in keys:
+        project_id, link_type_id, direction = key
+        ids = by_project[project_id]
+        base = [L.project_id == project_id]
+        if link_type_id:
+            base.append(L.link_type_id == link_type_id)
+        ends = []
+        if direction in {"outgoing", "both"}:
+            ends.append(select(L.source_object_id.label("object_id"), L.id.label("link_id"))
+                        .where(*base, L.source_object_id.in_(ids)))
+        if direction in {"incoming", "both"}:
+            ends.append(select(L.target_object_id.label("object_id"), L.id.label("link_id"))
+                        .where(*base, L.target_object_id.in_(ids)))
+        # UNION, not UNION ALL: a self-link is one (object, link) pair from both ends.
+        ends_query = (union(*ends) if len(ends) > 1 else ends[0]).subquery()
+        counts = dict(db.execute(select(ends_query.c.object_id, func.count())
+                                 .group_by(ends_query.c.object_id)).all())
+        prefetched[key] = (set(ids), counts)
+    return prefetched
+
+
 def _linked_count(db: Session, obj: models.ObjectInstance, expression: Dict[str, Any]) -> int:
+    prefetched = _PREFETCHED_LINK_COUNTS.get()
+    if prefetched is not None:
+        covered = prefetched.get(_link_count_key(obj.project_id, expression))
+        if covered is not None and obj.id in covered[0]:
+            return int(covered[1].get(obj.id, 0))
     direction = str(expression.get("direction", "both")).lower()
     link_type_id = expression.get("link_type_id")
     query = db.query(models.LinkInstance).filter(models.LinkInstance.project_id == obj.project_id)
@@ -628,14 +698,36 @@ def _scoped_rows(db: Session, body: DecisionEvaluateRequest) -> Tuple[List[model
     total = 0
     # The ORM builds the next fetch while the last one is still referenced, so two fetches
     # are alive at the peak; half a batch each holds the same one batch as before.
-    rows = query.order_by(models.ObjectInstance.id.asc()).yield_per(max(1, EVALUATE_BATCH_SIZE // 2))
-    for row in rows:
-        if _matching_filters(db, row, body.filters):
-            total += 1
-            if len(kept) < limit:
-                kept.append(row)
-    # Let go of the last row read, so only the kept rows outlive the scan.
-    row = None
+    step = max(1, EVALUATE_BATCH_SIZE // 2)
+    rows = query.order_by(models.ObjectInstance.id.asc()).yield_per(step)
+    link_counts = _link_count_expressions(body.filters)
+    if not link_counts:
+        for row in rows:
+            if _matching_filters(db, row, body.filters):
+                total += 1
+                if len(kept) < limit:
+                    kept.append(row)
+        # Let go of the last row read, so only the kept rows outlive the scan.
+        row = None
+        return kept, total, limit
+    # A `link_count` filter counted each object's links with its own statement (2,769
+    # statements for 3,000 objects). The rows now come in batches of `step`, and each batch's
+    # counts are read with one grouped statement per expression before it is filtered.
+    rows = iter(rows)
+    while True:
+        batch = list(itertools.islice(rows, step))
+        if not batch:
+            break
+        token = _PREFETCHED_LINK_COUNTS.set(_prefetch_link_counts(db, batch, link_counts))
+        try:
+            for row in batch:
+                if _matching_filters(db, row, body.filters):
+                    total += 1
+                    if len(kept) < limit:
+                        kept.append(row)
+        finally:
+            _PREFETCHED_LINK_COUNTS.reset(token)
+        batch = row = None
     return kept, total, limit
 
 

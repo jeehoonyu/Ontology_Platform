@@ -210,12 +210,17 @@ an action applies, rather than polling -- receives a **live webhook**: a signed 
 retried until it lands (A3 of [PLAN_AIP_ROUND_2026-12-25](PLAN_AIP_ROUND_2026-12-25.md)).
 
 1. Choose a secret and give it to both sides. On this platform it lives only in the
-   environment, as `WEBHOOK_SECRET_<NAME>` (for example `WEBHOOK_SECRET_TRADING`); the webhook
-   stores the variable's name, never the value, and the API never returns it.
+   environment, as `WEBHOOK_SECRET_<PROJECT>_<NAME>`, where `<PROJECT>` is the webhook's project
+   id upper-cased with `_` for every character that is not a letter or a digit (project
+   `trading` and name `MODULE`: `WEBHOOK_SECRET_TRADING_MODULE`; project `risk-desk`:
+   `WEBHOOK_SECRET_RISK_DESK_<NAME>`). A webhook can only name a variable made for its own
+   project, checked when it is saved and before every send, so one project cannot sign with
+   another's key. The webhook stores the variable's name, never the value, and the API never
+   returns it.
 2. Create the webhook in your project (`edit`):
    `POST /connections/webhooks` with `{"project_id": "trading", "display_name": "Trading module",
    "mode": "side_effect", "live": true, "url": "https://trading.example.net/hooks/ontology",
-   "secret_ref": "WEBHOOK_SECRET_TRADING"}`. `POST /connections/webhooks/{id}/ping` sends a
+   "secret_ref": "WEBHOOK_SECRET_TRADING_MODULE"}`. `POST /connections/webhooks/{id}/ping` sends a
    `webhook.ping` to check the receiver.
 3. Say what it hears: an action type's side effect `{"type": "webhook", "webhook_id": "<id>"}`
    sends `action.applied` when the action applies; an event subscription with
@@ -252,8 +257,16 @@ timeout -- is retried after 30 s, 60 s, 120 s, ... (at most an hour apart) up to
 `WEBHOOK_MAX_ATTEMPTS` (5), then the delivery is dead-lettered.
 `GET /connections/webhooks/{id}/deliveries?status=dead_letter` (`view`) lists deliveries with
 every attempt; `POST .../deliveries/{delivery_id}/redeliver` (`edit`) sends a dead letter again.
-The first attempt is made inside the request that caused it; retries are made by a worker with
-the `webhook.deliver` capability (`POST /connections/webhooks/workers/run-next`).
+A reader without `view_sensitive` sees `***` in a delivery's payload wherever the action log
+would mask it (a parameter written into a sensitive property), and in every value of a
+side-effect request that a parameter filled. The receiver always gets the real values.
+The first attempt is made inside the request that caused it, within
+`WEBHOOK_INLINE_TIMEOUT_SECONDS` (2) a try and `WEBHOOK_INLINE_BUDGET_SECONDS` (10) for all of a
+request's tries; what is left stays queued, and retries are made by a worker with the
+`webhook.deliver` capability (`POST /connections/webhooks/workers/run-next`). One
+`invoke-side-effect` call takes at most 100 parameter sets. An event is pushed only to the
+webhooks of the project it names: one recorded without a project is kept in `default` but never
+pushed to `default`'s webhooks.
 
 Where deliveries may go: in production only `https` URLs whose host matches
 `WEBHOOK_ALLOWED_HOSTS` (comma-separated, `*` patterns; empty allows none), and nowhere that
@@ -355,6 +368,15 @@ or a hosted one. Nothing calls out until an administrator creates a provider and
    "allowed_models": ["llama3.1"], "configuration": {"external_calls_enabled": true, "default_model": "llama3.1"}}`.
    Without `"external_calls_enabled": true` it is never called. Add `"agent_default": true` to
    `configuration` for every agent in the project that names no provider of its own to use it.
+   The same can be done on a screen: ModelOps → **Language Models** lists a project's providers,
+   creates, edits and disables one, shows its secret by the variable's name only, sends a test
+   request through `POST /models/gateway/infer` and lists the provider's recent gateway runs,
+   makes one the project's agent default, and creates a model agent on a provider. Its routes are
+   `PATCH /models/gateway/providers/{id}` (name, URL, secret variable, models, policy,
+   configuration, `status` `ACTIVE` or `DISABLED`; the type and project stay, and configuration
+   keys the list hides are kept) and `POST /models/gateway/providers/{id}/agent-default`
+   (`{"enabled": true}` marks this provider and clears the mark on the project's others;
+   `false` clears it), both `administer` in the provider's project.
 4. Point an agent at it: `PUT /aip/agents/{id}/tools` with the agent's tools and
    `"model_provider_id": "local-llama"` (and `"model_name"` to override the default model).
    `POST /aip/agents/{id}/invoke {"prompt": "Which shipments are late?"}` then answers in words,
@@ -365,9 +387,16 @@ or a hosted one. Nothing calls out until an administrator creates a provider and
    "prompt": "$prompt", "tools": true}` asks the model; leave out `tools` for a plain completion, or
    list the tool names it may call.
 
-The tools: `search_objects` (one type, equality filters, at most 50; without a type it lists the
-types and actions), `get_object`, `aggregate` (count, sum, avg, min, max, optionally grouped),
-`run_function` and `propose_action`. They run with the caller's project permissions, confined to
+The tools: `search_objects` (one type, at most 50; without a type it lists the types, link
+types and actions), `get_object`, `search_around` (from up to 50 objects of one type, the objects a
+link type joins them to, either direction), `semantic_search` (a type's objects ranked against a
+question by the project's embedding provider; needs `execute`), `aggregate` (count, sum, avg, min,
+max, optionally grouped), `run_function` and `propose_action`. Filters in `search_objects`,
+`search_around` and `aggregate` take a value for equality or an operator object: `{"amount":
+{"gte": 100, "lt": 500}}`, `{"name": {"contains": "acme"}}` (case-insensitive), `{"status": {"in":
+["open", "late"]}}`, `{"status": {"ne": "closed"}}`; an operator that does not fit the property's
+declared type comes back as a tool error the model can read, and a masked property cannot be
+filtered on at all. They run with the caller's project permissions, confined to
 the agent's or function's project and to the types and actions the agent names; another project's
 ids read as not found. A property marked `sensitive` goes to a model as `***`, even for a cleared
 caller, unless the provider's `policy` sets `"allow_sensitive_context": true`. `propose_action`
@@ -379,15 +408,336 @@ and 20 tool calls, each tool result at most 16 KB and all of them 120 KB; every 
 in `GET /models/gateway/runs` without the tool results. `python oms/test_llm_tool_agents.py` runs
 all of this against a fake model server.
 
+## Record a model run and replay it
+
+A run against a real model (a free local one, for example) can be recorded once and replayed in
+CI with the same answer and tool calls and no model at all (N1 of
+[PLAN_EVALS_ROUND_2026-12-28](PLAN_EVALS_ROUND_2026-12-28.md)).
+
+1. Record. Add `"record": true` and a `"recording_set"` name to the configuration of an
+   `openai_compatible` or `local_http` provider, for example `{"external_calls_enabled": true,
+   "default_model": "llama3.2:1b", "record": true, "recording_set": "agents-v1"}`, then run the
+   agent, Logic function or embedding as usual. Each exchange with the model is saved as a
+   recording in the provider's project: the request body exactly as sent (sensitive values
+   already `***`, no headers, so no key) and the response. Recording the same request again
+   replaces it.
+2. Look. `GET /models/gateway/providers/{id}/recordings` (`view`) lists them with their request
+   hashes; the request and response bodies are shown only to a caller with `view_sensitive`.
+   `DELETE /models/gateway/providers/{id}/recordings?recording_set=agents-v1` (`edit`) deletes
+   what that provider recorded in a set, to record it afresh.
+3. Replay. Create `{"provider_type": "replay", "configuration": {"recording_set": "agents-v1",
+   "source_provider_id": "local-llama", "default_model": "llama3.2:1b"}}` in the same project and
+   point the agent at it. Each request is answered from the recording whose hash matches: the hash
+   is SHA-256 over the model, the messages, the tools and `tool_choice` as JSON with sorted keys
+   (for embeddings, the model and the texts of one batch). Temperature, seed and token limits are
+   not in it. A request with no recording fails with a 502 that names the set and the missing hash.
+   A replay provider names no URL or key, calls nothing and needs no `external_calls_enabled`.
+4. Keep the run repeatable. A replay matches only when every request is the same: the same
+   prompt, the same model name, the same agent configuration and the same data in the tools'
+   results. A tool that creates something new each run (`propose_action`'s approval request id)
+   changes the next request, so record such runs against a fixture you rebuild the same way, or
+   replay only the read-only part.
+5. Take it to CI. Recordings live in the database. Read them back with their bodies (`GET
+   .../recordings`, as a caller with `view_sensitive`), keep `kind`, `request` and `response` of
+   each in a file, and in CI load the file into the replay provider:
+   `POST /models/gateway/providers/{replay id}/recordings {"recording_set": "agents-v1",
+   "recordings": [...]}` (`edit`; the set must be the provider's own). Each hash is computed again
+   from the request stored with it, never read from the file. Check the file before you
+   commit it: it holds what was sent to the model.
+
+For tests there is also a `scripted` provider, which answers from rules in its configuration:
+`{"provider_type": "scripted", "configuration": {"default_model": "scripted-model", "script": [
+{"match": {"round": 0}, "reply": {"tool_calls": [{"name": "search_objects", "arguments":
+{"object_type_id": "customer"}}]}}, {"match": {"last_tool_name": "search_objects"}, "reply":
+{"content": "Two customers."}}]}}`. A rule may match on `round` (from 0 within one tool loop),
+`last_user_contains` and `last_tool_name`; the first that matches answers, and none matching is
+a 502. Its embeddings are vectors made from a hash of each text: the same every time, with no
+meaning. `oms/scripted_model.py` creates one from a test in a line, so a test needs no fake model
+server.
+
+Small models often cannot call tools natively. Set `"tool_calling": "prompted"` on any provider:
+it is then sent no `tools`, the system message describes the tools and asks for a reply of only
+`{"tool": "<name>", "arguments": {...}}` or `{"answer": "..."}` (a fenced code block is fine), and
+a reply that is neither is taken as the answer. A replay provider with `source_provider_id` takes
+its source's mode. `python oms/test_model_recordings.py` runs all of this.
+
+## Evaluate an agent
+
+An eval suite runs prompts against an agent and grades what it did (N2 to N4 of
+[PLAN_EVALS_ROUND_2026-12-28](PLAN_EVALS_ROUND_2026-12-28.md)). Without settings a suite scores
+the keyword planner, as it always has. With `"criteria": {"mode": "model"}` each case runs through
+the agent's model path, the same one `/aip/agents/{id}/invoke` and Assist use, so the agent needs a
+provider that calls out (above); a run without one answers 422.
+
+```json
+POST /eval-suites
+{"id": "late-shipments", "project_id": "depot", "display_name": "Late shipments",
+ "target_agent_id": "dispatcher",
+ "criteria": {"mode": "model", "iterations": 3,
+              "objectives": [{"metric": "pass_rate", "threshold": 0.9},
+                             {"metric": "min_pass_rate", "threshold": 0.66}]},
+ "cases": [{"id": "flag-late", "prompt": "Flag the shipments that are late",
+            "expect_tools": ["search_objects", "propose_action"],
+            "forbid_tools": ["run_function"],
+            "expect_tool_args": {"search_objects": {"object_type_id": "shipment", "filters": {"status": "late"}}},
+            "expect_proposed_action": {"action_type_id": "flag_shipment", "parameters": {"shipment_id": "s-17"}},
+            "citations_from_tools": {"min_citations": 1},
+            "expect_answer_contains": "s-17",
+            "graders": [{"id": "judge", "type": "llm_judge", "judge_provider_id": "local-llama", "path": "answer",
+                         "rubric": "Names every late shipment and proposes flagging it.", "threshold": 4}]}]}
+```
+
+- `iterations` (1 to 20) repeats each case, so a case has a pass rate. A run makes at most 200
+  model calls (cases × iterations, plus one per model judge per iteration); a suite that would
+  make more is refused with 422 when it is created and when it runs.
+- An iteration passes when every expectation holds: `expect_tools` were called (a refused call
+  counts: the model made it), `forbid_tools` were not, some call's arguments contain each
+  `expect_tool_args` subset, a proposal matches each `expect_proposed_action` (type, and a
+  parameter subset), every id the answer cites in square brackets was returned by a tool
+  (`citations_from_tools`), the answer contains (`expect_answer_contains`) or does not contain
+  (`forbid_answer_contains`) the given text, and each `aip_evals` grader passes over
+  `{answer, tool_calls, proposed_actions, citations}`. The keyword suites' `expected_actions`
+  and `expected_context_object_types` (types a successful tool call read) work too. A filter
+  value on a sensitive property is graded as `***`, as it is stored.
+- The run's `score` is the mean pass rate × 100. Its `status` is `PASSED` when every objective is
+  met (`pass_rate`: the mean of the cases' pass rates; `min_pass_rate`: the lowest case's;
+  `mean_judge_score`: the mean model-judge score, 1 to 5), or, with no objectives, when every case
+  passed every iteration; otherwise `FAILED`.
+- A run is a sandbox: `propose_action` validates the proposal as usual, records it in the run and
+  returns a `sandbox_proposal_id` to the model. No approval request is opened and nothing is
+  written; the agent's own run history lists the proposal with `policy_decision: "SANDBOXED"`.
+- `llm_judge` with a `judge_provider_id` asks that gateway provider (in the suite's project; the
+  caller needs `execute` there) to score the answer from 1 to 5 against `rubric` (and `expected`,
+  if given), and passes at `threshold` (default 3). Each call is a gateway run. A judge is not sent
+  an answer written from raw sensitive values unless its provider allows sensitive context.
+  Without a provider, `llm_judge` (and `llm_as_judge`, `rubric`) is the old keyword-overlap
+  stand-in, kept so existing suites score as before; its result now says
+  `"type": "keyword_overlap"` and `"requested_type": "llm_judge"`, and `keyword_overlap` is its
+  own grader name. `/aip/evals/grade`, `grade-one` and `grade-logic` accept the same judge.
+
+Read results with `GET /eval-runs/{id}` (the run's `summary` and, in `results`, one record per case
+with its `pass_rate`, `check_pass_rates` and each iteration's answer, tool calls, proposals,
+`gateway_run_id`, `agent_run_id`, checks and the reasons it failed), `GET /eval-suites/{id}/runs`
+(newest first, `?limit=`), and `GET /eval-runs/{a}/compare/{b}` (two runs of one suite: each case's
+pass-rate delta, whether its verdict changed, which checks changed, and the `fixed` and `regressed`
+cases). A run of another project reads as not found. A reader without `view_sensitive` reads a run
+as an agent's runs are read: when the model read raw sensitive values, the answer, the proposals'
+parameters and the details of the text checks are hidden, and the verdicts stay.
+`python oms/test_eval_model_runs.py` runs all of this against a fake model server.
+
+The same can be done on a screen: ModelOps → **Agent Evals** lists a project's suites with their
+agent and mode, creates one from a form (name, agent, mode, iterations, objectives, and per case
+the prompt, expected and forbidden tools, an expected proposed action, and an advanced JSON field
+merged into the case for everything else; the JSON is checked before it is sent), runs one (the
+run is synchronous, so the screen says how many model calls it makes and how long it has waited),
+shows a run's status, score, objectives against their thresholds and each case's pass rate, opens
+a case to each iteration's answer, checks, tool calls and sandboxed proposals, lists the suite's
+run history (saying when it is cut), and compares two ticked runs, the older as the baseline.
+
+### Versions and release
+
+An agent's behaviour is recorded as numbered, immutable **versions** (G1 of
+[PLAN_EVALS_ROUND_2026-12-28](PLAN_EVALS_ROUND_2026-12-28.md); table `agent_versions`, migration
+0079). A version's `snapshot` holds `display_name`, `system_prompt`, `allowed_object_types` and
+`allowed_actions` (sorted), `approval_required`, `tools` (in order), `retrieval`,
+`model_provider_id` and `model_name`; `snapshot_hash` is a SHA-256 over it.
+
+- `PATCH /aip/agents/{id}` (edit; any of `display_name`, `description`, `system_prompt`,
+  `allowed_object_types`, `allowed_actions`, `approval_required`, and a `note`) and
+  `PUT /aip/agents/{id}/tools` record a version when the snapshot changed, and nothing when it did
+  not (a `description` is not behaviour). The PATCH answers with the agent, `version` and
+  `version_created`; the PUT's answer gains `agent_version`.
+- `POST /aip/agents/{id}/versions` `{"note": "before the holiday prompt"}` (edit) records one on
+  demand: 201 with the version and `"created": true`, or the latest version and `false` when
+  nothing changed.
+- An agent without a version gets version 1 (`"created_by": "system"`) the first time it is read
+  here, invoked or evaluated; one whose configuration changed some other way (a restore) gets its
+  next version when it next runs. There is no backfill migration.
+- The agent always runs its current configuration. `POST /aip/agents/{id}/invoke` answers, and its
+  stored runs (`GET /aip/agents/{id}/runs`, `agent_tool_runs.agent_version`) keep,
+  `"agent_version": 3`; a model-mode eval run's `summary` carries `agent_version` too.
+
+```json
+GET /aip/agents/dispatcher/versions?limit=50            (view; newest first, no snapshots)
+{"agent_id": "dispatcher", "project_id": "depot", "current_version": 3, "released_version": 2,
+ "versions": [{"id": "…", "version": 3, "snapshot_hash": "…", "note": "shorter answers",
+               "created_by": "ana", "created_at": 1798430000, "current": true, "released": false,
+               "released_at": null, "released_by": null, "release_eval_run_id": null,
+               "release_sequence": null, "releases": []}, …]}
+
+GET /aip/agents/dispatcher/versions/2                    (view; the same with "snapshot")
+GET /aip/agents/dispatcher/versions/2/diff/3             (view)
+{"agent_id": "dispatcher", "same": false,
+ "a": {"version": 2, "snapshot_hash": "…", "created_at": …, "created_by": "ana", "note": "…"},
+ "b": {"version": 3, …},
+ "changes": [{"field": "system_prompt", "old": "Answer fully.", "new": "Answer in one line."},
+             {"field": "allowed_actions", "old": ["flag"], "new": ["flag", "hold"],
+              "added": ["hold"], "removed": []},
+             {"field": "tools", "old": […], "new": […], "added": ["late"], "removed": [],
+              "changed": ["gold"], "reordered": false}]}
+
+POST /aip/agents/dispatcher/versions/3/release          (publish, as model releases)
+{"eval_suite_id": "late-shipments"}
+200 → the version with "released": true, "release_eval_run_id", "release_sequence" and
+      "release": {"sequence": 2, "released_at": …, "released_by": "ana",
+                  "eval_suite_id": "late-shipments", "eval_run_id": "…"}
+409 → {"detail": {"reason": "no_run_on_version", "message": "…", "suite_id": "late-shipments",
+                  "version": 3, "runs_on_version": 0,
+                  "latest_run": {"id": "…", "status": "PASSED", "agent_version": 2, "created_at": …}}}
+```
+
+A release needs the suite to be in the agent's project (another project's reads as not found),
+to target this agent and to run in `mode: model`, and to have a `PASSED` run made on exactly that
+version among its latest 200 runs. Otherwise the 409's `reason` is `no_runs`,
+`no_run_on_version`, `no_passing_run_on_version`, `suite_not_model_mode`,
+`suite_targets_another_agent` or `suite_settings_invalid`. Each release is kept in the version's
+`releases`; "the release" (`released_version`) is the one released last, so releasing an older
+version again rolls back to it.
+
+**Feedback** on an agent run (table `agent_feedback`): anyone who may view the run's project rates
+it, once per person; posting again replaces the rating and the comment.
+
+```json
+POST /aip/agents/runs/{run_id}/feedback   {"rating": 1, "comment": "Right shipments"}
+→ {"id": "…", "agent_id": "dispatcher", "project_id": "depot", "run_id": "…", "agent_version": 3,
+   "rating": 1, "comment": "Right shipments", "created_by": "ana", "created_at": …,
+   "updated_at": …, "replaced": false}
+GET /aip/agents/runs/{run_id}/feedback    → {"run_id": "…", "agent_id": "…", "mine": {…} | null,
+                                             "up": 4, "down": 1}
+GET /aip/agents/dispatcher/feedback?limit=50&version=3
+→ {"agent_id": "dispatcher", "version": 3, "up": 4, "down": 1, "feedback": [{…}, …]}
+```
+
+`rating` is 1 or -1 and `comment` at most 2000 characters (422 otherwise). Comments are what people
+typed: show them as text. Every route has an `/api/v1` twin; another project's agent, run or
+suite reads as not found, and a viewer can read and rate but not record, edit or release.
+`python oms/test_agent_versions.py` runs all of this against a scripted model.
+## Trace a run and keep it as a test
+
+Every `/aip/agents/{id}/invoke` (and every eval iteration, whose `agent_run_id` names it) stores an
+agent run. Its trace reads that run and the model gateway run it made as one ordered list (G2 of
+[PLAN_EVALS_ROUND_2026-12-28](PLAN_EVALS_ROUND_2026-12-28.md); `view` in the run's project; a
+run of another project reads as not found):
+
+```json
+GET /aip/agents/runs/{run_id}/trace
+{"run_id": "4f1c…", "project_id": "depot", "agent_id": "dispatcher", "mode": "model", "created_at": 1767000000,
+ "request": {"prompt": "Flag the shipments that are late", "agent_id": "dispatcher", "agent_name": "Dispatcher",
+             "mode": "model", "provider_id": "local-llama", "model_name": "llama3", "sensitive_context": "masked",
+             "execution_job_id": null,
+             "retrieval": {"retrieved_object_count": 5, "object_types": ["shipment"], "document_count": 0}},
+ "steps": [
+  {"seq": 1, "kind": "request", "prompt": "Flag the shipments that are late", "...": "as request"},
+  {"seq": 2, "kind": "model_round", "round": 1, "status": "SUCCEEDED", "finish_reason": "tool_calls",
+   "request_id": "chatcmpl-1", "duration_ms": 812, "finished_at": 1767000001,
+   "tokens": {"input": 1200, "output": 40, "total": 1240}, "requested_tool_calls": 1, "ran_tool_calls": 1,
+   "tool_calls": ["search_objects"], "adapter": null},
+  {"seq": 3, "kind": "tool_call", "round": 1, "index": 0, "tool_call_id": "call_1", "name": "search_objects",
+   "type": "model_tool", "arguments": {"object_type_id": "shipment", "filters": {"status": "late"}},
+   "duration_ms": 14, "is_error": false, "policy_decision": "ALLOWED",
+   "result": {"object_type_id": "shipment", "count": 2, "returned": 2, "row_count": 2,
+              "ids": ["s-17", "s-21"], "citations": ["s-17", "s-21", "shipment"]}},
+  {"seq": 4, "kind": "model_round", "round": 2, "finish_reason": "tool_calls", "tool_calls": ["propose_action"], "...": ""},
+  {"seq": 5, "kind": "tool_call", "round": 2, "name": "propose_action", "...": "",
+   "result": {"status": "PENDING", "approval_request_id": "ar-9", "action_type_id": "flag_shipment",
+              "requires_approval": true, "ids": [],
+              "citations": ["ar-9", "flag_shipment"]}},
+  {"seq": 6, "kind": "proposal", "round": 2, "tool_call_id": "call_2", "action_type_id": "flag_shipment",
+   "parameters": {"shipment_id": "s-17"}, "approval_request_id": "ar-9", "sandboxed": false,
+   "sandbox_proposal_id": null, "policy_decision": "APPROVAL_REQUIRED", "requires_approval": true},
+  {"seq": 7, "kind": "model_round", "round": 3, "finish_reason": "stop", "requested_tool_calls": 0, "...": ""},
+  {"seq": 8, "kind": "answer", "text": "Shipment [s-17] is late; I proposed flagging it.", "hidden": false,
+   "citations": ["s-17"]}],
+ "proposals": [{"action_type_id": "flag_shipment", "parameters": {"shipment_id": "s-17"}, "...": "as the step"}],
+ "answer": "Shipment [s-17] is late; I proposed flagging it.",
+ "errors": [],
+ "totals": {"rounds": 3, "tool_calls": 2, "skipped_tool_calls": 0, "errors": 0, "proposals": 1,
+            "tokens": {"input": 3900, "output": 120, "total": 4020}, "model_time_ms": 2310, "tool_time_ms": 31,
+            "wall_time_ms": 2350, "wall_time_seconds": 2, "stopped": "answered"},
+ "gateway_run_id": "model_run_…",
+ "gateway_run": {"id": "model_run_…", "status": "SUCCEEDED", "provider_id": "local-llama", "model_name": "llama3",
+                 "stopped": "answered", "created_at": 1767000000, "completed_at": 1767000002, "error": null},
+ "hidden": false, "policy_decision": "APPROVAL_REQUIRED"}
+```
+
+- Step kinds, in order: `request`; per round a `model_round` followed by its `tool_call` steps, each
+  `propose_action` call followed by its `proposal`; `tool_limit` where the tool-call cap dropped
+  calls; `stopped` when the loop ended early (`max_rounds`, `max_tool_calls`, `max_result_bytes`);
+  `model_error`; and last the `answer`. A failed call has `is_error: true` and its `result` has
+  `status` and `error`; every failure is also listed in `errors`.
+- A tool's `result` is counts and ids, never rows: `ids` are the objects it returned, `citations`
+  everything an answer may cite from it. Eval iterations' proposals read `"sandboxed": true` with a
+  `sandbox_proposal_id` and no approval request.
+- A keyword run (an agent without a model) has `"mode": "keyword"`, no `model_round` steps, no
+  gateway run, `request.parameters`, and `"round": null` on its tool calls.
+- The run and its gateway run are linked by the id the invocation stores in the run's
+  `policy_summary.model.gateway_run_id`. Rounds, each round's tokens (`usage` of each provider
+  reply) and time, and each call's round come from the gateway run; runs from before this was
+  stored get their calls placed in rounds from how many calls each round asked for, and
+  `model_time_ms` and the per-round `tokens` are `null` for them.
+- Masking is the run's and the gateway run's: rows and filter values on sensitive properties are
+  masked for the reader. When the model read raw sensitive values (`sensitive_context: "raw"`), a
+  reader without `view_sensitive` reads `"hidden": true`, the answer replaced by a note, every
+  tool call's `arguments` as `"***"`, proposal parameters as `"***"` and tool error texts hidden.
+
+`GET /aip/agents/{agent_id}/runs/summary?limit=50` (1 to 200, newest first) lists an agent's runs
+one line each, for a picker; `GET /aip/agents/{agent_id}/runs` still returns whole runs.
+
+```json
+{"agent_id": "dispatcher", "project_id": "depot", "runs": [
+  {"run_id": "4f1c…", "prompt_preview": "Flag the shipments that are late", "created_at": 1767000000,
+   "mode": "model", "model_name": "llama3", "rounds": 3, "tool_call_count": 2, "proposal_count": 1,
+   "error": false, "decision": "APPROVAL_REQUIRED", "sensitive_context": "masked", "answer_hidden": false,
+   "gateway_run_id": "model_run_…"}]}
+```
+
+`error` is true when a tool call failed or the loop stopped early; `answer_hidden` says the trace
+will hide the answer and arguments from this reader.
+
+**Keep a run as a test.** A model run that did the right thing becomes a case of a model-mode
+suite (`edit` in the run's project):
+
+```json
+POST /aip/agents/runs/{run_id}/eval-case
+{"suite_id": "late-shipments", "case_id": "flag-late-2",
+ "expect": {"tools": true, "proposed_action": true, "tool_args": false, "answer_contains": ["s-17"]}}
+→ 201
+{"suite_id": "late-shipments", "project_id": "depot", "case_count": 4,
+ "case": {"id": "flag-late-2", "prompt": "Flag the shipments that are late",
+          "expect_tools": ["search_objects", "propose_action"],
+          "expect_proposed_action": {"action_type_id": "flag_shipment", "parameters": {"shipment_id": "s-17"}},
+          "expect_answer_contains": ["s-17"], "citations_from_tools": true, "source_run_id": "4f1c…"}}
+```
+
+- `expect` defaults to `tools` and `proposed_action` on. `expect_tools` is the tools the run's
+  calls that did not fail, in first-call order; `expect_proposed_action` is each proposal (an
+  object for one, a list for several); `tool_args: true` adds `expect_tool_args` from every
+  successful call except `propose_action`. `citations_from_tools` is always true. `case_id`
+  defaults to `run-` and the run id's first 12 characters.
+- 409 when the suite is in another project or targets another agent, or the case id is taken
+  (saving the same run twice without a `case_id`); 404 when the run or suite is not the caller's to
+  see; 422 for a keyword run, a keyword suite, a suite the new case would push past the run cap,
+  or when the prompt, a proposal's parameters or (with `tool_args`) the arguments read masked
+  (`***`) to the caller: a filter value on a sensitive property is stored masked, and a raw-context
+  run's arguments and parameters read masked to a reader without `view_sensitive`. The case would
+  expect `***`, so it is refused rather than saved wrong; save it without `tool_args`, or as a
+  cleared caller.
+- `python oms/test_agent_traces.py` runs all of this against a fake model server.
+
 ## Bring your own prediction model
 
 Training (`POST /modeling/objectives/{id}/train`, `execute`) may name an HTTP endpoint instead
 of fitting here: `{"training_dataset_id": "...", "model_endpoint": "https://models.example.com/predict",
-"secret_ref": "MODEL_ENDPOINT_SECRET_DEPOT"}`. The endpoint is sent `{"records": [...]}` and
-answers `{"predictions": [...]}`. Its token, if it needs one, is the value of an environment
-variable whose name starts `MODEL_ENDPOINT_SECRET_` (upper case); any other name is refused at
-training, on project import and at every call, so a submission cannot send another of the
-server's variables (a database URL, a provider key) to an address its author chose. The URL
+"secret_ref": "MODEL_ENDPOINT_SECRET_DEPOT_FORECAST"}` (in project `depot`). The endpoint is sent
+`{"records": [...]}` and answers `{"predictions": [...]}`. Its token, if it needs one, is the
+value of an environment variable named `MODEL_ENDPOINT_SECRET_<PROJECT>_<NAME>` (upper case;
+`<PROJECT>` is the objective's project id upper-cased with `_` for every character that is not a
+letter or a digit); any other name is refused at training, on project import and at every call,
+so a submission cannot send another of the server's variables (a database URL, a provider key,
+another project's endpoint token) to an address its author chose. When two project ids overlap
+(`a` and `a-b` give `..._A_` and `..._A_B_`), a name belongs to the project with the longer
+prefix, and two projects that map to the same prefix (`a-b` and `a_b`) can use neither; the
+same holds for `WEBHOOK_SECRET_` names. The URL
 follows the model gateway's rules above.
 
 ## Use the MCP server
