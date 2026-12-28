@@ -55,6 +55,18 @@ Not in this round: the TypeScript OSDK client, value types, Postgres reference r
 
 F1 first (security), then N1, N2 with N3 and N4, N5, N6, F2 to F4, N7. One branch (`claude/ontology-interop`), one PR into dev, one release PR into master, merged when all checks pass.
 
+## Second part
+
+The first part was built by 04:50 UTC, well inside the eight hours, so the round goes on with the next items the research ranked, as the request asked ("perform this for at least 8 hours").
+
+| # | Item | Size |
+| --- | --- | --- |
+| G1 | Versions for agents: an immutable snapshot of an agent's prompt, object types, actions, tools and model each time it is saved; invoke and eval runs record the version they used; a version is released only when a named eval suite has a passing model-mode run on it. Feedback (thumbs up or down, a comment) on an agent run. Migration 0079 | medium |
+| G2 | A trace for each agent run: every model round and tool call in order, with time, tokens, errors and the gateway run; and "save as eval case", which turns a run into a case of a suite with the tools it called as expectations | medium |
+| G3 | Fewer unbounded reads on write paths (GOAL_REPAIR R18, 23 today): `generate_client` reads every project's types and filters in Python; `compile_ontology` and the job sweeps read without bounds. And the `link_count` filter of `POST /decision/evaluate`, which makes one statement per object | medium |
+| G4 | The action outbox status changes when an event is delivered or fails (it stays PENDING forever today), and model recordings join the project export and backup | small to medium |
+| G5 | Screens for G1 and G2: versions and release on the agent, feedback buttons and a trace link in Assist, a trace view, and "save as eval case" | medium |
+
 ## State
 
 | # | State | Where |
