@@ -1235,6 +1235,7 @@ def run_tool_loop(
     stopped = "answered"
     bytes_used = 0
     executed = 0  # tool calls run so far (not the skipped-calls note)
+    loop_started = time.perf_counter()
     try:
         if provider.provider_type == "deterministic":
             result = DeterministicAdapter().infer(provider, request, [])
@@ -1255,15 +1256,20 @@ def run_tool_loop(
                 if offer_tools:
                     payload["tools"] = tools
                     payload["tool_choice"] = "auto"
+                asked = time.perf_counter()
                 response = ask_model(db, provider, payload, round_index=rounds - 1, tool_loop=True)
                 _add_usage(usage, response.get("usage"))
                 choices = response.get("choices") or []
                 message = ((choices[0] if choices else {}) or {}).get("message") or {}
                 requested = message.get("tool_calls") if isinstance(message.get("tool_calls"), list) else []
+                # Each round's time and tokens, for an agent run's trace (G2, PLAN_EVALS_ROUND_2026-12-28).
+                round_usage: Dict[str, Any] = {}
+                _add_usage(round_usage, response.get("usage"))
                 run.trace = [*(run.trace or []), {"step": "provider", "round": rounds, "status": "SUCCEEDED",
                                                   "request_id": response.get("id"), "tool_calls": len(requested),
                                                   "finish_reason": (choices[0] if choices else {}).get("finish_reason"),
-                                                  "at": int(time.time())}]
+                                                  "duration_ms": max(0, round((time.perf_counter() - asked) * 1000)),
+                                                  "usage": round_usage, "at": int(time.time())}]
                 if not requested or not offer_tools:
                     content = message.get("content") or ""
                     if requested:
@@ -1302,7 +1308,7 @@ def run_tool_loop(
                     conversation.append({"role": "tool", "tool_call_id": call_id, "content": text})
                     calls.append({"id": call_id, "name": name, "arguments": arguments, "result": outcome["result"],
                                   "citations": outcome["citations"], "is_error": outcome["is_error"],
-                                  "skipped": False, "bytes": len(text.encode("utf-8")),
+                                  "skipped": False, "bytes": len(text.encode("utf-8")), "round": rounds,
                                   "duration_ms": max(1, round((time.perf_counter() - started) * 1000))})
                     for citation in outcome["citations"]:
                         if citation not in citations:
@@ -1312,11 +1318,14 @@ def run_tool_loop(
                     calls.append({"id": f"skipped_round_{rounds}", "name": SKIPPED_CALLS_NAME, "arguments": None,
                                   "result": {"error": f"tool call limit reached for this run: {dropped} more "
                                                       f"call(s) were not run", "status": 429, "skipped_calls": dropped},
-                                  "citations": [], "is_error": True, "skipped": True, "bytes": 0, "duration_ms": 0})
+                                  "citations": [], "is_error": True, "skipped": True, "bytes": 0, "duration_ms": 0,
+                                  "round": rounds})
         run.output = {"content": content, "citations": citations, "stopped": stopped, "rounds": rounds,
+                      "duration_ms": max(0, round((time.perf_counter() - loop_started) * 1000)),
                       "tool_calls": [{"id": call["id"], "name": call["name"], "arguments": call["arguments"],
                                       "is_error": call["is_error"], "skipped": call["skipped"],
-                                      "citations": call["citations"], "bytes": call["bytes"]}
+                                      "citations": call["citations"], "bytes": call["bytes"],
+                                      "round": call.get("round"), "duration_ms": call["duration_ms"]}
                                      for call in calls]}
         run.evidence = citations
         run.usage = usage
@@ -1339,8 +1348,8 @@ def run_tool_loop(
         run.status = "FAILED"
         run.error = str(exc)[:2000]
         run.completed_at = int(time.time())
-        run.output = {"tool_calls": [
-            {"id": call["id"], "name": call["name"], "is_error": call["is_error"],
+        run.output = {"duration_ms": max(0, round((time.perf_counter() - loop_started) * 1000)), "tool_calls": [
+            {"id": call["id"], "name": call["name"], "is_error": call["is_error"], "round": call.get("round"),
              **({"approval_request_id": call["result"].get("approval_request_id")}
                 if call["name"] == "propose_action" and not call["is_error"] and isinstance(call["result"], dict) else {})}
             for call in calls]}

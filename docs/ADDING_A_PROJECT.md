@@ -612,6 +612,117 @@ GET /aip/agents/dispatcher/feedback?limit=50&version=3
 typed: show them as text. Every route has an `/api/v1` twin; another project's agent, run or
 suite reads as not found, and a viewer can read and rate but not record, edit or release.
 `python oms/test_agent_versions.py` runs all of this against a scripted model.
+## Trace a run and keep it as a test
+
+Every `/aip/agents/{id}/invoke` (and every eval iteration, whose `agent_run_id` names it) stores an
+agent run. Its trace reads that run and the model gateway run it made as one ordered list (G2 of
+[PLAN_EVALS_ROUND_2026-12-28](PLAN_EVALS_ROUND_2026-12-28.md); `view` in the run's project; a
+run of another project reads as not found):
+
+```json
+GET /aip/agents/runs/{run_id}/trace
+{"run_id": "4f1c…", "project_id": "depot", "agent_id": "dispatcher", "mode": "model", "created_at": 1767000000,
+ "request": {"prompt": "Flag the shipments that are late", "agent_id": "dispatcher", "agent_name": "Dispatcher",
+             "mode": "model", "provider_id": "local-llama", "model_name": "llama3", "sensitive_context": "masked",
+             "execution_job_id": null,
+             "retrieval": {"retrieved_object_count": 5, "object_types": ["shipment"], "document_count": 0}},
+ "steps": [
+  {"seq": 1, "kind": "request", "prompt": "Flag the shipments that are late", "...": "as request"},
+  {"seq": 2, "kind": "model_round", "round": 1, "status": "SUCCEEDED", "finish_reason": "tool_calls",
+   "request_id": "chatcmpl-1", "duration_ms": 812, "finished_at": 1767000001,
+   "tokens": {"input": 1200, "output": 40, "total": 1240}, "requested_tool_calls": 1, "ran_tool_calls": 1,
+   "tool_calls": ["search_objects"], "adapter": null},
+  {"seq": 3, "kind": "tool_call", "round": 1, "index": 0, "tool_call_id": "call_1", "name": "search_objects",
+   "type": "model_tool", "arguments": {"object_type_id": "shipment", "filters": {"status": "late"}},
+   "duration_ms": 14, "is_error": false, "policy_decision": "ALLOWED",
+   "result": {"object_type_id": "shipment", "count": 2, "returned": 2, "row_count": 2,
+              "ids": ["s-17", "s-21"], "citations": ["s-17", "s-21", "shipment"]}},
+  {"seq": 4, "kind": "model_round", "round": 2, "finish_reason": "tool_calls", "tool_calls": ["propose_action"], "...": ""},
+  {"seq": 5, "kind": "tool_call", "round": 2, "name": "propose_action", "...": "",
+   "result": {"status": "PENDING", "approval_request_id": "ar-9", "action_type_id": "flag_shipment",
+              "requires_approval": true, "ids": [],
+              "citations": ["ar-9", "flag_shipment"]}},
+  {"seq": 6, "kind": "proposal", "round": 2, "tool_call_id": "call_2", "action_type_id": "flag_shipment",
+   "parameters": {"shipment_id": "s-17"}, "approval_request_id": "ar-9", "sandboxed": false,
+   "sandbox_proposal_id": null, "policy_decision": "APPROVAL_REQUIRED", "requires_approval": true},
+  {"seq": 7, "kind": "model_round", "round": 3, "finish_reason": "stop", "requested_tool_calls": 0, "...": ""},
+  {"seq": 8, "kind": "answer", "text": "Shipment [s-17] is late; I proposed flagging it.", "hidden": false,
+   "citations": ["s-17"]}],
+ "proposals": [{"action_type_id": "flag_shipment", "parameters": {"shipment_id": "s-17"}, "...": "as the step"}],
+ "answer": "Shipment [s-17] is late; I proposed flagging it.",
+ "errors": [],
+ "totals": {"rounds": 3, "tool_calls": 2, "skipped_tool_calls": 0, "errors": 0, "proposals": 1,
+            "tokens": {"input": 3900, "output": 120, "total": 4020}, "model_time_ms": 2310, "tool_time_ms": 31,
+            "wall_time_ms": 2350, "wall_time_seconds": 2, "stopped": "answered"},
+ "gateway_run_id": "model_run_…",
+ "gateway_run": {"id": "model_run_…", "status": "SUCCEEDED", "provider_id": "local-llama", "model_name": "llama3",
+                 "stopped": "answered", "created_at": 1767000000, "completed_at": 1767000002, "error": null},
+ "hidden": false, "policy_decision": "APPROVAL_REQUIRED"}
+```
+
+- Step kinds, in order: `request`; per round a `model_round` followed by its `tool_call` steps, each
+  `propose_action` call followed by its `proposal`; `tool_limit` where the tool-call cap dropped
+  calls; `stopped` when the loop ended early (`max_rounds`, `max_tool_calls`, `max_result_bytes`);
+  `model_error`; and last the `answer`. A failed call has `is_error: true` and its `result` has
+  `status` and `error`; every failure is also listed in `errors`.
+- A tool's `result` is counts and ids, never rows: `ids` are the objects it returned, `citations`
+  everything an answer may cite from it. Eval iterations' proposals read `"sandboxed": true` with a
+  `sandbox_proposal_id` and no approval request.
+- A keyword run (an agent without a model) has `"mode": "keyword"`, no `model_round` steps, no
+  gateway run, `request.parameters`, and `"round": null` on its tool calls.
+- The run and its gateway run are linked by the id the invocation stores in the run's
+  `policy_summary.model.gateway_run_id`. Rounds, each round's tokens (`usage` of each provider
+  reply) and time, and each call's round come from the gateway run; runs from before this was
+  stored get their calls placed in rounds from how many calls each round asked for, and
+  `model_time_ms` and the per-round `tokens` are `null` for them.
+- Masking is the run's and the gateway run's: rows and filter values on sensitive properties are
+  masked for the reader. When the model read raw sensitive values (`sensitive_context: "raw"`), a
+  reader without `view_sensitive` reads `"hidden": true`, the answer replaced by a note, every
+  tool call's `arguments` as `"***"`, proposal parameters as `"***"` and tool error texts hidden.
+
+`GET /aip/agents/{agent_id}/runs/summary?limit=50` (1 to 200, newest first) lists an agent's runs
+one line each, for a picker; `GET /aip/agents/{agent_id}/runs` still returns whole runs.
+
+```json
+{"agent_id": "dispatcher", "project_id": "depot", "runs": [
+  {"run_id": "4f1c…", "prompt_preview": "Flag the shipments that are late", "created_at": 1767000000,
+   "mode": "model", "model_name": "llama3", "rounds": 3, "tool_call_count": 2, "proposal_count": 1,
+   "error": false, "decision": "APPROVAL_REQUIRED", "sensitive_context": "masked", "answer_hidden": false,
+   "gateway_run_id": "model_run_…"}]}
+```
+
+`error` is true when a tool call failed or the loop stopped early; `answer_hidden` says the trace
+will hide the answer and arguments from this reader.
+
+**Keep a run as a test.** A model run that did the right thing becomes a case of a model-mode
+suite (`edit` in the run's project):
+
+```json
+POST /aip/agents/runs/{run_id}/eval-case
+{"suite_id": "late-shipments", "case_id": "flag-late-2",
+ "expect": {"tools": true, "proposed_action": true, "tool_args": false, "answer_contains": ["s-17"]}}
+→ 201
+{"suite_id": "late-shipments", "project_id": "depot", "case_count": 4,
+ "case": {"id": "flag-late-2", "prompt": "Flag the shipments that are late",
+          "expect_tools": ["search_objects", "propose_action"],
+          "expect_proposed_action": {"action_type_id": "flag_shipment", "parameters": {"shipment_id": "s-17"}},
+          "expect_answer_contains": ["s-17"], "citations_from_tools": true, "source_run_id": "4f1c…"}}
+```
+
+- `expect` defaults to `tools` and `proposed_action` on. `expect_tools` is the tools the run's
+  calls that did not fail, in first-call order; `expect_proposed_action` is each proposal (an
+  object for one, a list for several); `tool_args: true` adds `expect_tool_args` from every
+  successful call except `propose_action`. `citations_from_tools` is always true. `case_id`
+  defaults to `run-` and the run id's first 12 characters.
+- 409 when the suite is in another project or targets another agent, or the case id is taken
+  (saving the same run twice without a `case_id`); 404 when the run or suite is not the caller's to
+  see; 422 for a keyword run, a keyword suite, a suite the new case would push past the run cap,
+  or when the prompt, a proposal's parameters or (with `tool_args`) the arguments read masked
+  (`***`) to the caller: a filter value on a sensitive property is stored masked, and a raw-context
+  run's arguments and parameters read masked to a reader without `view_sensitive`. The case would
+  expect `***`, so it is refused rather than saved wrong; save it without `tool_args`, or as a
+  cleared caller.
+- `python oms/test_agent_traces.py` runs all of this against a fake model server.
 
 ## Bring your own prediction model
 
