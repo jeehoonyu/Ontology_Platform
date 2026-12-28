@@ -36,7 +36,7 @@ const json = (route: Route, body: unknown, status = 200) =>
 /** Stands in for every route chat mode asks, and keeps what was sent. */
 function fakeAgentRoutes(page: Page, { calls, permissions = ["view", "edit", "execute"] }: { calls: boolean; permissions?: string[] }) {
   const state = {
-    invokes: [] as Array<{ prompt: string; parameters: Record<string, unknown> }>,
+    invokes: [] as Array<{ prompt: string; parameters: Record<string, unknown>; history?: Array<{ role: string; content: string }> }>,
     decisions: [] as Array<{ id: string; decision: string }>,
     executions: [] as Array<Record<string, unknown>>,
     canDecide: true,
@@ -46,6 +46,8 @@ function fakeAgentRoutes(page: Page, { calls, permissions = ["view", "edit", "ex
     decided: null as null | string,
     // Whether apr_1 is still among the project's pending approvals.
     stillPending: true,
+    // The answer's words instead of the usual ones, when set.
+    answerText: null as null | string,
   };
   void page.route((url) => url.pathname === "/models/gateway/providers", (route) => json(route, { providers: [provider(calls)] }));
   // The projects this person can open, each with what they may do there (F1: only agents they may run are offered).
@@ -56,7 +58,8 @@ function fakeAgentRoutes(page: Page, { calls, permissions = ["view", "edit", "ex
     (route) => json(route, { agent_id: agent.id, tools: [], retrieval: {}, model_provider_id: "local-llama", model_name: null, created_at: 1, updated_at: 1 }));
   void page.route((url) => url.pathname === `/aip/agents/${agent.id}/invoke`, (route) => {
     state.invokes.push(route.request().postDataJSON());
-    return state.failure ? json(route, state.failure[1], state.failure[0]) : json(route, answer);
+    return state.failure ? json(route, state.failure[1], state.failure[0])
+      : json(route, state.answerText === null ? answer : { ...answer, answer: state.answerText });
   });
   void page.route((url) => url.pathname === "/approvals" && url.searchParams.get("project_id") === "depot",
     (route) => json(route, state.stillPending
@@ -126,8 +129,46 @@ test.describe("AIP Assist chat mode (A5)", () => {
     await field.fill("And which of them are in Leeds?");
     await field.press("Enter");
     await expect.poll(() => routes.invokes.length).toBe(2);
-    expect(routes.invokes[1].parameters, "the second turn did not carry the first").toEqual({ conversation: [
-      { role: "user", text: "Which shipments are late?" }, { role: "assistant", text: "Shipment s1 is late [s1]." }] });
+    expect(routes.invokes[1], "the second turn did not carry the first as history").toEqual({
+      prompt: "And which of them are in Leeds?", parameters: {},
+      history: [{ role: "user", content: "Which shipments are late?" }, { role: "assistant", content: "Shipment s1 is late [s1]." }] });
+  });
+
+  test("New conversation clears the turns, and a note says when older turns were left out of what was sent (H4)", async ({ page }) => {
+    const routes = fakeAgentRoutes(page, { calls: true });
+    await openAssist(page);
+    const field = dialog(page).getByRole("textbox", { name: "Message to Depot agent" });
+    const log = dialog(page).getByRole("log", { name: "Conversation with Depot agent" });
+    await expect(dialog(page).getByRole("button", { name: "New conversation" }), "nothing to clear yet").toHaveCount(0);
+
+    // Two answers of 5,000 characters: the two pairs do not fit 8,000 together, so the older is left out.
+    routes.answerText = "a".repeat(5000);
+    const questions = ["First question", "Second question", "Third question"];
+    for (const [index, question] of questions.entries()) {
+      await field.fill(question);
+      await field.press("Enter");
+      // Each answer is in before the next question: a Send while one waits is not taken.
+      await expect(log.locator(".assist-turn:not(.assist-turn-user)")).toHaveCount(index + 1);
+    }
+    await expect.poll(() => routes.invokes.length).toBe(3);
+    expect(routes.invokes[0].history, "the first question carried history").toBeUndefined();
+    expect(routes.invokes[1].history?.map((turn) => turn.content.slice(0, 20))).toEqual(["First question", "a".repeat(20)]);
+    expect(routes.invokes[2].history, "the third question sent more than fits").toEqual([
+      { role: "user", content: "Second question" }, { role: "assistant", content: "a".repeat(5000) }]);
+    await expect(dialog(page).locator(".assist-thread")).toContainText(
+      "Your oldest question and its answer were left out of what was last sent");
+
+    await dialog(page).getByRole("button", { name: "New conversation" }).click();
+    await expect(log.locator(".assist-turn"), "the turns stayed").toHaveCount(0);
+    await expect(dialog(page).locator(".assist-thread")).toHaveCount(0);
+    await expect(field).toBeFocused();
+    routes.answerText = null;
+    await field.fill("A fresh question");
+    await field.press("Enter");
+    await expect.poll(() => routes.invokes.length).toBe(4);
+    expect(routes.invokes[3], "a new conversation sent the old turns").toEqual({ prompt: "A fresh question", parameters: {} });
+    await expect(dialog(page).locator(".assist-thread")).toContainText("reads this conversation's earlier questions");
+    await expect(dialog(page).locator(".assist-thread")).not.toContainText("left out");
   });
 
   test("a proposal this person may not decide shows no Approve or Reject, and Reject records a rejection", async ({ page }) => {

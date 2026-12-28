@@ -107,12 +107,23 @@ export interface AgentAnswer {
   tool_calls?: Array<{ tool: string; input?: JsonObject; output?: JsonObject; citations?: Citation[] }>;
   proposed_actions?: Array<{ action_type_id: string; parameters: JsonObject; approval_request_id?: string | null; requires_approval?: boolean }>;
   llm?: { used: boolean; provider_id?: string; model_name?: string; reason?: string };
+  /** Whether the model read the earlier turns sent with the question (H4); a keyword agent reads none. */
+  history_used?: boolean;
 }
 
-/** One turn: the question, and the earlier turns as a parameter the model reads beside it. */
-export const invokeAgent = (agentId: string, prompt: string, conversation: Array<{ role: string; text: string }>) =>
+/** One earlier message of the conversation, as the invoke route's `history` takes it. */
+export interface HistoryTurn { role: "user" | "assistant"; content: string }
+
+/** The server's limits on `history` (`aip_agents.HISTORY_MAX_TURNS` and `HISTORY_MAX_CHARS`):
+ *  ten questions with their answers, and 8,000 characters in all. */
+export const HISTORY_MAX_PAIRS = 10;
+export const HISTORY_MAX_CHARS = 8000;
+
+/** One turn: the question, and the earlier turns of the conversation, oldest first, which a model
+ *  agent reads before it (H4). With none, the body names no history. */
+export const invokeAgent = (agentId: string, prompt: string, history: HistoryTurn[]) =>
   postJson<AgentAnswer>(`/aip/agents/${encodeURIComponent(agentId)}/invoke`,
-    { prompt, parameters: conversation.length ? { conversation } : {} });
+    history.length ? { prompt, parameters: {}, history } : { prompt, parameters: {} });
 
 interface ApprovalRow { id: string; status: string; can_decide?: boolean }
 /** The open approvals of one project, newest first, each saying whether this person may decide it. */

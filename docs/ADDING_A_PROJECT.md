@@ -444,6 +444,19 @@ or a hosted one. Nothing calls out until an administrator creates a provider and
    with `citations` (the objects, functions and approval requests the tools used), `tool_calls`,
    `proposed_actions` and `llm` (provider, model, `gateway_run_id`, rounds, why it stopped). An
    agent with no provider, or one that does not call out, keeps its keyword selection.
+   A follow-up carries the conversation so far as `history` (H4), oldest first:
+   `{"prompt": "And which of those is oldest?", "history": [{"role": "user", "content": "Which
+   shipments are late?"}, {"role": "assistant", "content": "s-17 and s-21 [s-17] [s-21]."}]}`.
+   The model reads those turns between its instructions and the prompt, as words only: roles are
+   `user` or `assistant` and nothing else (no tool calls), at most 20 messages (ten questions with
+   their answers) and 8,000 characters in all, or 422. The answer says `history_used`; a keyword
+   agent answers the prompt alone (`history_used: false`, with `history_note`), and the queued
+   `/invoke/async` refuses history. The run keeps the turns (the trace's request shows
+   `history_turns` and them; the audit log only the counts). A cleared caller's turns, in a project
+   with sensitive properties, read as hidden to anyone not cleared, since an earlier answer may have
+   quoted a sensitive value. Saving the run as an eval case copies them, and a model-mode eval case
+   may carry `history` itself. Assist sends the last ten answered questions that fit, and says when
+   older ones were left out; New conversation starts again with none.
 5. In Logic, a block `{"type": "llm", "provider_id": "local-llama", "model_name": "llama3.1",
    "prompt": "$prompt", "tools": true}` asks the model; leave out `tools` for a plain completion, or
    list the tool names it may call.
