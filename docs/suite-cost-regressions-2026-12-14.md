@@ -157,3 +157,22 @@ for the request (`session_pins`), so the census showed 20 for that shape too bef
 the count shape after it. Batching the model's calls would change what the model sees, so this
 one is held rather than driven back. Over the ceiling in the 2026-12-25 census: 41 pairs, down
 from 44.
+
+## New over the ceiling, 2026-12-28 (PLAN_EVALS_ROUND items N2 and F1)
+
+The census at `0079_agent_versions` has 43 pairs over the ceiling, up from 41. Two are new, and
+both repeat once per unit of work the caller asked for, a number the request bounds:
+
+- `POST /eval-suites/{suite_id}/run`, worst repeat 10. A model-mode run invokes the agent once
+  per case and iteration, and each invocation reads its project and provider again. The number
+  of invocations is capped at 200 per run (N2). Reading the provider once per run would hide a
+  provider disabled in the middle of a run, so this is held.
+- `POST /connections/webhooks/{webhook_id}/invoke-side-effect`, worst repeat 100. A live webhook
+  claims each queued delivery with one conditional `UPDATE` before it sends it, which is what
+  keeps two workers from sending the same delivery. The test that sends the maximum of 100
+  parameter sets (F1 finding 6) makes 100 claims. Each claim is one network attempt, so the
+  repeat follows the deliveries, not the data.
+
+`GET /ontology/validate` measured 12 in the same census: the integrity check read each object
+type's profile once per type with objects. It now reads every profile in one statement, and the
+census is back to its baseline for it.

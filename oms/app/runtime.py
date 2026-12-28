@@ -2997,6 +2997,27 @@ def validate_ontology_integrity(db: Session, project_id: Optional[str] = None) -
     saved_object_sets = {item.id: item for item in project_rows(models.SavedObjectSet)}
     map_layers = {item.id: item for item in project_rows(models.MapLayerDefinition)}
 
+    # Each object type's schema is resolved once, from profiles read in one statement, rather than
+    # one profile read per type that has objects (the suite-cost census at 0079).
+    schemas: Dict[str, Dict[str, Any]] = {}
+    profiles: Optional[Dict[str, Any]] = None
+    if object_types and object_writes._profiles_table_present(db):
+        from . import ontology_core
+
+        profiles = {row.object_type_id: row for row in db.query(ontology_core.ObjectTypeProfile).filter(
+            ontology_core.ObjectTypeProfile.object_type_id.in_(sorted(object_types))).all()}
+
+    def _schema_of(object_type: Any) -> Dict[str, Any]:
+        if object_type.id not in schemas:
+            if profiles is None:
+                schemas[object_type.id] = {name: spec for name, spec in (object_type.properties or {}).items()
+                                           if not str(name).startswith("__")}
+            else:
+                from . import ontology_runtime_v1
+
+                schemas[object_type.id] = ontology_runtime_v1._property_specs(db, object_type, profiles)[0]
+        return schemas[object_type.id]
+
     for object_type in object_types.values():
         if not isinstance(object_type.properties, dict):
             _validation_issue(
@@ -3071,7 +3092,7 @@ def validate_ontology_integrity(db: Session, project_id: Optional[str] = None) -
                 message="Object instance properties must be a dictionary.",
             )
             continue
-        for error in object_writes.validate(db, object_type, obj.properties or {}):
+        for error in object_writes._validate_against(object_type, obj.properties or {}, _schema_of(object_type)):
             _validation_issue(
                 issues,
                 severity="ERROR",
