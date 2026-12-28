@@ -1,14 +1,19 @@
 """The ontology tools a language model may call: one layer for agents, Logic and MCP (A1, A2).
 
-Five tools, each with a JSON Schema for its arguments, each executed as the *caller*: the
+Seven tools, each with a JSON Schema for its arguments, each executed as the *caller*: the
 principal's project permissions, the projects the call is confined to, and the caller's property
 mask. A model only chooses arguments; it never chooses whose rights a tool runs under, so an
 argument written by a prompt injection (another project's type id, a masked field in a filter)
 reads as not found or is refused, exactly as the same request from the caller would be.
 
-  search_objects   objects of one type, equality filters, at most 50; or, without a type,
-                   the object types and action types the caller can use
+  search_objects   objects of one type, filtered by equality, ranges (lt, lte, gt, gte), ne,
+                   case-insensitive contains and in (`ontology_tool_filters`), at most 50; or,
+                   without a type, the object types and action types the caller can use
   get_object       one object by id
+  search_around    from up to 50 objects of one type, the objects a link type joins them to,
+                   either direction, with the same filters (N5 of PLAN_EVALS_ROUND_2026-12-28)
+  semantic_search  objects of one type ranked by meaning against a query, with the project's
+                   embedding model; needs `execute`, as `GET /search?mode=semantic` does
   aggregate        count, sum, avg, min or max over a type, optionally grouped
   run_function     an ontology function (`/ontology-functions`), read-only; needs `execute`, as the route does
   propose_action   stages an approval request (`/approvals`) for a person to decide; it
@@ -29,7 +34,8 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Set
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
-from . import models, models_action, property_masking, runtime, semantic_scope, session_pins, tenancy
+from . import (models, models_action, ontology_tool_filters, property_masking, runtime, semantic_scope, session_pins,
+               tenancy)
 from .production_auth import Principal
 
 SEARCH_LIMIT_MAX = 50
@@ -39,18 +45,22 @@ DISCOVERY_MAX = 100
 VALUE_OPS = frozenset({"sum", "avg", "min", "max"})
 AGG_OPS = ("count", "sum", "avg", "min", "max")
 
-_FILTERS_SCHEMA = {
-    "type": "object",
-    "description": "Equality filters: property name to the value it must equal.",
-    "additionalProperties": {"type": ["string", "number", "integer", "boolean", "null"]},
-}
+# Rows a filter other than plain equality reads before it stops (`scan_truncated` says so).
+SCAN_MAX = 20_000
+SEEDS_MAX = 50          # search_around: objects it starts from
+LINKS_MAX = 2_000       # search_around: links it follows before it stops (`links_truncated`)
+LINKED_FROM_MAX = 5     # search_around: start ids named on each linked object
+SEMANTIC_QUERY_CHARS_MAX = 2000
+
+_FILTERS_SCHEMA = ontology_tool_filters.FILTERS_SCHEMA
 
 TOOL_DEFINITIONS: List[Dict[str, Any]] = [
     {
         "name": "search_objects",
-        "description": ("Find objects of one object type with equality filters (at most 50 returned, with the total "
-                        "count). Call it without object_type_id to list the object types, their properties and the "
-                        "action types you can use."),
+        "description": ("Find objects of one object type with filters: equality, ne, lt, lte, gt, gte, contains "
+                        "(case-insensitive) and in (at most 50 returned, with the total count). Call it without "
+                        "object_type_id to list the object types, their properties, the link types between them and "
+                        "the action types you can use."),
         "input_schema": {
             "type": "object",
             "properties": {
@@ -76,9 +86,48 @@ TOOL_DEFINITIONS: List[Dict[str, Any]] = [
         },
     },
     {
+        "name": "search_around",
+        "description": ("From one or more objects of one type, follow a link type to the objects linked to them, "
+                        "in either direction, optionally filtered like search_objects (at most 50 returned, with "
+                        "the total count). Each result names the start objects it is linked from."),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "object_type_id": {"type": "string", "description": "The type of the objects to start from."},
+                "object_ids": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": SEEDS_MAX,
+                               "description": "The objects to start from."},
+                "link_type_id": {"type": "string", "description": "The link type to follow."},
+                "direction": {"type": "string", "enum": ["outgoing", "incoming", "both"],
+                              "description": ("outgoing follows links whose source is a start object, incoming "
+                                              "links whose target is. Omit it: it follows from the end the start "
+                                              "type is on, and both ways for a link between a type and itself.")},
+                "filters": {**_FILTERS_SCHEMA, "description": "Filters on the linked objects. " + _FILTERS_SCHEMA["description"]},
+                "limit": {"type": "integer", "minimum": 1, "maximum": SEARCH_LIMIT_MAX, "default": SEARCH_LIMIT_DEFAULT},
+            },
+            "required": ["object_type_id", "object_ids", "link_type_id"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "semantic_search",
+        "description": ("Rank the objects of one object type by how closely they match a question or description, "
+                        "using the project's embedding model. Returns ids, titles and scores, best first; read an "
+                        "object with get_object. Use search_objects for exact values."),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "object_type_id": {"type": "string"},
+                "query": {"type": "string", "minLength": 1, "maxLength": SEMANTIC_QUERY_CHARS_MAX},
+                "limit": {"type": "integer", "minimum": 1, "maximum": SEARCH_LIMIT_MAX, "default": SEARCH_LIMIT_DEFAULT},
+            },
+            "required": ["object_type_id", "query"],
+            "additionalProperties": False,
+        },
+    },
+    {
         "name": "aggregate",
         "description": ("Count objects of a type, or compute sum, avg, min or max of a numeric property, optionally "
-                        "with equality filters and grouped by one property (at most 100 groups)."),
+                        "filtered like search_objects and grouped by one property (at most 100 groups)."),
         "input_schema": {
             "type": "object",
             "properties": {
@@ -207,14 +256,6 @@ def _object_type(ctx: ToolContext, object_type_id: Any) -> tuple:
     return row, project
 
 
-def _filters(value: Any) -> Dict[str, Any]:
-    if value is None:
-        return {}
-    if not isinstance(value, dict) or any(isinstance(item, (dict, list)) for item in value.values()):
-        raise ToolRefused(422, "filters must be an object of property names to plain values")
-    return {str(key): item for key, item in value.items()}
-
-
 def _limit(value: Any) -> int:
     if value is None:
         return SEARCH_LIMIT_DEFAULT
@@ -237,6 +278,52 @@ def _fold(op: str, values: List[float], count: int) -> Any:
     if op == "avg":
         return round(sum(values) / len(values), 6)
     return min(values) if op == "min" else max(values)
+
+
+def _predicates(ctx: ToolContext, object_type: Any, filters: Any) -> List[ontology_tool_filters.Predicate]:
+    """`filters` checked against the caller's mask first (a masked property is refused before its
+    type or values are looked at, so a refusal says nothing about them), then parsed against the
+    type's declared property types."""
+    from . import object_writes
+
+    if filters is None:
+        return []
+    if isinstance(filters, dict):
+        _refuse_masked(ctx, object_type.id, {"filter": property_masking.filter_fields(filters)})
+    try:
+        return ontology_tool_filters.parse(filters, object_writes.resolved_schema(ctx.db, object_type),
+                                           runtime._schema_type)
+    except ontology_tool_filters.FilterError as exc:
+        raise ToolRefused(422, exc.message, **({"field": exc.field} if exc.field else {})) from exc
+
+
+def _matching_rows(ctx: ToolContext, object_type: Any, project: str,
+                   predicates: List[ontology_tool_filters.Predicate], limit: int) -> tuple:
+    """`(rows, total, scan)`: plain equality goes to SQL as before; any other operator is checked
+    on a stream of the rows equality leaves, which stops after SCAN_MAX rows."""
+    equal, rest = ontology_tool_filters.equality_part(predicates)
+    instance_projects = semantic_scope.instance_projects(object_type, project)
+    if not rest:
+        rows, total = runtime._logic_object_rows(ctx.db, object_type.id, equal, limit=limit,
+                                                 project_id=instance_projects)
+        return rows, total, None
+    matched: List[Any] = []
+    total = scanned = 0
+    truncated = False
+    stream = runtime._logic_object_stream(ctx.db, object_type.id, equal, project_id=instance_projects)
+    try:
+        for row in stream:
+            if scanned >= SCAN_MAX:
+                truncated = True
+                break
+            scanned += 1
+            if ontology_tool_filters.matches(row.properties, rest):
+                total += 1
+                if len(matched) < limit:
+                    matched.append(row)
+    finally:
+        stream.close()
+    return matched, total, {"scanned": scanned, "scan_truncated": truncated}
 
 
 # ---------------------------------------------------------------------------
@@ -270,7 +357,18 @@ def _discover(ctx: ToolContext, project_filter: Optional[str]) -> Dict[str, Any]
     action_types = [{"id": row.id, "display_name": row.display_name, "project_id": row.project_id,
                      "parameters": sorted((row.parameters or {}).keys())}
                     for row in actions_query.order_by(models.ActionType.id).limit(DISCOVERY_MAX).all()]
-    return {"object_types": object_types, "action_types": action_types}
+    # The link types search_around follows: only those whose two ends are types listed above.
+    listed = {item["id"] for item in object_types}
+    link_types = []
+    if listed:
+        links_query = ctx.db.query(models.LinkType).filter(
+            models.LinkType.project_id.in_(sorted(projects) if projects is not None else sorted({item["project_id"] for item in object_types})),
+            models.LinkType.source_object_type_id.in_(sorted(listed)),
+            models.LinkType.target_object_type_id.in_(sorted(listed)))
+        link_types = [{"id": row.id, "display_name": row.display_name, "source_object_type_id": row.source_object_type_id,
+                       "target_object_type_id": row.target_object_type_id, "cardinality": row.cardinality}
+                      for row in links_query.order_by(models.LinkType.id).limit(DISCOVERY_MAX).all()]
+    return {"object_types": object_types, "link_types": link_types, "action_types": action_types}
 
 
 def _search_objects(ctx: ToolContext, args: Dict[str, Any]) -> Dict[str, Any]:
@@ -279,13 +377,15 @@ def _search_objects(ctx: ToolContext, args: Dict[str, Any]) -> Dict[str, Any]:
     object_type, project = _object_type(ctx, args.get("object_type_id"))
     if args.get("project_id") and str(args["project_id"]) != project:
         raise ToolRefused(404, f"object type '{object_type.id}' not found")
-    filters = _filters(args.get("filters"))
-    _refuse_masked(ctx, object_type.id, {"filter": property_masking.filter_fields(filters)})
-    rows, total = runtime._logic_object_rows(ctx.db, object_type.id, filters, limit=_limit(args.get("limit")),
-                                             project_id=semantic_scope.instance_projects(object_type, project))
-    return {"object_type_id": object_type.id, "project_id": project, "count": total, "returned": len(rows),
-            "rows": [{"id": row.id, "properties": ctx.mask.properties(object_type.id, row.properties or {})}
-                     for row in rows]}
+    predicates = _predicates(ctx, object_type, args.get("filters"))
+    rows, total, scan = _matching_rows(ctx, object_type, project, predicates, _limit(args.get("limit")))
+    result = {"object_type_id": object_type.id, "project_id": project, "count": total, "returned": len(rows),
+              "rows": [{"id": row.id, "properties": ctx.mask.properties(object_type.id, row.properties or {})}
+                       for row in rows]}
+    if scan is not None and scan["scan_truncated"]:
+        # The count is of the first SCAN_MAX rows read, not the type.
+        result.update(scan)
+    return result
 
 
 def _get_object(ctx: ToolContext, args: Dict[str, Any]) -> Dict[str, Any]:
@@ -312,6 +412,135 @@ def _get_object(ctx: ToolContext, args: Dict[str, Any]) -> Dict[str, Any]:
             "updated_at": obj.updated_at}
 
 
+def _link_type(ctx: ToolContext, link_type_id: Any) -> Any:
+    if not isinstance(link_type_id, str) or not link_type_id:
+        raise ToolRefused(422, "link_type_id is required")
+    row = ctx.db.get(models.LinkType, link_type_id)
+    if row is not None:
+        try:
+            ctx.check(row.project_id, "view")
+        except ToolRefused:
+            row = None  # another project's link type reads as not found
+    if row is None:
+        raise ToolRefused(404, f"link type '{link_type_id}' not found")
+    return row
+
+
+def _search_around(ctx: ToolContext, args: Dict[str, Any]) -> Dict[str, Any]:
+    """The objects a link type joins to the start objects: two bounded reads (the links that touch
+    the start objects, at most LINKS_MAX, then those neighbours of the far type), each confined to
+    the projects the call may read; filters and the mask apply to the linked objects."""
+    start_type, start_project = _object_type(ctx, args.get("object_type_id"))
+    link = _link_type(ctx, args.get("link_type_id"))
+    raw_ids = args.get("object_ids")
+    if not isinstance(raw_ids, list) or not raw_ids or not all(isinstance(item, str) and item for item in raw_ids):
+        raise ToolRefused(422, "object_ids must be a non-empty list of object ids")
+    seeds = sorted(set(raw_ids))
+    if len(seeds) > SEEDS_MAX:
+        raise ToolRefused(422, f"object_ids takes at most {SEEDS_MAX} ids")
+    ends = {"outgoing": link.source_object_type_id == start_type.id,
+            "incoming": link.target_object_type_id == start_type.id}
+    if not any(ends.values()):
+        raise ToolRefused(422, f"link type '{link.id}' does not connect object type '{start_type.id}'; it joins "
+                               f"'{link.source_object_type_id}' to '{link.target_object_type_id}'")
+    direction = args.get("direction")
+    if direction is None:
+        direction = "both" if all(ends.values()) else ("outgoing" if ends["outgoing"] else "incoming")
+    elif direction not in {"outgoing", "incoming", "both"}:
+        raise ToolRefused(422, "direction must be outgoing, incoming or both")
+    elif direction == "both" and not all(ends.values()) or direction != "both" and not ends[direction]:
+        raise ToolRefused(422, f"link type '{link.id}' joins '{link.source_object_type_id}' to "
+                               f"'{link.target_object_type_id}': from '{start_type.id}' it is followed "
+                               f"{'outgoing' if ends['outgoing'] else 'incoming'}")
+    far_type_id = link.target_object_type_id if direction in {"outgoing", "both"} else link.source_object_type_id
+    try:
+        far_type, far_project = _object_type(ctx, far_type_id)
+    except ToolRefused as exc:
+        raise ToolRefused(exc.status, f"link type '{link.id}' not found" if exc.status == 404 else exc.message)
+    predicates = _predicates(ctx, far_type, args.get("filters"))
+    limit = _limit(args.get("limit"))
+
+    Obj, Link = models.ObjectInstance, models.LinkInstance
+    start_projects = sorted(semantic_scope.instance_projects(start_type, start_project))
+    found = {object_id for (object_id,) in ctx.db.query(Obj.id).filter(
+        Obj.id.in_(seeds), Obj.object_type_id == start_type.id,
+        Obj.project_id.in_(start_projects)).limit(SEEDS_MAX).all()}
+    sides = []
+    if direction in {"outgoing", "both"}:
+        sides.append(Link.source_object_id.in_(sorted(found)))
+    if direction in {"incoming", "both"}:
+        sides.append(Link.target_object_id.in_(sorted(found)))
+    pairs = []
+    if found:
+        from sqlalchemy import or_
+
+        pairs = (ctx.db.query(Link.source_object_id, Link.target_object_id)
+                 .filter(Link.link_type_id == link.id, Link.project_id.in_(start_projects), or_(*sides))
+                 .order_by(Link.id).limit(LINKS_MAX + 1).all())
+    links_truncated = len(pairs) > LINKS_MAX
+    linked_from: Dict[str, Set[str]] = {}
+    for source_id, target_id in pairs[:LINKS_MAX]:
+        if direction in {"outgoing", "both"} and source_id in found:
+            linked_from.setdefault(target_id, set()).add(source_id)
+        if direction in {"incoming", "both"} and target_id in found:
+            linked_from.setdefault(source_id, set()).add(target_id)
+    far_projects = sorted(semantic_scope.instance_projects(far_type, far_project))
+    neighbours = []
+    for chunk in runtime._id_chunks(linked_from):
+        neighbours.extend(ctx.db.query(Obj.id, Obj.properties).filter(
+            Obj.id.in_(chunk), Obj.object_type_id == far_type.id,
+            Obj.project_id.in_(far_projects)).order_by(Obj.id).limit(len(chunk)).all())
+    neighbours.sort(key=lambda row: row.id)
+    matched = [row for row in neighbours if ontology_tool_filters.matches(row.properties, predicates)]
+    result = {
+        "object_type_id": far_type.id, "project_id": far_project, "from_object_type_id": start_type.id,
+        "link_type_id": link.id, "direction": direction, "object_ids_found": len(found),
+        "missing_object_ids": [object_id for object_id in seeds if object_id not in found],
+        "count": len(matched), "returned": min(limit, len(matched)),
+        "rows": [{"id": row.id, "properties": ctx.mask.properties(far_type.id, row.properties or {}),
+                  "linked_from": sorted(linked_from[row.id])[:LINKED_FROM_MAX]} for row in matched[:limit]],
+    }
+    if links_truncated:
+        result["links_truncated"] = True  # the count is of the first LINKS_MAX links' objects
+    return result
+
+
+def _semantic_search(ctx: ToolContext, args: Dict[str, Any]) -> Dict[str, Any]:
+    """`GET /search?mode=semantic` for one object type: the same embedding provider, the same
+    permission (`execute` in the project, since the model is called with the project's secret on
+    the caller's behalf), the same rule that a masked value is never embedded."""
+    from . import model_gateway, semantic_search
+
+    object_type, project = _object_type(ctx, args.get("object_type_id"))
+    query = args.get("query")
+    if not isinstance(query, str) or not query.strip():
+        raise ToolRefused(422, "query is required")
+    query = query.strip()
+    if len(query) > SEMANTIC_QUERY_CHARS_MAX:
+        raise ToolRefused(422, f"query takes at most {SEMANTIC_QUERY_CHARS_MAX} characters")
+    limit = _limit(args.get("limit"))
+    ctx.check(project, "execute")
+    found = model_gateway.embedding_provider_for_project(ctx.db, project)
+    if found is None:
+        raise ToolRefused(409, "This project has no embedding provider, so semantic_search is unavailable; "
+                               "use search_objects")
+    provider, model = found
+    if not model_gateway.may_embed(ctx.db, ctx.principal, provider):
+        raise ToolRefused(403, "Project permission 'execute' is required", project_id=project)
+    try:
+        ranked = semantic_search.rank_objects_of_type(
+            ctx.db, ctx.principal, provider=provider, model=model, object_type_id=object_type.id,
+            project_ids=semantic_scope.instance_projects(object_type, project), query=query)
+    except model_gateway.EmbeddingNotPermitted as exc:
+        raise ToolRefused(403, "Project permission 'execute' is required", project_id=project) from exc
+    except model_gateway.EmbeddingUnavailable as exc:
+        raise ToolRefused(503, f"The embedding provider could not embed: {exc}") from exc
+    rows = ranked["results"][:limit]
+    return {"object_type_id": object_type.id, "project_id": project, "query": query, "model": model,
+            "candidates": ranked["candidates"], "candidates_truncated": ranked["candidates_truncated"],
+            "returned": len(rows), "rows": rows}
+
+
 def _aggregate(ctx: ToolContext, args: Dict[str, Any]) -> Dict[str, Any]:
     object_type, project = _object_type(ctx, args.get("object_type_id"))
     op = str(args.get("op") or "count").lower()
@@ -321,15 +550,14 @@ def _aggregate(ctx: ToolContext, args: Dict[str, Any]) -> Dict[str, Any]:
     if op in VALUE_OPS and not field_name:
         raise ToolRefused(422, f"op '{op}' needs a field")
     group_by = args.get("group_by")
-    filters = _filters(args.get("filters"))
     # A group key is the value itself, and a sum, mean or bound reads it; a count does not.
     _refuse_masked(ctx, object_type.id, {
-        "filter": property_masking.filter_fields(filters),
         "group_by": [group_by] if group_by else [],
         "aggregate": [field_name] if op in VALUE_OPS else [],
     })
+    filters, rest = ontology_tool_filters.equality_part(_predicates(ctx, object_type, args.get("filters")))
     instance_projects = semantic_scope.instance_projects(object_type, project)
-    if not group_by and op == "count":
+    if not group_by and op == "count" and not rest:
         _, total = runtime._logic_object_rows(ctx.db, object_type.id, filters, limit=0, project_id=instance_projects)
         return {"object_type_id": object_type.id, "project_id": project, "op": op, "value": total, "count": total}
     groups: Dict[str, Dict[str, Any]] = {}
@@ -337,6 +565,8 @@ def _aggregate(ctx: ToolContext, args: Dict[str, Any]) -> Dict[str, Any]:
     values: List[float] = []
     for row in runtime._logic_object_stream(ctx.db, object_type.id, filters, project_id=instance_projects):
         props = row.properties or {}
+        if rest and not ontology_tool_filters.matches(props, rest):
+            continue
         count += 1
         number = props.get(field_name) if field_name else None
         if group_by:
@@ -473,6 +703,8 @@ def _propose_action(ctx: ToolContext, args: Dict[str, Any]) -> Dict[str, Any]:
 _DISPATCH: Dict[str, Callable[[ToolContext, Dict[str, Any]], Dict[str, Any]]] = {
     "search_objects": _search_objects,
     "get_object": _get_object,
+    "search_around": _search_around,
+    "semantic_search": _semantic_search,
     "aggregate": _aggregate,
     "run_function": _run_function,
     "propose_action": _propose_action,
@@ -484,10 +716,10 @@ def citations(name: str, result: Dict[str, Any]) -> List[Dict[str, str]]:
     if not isinstance(result, dict) or result.get("error"):
         return []
     found: List[Dict[str, str]] = []
-    if name in {"search_objects", "run_function"}:
+    if name in {"search_objects", "run_function", "search_around", "semantic_search"}:
         found += [{"type": "ontology_object", "id": str(row["id"])}
                   for row in (result.get("rows") or [])[:20] if isinstance(row, dict) and row.get("id")]
-    if name == "search_objects" and result.get("object_type_id"):
+    if name in {"search_objects", "search_around", "semantic_search"} and result.get("object_type_id"):
         found.append({"type": "object_type", "id": str(result["object_type_id"])})
     if name == "get_object" and result.get("id"):
         found.append({"type": "ontology_object", "id": str(result["id"])})
@@ -525,7 +757,7 @@ def compact(result: Any, max_bytes: int) -> str:
     if len(text.encode("utf-8")) <= max_bytes:
         return text
     if isinstance(result, dict):
-        for key in ("rows", "groups", "object_types", "action_types"):
+        for key in ("rows", "groups", "object_types", "link_types", "action_types"):
             items = result.get(key)
             if isinstance(items, list) and items:
                 trimmed = dict(result)

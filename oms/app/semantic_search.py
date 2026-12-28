@@ -254,3 +254,36 @@ def search(db: Session, principal: production_auth.Principal, q: str, kinds: Lis
             "count": len(page), "total": len(results), "counts": counts, "results": page,
             "candidates_per_kind": CANDIDATES_PER_KIND}
 
+
+
+def rank_objects_of_type(db: Session, principal: production_auth.Principal, *, provider: Any, model: str,
+                         object_type_id: str, project_ids: Any, query: str) -> Dict[str, Any]:
+    """The objects of one type ranked against `query`, for the `semantic_search` agent tool (N5 of
+    PLAN_EVALS_ROUND_2026-12-28). The caller has checked the type, the project and the permission.
+
+    The candidates are the type's first CANDIDATES_PER_KIND objects in `project_ids`, by id. As in
+    `search`, what is embedded has every sensitive property masked, whoever asks, and so does the
+    title returned: it is chosen from the masked properties, so it never holds a masked value even
+    for a cleared caller whose answer is stored for others. Raises `model_gateway.EmbeddingUnavailable`
+    (or its subclass `EmbeddingNotPermitted`)."""
+    obj = models.ObjectInstance
+    projects = sorted({str(item) for item in project_ids})
+    found = (db.query(obj.id, obj.properties)
+             .filter(obj.object_type_id == object_type_id, obj.project_id.in_(projects))
+             .order_by(obj.id).limit(CANDIDATES_PER_KIND).all())
+    if not found:
+        return {"results": [], "candidates": 0, "candidates_truncated": False}
+    sent_mask = property_masking.uncleared(db, project_ids=projects, object_type_ids=[object_type_id])
+    key = model_gateway.embedding_key(provider, model)
+    query_vector = model_gateway.embed_as(db, principal, provider, model, [query], "semantic_search")[0]
+    titles, texts = [], []
+    for row in found:
+        properties = sent_mask.properties(object_type_id, dict(row.properties or {})) or {}
+        title = _object_title(properties, row.id)
+        titles.append(title)
+        texts.append(_object_text(title, object_type_id, properties))
+    vectors = _vectors(db, principal, provider, model, key, texts)
+    results = [{"id": row.id, "title": title, "score": round(_cosine(query_vector, vector), 6)}
+               for row, title, vector in zip(found, titles, vectors)]
+    results.sort(key=lambda item: (-item["score"], item["id"]))
+    return {"results": results, "candidates": len(found), "candidates_truncated": len(found) >= CANDIDATES_PER_KIND}

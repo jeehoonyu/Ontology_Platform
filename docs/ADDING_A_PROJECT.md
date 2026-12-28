@@ -378,9 +378,16 @@ or a hosted one. Nothing calls out until an administrator creates a provider and
    "prompt": "$prompt", "tools": true}` asks the model; leave out `tools` for a plain completion, or
    list the tool names it may call.
 
-The tools: `search_objects` (one type, equality filters, at most 50; without a type it lists the
-types and actions), `get_object`, `aggregate` (count, sum, avg, min, max, optionally grouped),
-`run_function` and `propose_action`. They run with the caller's project permissions, confined to
+The tools: `search_objects` (one type, at most 50; without a type it lists the types, link
+types and actions), `get_object`, `search_around` (from up to 50 objects of one type, the objects a
+link type joins them to, either direction), `semantic_search` (a type's objects ranked against a
+question by the project's embedding provider; needs `execute`), `aggregate` (count, sum, avg, min,
+max, optionally grouped), `run_function` and `propose_action`. Filters in `search_objects`,
+`search_around` and `aggregate` take a value for equality or an operator object: `{"amount":
+{"gte": 100, "lt": 500}}`, `{"name": {"contains": "acme"}}` (case-insensitive), `{"status": {"in":
+["open", "late"]}}`, `{"status": {"ne": "closed"}}`; an operator that does not fit the property's
+declared type comes back as a tool error the model can read, and a masked property cannot be
+filtered on at all. They run with the caller's project permissions, confined to
 the agent's or function's project and to the types and actions the agent names; another project's
 ids read as not found. A property marked `sensitive` goes to a model as `***`, even for a cleared
 caller, unless the provider's `policy` sets `"allow_sensitive_context": true`. `propose_action`

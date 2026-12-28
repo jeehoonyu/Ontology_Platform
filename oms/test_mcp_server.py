@@ -1,7 +1,7 @@
 """`POST /mcp` speaks the Model Context Protocol (A2 of PLAN_AIP_ROUND_2026-12-25).
 
 JSON-RPC 2.0 over streamable HTTP with JSON responses: `initialize`, `notifications/initialized`,
-`ping`, `tools/list` and `tools/call` for each of the five ontology tools, JSON-RPC errors, and
+`ping`, `tools/list` and `tools/call` for each of the ontology tools, JSON-RPC errors, and
 project tokens under AUTH_MODE=oidc: a token for project alpha reads alpha and nothing of beta,
 a view-only token reads but cannot propose, and a proposal stays pending with the object
 unchanged. The REST tool routes of `mcp_tools.py` still answer as before.
@@ -123,8 +123,9 @@ try:
     check(response.status_code == 202 and not response.content, "a notification is accepted with no body", response.text)
     check(rpc("ping")["result"] == {}, "ping")
     listed = rpc("tools/list")["result"]["tools"]
-    check(sorted(t["name"] for t in listed) == ["aggregate", "get_object", "propose_action", "run_function", "search_objects"],
-          "tools/list names the five tools", listed)
+    check(sorted(t["name"] for t in listed) == ["aggregate", "get_object", "propose_action", "run_function",
+                                                "search_around", "search_objects", "semantic_search"],
+          "tools/list names the seven tools", listed)
     check(all(t["inputSchema"]["type"] == "object" and t["description"] for t in listed), "each tool has a JSON Schema", listed)
 
     # --- each tool, with a read-only alpha token ---------------------------------------------

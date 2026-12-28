@@ -6,7 +6,7 @@ transport allows a JSON response in place of an event stream). Methods:
   initialize                 protocolVersion "2025-06-18", capabilities.tools, serverInfo
   notifications/initialized  and any other notification: 202 with no body
   ping                       {}
-  tools/list                 the five ontology tools of `ontology_tools`
+  tools/list                 the seven ontology tools of `ontology_tools`
   tools/call                 runs one, as the caller: `structuredContent` and a JSON text block;
                              a tool's own refusal is a result with `isError: true`
 
