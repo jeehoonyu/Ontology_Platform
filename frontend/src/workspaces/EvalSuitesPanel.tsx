@@ -160,7 +160,10 @@ const slug = (text: string) => text.trim().toLowerCase().replace(/[^a-z0-9]+/g, 
 // ---------------------------------------------------------------------------
 // The screen
 // ---------------------------------------------------------------------------
-export function EvalSuitesPanel() {
+/** A request to open an agent on the Agents tab: at a version, or with one of its runs' trace open. */
+export type OpenAgent = (place: { projectId: string; agentId: string; version?: number | null; runId?: string | null }) => void;
+
+export function EvalSuitesPanel({ onOpenAgent }: { onOpenAgent?: OpenAgent } = {}) {
   const [projects, setProjects] = useState<TenancyProjectRow[]>([]);
   const [projectId, setProjectId] = useState("");
   const [suites, setSuites] = useState<EvalSuite[]>([]);
@@ -336,7 +339,7 @@ export function EvalSuitesPanel() {
           )}
         </div>
       ) : null}
-      {selected && !creating && openRun ? <RunDetail run={openRun} /> : null}
+      {selected && !creating && openRun ? <RunDetail run={openRun} agentId={selected.target_agent_id} onOpenAgent={onOpenAgent} /> : null}
     </>
   );
 }
@@ -557,7 +560,7 @@ function RunHistory({ runs, limit, error, openId, opening, picked, busy, onOpen,
               <button className={run.id === openId ? "selected" : ""} aria-current={run.id === openId ? "true" : undefined} disabled={opening === run.id} onClick={() => onOpen(run.id)}>
                 <span>
                   <strong>{when} · score {run.score}</strong>
-                  <small>Run {run.id} · {run.mode} · pass rate {percent(rate)}{opening === run.id ? " · opening..." : ""}</small>
+                  <small>Run {run.id} · {run.mode}{typeof run.summary?.agent_version === "number" ? ` · version ${run.summary.agent_version}` : ""} · pass rate {percent(rate)}{opening === run.id ? " · opening..." : ""}</small>
                 </span>
                 <StatusBadge value={run.status} intent={statusIntent(run.status)} />
               </button>
@@ -580,8 +583,10 @@ function RunHistory({ runs, limit, error, openId, opening, picked, busy, onOpen,
   );
 }
 
-function RunDetail({ run }: { run: EvalRun }) {
+function RunDetail({ run, agentId, onOpenAgent }: { run: EvalRun; agentId: string; onOpenAgent?: OpenAgent }) {
   const summary = run.summary;
+  const version = typeof summary?.agent_version === "number" ? summary.agent_version : null;
+  const agent = summary?.agent_id || agentId;
   const [expanded, setExpanded] = useState<string[]>([]);
   useEffect(() => { setExpanded([]); }, [run.id]);
   const toggle = (key: string) => setExpanded((current) => current.includes(key) ? current.filter((item) => item !== key) : [...current, key]);
@@ -601,6 +606,7 @@ function RunDetail({ run }: { run: EvalRun }) {
           lowest_case_pass_rate: percent(summary.min_pass_rate),
           mean_judge_score: summary.mean_judge_score ?? "no model judge",
           iterations_per_case: summary.iterations,
+          agent_version: version !== null ? `version ${version} of ${agent}` : "not recorded (a run from before versions)",
           model: [summary.provider_id, summary.model_name].filter(Boolean).join(" · ") || "not recorded",
           model_calls: summary.invocations ? `${summary.invocations.agent} agent, ${summary.invocations.judge} judge` : "not recorded",
           started: formatTime(run.created_at),
@@ -611,6 +617,9 @@ function RunDetail({ run }: { run: EvalRun }) {
           mode: "keyword planner",
           started: formatTime(run.created_at)
         }} />
+        {version !== null && onOpenAgent ? (
+          <div className="button-row"><button onClick={() => onOpenAgent({ projectId: run.project_id, agentId: agent, version })}>Open version {version}</button></div>
+        ) : null}
         {summary ? (
           <>
             <p className="panel-description" role="note">This run was a sandbox: the actions the agent proposed were checked and recorded in the run only. No approval request was opened and nothing was written.</p>
@@ -635,7 +644,7 @@ function RunDetail({ run }: { run: EvalRun }) {
                   </span>
                   <StatusBadge value={passed ? "PASSED" : "FAILED"} intent={passed ? "success" : "danger"} />
                 </button>
-                {open ? <CaseDetail item={item} /> : null}
+                {open ? <CaseDetail item={item} onTrace={onOpenAgent ? (runId) => onOpenAgent({ projectId: run.project_id, agentId: agent, version, runId }) : undefined} /> : null}
               </article>
             );
           })}
@@ -646,7 +655,7 @@ function RunDetail({ run }: { run: EvalRun }) {
   );
 }
 
-function CaseDetail({ item }: { item: EvalCaseResult }) {
+function CaseDetail({ item, onTrace }: { item: EvalCaseResult; onTrace?: (runId: string) => void }) {
   if (!item.iterations) {
     return (
       <div className="eval-case-body">
@@ -665,12 +674,12 @@ function CaseDetail({ item }: { item: EvalCaseResult }) {
     <div className="eval-case-body">
       {item.prompt ? <p className="eval-prompt"><strong>Prompt:</strong> {item.prompt}</p> : null}
       {rates.length ? <DataTable rows={rates} /> : null}
-      {item.iterations.map((iteration) => <IterationDetail key={iteration.iteration} iteration={iteration} />)}
+      {item.iterations.map((iteration) => <IterationDetail key={iteration.iteration} iteration={iteration} onTrace={onTrace} />)}
     </div>
   );
 }
 
-function IterationDetail({ iteration }: { iteration: EvalIteration }) {
+function IterationDetail({ iteration, onTrace }: { iteration: EvalIteration; onTrace?: (runId: string) => void }) {
   const calls = (iteration.tool_calls || []).map((call): TableRow => ({
     tool: call.tool,
     arguments: call.input === undefined || call.input === null ? "" : JSON.stringify(call.input),
@@ -713,6 +722,9 @@ function IterationDetail({ iteration }: { iteration: EvalIteration }) {
       <p className="panel-description">Not real approval requests: each was validated and recorded in this run only. Nothing was written and no one was asked to approve it.</p>
       <DataTable rows={proposals} empty="The agent proposed no action." />
       <p className="eval-ids">Gateway run {iteration.gateway_run_id || "none"} · agent run {iteration.agent_run_id || "none"}</p>
+      {iteration.agent_run_id && onTrace ? (
+        <div className="button-row"><button onClick={() => onTrace(iteration.agent_run_id as string)}>Open trace of iteration {iteration.iteration}</button></div>
+      ) : null}
     </section>
   );
 }

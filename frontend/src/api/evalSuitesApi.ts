@@ -130,6 +130,8 @@ export interface EvalRunSummary {
   cases: number;
   failed_cases: string[];
   agent_id?: string;
+  /** The agent version the run used (G1); runs from before versions have none. */
+  agent_version?: number | null;
   provider_id?: string;
   model_name?: string;
   invocations?: { agent: number; judge: number };

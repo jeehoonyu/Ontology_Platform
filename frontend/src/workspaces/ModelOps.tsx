@@ -5,7 +5,8 @@ import { APPROVAL, CHECK_RESULT, intentOf, LIFECYCLE } from "../components/data/
 import { Tabs } from "../components/layout/Tabs";
 import { Page } from "../components/workbench/Workbench";
 import { ModelProvidersPanel } from "./ModelProvidersPanel";
-import { EvalSuitesPanel } from "./EvalSuitesPanel";
+import { EvalSuitesPanel, type OpenAgent } from "./EvalSuitesPanel";
+import { AgentVersionsPanel, type AgentFocus } from "./AgentVersionsPanel";
 import type { JsonObject, JsonValue, TableRow } from "../types";
 import {
   createCheck,
@@ -50,7 +51,7 @@ import {
   type ReleaseEligibility
 } from "../api/modelOpsApi";
 
-type Tab = "objectives" | "training" | "gates" | "releases" | "monitoring" | "inference" | "language-models" | "agent-evals";
+type Tab = "objectives" | "training" | "gates" | "releases" | "monitoring" | "inference" | "language-models" | "agents" | "agent-evals";
 const TABS: Array<{ id: Tab; label: string }> = [
   { id: "objectives", label: "Objectives" },
   { id: "training", label: "Training" },
@@ -60,9 +61,39 @@ const TABS: Array<{ id: Tab; label: string }> = [
   { id: "inference", label: "Inference Playground" },
   // The model gateway's providers and agents (N6 of PLAN_EVALS_ROUND_2026-12-28): it loads its own data.
   { id: "language-models", label: "Language Models" },
+  // An agent's versions, release, feedback, runs and their traces (G5 of PLAN_EVALS_ROUND_2026-12-28).
+  { id: "agents", label: "Agents" },
   // Eval suites and runs for the agents made on Language Models (N6): it loads its own data too.
   { id: "agent-evals", label: "Agent Evals" }
 ];
+
+/**
+ * The place AIP Assist's Trace asks to open (AssistChat.tsx writes it): a run of an agent, kept in this
+ * tab's session storage because the route table names no param for it. Read when ModelOps opens, or
+ * when Assist says so while ModelOps is open; an entry older than a minute is a leftover and is dropped.
+ */
+const AGENT_HANDOFF = "modelops.open-agent";
+const AGENT_HANDOFF_EVENT = "modelops:open-agent";
+let focusKey = 0;
+
+function takeAgentHandoff(): AgentFocus | null {
+  let raw: string | null = null;
+  try {
+    raw = window.sessionStorage.getItem(AGENT_HANDOFF);
+    window.sessionStorage.removeItem(AGENT_HANDOFF);
+  } catch {
+    return null; // Storage refused (a private window's policy): Assist's Trace opens ModelOps on its first tab.
+  }
+  if (!raw) return null;
+  try {
+    const entry = JSON.parse(raw) as { projectId?: unknown; agentId?: unknown; runId?: unknown; version?: unknown; at?: unknown };
+    if (typeof entry.projectId !== "string" || typeof entry.agentId !== "string" || typeof entry.at !== "number" || Date.now() - entry.at > 60_000) return null;
+    return { projectId: entry.projectId, agentId: entry.agentId, runId: typeof entry.runId === "string" ? entry.runId : null,
+             version: typeof entry.version === "number" ? entry.version : null, key: ++focusKey };
+  } catch {
+    return null;
+  }
+}
 
 function splitFields(value: string): string[] {
   return value.split(",").map((item) => item.trim()).filter(Boolean);
@@ -83,6 +114,18 @@ function formatTime(epoch?: number | null): string {
 
 export function ModelOps() {
   const [tab, setTab] = useState<Tab>("objectives");
+  const [agentFocus, setAgentFocus] = useState<AgentFocus | null>(null);
+  const openAgent: OpenAgent = useCallback((place) => {
+    setAgentFocus({ ...place, key: ++focusKey });
+    setTab("agents");
+  }, []);
+  // A trace asked for by AIP Assist: on open, and while ModelOps is already the open screen.
+  useEffect(() => {
+    const take = () => { const place = takeAgentHandoff(); if (place) { setAgentFocus(place); setTab("agents"); } };
+    take();
+    window.addEventListener(AGENT_HANDOFF_EVENT, take);
+    return () => window.removeEventListener(AGENT_HANDOFF_EVENT, take);
+  }, []);
   const [summary, setSummary] = useState<ModelOpsSummary | null>(null);
   const [assets, setAssets] = useState<DataAssetSummary[]>([]);
   const [objectives, setObjectives] = useState<ModelObjective[]>([]);
@@ -212,9 +255,10 @@ export function ModelOps() {
         <Metric label="Prediction logs" value={summary?.prediction_logs || 0} />
       </div>
       <Tabs className="modelops-tabs" label="ModelOps lifecycle" items={TABS} value={tab} onChange={setTab} />
-      {loading && tab !== "language-models" && tab !== "agent-evals" ? <LoadingState label="Loading model lifecycle evidence..." /> : null}
+      {loading && tab !== "language-models" && tab !== "agents" && tab !== "agent-evals" ? <LoadingState label="Loading model lifecycle evidence..." /> : null}
       {tab === "language-models" ? <ModelProvidersPanel /> : null}
-      {tab === "agent-evals" ? <EvalSuitesPanel /> : null}
+      {tab === "agents" ? <AgentVersionsPanel focus={agentFocus} onOpenSuites={() => setTab("agent-evals")} /> : null}
+      {tab === "agent-evals" ? <EvalSuitesPanel onOpenAgent={openAgent} /> : null}
       {!loading && tab === "objectives" ? <ObjectivesTab assets={assets} objectives={objectives} selectedId={objectiveId} busy={busy} onSelect={(id) => void changeObjective(id)} onCreate={(body) => void act("Objective created", async () => { const created = await createObjective(body); await refresh({ objective: created.id }); })} /> : null}
       {!loading && tab === "training" ? <TrainingTab assets={assets} objective={selectedObjective} submissions={submissions} selectedId={submissionId} busy={busy} onSelect={(id) => void changeSubmission(id)} onTrain={(body) => void act("Training completed", async () => { if (!objectiveId) return; const created = await trainObjective(objectiveId, body); await refresh({ objective: objectiveId, submission: created.id }); })} /> : null}
       {!loading && tab === "gates" ? <GatesTab objective={selectedObjective} assets={assets} submission={selectedSubmission} checks={checks} results={checkResults} eligibility={eligibility} busy={busy} onCreate={(body) => void act("Evaluation gate created", async () => { await createCheck(objectiveId, body); await refresh({ objective: objectiveId, submission: submissionId }); })} onEvaluate={() => void act("Evaluation gates executed", async () => { await evaluateChecks(submissionId); await refresh({ objective: objectiveId, submission: submissionId }); })} onDecide={(checkId, status) => void act(`Manual gate ${status}`, async () => { await decideCheck(submissionId, checkId, status); await refresh({ objective: objectiveId, submission: submissionId }); })} onEvaluateOnData={(assetId) => void act("Evaluated on data", async () => { const asset = assets.find((item) => item.id === assetId); const datasets = await listEvalDatasets(objectiveId); const dataset = datasets.find((item) => item.asset_id === assetId) || await createEvalDataset(objectiveId, { asset_id: assetId, display_name: `${asset?.display_name || assetId} evaluation` }); await evaluateOnData(objectiveId, { submission_id: submissionId, eval_dataset_id: dataset.id }); await refresh({ objective: objectiveId, submission: submissionId }); })} /> : null}

@@ -4,7 +4,7 @@ import { join } from "node:path";
 
 /**
  * The Assist chat, the Language Models tab and the Agent Evals tab against the real stack (N7 of
- * PLAN_EVALS_ROUND_2026-12-28). Nothing here is stood in for: the backend the config starts answers
+ * PLAN_EVALS_ROUND_2026-12-28), and an answer's thumbs up and trace (G5). Nothing here is stood in for: the backend the config starts answers
  * every request, and the agent's model is a `scripted` provider (oms/scripted_model.py), which answers
  * from rules in its configuration and calls nothing. Its rules: a question's first round calls
  * `search_objects`, whose result it answers with a citation of the hot pump; a question with MARKER
@@ -183,6 +183,11 @@ test.describe("AI screens against the real backend and a scripted model (N7)", (
     await expect(cited, "the cited object is not a link to it").toHaveAttribute("href",
       `/workspace/object-explorer?type=${encodeURIComponent(fx.type)}&object=${encodeURIComponent(fx.hot)}`);
     await expect(sources.getByRole("link", { name: `Object type ${fx.type}`, exact: true })).toBeVisible();
+    // G5: the answer takes a thumbs up, which the server keeps for its run.
+    const firstRating = log.getByRole("group", { name: `Rate this answer of ${fx.agentName}` }).first();
+    await firstRating.getByRole("button", { name: "Thumbs up", exact: true }).click();
+    await expect(firstRating.getByRole("button", { name: "Thumbs up", exact: true })).toHaveAttribute("aria-pressed", "true");
+    await expect(firstRating.getByRole("status")).toHaveText("Thumbs up saved.");
     await shot(page, "assist-answer");
 
     await field.fill(`${MARKER} the hot pump`);
@@ -199,7 +204,18 @@ test.describe("AI screens against the real backend and a scripted model (N7)", (
     // Not approved: the pump is as it was.
     const pump = await call(request, "get", `/objects/${fx.type}/${fx.hot}`, null, 200);
     expect(pump.properties.status, "a proposal changed the object").toBe("hot");
-    await page.keyboard.press("Escape");
+
+    // G5: the first answer's Trace opens ModelOps' Agents tab on its run: the search it made, its answer
+    // and the thumbs up given above. Assist closes, as it does when a citation is followed.
+    await firstRating.getByRole("button", { name: "Trace", exact: true }).click();
+    await expect(dialog).toHaveCount(0);
+    const tracePanel = page.getByRole("region", { name: "Run trace" });
+    await expect(tracePanel.getByRole("list", { name: "Steps" }), "the answer's trace did not open").toBeVisible({ timeout: 20_000 });
+    await expect(tracePanel.getByRole("listitem", { name: /: Tool call: search_objects$/ }).first()).toContainText(fx.hot);
+    await expect(tracePanel.getByRole("listitem", { name: /: Answer$/ })).toContainText(`${fx.hot} is the pump running hot`);
+    await expect(kvRow(tracePanel, "version")).toContainText(/version \d+/);
+    await expect(tracePanel.getByRole("group", { name: "Your feedback on this run" })).toContainText("Your rating: thumbs up.");
+    await shot(page, "assist-trace");
 
     // --- ModelOps: Language Models ----------------------------------------------------------------
     await openModelOpsTab(page, "Language Models", "Model providers project", "Loading language model providers...", fx.project);

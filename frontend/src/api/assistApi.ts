@@ -101,6 +101,8 @@ export interface Citation { type: string; id: string }
 export interface AgentAnswer {
   answer: string;
   run_id?: string;
+  /** The agent version that answered (G1 of PLAN_EVALS_ROUND_2026-12-28). */
+  agent_version?: number | null;
   citations?: Citation[];
   tool_calls?: Array<{ tool: string; input?: JsonObject; output?: JsonObject; citations?: Citation[] }>;
   proposed_actions?: Array<{ action_type_id: string; parameters: JsonObject; approval_request_id?: string | null; requires_approval?: boolean }>;
@@ -128,3 +130,8 @@ export const runApproved = (actionTypeId: string, parameters: JsonObject, approv
     action_type_id: actionTypeId, parameters, approval_request_id: approvalRequestId,
     actor: "aip-assist", idempotency_key: `aip-assist-${approvalRequestId}`,
   });
+
+/** A thumbs up (1) or down (-1) on one answer's run; rating again replaces it (G1's feedback). */
+export const rateAnswer = (runId: string, rating: 1 | -1) =>
+  postJson<{ run_id: string; rating: 1 | -1; agent_version: number | null }>(
+    `/aip/agents/runs/${encodeURIComponent(runId)}/feedback`, { rating, comment: null });

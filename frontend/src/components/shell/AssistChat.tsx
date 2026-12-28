@@ -1,10 +1,11 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
+import { ThumbsDown, ThumbsUp } from "lucide-react";
 import {
-  decideApproval, invokeAgent, listPendingApprovals, runApproved,
+  decideApproval, invokeAgent, listPendingApprovals, rateAnswer, runApproved,
   type AgentAnswer, type Citation, type ModelAgent,
 } from "../../api/assistApi";
 import type { JsonObject } from "../../types";
-import { hrefFor, hrefForResource, navigateHref } from "../../utils/navigation";
+import { hrefFor, hrefForResource, navigate, navigateHref } from "../../utils/navigation";
 
 /**
  * AIP Assist's chat mode (A5 of PLAN_AIP_ROUND_2026-12-25): one agent that answers through a model,
@@ -15,6 +16,11 @@ import { hrefFor, hrefForResource, navigateHref } from "../../utils/navigation";
  * nothing: it is a pending approval request, which a person who may decide it approves or rejects here,
  * and an approved one runs only when Run is pressed (`POST /actions/execute` with its approval).
  */
+
+// Where an answer's Trace opens: ModelOps' Agents tab reads this entry (ModelOps.tsx, AGENT_HANDOFF),
+// kept in this tab's session storage because the route table names no param for a run.
+const TRACE_HANDOFF = "modelops.open-agent";
+const TRACE_HANDOFF_EVENT = "modelops:open-agent";
 
 // What travels with a turn: the last six turns, each cut to 1,500 characters.
 const EARLIER_TURNS = 6;
@@ -31,10 +37,13 @@ interface Proposal {
   note: string;
   error: string;
 }
+/** This person's rating of one answer's run, as the server last saved it (0: none yet). */
+interface Rating { saved: 0 | 1 | -1; busy: boolean; note: string; error: string }
 type Turn =
   | { id: number; role: "user"; text: string }
   | { id: number; role: "assistant"; text: string; citations: Citation[]; objectTypes: Record<string, string>;
-      functions: Record<string, { name: string; type: string }>; proposals: Proposal[]; unused: string };
+      functions: Record<string, { name: string; type: string }>; proposals: Proposal[]; unused: string;
+      runId: string | null; version: number | null; rating: Rating };
 
 /** The server's `detail` of a refused or failed request, when its body is JSON. */
 function detailOf(problem: unknown): unknown {
@@ -156,7 +165,9 @@ export function AssistChat({ agent, onClose }: { agent: ModelAgent; onClose: () 
       const unused = answer.llm && !answer.llm.used
         ? `The model was not asked${answer.llm.reason ? `: ${answer.llm.reason}` : ""}. This answer is the agent's keyword selection.` : "";
       setTurns((all) => [...all, { id, role: "assistant", text: answer.answer ?? "", citations: dedupe(answer.citations ?? []),
-                                   ...typesOf(answer), proposals, unused }]);
+                                   ...typesOf(answer), proposals, unused, runId: answer.run_id ?? null,
+                                   version: typeof answer.agent_version === "number" ? answer.agent_version : null,
+                                   rating: { saved: 0, busy: false, note: "", error: "" } }]);
       setPending(false);
       setSaid(`${agent.name} answered.`);
       if (!proposals.some((item) => item.approvalId)) return;
@@ -199,6 +210,28 @@ export function AssistChat({ agent, onClose }: { agent: ModelAgent; onClose: () 
     runApproved(item.actionTypeId, item.parameters, item.approvalId).then(
       (result) => patch(turnId, index, { busy: false, status: "RAN", note: `Ran: ${result.status}${result.message ? `, ${result.message}` : ""}.` }),
       (problem) => patch(turnId, index, { busy: false, error: `It did not run: ${problemOf(problem)}.` }));
+  }
+
+  function rate(turnId: number, runId: string, rating: 1 | -1) {
+    const change = (next: Partial<Rating>) => setTurns((all) => all.map((turn) => (turn.id === turnId && turn.role === "assistant"
+      ? { ...turn, rating: { ...turn.rating, ...next } } : turn)));
+    change({ busy: true, error: "", note: "" });
+    rateAnswer(runId, rating).then(
+      (saved) => change({ busy: false, saved: saved.rating === -1 ? -1 : 1, note: saved.rating === -1 ? "Thumbs down saved." : "Thumbs up saved." }),
+      (problem) => change({ busy: false, error: `Your rating was not saved: ${problemOf(problem)}.` }));
+  }
+
+  /** Opens the answer's trace on ModelOps' Agents tab, and closes Assist as a citation's link does. */
+  function trace(runId: string, version: number | null) {
+    try {
+      window.sessionStorage.setItem(TRACE_HANDOFF, JSON.stringify({ projectId: agent.projectId, agentId: agent.id, runId, version, at: Date.now() }));
+    } catch {
+      setAlert("The trace could not be opened: this browser refused session storage. ModelOps' Agents tab lists the run.");
+      return;
+    }
+    navigate("models");
+    window.dispatchEvent(new Event(TRACE_HANDOFF_EVENT));
+    onClose();
   }
 
   function keys(event: KeyboardEvent<HTMLTextAreaElement>) {
@@ -245,6 +278,18 @@ export function AssistChat({ agent, onClose }: { agent: ModelAgent; onClose: () 
             <strong>{agent.name}</strong>
             <p>{turn.text || "The model gave no words."}</p>
             {turn.unused ? <p className="assist-note">{turn.unused}</p> : null}
+            {turn.runId ? (
+              <div className="assist-rate" role="group" aria-label={`Rate this answer of ${agent.name}`}>
+                <button type="button" aria-label="Thumbs up" title="Thumbs up" aria-pressed={turn.rating.saved === 1} disabled={turn.rating.busy}
+                        onClick={() => rate(turn.id, turn.runId as string, 1)}><ThumbsUp size={14} aria-hidden="true" /></button>
+                <button type="button" aria-label="Thumbs down" title="Thumbs down" aria-pressed={turn.rating.saved === -1} disabled={turn.rating.busy}
+                        onClick={() => rate(turn.id, turn.runId as string, -1)}><ThumbsDown size={14} aria-hidden="true" /></button>
+                <button type="button" title="Open this answer's trace in ModelOps"
+                        onClick={() => trace(turn.runId as string, turn.version)}>Trace</button>
+                <span className="assist-note" role="status">{turn.rating.note}</span>
+              </div>
+            ) : null}
+            {turn.rating.error ? <p className="assist-failure" role="alert">{turn.rating.error}</p> : null}
             {turn.citations.length ? (
               <ul className="assist-cites" aria-label="Sources">
                 {turn.citations.map((citation) => (
