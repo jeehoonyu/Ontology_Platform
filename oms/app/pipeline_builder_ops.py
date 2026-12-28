@@ -7,7 +7,9 @@ model and deterministic DAG execution used by the local UI.
 """
 import copy
 import hashlib
+import json
 import math
+import re
 import time
 import uuid
 from collections import defaultdict
@@ -85,7 +87,7 @@ NODE_TYPE_CATALOG = [
     {"type": "derive_mgrs", "label": "MGRS", "category": "spatial", "description": "Encode coordinates as MGRS references."},
     {"type": "spatial_filter", "label": "Radius / Geofence", "category": "spatial", "description": "Keep records inside a radius or polygon."},
     {"type": "spatial_join", "label": "Spatial Join", "category": "spatial", "description": "Join branches by geographic distance."},
-    {"type": "llm_assist", "label": "LLM Assist", "category": "ai", "description": "Deterministically summarize selected fields as a local LLM analogue."},
+    {"type": "llm_assist", "label": "LLM Assist", "category": "ai", "description": "Without a provider, a deterministic stand-in that joins selected fields under the prompt; with a model gateway provider, asks that model once per row (up to max_rows)."},
     {"type": "ontology_output", "label": "Ontology Output", "category": "output", "description": "Materialize rows into ontology object instances on delivery."},
     {"type": "dataset_output", "label": "Dataset Output", "category": "output", "description": "Write delivered rows to a local output DataAsset."},
 ]
@@ -194,6 +196,13 @@ NODE_CONFIGURATION_SCHEMAS: Dict[str, Dict[str, Any]] = {
         {"name": "source_fields", "label": "Context fields", "type": "field_list", "required": True},
         {"name": "prompt", "label": "Prompt", "type": "textarea", "required": True},
         {"name": "target_field", "label": "Output field", "type": "string", "required": True},
+        # A model gateway provider in the pipeline's project. Without one the node stays the
+        # deterministic stand-in; with one, `prompt` is a template whose `{field}` placeholders
+        # take each row's values and each row up to `max_rows` is one model call.
+        {"name": "provider_id", "label": "Model provider", "type": "string"},
+        {"name": "model", "label": "Model", "type": "string"},
+        {"name": "max_rows", "label": "Rows sent to the model", "type": "integer", "minimum": 1, "maximum": 500},
+        {"name": "sensitive_fields", "label": "Also mask these fields", "type": "field_list"},
     ]},
     "dataset_output": {"fields": [
         {"name": "asset_id", "label": "Output dataset", "type": "string", "required": True},
@@ -1429,6 +1438,11 @@ def _field_lineage_for_node(
             target = spec.get("target") or spec.get("target_field") or spec.get("as")
             if target:
                 generated_sources[target] = list(spec.get("fields") or spec.get("source_fields") or ([spec.get("field")] if spec.get("field") else []))
+    elif node_type in {"llm_assist", "llm"} and config.get("provider_id"):
+        target = _llm_assist_output_field(config)
+        sources = list(dict.fromkeys(list(config.get("source_fields") or []) + _llm_assist_placeholders(config)))
+        for column in (target, f"{target}_error", f"{target}_note"):
+            generated_sources[column] = list(sources)
     elif node_type in {"unique_id", "llm_assist", "llm"}:
         target = config.get("target_field") or config.get("output_field") or ("id" if node_type == "unique_id" else "llm_summary")
         generated_sources[target] = list(config.get("source_fields") or config.get("fields") or [])
@@ -1702,6 +1716,212 @@ def _execute_ontology_contract(
     }
 
 
+# --- llm_assist: the deterministic stand-in, or a model gateway provider (H3) ---------------------
+LLM_ASSIST_DEFAULT_MAX_ROWS = 50
+LLM_ASSIST_MAX_ROWS = 500
+LLM_ASSIST_STAND_IN = "deterministic stand-in: no model is called (set provider_id to ask a model gateway provider)"
+_LLM_PLACEHOLDER = re.compile(r"\{([A-Za-z_][A-Za-z0-9_.\-]*)\}")
+
+
+def _llm_assist_output_field(config: Dict[str, Any]) -> str:
+    return str(config.get("output_field") or config.get("target_field") or "llm_summary")
+
+
+def _llm_assist_placeholders(config: Dict[str, Any]) -> List[str]:
+    return list(dict.fromkeys(_LLM_PLACEHOLDER.findall(str(config.get("prompt") or ""))))
+
+
+def _llm_assist_max_rows(config: Dict[str, Any]) -> int:
+    raw = config.get("max_rows")
+    if raw in (None, ""):
+        return LLM_ASSIST_DEFAULT_MAX_ROWS
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=422, detail="llm_assist max_rows must be an integer")
+    return max(1, min(value, LLM_ASSIST_MAX_ROWS))
+
+
+def _llm_assist_sensitive_fields(db: Session, graph: "PipelineBuilderGraph", config: Dict[str, Any]) -> set:
+    """The row fields whose values a model does not see raw: every property marked sensitive on an
+    object type of the pipeline's project (by name), every field an `ontology_output` node of
+    this graph maps onto a sensitive property, and the node's own `sensitive_fields`."""
+    from . import property_masking
+
+    by_type = property_masking.sensitive_fields(db, project_ids=[graph.project_id])
+    names = {str(name) for fields in by_type.values() for name in fields}
+    for node in graph.nodes or []:
+        if _node_type(node) != "ontology_output":
+            continue
+        output = _normalize_node_config("ontology_output", _config(node))
+        masked = by_type.get(str(output.get("object_type_id") or ""), frozenset())
+        for source, target in (output.get("property_mapping") or {}).items():
+            if str(target) in masked:
+                names.add(str(source))
+    names.update(str(field) for field in config.get("sensitive_fields") or [] if field)
+    return names
+
+
+def _llm_assist_prompt(template: str, row: Dict[str, Any], source_fields: List[str], sensitive: set,
+                       raw_allowed: bool) -> Tuple[str, List[str]]:
+    """The prompt for one row, and the sensitive fields it holds. `{field}` takes the row's value
+    (dotted paths read nested values; a missing field is empty); source fields the template does not
+    name follow as `field: value` lines. A sensitive value is `***` unless `raw_allowed`."""
+    from . import property_masking
+
+    held: List[str] = []
+
+    def text(field: str) -> str:
+        value = _value(row, field)
+        if value is None:
+            return ""
+        if field in sensitive or property_masking.canonical(field) in sensitive:
+            held.append(field)
+            if not raw_allowed:
+                return property_masking.MASK_VALUE
+        return value if isinstance(value, str) else json.dumps(value, sort_keys=True, default=str)
+
+    named: List[str] = []
+
+    def fill(match: "re.Match[str]") -> str:
+        named.append(match.group(1))
+        return text(match.group(1))
+
+    prompt = _LLM_PLACEHOLDER.sub(fill, template)
+    rest = [field for field in source_fields if field and field not in named]
+    if rest:
+        prompt = (prompt + "\n\n" if prompt else "") + "\n".join(f"{field}: {text(field)}" for field in rest)
+    return prompt, held
+
+
+def _llm_assist_stand_in(rows: List[Dict[str, Any]], config: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Today's node, unchanged: the prompt and the source fields joined, at most 240 characters."""
+    output_field = config.get("output_field") or "llm_summary"
+    prompt = config.get("prompt") or "summarize"
+    source_fields = config.get("source_fields") or []
+    return [
+        {
+            **row,
+            output_field: f"{prompt}: " + " | ".join(str(_value(row, field)) for field in source_fields if _value(row, field) is not None)[:240],
+        }
+        for row in rows
+    ]
+
+
+def _gateway_error_text(exc: HTTPException) -> str:
+    detail = exc.detail
+    if isinstance(detail, dict):
+        message = str(detail.get("message") or "Model call failed")
+        if detail.get("error"):
+            message += f": {detail['error']}"
+        return message[:500]
+    return str(detail)[:500]
+
+
+def _llm_assist_gateway(db: Session, graph: "PipelineBuilderGraph", node_id: str, config: Dict[str, Any],
+                        rows: List[Dict[str, Any]], principal: Optional[Principal],
+                        skip_reason: Optional[str]) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
+    """`llm_assist` with `provider_id`: one gateway call per row, as the Logic "Use LLM" block makes.
+
+    The provider must be in the graph's project and the caller needs `execute` there; both are
+    checked before any call, so a refused caller costs no model call. Each call is a gateway run
+    (`origin` names the pipeline and node) made with no tools, flushed into the route's
+    transaction as a Logic run's is. A row whose call fails keeps going with the error in
+    `<output>_error`; rows past `max_rows` pass through with a note in `<output>_note`. Without a
+    caller (the view-only canvas and details), or in a preview of a node this one does not feed,
+    no model is called and every row says so.
+    """
+    from . import model_gateway
+
+    output_field = _llm_assist_output_field(config)
+    error_field = f"{output_field}_error"
+    note_field = f"{output_field}_note"
+    max_rows = _llm_assist_max_rows(config)
+    provider_id = str(config.get("provider_id"))
+    summary: Dict[str, Any] = {"mode": "provider", "provider_id": provider_id, "max_rows": max_rows,
+                               "calls": 0, "succeeded": 0, "failed": 0, "not_sent": 0, "gateway_run_ids": []}
+
+    def blank(row: Dict[str, Any], note: Optional[str]) -> Dict[str, Any]:
+        return {**row, output_field: None, error_field: None, note_field: note}
+
+    if principal is None or skip_reason:
+        note = skip_reason or "model not called here: run a preview or delivery to ask the model"
+        summary.update({"skipped": note, "not_sent": len(rows)})
+        return [blank(row, note) for row in rows], summary
+    # Who may ask, and which provider, before any call (as `run_tool_loop` checks each call).
+    tenancy.assert_project_permission(db, principal, graph.project_id, "execute")
+    provider = db.get(model_gateway.ModelGatewayProvider, provider_id)
+    if provider is None or provider.project_id != graph.project_id:
+        raise HTTPException(status_code=404, detail={
+            "message": f"Model gateway provider '{provider_id}' not found in the pipeline's project",
+            "node_id": node_id, "project_id": graph.project_id})
+    model = model_gateway.provider_model(provider, config.get("model") or config.get("model_name"))
+    if not model:
+        raise HTTPException(status_code=422, detail={
+            "message": "No model named: set the node's model or the provider's configuration.default_model",
+            "node_id": node_id})
+    # What would refuse every row's call refuses the node once, rather than recording a denied run a row.
+    if provider.status != "ACTIVE" or not (model_gateway.answers_as_model(provider) or provider.provider_type == "deterministic"):
+        raise HTTPException(status_code=409, detail={
+            "message": f"Model gateway provider '{provider_id}' is not active or does not call a model "
+                       "(an openai_compatible or local_http provider needs external_calls_enabled)",
+            "node_id": node_id})
+    if provider.allowed_models and model not in set(provider.allowed_models):
+        raise HTTPException(status_code=422, detail={
+            "message": f"Model '{model}' is not in the provider's allowed models", "node_id": node_id})
+    summary["model_name"] = model
+    sensitive = _llm_assist_sensitive_fields(db, graph, config)
+    # The gateway's own rule: a sensitive value leaves for a model only when the provider's policy
+    # sets `allow_sensitive_context` (or it is the deterministic provider) and the caller is cleared.
+    raw_allowed = bool(sensitive) and model_gateway.tool_mask(db, principal, provider, [graph.project_id]).cleared
+    template = str(config.get("prompt") or "")
+    source_fields = [str(field) for field in config.get("source_fields") or [] if field]
+    parameters = {key: config[key] for key in ("temperature", "max_tokens", "top_p", "seed") if key in config}
+    system_prompt = config.get("system_prompt")
+    origin = f"pipeline {graph.id} node {node_id}"
+    out: List[Dict[str, Any]] = []
+    for index, row in enumerate(rows):
+        if index >= max_rows:
+            out.append(blank(row, f"not sent to the model: past max_rows ({max_rows})"))
+            summary["not_sent"] += 1
+            continue
+        prompt, held = _llm_assist_prompt(template, row, source_fields, sensitive, raw_allowed)
+        messages = ([{"role": "system", "content": str(system_prompt)}] if system_prompt else []) + [
+            {"role": "user", "content": prompt}]
+        summary["calls"] += 1
+        try:
+            outcome = model_gateway.run_tool_loop(
+                db, principal, provider_id=provider.id, project_id=graph.project_id, model_name=model,
+                messages=messages, tools=[], execute=lambda name, arguments: {
+                    "result": {"error": "no tools", "status": 400}, "citations": [], "is_error": True},
+                origin=origin, parameters=parameters, max_rounds=1, max_tool_calls=0,
+                sensitive_context=("raw" if raw_allowed else "masked") if held else "none",
+                commit=False,  # the route commits the runs with its own work, as a Logic run's are
+            )
+        except HTTPException as exc:
+            run_id = exc.detail.get("run_id") if isinstance(exc.detail, dict) else None
+            if run_id:
+                summary["gateway_run_ids"].append(run_id)
+            summary["failed"] += 1
+            out.append({**row, output_field: None, error_field: _gateway_error_text(exc), note_field: None})
+            continue
+        summary["succeeded"] += 1
+        summary["gateway_run_ids"].append(outcome["run_id"])
+        out.append({**row, output_field: outcome["content"], error_field: None, note_field: None})
+    return out, summary
+
+
+def _ancestors(incoming: Dict[str, List[str]], node_id: str) -> set:
+    seen: set = set()
+    stack = list(incoming.get(node_id, []))
+    while stack:
+        current = stack.pop()
+        if current not in seen:
+            seen.add(current)
+            stack.extend(incoming.get(current, []))
+    return seen
+
+
 def _execute_graph(
     db: Session,
     graph: PipelineBuilderGraph,
@@ -1709,7 +1929,11 @@ def _execute_graph(
     parameters: Optional[Dict[str, Any]] = None,
     write_ontology: bool = False,
     preview: Optional[Tuple[str, int]] = None,
+    principal: Optional[Principal] = None,
 ) -> Dict[str, Any]:
+    """Run the graph. `principal` is the caller of a route that may ask a model (the previews and
+    delivery, which need `execute` or `deploy`): an `llm_assist` node with a provider asks it only
+    then, never for the view-only canvas and node details."""
     validation = _validate_graph(db, graph)
     if validation["errors"]:
         raise HTTPException(status_code=422, detail=validation["errors"])
@@ -1734,6 +1958,7 @@ def _execute_graph(
         rows = copy.deepcopy(parents[0] if parents else current)
         records_in = len(rows)
         input_asset_for_lineage: Optional[str] = None
+        llm_summary: Optional[Dict[str, Any]] = None
 
         if node_type in {"input_dataset", "dataset_input"}:
             asset_id = config.get("asset_id") or config.get("dataset_id")
@@ -1817,16 +2042,14 @@ def _execute_graph(
                 right_rows = copy.deepcopy(right_asset.records or [])
             rows = _spatial_join_rows(rows, right_rows, config)
         elif node_type in {"llm_assist", "llm"}:
-            output_field = config.get("output_field") or "llm_summary"
-            prompt = config.get("prompt") or "summarize"
-            source_fields = config.get("source_fields") or []
-            rows = [
-                {
-                    **row,
-                    output_field: f"{prompt}: " + " | ".join(str(_value(row, field)) for field in source_fields if _value(row, field) is not None)[:240],
-                }
-                for row in rows
-            ]
+            if config.get("provider_id"):
+                # A preview of a node this one does not feed shows nothing it would ask for.
+                skip = ("model not called: this preview is of a node this one does not feed"
+                        if preview and preview[0] != node_id and node_id not in _ancestors(incoming, preview[0]) else None)
+                rows, llm_summary = _llm_assist_gateway(db, graph, node_id, config, rows, principal, skip)
+            else:
+                rows = _llm_assist_stand_in(rows, config)
+                llm_summary = {"mode": "deterministic", "note": LLM_ASSIST_STAND_IN}
         elif node_type == "ontology_output":
             pass
         elif node_type in {"dataset_output", "output_dataset"}:
@@ -1847,6 +2070,7 @@ def _execute_graph(
             "type": node_type,
             "records_in": records_in,
             "records_out": len(rows),
+            **({"llm": llm_summary} if llm_summary is not None else {}),
         })
 
     return {
@@ -1867,6 +2091,13 @@ def _execute_graph(
         "ontology_contracts": ontology_contracts,
         "metrics": {"records_out": len(current), "materialized_objects": materialized_objects, "rejected_ontology_rows": rejected_ontology_rows, "steps": len(step_metrics)},
     }
+
+
+def _commit_model_runs(db: Session, execution: Dict[str, Any]) -> None:
+    """A preview writes nothing of its own, so the gateway runs its model calls flushed are kept
+    by committing them here (a delivery commits them with the delivery)."""
+    if any((step.get("llm") or {}).get("calls") for step in execution.get("lineage", {}).get("steps", [])):
+        db.commit()
 
 
 def _output_asset_id(graph: PipelineBuilderGraph, override: Optional[str]) -> str:
@@ -2234,7 +2465,9 @@ def preview_pipeline_node(graph_id: str, node_id: str, body: PipelineNodePreview
     graph = _graph_for(db, graph_id, principal, "execute")
     _find_node(graph, node_id)
     limit = max(1, min(int(body.limit), 500))
-    execution = _execute_graph(db, graph, parameters=body.parameters, write_ontology=False, preview=(node_id, limit))
+    execution = _execute_graph(db, graph, parameters=body.parameters, write_ontology=False, preview=(node_id, limit),
+                               principal=principal)
+    _commit_model_runs(db, execution)
     output = execution["node_outputs"].get(node_id)
     if output is None:
         raise HTTPException(status_code=404, detail=f"Node '{node_id}' did not produce preview rows")
@@ -2473,7 +2706,8 @@ def run_next_pipeline_job(body: PipelineWorkerRunRequest = PipelineWorkerRunRequ
 @router.post("/pipeline-builder/graphs/{graph_id}/preview")
 def preview_graph(graph_id: str, body: PipelinePreviewRequest = PipelinePreviewRequest(), principal: Principal = Depends(require_permission("execute")), db: Session = Depends(get_db)):
     graph = _graph_for(db, graph_id, principal, "execute")
-    execution = _execute_graph(db, graph, parameters=body.parameters, write_ontology=False)
+    execution = _execute_graph(db, graph, parameters=body.parameters, write_ontology=False, principal=principal)
+    _commit_model_runs(db, execution)
     limit = max(1, min(int(body.limit), 500))
     result = {
         "graph_id": graph.id,
@@ -2538,7 +2772,7 @@ def deliver_graph(graph_id: str, body: PipelineDeliverRequest = PipelineDeliverR
                 "metrics": prior.metrics or {},
                 "idempotent_replay": True,
             }
-    execution = _execute_graph(db, graph, parameters=body.parameters, write_ontology=True)
+    execution = _execute_graph(db, graph, parameters=body.parameters, write_ontology=True, principal=principal)
     output_asset_id = _output_asset_id(graph, body.output_asset_id)
     now = _now()
     asset = db.get(models.DataAsset, output_asset_id)

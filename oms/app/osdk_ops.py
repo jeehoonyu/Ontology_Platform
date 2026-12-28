@@ -4,6 +4,10 @@ Based on /docs/foundry/ontology-sdk: the OSDK generates typed object types
 (properties), link traversal, Actions (with parameters), Functions/Queries, and
 object-set operations. This emits a deterministic TypeScript + Python client
 descriptor covering all of those. Additive; deterministic; local.
+
+Besides the descriptors (`sdk[].typescript`, `sdk[].python`, which are declarations only), the
+response carries a client that runs, per language asked for: `python_client` (A6, standard
+library only) and `typescript_client` (H2, one .ts file that needs only the built-in `fetch`).
 """
 from typing import Optional, List, Any, Dict
 
@@ -12,7 +16,7 @@ from sqlalchemy.orm import Session
 from pydantic import BaseModel, Field
 
 from .database import get_db
-from . import models, osdk_python_client, production_auth, semantic_scope
+from . import models, osdk_python_client, osdk_typescript_client, production_auth, semantic_scope
 from .production_auth import Principal
 
 router = APIRouter(tags=["osdk_ops"])
@@ -133,13 +137,18 @@ def generate_client(body: GenerateClientRequest, db: Session = Depends(get_db),
                        "type ObjectSet<T> = { data: T[] }; type Page<T> = { data: T[]; nextPageToken?: string };\n"
                        "type GeoJSON = { type: string; coordinates: unknown }; type ActionResult = { editedObjectIds: string[] };",
     }
+    owners = {semantic_scope.object_type_project(ot) for ot in object_types}
+    project_id = body.project_id or (next(iter(owners)) if len(owners) == 1 else None)
+    definitions = dict(object_types=object_types, link_types=link_types, action_types=action_types,
+                       functions=functions, project_id=project_id)
     if body.language in ("python", "both"):
         # A6: one file a second project imports and runs, not a description of one.
-        owners = {semantic_scope.object_type_project(ot) for ot in object_types}
-        project_id = body.project_id or (next(iter(owners)) if len(owners) == 1 else None)
-        result["python_client"] = osdk_python_client.render(
-            object_types=object_types, link_types=link_types, action_types=action_types,
-            functions=functions, project_id=project_id)
+        result["python_client"] = osdk_python_client.render(**definitions)
         result["python_client_filename"] = "ontology_client.py"
+        result["project_id"] = project_id
+    if body.language in ("typescript", "both"):
+        # H2: the same client in TypeScript, one self-contained file over the built-in fetch.
+        result["typescript_client"] = osdk_typescript_client.render(**definitions)
+        result["typescript_client_filename"] = osdk_typescript_client.FILENAME
         result["project_id"] = project_id
     return result

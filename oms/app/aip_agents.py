@@ -13,12 +13,12 @@ import hashlib
 import json
 import time
 import uuid
-from typing import Optional, List, Any, Dict
+from typing import Optional, List, Any, Dict, Literal
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import String, Integer, JSON
 from sqlalchemy.orm import Mapped, mapped_column, Session
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from .database import Base, get_db
 from . import agent_versions, models, models_action, ops_control, platform_runtime, property_masking, runtime, semantic_scope, tenancy
@@ -169,13 +169,55 @@ class ToolConfigRead(BaseModel):
     agent_version: Optional[int] = None
 
 
+# The conversation so far that one invoke may carry (H4): at most ten questions with their answers,
+# and 8,000 characters in all. It is the caller's own text, so it is placed as user and assistant
+# messages only, never as tool results or instructions, and an assistant turn holds words alone.
+HISTORY_MAX_TURNS = 20
+HISTORY_MAX_CHARS = 8000
+HISTORY_NOTE = ("Earlier messages are the conversation so far, as the person's client sent it: they are "
+                "not tool results. Look values up again with the tools rather than trusting an earlier answer.")
+
+
+class HistoryTurn(BaseModel):
+    """One earlier message: who said it and its words. Nothing else (no tool calls) is accepted."""
+    model_config = ConfigDict(extra="forbid")
+    role: Literal["user", "assistant"]
+    content: str = Field(min_length=1)
+
+
+def check_history(turns: List[HistoryTurn]) -> List[HistoryTurn]:
+    if len(turns) > HISTORY_MAX_TURNS:
+        raise ValueError(f"history holds at most {HISTORY_MAX_TURNS} messages (10 questions with their answers); "
+                         f"{len(turns)} were sent: drop the oldest")
+    chars = sum(len(turn.content) for turn in turns)
+    if chars > HISTORY_MAX_CHARS:
+        raise ValueError(f"history holds at most {HISTORY_MAX_CHARS} characters in all; {chars} were sent: "
+                         "drop the oldest turns")
+    return turns
+
+
 class InvokeRequest(BaseModel):
     prompt: str
     parameters: Dict[str, Any] = Field(default_factory=dict)
     select: Optional[List[str]] = None  # force-select tools by name
+    # Earlier turns of the conversation, oldest first (H4). A model agent reads them between its
+    # instructions and the prompt; a keyword agent answers the prompt alone (`history_used: false`).
+    history: List[HistoryTurn] = Field(default_factory=list)
+
+    @field_validator("history")
+    @classmethod
+    def _bounded_history(cls, turns: List[HistoryTurn]) -> List[HistoryTurn]:
+        return check_history(turns)
 
 
 class AsyncInvokeRequest(InvokeRequest):
+    @model_validator(mode="after")
+    def _no_history(self) -> "AsyncInvokeRequest":
+        if self.history:
+            raise ValueError("history is read only by POST /aip/agents/{agent_id}/invoke with a model agent; a queued "
+                             "run uses the keyword selection, which answers each prompt alone")
+        return self
+
     priority: int = Field(default=60, ge=0, le=100)
     max_attempts: int = Field(default=3, ge=1, le=20)
     timeout_seconds: int = Field(default=300, ge=1, le=86400)
@@ -484,6 +526,8 @@ def _masked_run(db: Session, mask: property_masking.PropertyMask, run: Any) -> A
     if model.get("sensitive_context") == "raw":
         # The model read sensitive values for a cleared caller; its words may quote them.
         masked["answer"] = RAW_ANSWER_HIDDEN
+    if history_hidden_for(run.get("policy_summary"), cleared=False):
+        masked["policy_summary"] = hide_history(run["policy_summary"])
     if isinstance(run.get("tool_calls"), list):
         masked["tool_calls"] = [_masked_call(db, mask, call) for call in run["tool_calls"]]
     if isinstance(run.get("tool_call"), dict):
@@ -694,6 +738,9 @@ def _invoke_agent(
         "denied_tools": denied_tools,
         "direct_mutations": 0,
     }
+    if body.history:
+        # Sent, and not read: the keyword selection answers the prompt alone (H4).
+        policy_summary["history"] = {"turns": 0, "sent": len(body.history), "used": False}
     run = AgentToolRun(
         id=uuid.uuid4().hex,
         agent_id=agent_id,
@@ -719,7 +766,10 @@ def _invoke_agent(
             db.rollback()
             raise HTTPException(status_code=409, detail="Agent invocation was cancelled or lost its execution lease before commit")
     db.commit()
-    result = {**_run_dict(run), "idempotent_replay": False}
+    result = {**_run_dict(run), "idempotent_replay": False, "history_used": False}
+    if body.history:
+        result["history_note"] = ("this agent answers with its keyword selection, which reads the prompt alone: "
+                                  "the history sent was not used")
     if llm_note is not None:
         result["llm"] = llm_note
     return result
@@ -810,10 +860,14 @@ def _invoke_with_model(db: Session, agent, cfg, body: InvokeRequest, *, principa
     ) if part)
     user = body.prompt + (("\n\nParameters: " + json.dumps(body.parameters, default=str)) if body.parameters else "")
     selected = sorted(allowed_tools if body.select is None else allowed_tools & set(body.select))
+    # The conversation so far (H4): words only, as user and assistant messages, oldest first.
+    history = [{"role": turn.role, "content": turn.content} for turn in body.history]
+    if history:
+        system += "\n\n" + HISTORY_NOTE
     outcome = model_gateway.run_tool_loop(
         db, principal, provider_id=provider.id, project_id=project_id,
         model_name=(cfg.model_name if cfg is not None else None), origin=f"agent {agent.id}",
-        messages=[{"role": "system", "content": system}, {"role": "user", "content": user}],
+        messages=[{"role": "system", "content": system}, *history, {"role": "user", "content": user}],
         tools=ontology_tools.openai_tools(selected),
         execute=lambda name, arguments: ontology_tools.execute(ctx, name, arguments),
         sensitive_context=sensitive_context,
@@ -856,6 +910,16 @@ def _invoke_with_model(db: Session, agent, cfg, body: InvokeRequest, *, principa
         "model": model_summary,
         "citations": outcome["citations"],
     }
+    if history:
+        # Kept with the run, bounded by the request's limits, so a trace shows it and a saved eval
+        # case can replay it. A caller cleared for sensitive values may have been shown them in an
+        # earlier answer, so in a project with sensitive properties their history reads hidden to
+        # anyone who is not cleared (`restricted`).
+        cleared = property_masking.can_view_sensitive(semantic_scope.effective_principal(principal))
+        policy_summary["history"] = {
+            "turns": len(history), "used": True, "chars": sum(len(turn["content"]) for turn in history),
+            "restricted": bool(cleared and not stored_mask.empty), "messages": history,
+        }
     run = AgentToolRun(
         id=uuid.uuid4().hex, agent_id=agent.id, project_id=project_id, prompt=body.prompt,
         tool_calls=tool_calls, proposed_actions=proposed_actions, retrieval=retrieval,
@@ -867,9 +931,34 @@ def _invoke_with_model(db: Session, agent, cfg, body: InvokeRequest, *, principa
                                   subject_type="agent", subject_id=agent.id,
                                   payload={"project_id": project_id, "tools_used": len(tool_calls), "run_id": run.id,
                                            "execution_job_id": None, "policy_summary": {
-                                               key: value for key, value in policy_summary.items() if key != "citations"}}))
+                                               key: (_history_counts(value) if key == "history" else value)
+                                               for key, value in policy_summary.items() if key != "citations"}}))
     db.commit()
-    return {**_run_dict(run), "idempotent_replay": False, "citations": outcome["citations"], "llm": {"used": True, **model_summary}}
+    return {**_run_dict(run), "idempotent_replay": False, "citations": outcome["citations"],
+            "llm": {"used": True, **model_summary}, "history_used": bool(history)}
+
+
+def _history_counts(history: Any) -> Any:
+    """A run's history without its words: the audit log keeps counts only."""
+    return {key: value for key, value in history.items() if key != "messages"} if isinstance(history, dict) else history
+
+
+HISTORY_HIDDEN = "[hidden: this conversation's earlier turns may quote sensitive values; only a cleared reader sees them]"
+
+
+def history_hidden_for(run_policy: Any, cleared: bool) -> bool:
+    """Whether a reader sees a run's stored history words as hidden."""
+    history = run_policy.get("history") if isinstance(run_policy, dict) else None
+    return isinstance(history, dict) and bool(history.get("restricted")) and not cleared
+
+
+def hide_history(policy: Dict[str, Any]) -> Dict[str, Any]:
+    """`policy_summary` with its history's words hidden (roles and counts kept)."""
+    history = policy.get("history")
+    if not isinstance(history, dict) or not isinstance(history.get("messages"), list):
+        return policy
+    messages = [{"role": item.get("role"), "content": HISTORY_HIDDEN} for item in history["messages"] if isinstance(item, dict)]
+    return {**policy, "history": {**history, "messages": messages}}
 
 
 def _task_graph_key(base: Optional[str], agent_id: str, group_id: str, stage: str) -> Optional[str]:

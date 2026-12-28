@@ -67,6 +67,17 @@ The first part was built by 04:50 UTC, well inside the eight hours, so the round
 | G4 | The action outbox status changes when an event is delivered or fails (it stays PENDING forever today), and model recordings join the project export and backup | small to medium |
 | G5 | Screens for G1 and G2: versions and release on the agent, feedback buttons and a trace link in Assist, a trace view, and "save as eval case" | medium |
 
+## Third part
+
+The first two parts went into one pull request while the day still had hours left, so the round takes four more items, none of which needs a migration.
+
+| # | Item | Size |
+| --- | --- | --- |
+| H1 | Agent versions and feedback join the project export, backup and restore; content-source ingest that calls an embedding model needs `execute`, as semantic search does | small |
+| H2 | A TypeScript client that compiles and runs, beside the Python one | medium |
+| H3 | Pipeline Builder's LLM Assist node asks a gateway provider per row, bounded and masked, instead of only the deterministic stand-in | medium |
+| H4 | Assist sends the conversation's earlier turns with each question, so a follow-up question works | medium |
+
 ## State
 
 | # | State | Where |
@@ -87,4 +98,8 @@ The first part was built by 04:50 UTC, well inside the eight hours, so the round
 | G3 | Done in part. Write-path unbounded reads 23 to 1; the one left is the asset-reliability report, which scores every active asset of its type, so bounding it would change what the report says. `link_count` in `POST /decision/evaluate`: 2,774 statements to 11 for 3,000 objects | `test_write_path_bounds_r18.py`, `test_decision_link_count_bounds.py`; GOAL_REPAIR R18 |
 | G4 | Done. An action's outbox row moves PENDING to DELIVERED (or DEAD_LETTER with the error) as its live webhook deliveries land or give up; `GET /actions/outbox/{id}`; model recordings are in the project export, backup and restore. Debezium, which reads the table from outside, is not tracked | `oms/app/action_outbox.py`; `test_action_outbox_delivery.py`, `test_model_recordings_snapshot.py`; GOAL_REPAIR R8 |
 | G5 | Done. ModelOps tab Agents (versions, release, compare, feedback by version, recent runs) and a run trace view with feedback and "save as eval case"; Assist answers get thumbs up and down and a Trace button; eval runs link to their version and each iteration's trace | `AgentVersionsPanel.tsx`, `AgentRunTrace.tsx`; `agent-versions.spec.ts` |
+| H1 | Done. Both new tables are in the export, backup, snapshot and restore lists; ingest that would embed refuses a caller without `execute` before anything is sent | `test_agent_versions_snapshot.py`, `test_content_source_ingest_execute.py` |
+| H2 | Done. `POST /osdk/generate-client` returns `typescript_client` (one file, built-in `fetch` only, typed objects, links, actions and functions); `tsc --strict` accepts it and Node runs it against the app in the test when both are installed | `oms/app/osdk_typescript_client.py`; `test_typescript_client.py` |
+| H3 | Done. `provider_id`, `model`, `prompt`, `max_rows` (1 to 500) on the node; one recorded gateway run per row; sensitive fields masked unless the provider allows them; a failing row gets an error column and the rest carry on; without a provider the node is the deterministic stand-in as before | `test_pipeline_llm_assist.py` |
+| H4 | Done. Invoke takes `history` (user and assistant turns only, at most 20 messages and 8,000 characters); Assist sends the last ten answered pairs that fit, says when older ones were left out, and has a New conversation button; the trace shows the turns used | `test_assist_history.py`, `assist-chat.spec.ts` |
 | E1, E2 | Waiting for Jeehoon | above |
