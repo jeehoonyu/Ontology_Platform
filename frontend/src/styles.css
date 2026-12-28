@@ -5954,6 +5954,28 @@ pre {
   gap: calc(2 * var(--space));
 }
 
+/* What the conversation sends with each question (H4), and New conversation: one short row that
+   does not grow, so the log keeps the dialog's room. */
+.assist-thread {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: calc(2 * var(--space));
+}
+
+.assist-thread .assist-note {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+}
+
+.assist-thread > button {
+  flex: none;
+  min-height: 0;
+  padding: 2px calc(2 * var(--space));
+  font-size: var(--font-size-small);
+}
+
 /* The global textarea's 150px floor left the conversation a strip; the field
    starts at about three lines and the log takes the rest of the dialog. */
 .assist-field textarea {

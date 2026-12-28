@@ -1,8 +1,8 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
 import { ThumbsDown, ThumbsUp } from "lucide-react";
 import {
-  decideApproval, invokeAgent, listPendingApprovals, rateAnswer, runApproved,
-  type AgentAnswer, type Citation, type ModelAgent,
+  decideApproval, HISTORY_MAX_CHARS, HISTORY_MAX_PAIRS, invokeAgent, listPendingApprovals, rateAnswer, runApproved,
+  type AgentAnswer, type Citation, type HistoryTurn, type ModelAgent,
 } from "../../api/assistApi";
 import type { JsonObject } from "../../types";
 import { hrefFor, hrefForResource, navigate, navigateHref } from "../../utils/navigation";
@@ -10,8 +10,9 @@ import { hrefFor, hrefForResource, navigate, navigateHref } from "../../utils/na
 /**
  * AIP Assist's chat mode (A5 of PLAN_AIP_ROUND_2026-12-25): one agent that answers through a model,
  * with this project's ontology tools, as the person who asks. Each Send is one turn of
- * `POST /aip/agents/{id}/invoke`; the server keeps no conversation, so the last few turns travel with it
- * as `parameters.conversation`, bounded. An answer shows its words, the objects, types, functions and
+ * `POST /aip/agents/{id}/invoke`; the server keeps no conversation, so the earlier questions and answers
+ * travel with it as `history` (H4): the last ten that fit 8,000 characters, the oldest left out first, with
+ * a note when any were, and New conversation starts again with none. An answer shows its words, the objects, types, functions and
  * approval requests it cites as links, and a card for each action it proposes. A proposal changes
  * nothing: it is a pending approval request, which a person who may decide it approves or rejects here,
  * and an approved one runs only when Run is pressed (`POST /actions/execute` with its approval).
@@ -21,10 +22,6 @@ import { hrefFor, hrefForResource, navigate, navigateHref } from "../../utils/na
 // kept in this tab's session storage because the route table names no param for a run.
 const TRACE_HANDOFF = "modelops.open-agent";
 const TRACE_HANDOFF_EVENT = "modelops:open-agent";
-
-// What travels with a turn: the last six turns, each cut to 1,500 characters.
-const EARLIER_TURNS = 6;
-const EARLIER_CHARS = 1500;
 
 interface Proposal {
   actionTypeId: string;
@@ -107,9 +104,30 @@ function typesOf(answer: AgentAnswer) {
   return { objectTypes, functions };
 }
 
-/** The earlier turns, as the model reads them beside the question. */
-function earlierOf(turns: Turn[]) {
-  return turns.slice(-EARLIER_TURNS).map((turn) => ({ role: turn.role, text: turn.text.slice(0, EARLIER_CHARS) }));
+/**
+ * The conversation so far, as the model reads it before the question: each question with the answer it
+ * got, whole, oldest first. Only the last `HISTORY_MAX_PAIRS` that fit `HISTORY_MAX_CHARS` are sent, the
+ * oldest left out first; `left` counts the answered questions left out. A question that failed is not
+ * in `turns` (it went back to the field), one still waiting has no answer yet, and an answer with no
+ * words is not sent (an empty message is refused), so none of them is sent.
+ */
+export function historyOf(turns: Turn[]): { history: HistoryTurn[]; left: number } {
+  const pairs: Array<[HistoryTurn, HistoryTurn]> = [];
+  turns.forEach((turn, index) => {
+    const next = turns[index + 1];
+    if (turn.role === "user" && next?.role === "assistant" && turn.text && next.text) {
+      pairs.push([{ role: "user", content: turn.text }, { role: "assistant", content: next.text }]);
+    }
+  });
+  const kept: Array<[HistoryTurn, HistoryTurn]> = [];
+  let chars = 0;
+  for (let at = pairs.length - 1; at >= 0 && kept.length < HISTORY_MAX_PAIRS; at -= 1) {
+    const size = pairs[at][0].content.length + pairs[at][1].content.length;
+    if (chars + size > HISTORY_MAX_CHARS) break;
+    chars += size;
+    kept.unshift(pairs[at]);
+  }
+  return { history: kept.flat(), left: pairs.length - kept.length };
 }
 
 export function AssistChat({ agent, onClose }: { agent: ModelAgent; onClose: () => void }) {
@@ -124,6 +142,8 @@ export function AssistChat({ agent, onClose }: { agent: ModelAgent; onClose: () 
   const [alert, setAlert] = useState("");
   // Approval requests a failed turn proposed before the model failed: they wait in Approvals.
   const [waiting, setWaiting] = useState<string[]>([]);
+  // How many earlier questions the last Send left out of the history it sent (H4).
+  const [left, setLeft] = useState(0);
 
   // Focus comes here when the field it replaced held it; a choice in the picker keeps focus on the picker.
   useEffect(() => {
@@ -149,13 +169,14 @@ export function AssistChat({ agent, onClose }: { agent: ModelAgent; onClose: () 
     setWaiting([]);
     if (pending) return;
     if (!prompt) { setSaid("Type a question, then Send."); field.current?.focus(); return; }
-    const earlier = earlierOf(turns);
+    const { history, left: cut } = historyOf(turns);
+    setLeft(cut);
     const asked = ++counter.current;
     setTurns((all) => [...all, { id: asked, role: "user", text: prompt }]);
     setDraft("");
     setPending(true);
     setSaid(`Asking ${agent.name}...`);
-    invokeAgent(agent.id, prompt, earlier).then((answer) => {
+    invokeAgent(agent.id, prompt, history).then((answer) => {
       const id = ++counter.current;
       const proposals: Proposal[] = (answer.proposed_actions ?? []).map((item) => ({
         actionTypeId: item.action_type_id, parameters: item.parameters ?? {}, approvalId: item.approval_request_id ?? null,
@@ -194,6 +215,17 @@ export function AssistChat({ agent, onClose }: { agent: ModelAgent; onClose: () 
       setAlert(`${agent.name} did not answer: ${problemOf(problem)}.`);
       setWaiting(waitingApprovalsOf(problem));
     });
+  }
+
+  /** Starts again: the turns go, and the next question is sent with no history. */
+  function restart() {
+    if (pending) return;
+    setTurns([]);
+    setLeft(0);
+    setAlert("");
+    setWaiting([]);
+    setSaid("New conversation. Earlier questions are no longer sent.");
+    field.current?.focus();
   }
 
   function decide(turnId: number, index: number, item: Proposal, decision: "APPROVED" | "REJECTED") {
@@ -267,6 +299,15 @@ export function AssistChat({ agent, onClose }: { agent: ModelAgent; onClose: () 
   return (
     <>
       <p id={sourceId} className="assist-source">{source}</p>
+      {turns.length ? (
+        <div className="assist-thread">
+          <p className="assist-note">
+            {left ? `${left === 1 ? "Your oldest question and its answer were" : `Your ${left} oldest questions and their answers were`} left out of what was last sent: ${agent.name} reads the last ${HISTORY_MAX_PAIRS} that fit ${HISTORY_MAX_CHARS.toLocaleString("en")} characters.`
+              : `${agent.name} reads this conversation's earlier questions and answers with each new one.`}
+          </p>
+          <button type="button" onClick={restart} disabled={pending}>New conversation</button>
+        </div>
+      ) : null}
       <div ref={log} className="assist-log" role="log" aria-label={`Conversation with ${agent.name}`} aria-busy={pending || undefined} tabIndex={0}>
         {turns.map((turn) => (turn.role === "user" ? (
           <div key={turn.id} className="assist-turn assist-turn-user">

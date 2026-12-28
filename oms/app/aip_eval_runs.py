@@ -3,7 +3,9 @@
 `POST /eval-suites/{id}/run` scores the keyword planner unless the suite's `criteria` says
 `mode: model`. Then each case runs `iterations` times through the agent's model path (the one
 `/aip/agents/{id}/invoke` and Assist use: `aip_agents._invoke_with_model`, which asks the model
-with the ontology tools), and is graded on what the agent did:
+with the ontology tools). A case may carry `history`, the earlier turns of a conversation
+({role: user|assistant, content}, bounded as an invoke's, H4), which the model reads before the
+prompt. Each case is graded on what the agent did:
 
   expect_tools             tools the model called (refused calls count: the model made them)
   forbid_tools             tools it must not call
@@ -139,6 +141,7 @@ def _validate_case(case: Any, index: int) -> None:
     select = case.get("select")
     if select is not None and (not isinstance(select, list) or not all(isinstance(item, str) for item in select)):
         raise _invalid(f"case {case_id}: select must be a list of tool names")
+    _case_history(case, case_id)
     graders = case.get("graders", [])
     if not isinstance(graders, list) or not all(isinstance(g, dict) and g.get("type") for g in graders):
         raise _invalid(f"case {case_id}: graders must be a list of objects with a type")
@@ -147,6 +150,29 @@ def _validate_case(case: Any, index: int) -> None:
             threshold = grader["threshold"]
             if isinstance(threshold, bool) or not isinstance(threshold, (int, float)) or not 1 <= threshold <= 5:
                 raise _invalid(f"case {case_id}: a judge's threshold is a score from 1 to 5")
+
+
+def _case_history(case: Dict[str, Any], case_id: Any) -> List[Any]:
+    """A case's earlier turns (H4), checked as an invoke's `history` is: user and assistant words
+    only, at most `aip_agents.HISTORY_MAX_TURNS` messages and `HISTORY_MAX_CHARS` characters."""
+    from pydantic import ValidationError
+
+    from . import aip_agents
+
+    history = case.get("history")
+    if history is None:
+        return []
+    if not isinstance(history, list):
+        raise _invalid(f"case {case_id}: history must be a list of {{role, content}} turns")
+    try:
+        return aip_agents.check_history([aip_agents.HistoryTurn.model_validate(item) for item in history])
+    except ValidationError as exc:
+        problem = exc.errors()[0]
+        where = ".".join(str(part) for part in problem.get("loc") or ())
+        raise _invalid(f"case {case_id}: each history turn is {{role: user|assistant, content}} with words only"
+                       + (f" ({where}: {problem.get('msg')})" if where else f" ({problem.get('msg')})"))
+    except ValueError as exc:
+        raise _invalid(f"case {case_id}: {exc}")
 
 
 def _is_judge(grader: Any) -> bool:
@@ -539,7 +565,7 @@ def run_model_suite(db: Session, suite: models.EvalSuite, agent: models.AgentDef
         for number in range(1, run_settings["iterations"] + 1):
             sandbox = ontology_tools.EvalSandbox(run_id=run_id)
             body = aip_agents.InvokeRequest(prompt=case["prompt"], parameters=case.get("parameters") or {},
-                                            select=case.get("select"))
+                                            select=case.get("select"), history=case.get("history") or [])
             out, error = None, None
             try:
                 out = aip_agents._invoke_with_model(db, agent, cfg, body, principal=principal, provider=provider,

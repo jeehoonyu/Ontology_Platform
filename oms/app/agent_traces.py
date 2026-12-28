@@ -17,7 +17,7 @@ error texts for a reader without `view_sensitive`.
 `POST /aip/agents/runs/{run_id}/eval-case` appends a model-mode case built from a model run to an
 eval suite of the run's project and agent: its prompt, the tools it called (`expect_tools`), its
 proposals (`expect_proposed_action`), optionally its tool arguments (`expect_tool_args`) and
-answer phrases, and `citations_from_tools: true`. It is built from what the caller reads, so a run
+answer phrases, `citations_from_tools: true`, and the earlier turns the run's model read (`history`, H4). It is built from what the caller reads, so a run
 whose prompt, proposals or chosen arguments read as masked (`***`) is refused: a case of masked
 values would test for `***`.
 """
@@ -159,9 +159,12 @@ def _hide_parameters(parameters: Any) -> Any:
 def _reader(db: Session, principal: Principal, run: aip_agents.AgentToolRun):
     """The reader's mask, and whether this run's raw-context parts are hidden from them."""
     mask = property_masking.for_principal(db, principal, project_ids=[run.project_id])
-    cleared = property_masking.can_view_sensitive(semantic_scope.effective_principal(principal))
-    hidden = _model(run).get("sensitive_context") == "raw" and not cleared
+    hidden = _model(run).get("sensitive_context") == "raw" and not _cleared(principal)
     return mask, hidden
+
+
+def _cleared(principal: Principal) -> bool:
+    return property_masking.can_view_sensitive(semantic_scope.effective_principal(principal))
 
 
 def _proposal_view(item: Dict[str, Any], hidden: bool) -> Dict[str, Any]:
@@ -221,6 +224,18 @@ def build_trace(db: Session, principal: Principal, run: aip_agents.AgentToolRun)
     if not is_model:
         first_input = next((call.get("input") for call in calls if isinstance(call.get("input"), dict)), {})
         request["parameters"] = first_input.get("parameters") or {}
+    # The earlier turns the model read before the prompt (H4); a keyword run reads none.
+    policy = run.policy_summary if isinstance(run.policy_summary, dict) else {}
+    history = policy.get("history") if isinstance(policy.get("history"), dict) else {}
+    request["history_turns"] = int(history.get("turns") or 0)
+    if history.get("sent") and not history.get("used"):
+        request["history_ignored"] = int(history["sent"])
+    if request["history_turns"]:
+        request["history_chars"] = history.get("chars")
+        if aip_agents.history_hidden_for(policy, _cleared(principal)):
+            policy = aip_agents.hide_history(policy)
+        request["history"] = [item for item in (policy.get("history") or {}).get("messages") or []
+                              if isinstance(item, dict)]
 
     # Model rounds, from the gateway run's trace.
     round_entries: List[Dict[str, Any]] = []
@@ -471,6 +486,14 @@ def build_case(db: Session, principal: Principal, run: aip_agents.AgentToolRun, 
     if _has_mask(run.prompt):
         masked.append("prompt")
     case: Dict[str, Any] = {"id": case_id, "prompt": run.prompt}
+    # The earlier turns the model read (H4), so the case asks the same question in the same conversation.
+    history = trace["request"].get("history") or []
+    if history:
+        # A `***` the model was shown is context, not an expectation, so it stays; words hidden from
+        # this reader cannot be copied.
+        if any(item.get("content") == aip_agents.HISTORY_HIDDEN for item in history):
+            masked.append("history")
+        case["history"] = [{"role": item.get("role"), "content": item.get("content")} for item in history]
     calls = [step for step in trace["steps"] if step["kind"] == "tool_call" and not step["is_error"]]
     if expect.tools:
         names: List[str] = []
