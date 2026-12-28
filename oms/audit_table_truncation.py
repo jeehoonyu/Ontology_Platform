@@ -1355,6 +1355,10 @@ WINDOWS: Dict[str, Dict[str, Any]] = {
         "claims": ["request:api/assistApi.ts::listPendingApprovals::GET /approvals::limit"],
         "screen": "components/shell/AssistChat.tsx",
         "state": {"na": "read only to learn whether the caller may decide the proposals the turn just made, the newest pending approvals; no row of the list is drawn"}},
+    "pipeline-llm-error-text": {
+        "claims": ["cap:pipeline_builder_ops._gateway_error_text::message[:500]"],
+        "screen": "workspaces/PipelineBuilder.tsx",
+        "state": {"na": "the first 500 characters of one model error, written into one cell of a row the LLM Assist node could not fill; it is a message, not a list of rows, and the gateway run keeps the whole error"}},
     "agent-default-provider": {
         "claims": ["cap:aip_agents._agent_provider::.limit(50)"],
         "screen": "components/shell/AssistChat.tsx",
