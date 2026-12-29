@@ -26,6 +26,7 @@ them. `execute` never raises for a tool's own failure: it returns `{"error": ...
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import time
 import uuid
@@ -715,7 +716,13 @@ def _propose_action(ctx: ToolContext, args: Dict[str, Any]) -> Dict[str, Any]:
 
 def _sandbox_proposal(ctx: ToolContext, action: Any, project: str, parameters: Dict[str, Any],
                       reason: str) -> Dict[str, Any]:
-    sandbox_id = f"sandbox_{uuid.uuid4().hex}"
+    # The id is made from what was proposed and its place among the sandbox's proposals, not
+    # drawn at random: the model reads it back in the tool result, so a random id would make
+    # the next request differ from a recorded one and a replay of the run miss (E1 finding).
+    # Within one sandbox (one eval iteration) the ordinal keeps two equal proposals apart.
+    sandbox_id = "sandbox_" + hashlib.sha256(json.dumps(
+        [len(ctx.sandbox.proposals), action.id, project, parameters, reason],
+        sort_keys=True, default=str).encode("utf-8")).hexdigest()[:32]
     ctx.sandbox.proposals.append({"sandbox_proposal_id": sandbox_id, "action_type_id": action.id,
                                   "project_id": project, "parameters": parameters, "reason": reason})
     return {"sandbox_proposal_id": sandbox_id, "approval_request_id": None, "status": "SANDBOXED",
