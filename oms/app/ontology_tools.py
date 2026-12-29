@@ -49,6 +49,10 @@ AGG_OPS = ("count", "sum", "avg", "min", "max")
 
 # Rows a filter other than plain equality reads before it stops (`scan_truncated` says so).
 SCAN_MAX = 20_000
+# A small model asks get_object for a name ("Foxtrot") as if it were an id (E1 of
+# PLAN_EVALS_ROUND_2026-12-28); the refusal says how to find an object by a property.
+NOT_FOUND_HINT = ("object_id is an object's id, as search_objects returns it. To find an object by a property, "
+                  'call search_objects with filters such as {"name": {"contains": "..."}}.')
 SEEDS_MAX = 50          # search_around: objects it starts from
 LINKS_MAX = 2_000       # search_around: links it follows before it stops (`links_truncated`)
 LINKED_FROM_MAX = 5     # search_around: start ids named on each linked object
@@ -69,6 +73,9 @@ TOOL_DEFINITIONS: List[Dict[str, Any]] = [
                 "object_type_id": {"type": "string", "description": "The object type to search. Omit to list types."},
                 "filters": _FILTERS_SCHEMA,
                 "limit": {"type": "integer", "minimum": 1, "maximum": SEARCH_LIMIT_MAX, "default": SEARCH_LIMIT_DEFAULT},
+                "order_by": {"type": "string", "description": ("A property to sort by, highest first when it starts "
+                                                               "with '-': order_by '-revenue' with limit 1 finds the "
+                                                               "object with the highest revenue.")},
                 "project_id": {"type": "string", "description": "Confine the search to one project."},
             },
             "additionalProperties": False,
@@ -271,6 +278,8 @@ def _object_type(ctx: ToolContext, object_type_id: Any) -> tuple:
 def _limit(value: Any) -> int:
     if value is None:
         return SEARCH_LIMIT_DEFAULT
+    if isinstance(value, str) and value.strip().isdigit():
+        value = int(value.strip())  # "50": a small model's limit, written as text (E1)
     if isinstance(value, bool) or not isinstance(value, (int, float)) or value != int(value):
         raise ToolRefused(422, "limit must be a whole number")
     return max(1, min(int(value), SEARCH_LIMIT_MAX))
@@ -300,11 +309,17 @@ def _predicates(ctx: ToolContext, object_type: Any, filters: Any) -> List[ontolo
 
     if filters is None:
         return []
+    schema = object_writes.resolved_schema(ctx.db, object_type)
+    try:
+        # Rewritten into the documented shape first (E1), so the mask is checked on the
+        # properties the filter really names.
+        filters, _ = ontology_tool_filters.normalize(filters, schema)
+    except ontology_tool_filters.FilterError as exc:
+        raise ToolRefused(422, exc.message, **({"field": exc.field} if exc.field else {})) from exc
     if isinstance(filters, dict):
         _refuse_masked(ctx, object_type.id, {"filter": property_masking.filter_fields(filters)})
     try:
-        return ontology_tool_filters.parse(filters, object_writes.resolved_schema(ctx.db, object_type),
-                                           runtime._schema_type)
+        return ontology_tool_filters.parse(filters, schema, runtime._schema_type)
     except ontology_tool_filters.FilterError as exc:
         raise ToolRefused(422, exc.message, **({"field": exc.field} if exc.field else {})) from exc
 
@@ -336,6 +351,76 @@ def _matching_rows(ctx: ToolContext, object_type: Any, project: str,
     finally:
         stream.close()
     return matched, total, {"scanned": scanned, "scan_truncated": truncated}
+
+
+def _order_by(ctx: ToolContext, object_type: Any, value: Any) -> Optional[tuple]:
+    """`(property, descending)` for `order_by`, or None. Takes `"revenue"`, `"-revenue"` or
+    `{"property": "revenue", "direction": "desc"}`. A masked property is refused like a masked
+    filter: sorted rows would give its values' order away. Added for E1 of
+    PLAN_EVALS_ROUND_2026-12-28: with no way to sort, no model could say which object has the
+    highest value."""
+    if value is None or value == "":
+        return None
+    if isinstance(value, dict):
+        field = value.get("property") or value.get("field") or value.get("name")
+        descending = str(value.get("direction") or "asc").lower() in {"desc", "descending"}
+    elif isinstance(value, str):
+        field, descending = (value[1:], True) if value.startswith("-") else (value, False)
+        if " " in field.strip():  # "revenue desc"
+            field, _, direction = field.strip().partition(" ")
+            descending = descending or direction.strip().lower() in {"desc", "descending"}
+    else:
+        raise ToolRefused(422, "order_by must be a property name, '-' before it for highest first")
+    if not isinstance(field, str) or not field.strip():
+        raise ToolRefused(422, "order_by needs a property name")
+    field = field.strip()
+    from . import object_writes
+
+    if field not in object_writes.resolved_schema(ctx.db, object_type):
+        raise ToolRefused(422, f"order_by: '{object_type.id}' has no property '{field}'", field=field)
+    _refuse_masked(ctx, object_type.id, {"order_by": [field]})
+    return field, descending
+
+
+def _sort_key(value: Any) -> tuple:
+    """Numbers before strings, each in their own order; anything else (missing too) last."""
+    if isinstance(value, bool):
+        return (2, 0, "")
+    if isinstance(value, (int, float)):
+        return (0, value, "")
+    if isinstance(value, str):
+        return (1, 0, value)
+    return (2, 0, "")
+
+
+def _ordered_rows(ctx: ToolContext, object_type: Any, project: str, predicates: List[ontology_tool_filters.Predicate],
+                  limit: int, field: str, descending: bool) -> tuple:
+    """The first `limit` matching rows by `field`: every match is read (at most SCAN_MAX rows)
+    and sorted here, missing values last whichever the direction."""
+    equal, rest = ontology_tool_filters.equality_part(predicates)
+    instance_projects = semantic_scope.instance_projects(object_type, project)
+    present: List[Any] = []
+    absent: List[Any] = []
+    scanned = 0
+    truncated = False
+    stream = runtime._logic_object_stream(ctx.db, object_type.id, equal, project_id=instance_projects)
+    try:
+        for row in stream:
+            if scanned >= SCAN_MAX:
+                truncated = True
+                break
+            scanned += 1
+            if rest and not ontology_tool_filters.matches(row.properties, rest):
+                continue
+            value = (row.properties or {}).get(field)
+            (absent if _sort_key(value)[0] == 2 else present).append(row)
+    finally:
+        stream.close()
+    # By id first; the sort by value is stable in either direction, so ties stay in id order.
+    present.sort(key=lambda row: row.id)
+    present.sort(key=lambda row: _sort_key((row.properties or {}).get(field)), reverse=descending)
+    ordered = present + sorted(absent, key=lambda row: row.id)
+    return ordered[:limit], len(ordered), {"scanned": scanned, "scan_truncated": truncated}
 
 
 # ---------------------------------------------------------------------------
@@ -390,10 +475,17 @@ def _search_objects(ctx: ToolContext, args: Dict[str, Any]) -> Dict[str, Any]:
     if args.get("project_id") and str(args["project_id"]) != project:
         raise ToolRefused(404, f"object type '{object_type.id}' not found")
     predicates = _predicates(ctx, object_type, args.get("filters"))
-    rows, total, scan = _matching_rows(ctx, object_type, project, predicates, _limit(args.get("limit")))
+    order = _order_by(ctx, object_type, args.get("order_by"))
+    limit = _limit(args.get("limit"))
+    if order is None:
+        rows, total, scan = _matching_rows(ctx, object_type, project, predicates, limit)
+    else:
+        rows, total, scan = _ordered_rows(ctx, object_type, project, predicates, limit, *order)
     result = {"object_type_id": object_type.id, "project_id": project, "count": total, "returned": len(rows),
               "rows": [{"id": row.id, "properties": ctx.mask.properties(object_type.id, row.properties or {})}
                        for row in rows]}
+    if order is not None:
+        result["order_by"] = ("-" if order[1] else "") + order[0]
     if scan is not None and scan["scan_truncated"]:
         # The count is of the first SCAN_MAX rows read, not the type.
         result.update(scan)
@@ -406,19 +498,19 @@ def _get_object(ctx: ToolContext, args: Dict[str, Any]) -> Dict[str, Any]:
         raise ToolRefused(422, "object_id is required")
     obj = ctx.db.get(models.ObjectInstance, object_id)
     if obj is None:
-        raise ToolRefused(404, f"object '{object_id}' not found")
+        raise ToolRefused(404, f"object '{object_id}' not found", hint=NOT_FOUND_HINT)
     project = obj.project_id
     try:
         ctx.check(project, "view")
     except ToolRefused:
-        raise ToolRefused(404, f"object '{object_id}' not found")
+        raise ToolRefused(404, f"object '{object_id}' not found", hint=NOT_FOUND_HINT)
     if ctx.object_types is not None and obj.object_type_id not in ctx.object_types:
-        raise ToolRefused(404, f"object '{object_id}' not found")
+        raise ToolRefused(404, f"object '{object_id}' not found", hint=NOT_FOUND_HINT)
     object_type = session_pins.get(ctx.db, models.ObjectType, obj.object_type_id)
     if object_type is None or object_type.project_id != obj.project_id:
         raise ToolRefused(409, "object has an invalid cross-project type reference")
     if args.get("object_type_id") and args["object_type_id"] != obj.object_type_id:
-        raise ToolRefused(404, f"object '{object_id}' not found")
+        raise ToolRefused(404, f"object '{object_id}' not found", hint=NOT_FOUND_HINT)
     return {"id": obj.id, "object_type_id": obj.object_type_id, "project_id": project,
             "properties": ctx.mask.properties(obj.object_type_id, obj.properties or {}),
             "updated_at": obj.updated_at}
@@ -767,19 +859,36 @@ def citations(name: str, result: Dict[str, Any]) -> List[Dict[str, str]]:
     return found
 
 
+def _action_called_by_name(ctx: ToolContext, name: str, arguments: Any) -> Optional[Dict[str, Any]]:
+    """`propose_action`'s arguments when a model calls an action type it may propose by the
+    action type's name, as if it were a tool; else None. Every small model in the first real-model
+    eval did this (E1 of PLAN_EVALS_ROUND_2026-12-28), and a refusal that told them how to propose
+    did not help: they answered with the call written out instead. The call means one thing, and
+    it is read as that proposal, with every check `propose_action` makes; it still only opens an
+    approval request (or, in an eval, records a sandboxed proposal). Its parameters are the
+    call's `parameters` when it gives them, else its arguments, less `reason` and the ids a model
+    adds by habit."""
+    if name in TOOL_NAMES or not isinstance(arguments, dict) or name not in (ctx.action_types or set()):
+        return None
+    if ctx.allowed_tools is not None and "propose_action" not in ctx.allowed_tools:
+        return None
+    given = arguments.get("parameters")
+    if isinstance(given, dict):
+        parameters = given
+    else:
+        parameters = {key: value for key, value in arguments.items()
+                      if key not in {"reason", "action_type_id", "object_type_id", "parameters"}}
+    proposal: Dict[str, Any] = {"action_type_id": name, "parameters": parameters}
+    if isinstance(arguments.get("reason"), str):
+        proposal["reason"] = arguments["reason"]
+    return proposal
+
+
 def _unknown_tool(ctx: ToolContext, name: str) -> Dict[str, Any]:
-    """The refusal of a call to a tool that is not offered, saying what to call instead. Small
-    models call an action type by its name as if it were a tool (E1 of
-    PLAN_EVALS_ROUND_2026-12-28); the refusal tells them to propose it, and how."""
+    """The refusal of a call to a tool that is not offered, with the tools that are, so a model can
+    correct itself (E1 of PLAN_EVALS_ROUND_2026-12-28)."""
     offered = sorted(ctx.allowed_tools if ctx.allowed_tools is not None else TOOL_NAMES)
-    result: Dict[str, Any] = {"error": f"unknown tool '{name}'", "status": 404, "tools": offered}
-    if name in (ctx.action_types or set()) and "propose_action" in offered:
-        action = ctx.db.get(models.ActionType, name)
-        if action is not None:
-            result["error"] = (f"'{name}' is an action type, not a tool. To suggest it, call propose_action with "
-                               f"action_type_id '{name}' and its parameters.")
-            result["propose_action"] = {"action_type_id": name, "parameters": action_parameter_hints(action)}
-    return result
+    return {"error": f"unknown tool '{name}'", "status": 404, "tools": offered}
 
 
 def action_parameter_hints(action: Any) -> Dict[str, str]:
@@ -794,6 +903,17 @@ def action_parameter_hints(action: Any) -> Dict[str, str]:
 def execute(ctx: ToolContext, name: str, arguments: Any) -> Dict[str, Any]:
     """Run one tool as `ctx` says. Returns `{"result", "citations", "is_error"}` and never raises
     for the tool's own refusal; an unknown tool name is a refusal too."""
+    proposal = _action_called_by_name(ctx, name, arguments)
+    if proposal is not None:
+        outcome = execute(ctx, "propose_action", proposal)
+        if isinstance(outcome["result"], dict):
+            outcome["result"] = {**outcome["result"], "called_as": name, "read_as": "propose_action"}
+            if outcome["is_error"]:
+                action = ctx.db.get(models.ActionType, name)
+                if action is not None:  # how to call it, for the model's next try
+                    outcome["result"]["propose_action"] = {"action_type_id": name,
+                                                           "parameters": action_parameter_hints(action)}
+        return outcome
     if name not in TOOL_NAMES or (ctx.allowed_tools is not None and name not in ctx.allowed_tools):
         return {"result": _unknown_tool(ctx, name), "citations": [], "is_error": True}
     if not isinstance(arguments, dict):

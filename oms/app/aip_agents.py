@@ -907,6 +907,10 @@ def _invoke_with_model(db: Session, agent, cfg, body: InvokeRequest, *, principa
     denied = 0
     for call in outcome["tool_calls"]:
         result = call["result"]
+        # An action type called by its name was run as propose_action (E1): recorded as that.
+        called_as = result.get("called_as") if isinstance(result, dict) and result.get("read_as") == "propose_action" else None
+        if called_as:
+            call = {**call, "name": "propose_action"}
         if call["is_error"]:
             decision = "DENIED" if result.get("status") in (403, 429) or call.get("skipped") else "ERROR"
             denied += decision == "DENIED"
@@ -923,7 +927,8 @@ def _invoke_with_model(db: Session, agent, cfg, body: InvokeRequest, *, principa
         # Stored with filter values, group keys and aggregate values on sensitive properties
         # masked; rows and properties are masked for each reader when read.
         tool_calls.append(_masked_model_call(stored_mask, {
-            "tool": call["name"], "type": "model_tool", "tool_call_id": call["id"],
+            "tool": call["name"], **({"called_as": called_as} if called_as else {}),
+            "type": "model_tool", "tool_call_id": call["id"],
             "input": call["arguments"], "output": result, "citations": call["citations"],
             "policy_decision": decision, "approval_gate": decision == "APPROVAL_REQUIRED",
             "duration_ms": call["duration_ms"],

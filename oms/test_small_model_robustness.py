@@ -5,9 +5,15 @@ does. A fake OpenAI-compatible server on 127.0.0.1 replays those replies here:
 
 - a reply whose whole text is a tool call (`{"name": ..., "parameters": {...}}`, bare or in a
   fenced block) runs as that call; a JSON answer of another shape stays the answer;
-- a call to an action type by its name, as if it were a tool, is refused with the way to
-  propose it (`propose_action`, its action type id and its parameters), and a model that reads
-  the refusal and proposes properly gets its proposal;
+- a call to an action type by its name, as if it were a tool, is read as `propose_action` of
+  that action type (recorded as propose_action, with `called_as`); wrong parameters are refused
+  by propose_action's own checks, with the parameters the action takes;
+- filters in the shapes small models write (a JSON string, operator first) are read as the
+  documented shape, and checked against the mask after that, so a masked property is refused
+  however it is written; a limit written as text is read as a number;
+- search_objects sorts with `order_by` ("-revenue": highest first), never by a masked property;
+- get_object's refusal says how to find an object by a property, the same for a missing object
+  as for one the caller may not see;
 - the system message lists each action type the agent may propose with its parameters;
 - semantic_search is offered only where the project has an embedding model, for an agent and for
   a Logic block's `tools: true`.
@@ -33,7 +39,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 from app.main import app  # noqa: E402
 from app import model_recordings  # noqa: E402
 
-client = TestClient(app)
+client = TestClient(app, base_url="http://localhost")  # /mcp answers only allowed hosts
 passed = 0
 
 
@@ -74,6 +80,10 @@ def reply(body):
         if len(results) == 1:  # it reads the refusal and proposes as told
             return call("propose_action", {"action_type_id": "flag_customer", "parameters": {"customer_id": "cust-1"}})
         return text("Proposed flagging Customer Bravo [cust-1].")
+    if user.startswith("Flag Charlie"):
+        if not results:  # the action type called natively by its name, with the right parameter
+            return call("flag_customer", {"object_type_id": "customer", "parameters": {"customer_id": "cust-2"}})
+        return text("Proposed flagging Customer Charlie [cust-2].")
     if user.startswith("Count fenced"):
         if not results:
             return text('```json\n{"name": "aggregate", "arguments": {"object_type_id": "customer"}}\n```')
@@ -118,11 +128,16 @@ for answer in ('{"name": "Customer Alpha", "tier": "gold"}', 'The call would be 
 # --- fixture ----------------------------------------------------------------------------------
 ok(client.post("/tenancy/organizations", json={"id": "sm-org", "display_name": "Small model"}), "organization", 201)
 ok(client.post("/tenancy/projects", json={"id": "small", "organization_id": "sm-org", "display_name": "Small"}), "project", 201)
-ok(client.post("/object-types", json={"id": "customer", "display_name": "Customer", "project_id": "small",
-                                      "properties": {"name": {"type": "string"}, "tier": {"type": "string"}}}), "type")
+ok(client.post("/object-types", json={"id": "customer", "display_name": "Customer", "project_id": "small", "properties": {
+    "name": {"type": "string"}, "tier": {"type": "string"}, "revenue": {"type": "number"},
+    "salary": {"type": "number", "sensitive": True}}}), "type")
+REVENUE = {"Alpha": 120, "Bravo": 45, "Charlie": 310}
 for index, name in enumerate(["Alpha", "Bravo", "Charlie"]):
     ok(client.post("/objects", json={"id": f"cust-{index}", "project_id": "small", "object_type_id": "customer",
-                                     "properties": {"name": f"Customer {name}", "tier": "gold"}}), f"customer {index}")
+                                     "properties": {"name": f"Customer {name}", "tier": "gold" if index != 1 else "silver",
+                                                    "revenue": REVENUE[name], "salary": 1000 + index}}), f"customer {index}")
+ok(client.post("/objects", json={"id": "cust-x", "project_id": "small", "object_type_id": "customer",
+                                 "properties": {"name": "Customer X", "tier": "silver"}}), "a customer with no revenue")
 ok(client.post("/action-types", json={
     "id": "flag_customer", "display_name": "Flag customer for review", "project_id": "small",
     "parameters": {"customer_id": {"type": "string", "required": True}, "note": {"type": "string"}},
@@ -142,7 +157,7 @@ def invoke(prompt):
     return ok(client.post("/aip/agents/analyst/invoke", json={"prompt": prompt}), f"invoke {prompt!r}")
 
 
-# --- 1. an action type called by name, as text: refused with the way, then proposed --------------
+# --- 1. an action type called by name: read as propose_action ------------------------------------
 out = invoke("Flag Bravo for review")
 first = Fake.requests[0]
 system = first["messages"][0]["content"]
@@ -152,15 +167,22 @@ offered = sorted(tool["function"]["name"] for tool in first["tools"])
 check("semantic_search" not in offered and "propose_action" in offered,
       "no embedding model: semantic_search is not offered", offered)
 refusal = json.loads(tool_results(Fake.requests[1])[0])
-check(refusal["status"] == 404 and "is an action type, not a tool" in refusal["error"]
+check(refusal["status"] == 422 and refusal["read_as"] == "propose_action" and refusal["called_as"] == "flag_customer"
+      and refusal["validation_errors"] == ["Missing required parameter 'customer_id'"]
       and refusal["propose_action"] == {"action_type_id": "flag_customer",
-                                        "parameters": {"customer_id": "string, required", "note": "string"}}
-      and "propose_action" in refusal["tools"], "the refusal says how to propose the action", refusal)
-names = [c["tool"] for c in out["tool_calls"]]
-check(names == ["flag_customer", "propose_action"], "the text call ran, then the proper proposal", out["tool_calls"])
-check(out["tool_calls"][0]["policy_decision"] in ("ERROR", "DENIED") and out["proposed_actions"][0]["parameters"] == {"customer_id": "cust-1"}
-      and out["proposed_actions"][0]["approval_request_id"], "the proposal opened its approval request", out["proposed_actions"])
+                                        "parameters": {"customer_id": "string, required", "note": "string"}},
+      "a guessed parameter is refused by propose_action's checks, with the parameters it takes", refusal)
+check([c["tool"] for c in out["tool_calls"]] == ["propose_action", "propose_action"]
+      and out["tool_calls"][0]["called_as"] == "flag_customer" and "called_as" not in out["tool_calls"][1],
+      "both calls are recorded as propose_action, the first with the name it was called by", out["tool_calls"])
+check(len(out["proposed_actions"]) == 1 and out["proposed_actions"][0]["parameters"] == {"customer_id": "cust-1"}
+      and out["proposed_actions"][0]["approval_request_id"], "the proper proposal opened its approval request", out["proposed_actions"])
 check(out["answer"] == "Proposed flagging Customer Bravo [cust-1].", "the final answer is the model's text", out["answer"])
+out = invoke("Flag Charlie for review")
+check([c["tool"] for c in out["tool_calls"]] == ["propose_action"] and out["tool_calls"][0]["called_as"] == "flag_customer"
+      and out["proposed_actions"][0]["parameters"] == {"customer_id": "cust-2"}
+      and out["proposed_actions"][0]["approval_request_id"] and out["proposed_actions"][0]["policy_decision"] == "APPROVAL_REQUIRED",
+      "a native call by the action's name, its parameters wrapped, opens the approval request", out)
 
 # --- 2. a call in a fenced block runs; a JSON answer of another shape is the answer ---------------
 out = invoke("Count fenced customers")
@@ -170,7 +192,7 @@ out = invoke("Describe Alpha")
 check(out["tool_calls"] == [] and out["answer"] == '{"name": "Customer Alpha", "tier": "gold"}' and len(Fake.requests) == 1,
       "a JSON answer that is not a call is the answer, asked once", out)
 
-# --- 3. an unknown tool that is no action type: the plain refusal, with the tools offered ----------
+# --- 3. an unknown tool: the refusal lists the tools; no action type is read without propose_action --
 from app import ontology_tools  # noqa: E402
 from app.database import SessionLocal  # noqa: E402
 
@@ -178,11 +200,75 @@ with SessionLocal() as db:
     ctx = ontology_tools.ToolContext(db=db, principal=None, mask=None, projects={"small"}, action_types={"flag_customer"},
                                      allowed_tools={"search_objects", "get_object"}, origin="test")
     plain = ontology_tools.execute(ctx, "delete_everything", {})
-    proposing_off = ontology_tools.execute(ctx, "flag_customer", {})
+    proposing_off = ontology_tools.execute(ctx, "flag_customer", {"customer_id": "cust-1"})
 check(plain["is_error"] and plain["result"] == {"error": "unknown tool 'delete_everything'", "status": 404,
                                                 "tools": ["get_object", "search_objects"]}, "an unknown tool lists the tools", plain)
-check("propose_action" not in proposing_off["result"], "no way to propose is suggested when propose_action is not offered",
-      proposing_off)
+check(proposing_off["result"] == {"error": "unknown tool 'flag_customer'", "status": 404, "tools": ["get_object", "search_objects"]},
+      "without propose_action, an action type's name is just an unknown tool", proposing_off)
+
+# --- filters, order and lookups, through /mcp as a reader without view_sensitive ---------------------
+ok(client.post("/admin/service-accounts", json={"id": "sm-bot", "display_name": "Small bot", "organization_id": "sm-org"}),
+   "service account", 201)
+READER = ok(client.post("/admin/tokens", json={"principal_type": "service_account", "principal_id": "sm-bot",
+                                               "scopes": ["project:small:view"]}), "reader token", 201)["token"]
+OUTSIDER = ok(client.post("/admin/tokens", json={"principal_type": "service_account", "principal_id": "sm-bot",
+                                                 "scopes": ["project:elsewhere:view"]}), "outsider token", 201)["token"]
+counter = {"id": 0}
+
+
+def mcp(name, arguments, bearer=READER):
+    counter["id"] += 1
+    reply = ok(client.post("/mcp", json={"jsonrpc": "2.0", "id": counter["id"], "method": "tools/call",
+                                         "params": {"name": name, "arguments": arguments}},
+                           headers={"Authorization": f"Bearer {bearer}"}), f"tools/call {name}")
+    return reply["result"]["isError"], reply["result"]["structuredContent"]
+
+
+os.environ["AUTH_MODE"] = "oidc"
+try:
+    def gold(filters, label):
+        error, content = mcp("search_objects", {"object_type_id": "customer", "filters": filters})
+        check(not error and sorted(r["id"] for r in content["rows"]) == ["cust-0", "cust-2"], label, content)
+
+    gold({"tier": "gold"}, "the documented shape")
+    gold('{"tier": "gold"}', "a JSON string of the filters")
+    gold({"eq": {"tier": "gold"}}, "operator first")
+    gold({"eq": {"name": "tier", "value": "gold"}}, "operator first, the property named by a key")
+    gold({"eq": {"tier": "gold"}, "name": {"contains": "customer"}}, "operator first beside the documented shape")
+    error, content = mcp("search_objects", {"object_type_id": "customer", "filters": {"gt": {"revenue": 100}}, "limit": "50"})
+    check(not error and sorted(r["id"] for r in content["rows"]) == ["cust-0", "cust-2"], "gt first, and a limit as text", content)
+    for shape in ({"salary": {"gt": 1000}}, {"gt": {"salary": 1000}}, {"gt": {"name": "salary", "value": 1000}},
+                  '{"salary": 1001}'):
+        error, content = mcp("search_objects", {"object_type_id": "customer", "filters": shape})
+        check(error and content["status"] == 403 and content["fields"] == ["salary"],
+              "a masked property is refused however the filter is written", {"shape": shape, "content": content})
+    error, content = mcp("search_objects", {"object_type_id": "customer", "filters": {"eq": {"tier": "gold"}, "tier": "silver"}})
+    check(error and content["status"] == 422 and "given twice" in content["error"], "a condition given twice is refused", content)
+
+    error, content = mcp("search_objects", {"object_type_id": "customer", "order_by": "-revenue", "limit": 1})
+    check(not error and [r["id"] for r in content["rows"]] == ["cust-2"] and content["count"] == 4
+          and content["order_by"] == "-revenue", "order_by -revenue, limit 1: the highest revenue", content)
+    error, content = mcp("search_objects", {"object_type_id": "customer", "order_by": "revenue"})
+    check(not error and [r["id"] for r in content["rows"]] == ["cust-1", "cust-0", "cust-2", "cust-x"],
+          "ascending, the object with no revenue last", content)
+    error, content = mcp("search_objects", {"object_type_id": "customer", "order_by": {"property": "revenue", "direction": "desc"},
+                                            "filters": {"tier": "gold"}})
+    check(not error and [r["id"] for r in content["rows"]] == ["cust-2", "cust-0"], "descending as an object, filtered", content)
+    error, content = mcp("search_objects", {"object_type_id": "customer", "order_by": "revenue desc", "limit": 1})
+    check(not error and [r["id"] for r in content["rows"]] == ["cust-2"], "'revenue desc' is read as descending", content)
+    error, content = mcp("search_objects", {"object_type_id": "customer", "order_by": "-salary", "limit": 1})
+    check(error and content["status"] == 403 and content["fields"] == ["salary"], "no sorting by a masked property", content)
+    error, content = mcp("search_objects", {"object_type_id": "customer", "order_by": "height"})
+    check(error and content["status"] == 422 and "no property 'height'" in content["error"], "an unknown property", content)
+
+    error, missing = mcp("get_object", {"object_id": "Foxtrot"})
+    check(error and missing["status"] == 404 and missing["hint"] == ontology_tools.NOT_FOUND_HINT,
+          "a missing object: the refusal says how to search by a property", missing)
+    error, hidden = mcp("get_object", {"object_id": "cust-0"}, bearer=OUTSIDER)
+    check(error and {k: v for k, v in hidden.items() if k != "error"} == {k: v for k, v in missing.items() if k != "error"},
+          "an object the caller may not see is refused the same way", hidden)
+finally:
+    os.environ["AUTH_MODE"] = "local"
 
 # --- 4. with an embedding model, semantic_search is offered ---------------------------------------
 ok(client.post("/models/gateway/providers", json={
