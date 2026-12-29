@@ -767,11 +767,35 @@ def citations(name: str, result: Dict[str, Any]) -> List[Dict[str, str]]:
     return found
 
 
+def _unknown_tool(ctx: ToolContext, name: str) -> Dict[str, Any]:
+    """The refusal of a call to a tool that is not offered, saying what to call instead. Small
+    models call an action type by its name as if it were a tool (E1 of
+    PLAN_EVALS_ROUND_2026-12-28); the refusal tells them to propose it, and how."""
+    offered = sorted(ctx.allowed_tools if ctx.allowed_tools is not None else TOOL_NAMES)
+    result: Dict[str, Any] = {"error": f"unknown tool '{name}'", "status": 404, "tools": offered}
+    if name in (ctx.action_types or set()) and "propose_action" in offered:
+        action = ctx.db.get(models.ActionType, name)
+        if action is not None:
+            result["error"] = (f"'{name}' is an action type, not a tool. To suggest it, call propose_action with "
+                               f"action_type_id '{name}' and its parameters.")
+            result["propose_action"] = {"action_type_id": name, "parameters": action_parameter_hints(action)}
+    return result
+
+
+def action_parameter_hints(action: Any) -> Dict[str, str]:
+    """Each parameter of an action type by name, as `type` or `type, required`."""
+    hints: Dict[str, str] = {}
+    for key, spec in sorted((action.parameters or {}).items()):
+        spec = spec if isinstance(spec, dict) else {}
+        hints[str(key)] = str(spec.get("type") or "any") + (", required" if spec.get("required") else "")
+    return hints
+
+
 def execute(ctx: ToolContext, name: str, arguments: Any) -> Dict[str, Any]:
     """Run one tool as `ctx` says. Returns `{"result", "citations", "is_error"}` and never raises
     for the tool's own refusal; an unknown tool name is a refusal too."""
     if name not in TOOL_NAMES or (ctx.allowed_tools is not None and name not in ctx.allowed_tools):
-        return {"result": {"error": f"unknown tool '{name}'", "status": 404}, "citations": [], "is_error": True}
+        return {"result": _unknown_tool(ctx, name), "citations": [], "is_error": True}
     if not isinstance(arguments, dict):
         return {"result": {"error": "arguments must be a JSON object", "status": 422}, "citations": [], "is_error": True}
     try:

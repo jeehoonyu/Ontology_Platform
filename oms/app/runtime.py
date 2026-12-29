@@ -4343,7 +4343,9 @@ def _gateway_llm(db: Session, block: Dict[str, Any], scope: Dict[str, Any], *, l
     prompt = str(resolve_value(block.get("prompt", "$prompt"), scope) or "")
     requested = block.get("tools")
     if requested is True:
-        names = sorted(ontology_tools.READ_TOOLS)
+        # As for an agent: semantic_search only where the project has an embedding model.
+        names = sorted(ontology_tools.READ_TOOLS - (
+            set() if model_gateway.embedding_provider_for_project(db, project_id) else {"semantic_search"}))
     elif isinstance(requested, list):
         names = sorted(ontology_tools.TOOL_NAMES & {str(name) for name in requested})
     else:

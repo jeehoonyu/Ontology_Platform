@@ -204,6 +204,7 @@ def main(argv=None) -> int:
 
     report = summary_markdown(args, main_run, recorded, replayed, reproduced, len(recording.get("recordings", [])), problems)
     print(report)
+    print(trace_text(main_run))
     if os.getenv("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as handle:
             handle.write(report + "\n")
@@ -214,6 +215,22 @@ def main(argv=None) -> int:
     }, indent=2, default=str))
     (out / f"{stem}-recording.json").write_text(json.dumps(recording, indent=2, default=str))
     return 1 if problems else 0
+
+
+def trace_text(run) -> str:
+    """Every iteration's tool calls, with their inputs and refusals, for the job log (the data is
+    made up, so it may be printed)."""
+    lines = ["", "Trace (tool calls of every iteration):"]
+    for case in run["results"]:
+        for item in case.get("iterations", []):
+            lines.append(f"- {case['case_id']} #{item['iteration']}: {'passed' if item.get('passed') else 'failed'}, "
+                         f"stopped {item.get('stopped')}")
+            for tool in item.get("tool_calls", []):
+                outcome = (f"refused {tool.get('status')}: {tool.get('error')}" if tool.get("is_error")
+                           else f"{tool.get('count', tool.get('returned', ''))} ids {tool.get('ids')}")
+                lines.append(f"    {tool.get('tool')} {json.dumps(tool.get('input'), default=str)[:300]} -> {outcome[:300]}")
+            lines.append(f"    answer: {(item.get('answer') or '').replace(chr(10), ' ')[:300]}")
+    return "\n".join(lines)
 
 
 def summary_markdown(args, main_run, recorded, replayed, reproduced, recording_count, problems) -> str:

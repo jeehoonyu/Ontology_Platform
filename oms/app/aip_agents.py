@@ -795,6 +795,31 @@ AGENT_INSTRUCTIONS = (
 )
 
 
+ACTION_TYPES_DESCRIBED_MAX = 20
+
+
+def _action_type_lines(db: Session, action_types) -> str:
+    """The action types an agent may propose, each with its parameters, for the system message:
+    `flag_customer (Flag customer; parameters: customer_id string, required)`. Small models
+    otherwise guess the parameter names (E1 of PLAN_EVALS_ROUND_2026-12-28)."""
+    ids = sorted(action_types)[:ACTION_TYPES_DESCRIBED_MAX]
+    from . import ontology_tools
+
+    rows = semantic_scope.rows_by_id(db, models.ActionType, ids)
+    parts = []
+    for action_id in ids:
+        row = rows.get(action_id)
+        if row is None:
+            parts.append(action_id)
+            continue
+        hints = ontology_tools.action_parameter_hints(row)
+        described = "; ".join(f"{key} {hint}" for key, hint in hints.items())
+        parts.append(f"{action_id} ({row.display_name or action_id}"
+                     + (f"; parameters: {described}" if described else "; no parameters") + ")")
+    more = len(action_types) - len(ids)
+    return ", ".join(parts) + (f", and {more} more" if more > 0 else "")
+
+
 def _agent_provider(db: Session, agent, cfg) -> tuple:
     """The provider an agent asks, and a note when one is named but cannot be asked.
 
@@ -840,6 +865,10 @@ def _invoke_with_model(db: Session, agent, cfg, body: InvokeRequest, *, principa
     action_types |= {str(tool["action_type_id"]) for tool in tools if tool.get("action_type_id")}
     # An agent that names no action may not propose one; one that names no type reads its project.
     allowed_tools = set(ontology_tools.TOOL_NAMES) if action_types else set(ontology_tools.READ_TOOLS)
+    # semantic_search needs the project's embedding model; offered without one, it can only
+    # fail, and a small model spends its rounds on it (E1 of PLAN_EVALS_ROUND_2026-12-28).
+    if model_gateway.embedding_provider_for_project(db, project_id) is None:
+        allowed_tools.discard("semantic_search")
     mask = model_gateway.tool_mask(db, principal, provider, [project_id])
     # What anyone may read of this project: a run is stored under it (review finding 9).
     stored_mask = property_masking.uncleared(db, project_ids=[project_id])
@@ -854,7 +883,8 @@ def _invoke_with_model(db: Session, agent, cfg, body: InvokeRequest, *, principa
         agent.system_prompt or "",
         AGENT_INSTRUCTIONS,
         f"Project: {project_id}." + (f" Object types: {', '.join(sorted(object_types))}." if object_types else "")
-        + (f" Action types you may propose: {', '.join(sorted(action_types))}." if action_types else ""),
+        + (f" Action types you may propose with propose_action: {_action_type_lines(db, action_types)}."
+           if action_types else ""),
         "Retrieved context:\n" + ontology_tools.compact({"ontology_packs": retrieval.get("ontology_packs", []),
                                                           "documents": retrieval.get("documents", [])}, 8000),
     ) if part)
