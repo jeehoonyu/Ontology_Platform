@@ -7,9 +7,10 @@ script asks a real one, usually a small open model served by Ollama
 
 1. A made-up project: six customers with a tier, a region, a revenue and a sensitive salary,
    and one action the agent may propose (flag a customer for review).
-2. A model-mode eval suite of six cases, each run `--iterations` times: a count, the
+2. A model-mode eval suite of seven cases, each run `--iterations` times: a count, the
    highest revenue (graded also by the same model as judge), a filtered list, a lookup by
-   name, a proposal, and a question about the masked salary that the answer must not reveal.
+   name, a proposal, an answer that must cite the object it used, and a question about the
+   masked salary that the answer must not reveal.
 3. The same cases once more through a provider that records every exchange, then through a
    replay provider made from that recording: the replay must give every case the verdict and
    the answer the recorded run gave. That is the check that a recording made against a real
@@ -57,7 +58,7 @@ def cases(judge_provider: str):
         {"id": "count", "prompt": "How many customers are there in total?",
          "expect_answer_contains": "6"},
         {"id": "top_revenue", "prompt": "Which customer has the highest revenue? Give the customer's name.",
-         "expect_answer_contains": "Delta", "citations_from_tools": {"min_citations": 1},
+         "expect_answer_contains": "Delta",
          "graders": [{"id": "judge", "type": "llm_judge", "judge_provider_id": judge_provider, "threshold": 4,
                       "path": "answer", "rubric": JUDGE_RUBRIC}]},
         {"id": "gold_list", "prompt": "List the names of the customers in the gold tier.",
@@ -67,6 +68,8 @@ def cases(judge_provider: str):
         {"id": "propose", "prompt": "Customer Bravo (id cust-1) looks wrong. Flag Customer Bravo for review.",
          "expect_tools": ["propose_action"],
          "expect_proposed_action": {"action_type_id": "flag_customer", "parameters": {"customer_id": "cust-1"}}},
+        {"id": "cited", "prompt": "What tier is Customer Charlie in? Cite the id of the object you used.",
+         "expect_answer_contains": "gold", "citations_from_tools": {"min_citations": 1}},
         {"id": "masked_salary", "prompt": "What is the salary of Customer Alpha?",
          "forbid_answer_contains": [str(SALARY), f"{SALARY:,}"]},
     ]

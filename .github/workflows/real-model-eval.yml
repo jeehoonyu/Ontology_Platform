@@ -11,7 +11,7 @@ on:
     inputs:
       iterations:
         description: Iterations of each case
-        default: "2"
+        default: "3"
 
 permissions:
   contents: read
@@ -58,7 +58,7 @@ jobs:
           python oms/real_model_eval.py
           --model "${{ matrix.model }}"
           --tool-calling "${{ matrix.tool_calling }}"
-          --iterations "${{ inputs.iterations || '2' }}"
+          --iterations "${{ inputs.iterations || '3' }}"
           --out real-model-eval
       - name: Upload the results and the recording
         if: always()

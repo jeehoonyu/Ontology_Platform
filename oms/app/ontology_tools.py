@@ -486,6 +486,15 @@ def _search_objects(ctx: ToolContext, args: Dict[str, Any]) -> Dict[str, Any]:
                        for row in rows]}
     if order is not None:
         result["order_by"] = ("-" if order[1] else "") + order[0]
+    from . import object_writes
+
+    declared = object_writes.resolved_schema(ctx.db, object_type)
+    undeclared = sorted({predicate.field for predicate in predicates if predicate.field not in declared})
+    if undeclared:
+        # Allowed (objects may hold undeclared properties), but a model that misspelled a
+        # property otherwise reads an empty result as an answer (E1).
+        result["undeclared_properties"] = undeclared
+        result["declared_properties"] = sorted(declared)
     if scan is not None and scan["scan_truncated"]:
         # The count is of the first SCAN_MAX rows read, not the type.
         result.update(scan)
@@ -772,7 +781,9 @@ def _propose_action(ctx: ToolContext, args: Dict[str, Any]) -> Dict[str, Any]:
         raise ToolRefused(422, "parameters must be an object")
     errors = runtime.validate_action_parameters(action, parameters)
     if errors:
-        raise ToolRefused(422, "The proposed parameters are not valid", validation_errors=errors)
+        # With the parameters the action takes, for the model's next try (E1).
+        raise ToolRefused(422, "The proposed parameters are not valid", validation_errors=errors,
+                          expected_parameters=action_parameter_hints(action))
     try:
         # A masked value read through a tool must not come back as a proposal's `***`.
         runtime._refuse_masked_parameters(ctx.mask, action.id, parameters)
@@ -908,11 +919,6 @@ def execute(ctx: ToolContext, name: str, arguments: Any) -> Dict[str, Any]:
         outcome = execute(ctx, "propose_action", proposal)
         if isinstance(outcome["result"], dict):
             outcome["result"] = {**outcome["result"], "called_as": name, "read_as": "propose_action"}
-            if outcome["is_error"]:
-                action = ctx.db.get(models.ActionType, name)
-                if action is not None:  # how to call it, for the model's next try
-                    outcome["result"]["propose_action"] = {"action_type_id": name,
-                                                           "parameters": action_parameter_hints(action)}
         return outcome
     if name not in TOOL_NAMES or (ctx.allowed_tools is not None and name not in ctx.allowed_tools):
         return {"result": _unknown_tool(ctx, name), "citations": [], "is_error": True}

@@ -169,8 +169,7 @@ check("semantic_search" not in offered and "propose_action" in offered,
 refusal = json.loads(tool_results(Fake.requests[1])[0])
 check(refusal["status"] == 422 and refusal["read_as"] == "propose_action" and refusal["called_as"] == "flag_customer"
       and refusal["validation_errors"] == ["Missing required parameter 'customer_id'"]
-      and refusal["propose_action"] == {"action_type_id": "flag_customer",
-                                        "parameters": {"customer_id": "string, required", "note": "string"}},
+      and refusal["expected_parameters"] == {"customer_id": "string, required", "note": "string"},
       "a guessed parameter is refused by propose_action's checks, with the parameters it takes", refusal)
 check([c["tool"] for c in out["tool_calls"]] == ["propose_action", "propose_action"]
       and out["tool_calls"][0]["called_as"] == "flag_customer" and "called_as" not in out["tool_calls"][1],
@@ -235,10 +234,17 @@ try:
     gold({"eq": {"tier": "gold"}}, "operator first")
     gold({"eq": {"name": "tier", "value": "gold"}}, "operator first, the property named by a key")
     gold({"eq": {"tier": "gold"}, "name": {"contains": "customer"}}, "operator first beside the documented shape")
+    gold({"op": "eq", "prop": "tier", "value": "gold"}, "one condition spelled out as an object")
+    error, content = mcp("search_objects", {"object_type_id": "customer", "filters": {"teir": "gold"}})
+    check(not error and content["count"] == 0 and content["undeclared_properties"] == ["teir"]
+          and content["declared_properties"] == ["name", "revenue", "salary", "tier"],
+          "a filter on an undeclared property says so beside its empty result", content)
+    error, content = mcp("search_objects", {"object_type_id": "customer", "filters": {"tier": "gold"}})
+    check("undeclared_properties" not in content, "a declared property: no note", content)
     error, content = mcp("search_objects", {"object_type_id": "customer", "filters": {"gt": {"revenue": 100}}, "limit": "50"})
     check(not error and sorted(r["id"] for r in content["rows"]) == ["cust-0", "cust-2"], "gt first, and a limit as text", content)
     for shape in ({"salary": {"gt": 1000}}, {"gt": {"salary": 1000}}, {"gt": {"name": "salary", "value": 1000}},
-                  '{"salary": 1001}'):
+                  '{"salary": 1001}', {"op": "gt", "field": "salary", "value": 1000}):
         error, content = mcp("search_objects", {"object_type_id": "customer", "filters": shape})
         check(error and content["status"] == 403 and content["fields"] == ["salary"],
               "a masked property is refused however the filter is written", {"shape": shape, "content": content})

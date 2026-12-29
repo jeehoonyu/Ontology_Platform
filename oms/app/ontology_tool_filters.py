@@ -161,6 +161,7 @@ def normalize(filters: Any, schema: Dict[str, Any]) -> Tuple[Any, bool]:
       '{"tier": "gold"}'                          a JSON string of the object
       {"eq": {"tier": "gold"}}                    operator first, then property
       {"eq": {"name": "tier", "value": "gold"}}   operator first, property named by a key
+      {"op": "gt", "prop": "revenue", "value": 100}   one condition spelled out
 
     An operator name is read as one only when the type has no property of that name. The caller
     checks the result against the mask, so a rewritten filter is refused on a masked property
@@ -176,6 +177,12 @@ def normalize(filters: Any, schema: Dict[str, Any]) -> Tuple[Any, bool]:
         filters, changed = loaded, True
     if not isinstance(filters, dict):
         return filters, changed
+    # {"op": "gt", "prop": "revenue", "value": 100}: one condition spelled out as an object.
+    op_key = next((key for key in ("op", "operator") if key in filters), None)
+    name_key = next((key for key in _NAME_KEYS + ("prop",) if key in filters), None)
+    if (op_key and name_key and set(filters) == {op_key, name_key, "value"} and not set(filters) & set(schema)
+            and filters[op_key] in OPERATORS and isinstance(filters[name_key], str)):
+        return {filters[name_key]: {filters[op_key]: filters["value"]}}, True
     out: Dict[str, Any] = {}
 
     def put(field: str, op: str, value: Any) -> None:

@@ -798,14 +798,17 @@ AGENT_INSTRUCTIONS = (
 ACTION_TYPES_DESCRIBED_MAX = 20
 
 
-def _action_type_lines(db: Session, action_types) -> str:
+def _action_type_lines(db: Session, project_id: str, action_types) -> str:
     """The action types an agent may propose, each with its parameters, for the system message:
     `flag_customer (Flag customer; parameters: customer_id string, required)`. Small models
     otherwise guess the parameter names (E1 of PLAN_EVALS_ROUND_2026-12-28)."""
     ids = sorted(action_types)[:ACTION_TYPES_DESCRIBED_MAX]
     from . import ontology_tools
 
-    rows = semantic_scope.rows_by_id(db, models.ActionType, ids)
+    # Only the agent's project: an action type of another project is named, not described.
+    rows = {row.id: row for row in db.query(models.ActionType)
+            .filter(models.ActionType.project_id == project_id, models.ActionType.id.in_(ids))
+            .limit(ACTION_TYPES_DESCRIBED_MAX)}
     parts = []
     for action_id in ids:
         row = rows.get(action_id)
@@ -883,7 +886,7 @@ def _invoke_with_model(db: Session, agent, cfg, body: InvokeRequest, *, principa
         agent.system_prompt or "",
         AGENT_INSTRUCTIONS,
         f"Project: {project_id}." + (f" Object types: {', '.join(sorted(object_types))}." if object_types else "")
-        + (f" Action types you may propose with propose_action: {_action_type_lines(db, action_types)}."
+        + (f" Action types you may propose with propose_action: {_action_type_lines(db, project_id, action_types)}."
            if action_types else ""),
         "Retrieved context:\n" + ontology_tools.compact({"ontology_packs": retrieval.get("ontology_packs", []),
                                                           "documents": retrieval.get("documents", [])}, 8000),
