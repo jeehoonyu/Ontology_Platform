@@ -14,7 +14,8 @@ does. A fake OpenAI-compatible server on 127.0.0.1 replays those replies here:
 - search_objects sorts with `order_by` ("-revenue": highest first), never by a masked property;
 - get_object's refusal says how to find an object by a property, the same for a missing object
   as for one the caller may not see;
-- the system message lists each action type the agent may propose with its parameters;
+- each action type the agent may propose is offered as a tool of its own, and the system message
+  lists it with its parameters;
 - semantic_search is offered only where the project has an embedding model, for an agent and for
   a Logic block's `tools: true`.
 
@@ -166,6 +167,12 @@ check("flag_customer (Flag customer for review; parameters: customer_id string, 
 offered = sorted(tool["function"]["name"] for tool in first["tools"])
 check("semantic_search" not in offered and "propose_action" in offered,
       "no embedding model: semantic_search is not offered", offered)
+action_tool = next(tool["function"] for tool in first["tools"] if tool["function"]["name"] == "flag_customer")
+check(action_tool["parameters"] == {"type": "object", "additionalProperties": False, "required": ["customer_id"],
+                                    "properties": {"customer_id": {"type": "string"}, "note": {"type": "string"},
+                                                   "reason": {"type": "string", "maxLength": 1000,
+                                                              "description": "Why the action is proposed."}}}
+      and "NOT applied" in action_tool["description"], "the action is offered as a tool of its own", action_tool)
 refusal = json.loads(tool_results(Fake.requests[1])[0])
 check(refusal["status"] == 422 and refusal["read_as"] == "propose_action" and refusal["called_as"] == "flag_customer"
       and refusal["validation_errors"] == ["Missing required parameter 'customer_id'"]

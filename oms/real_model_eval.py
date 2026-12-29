@@ -208,6 +208,7 @@ def main(argv=None) -> int:
     report = summary_markdown(args, main_run, recorded, replayed, reproduced, len(recording.get("recordings", [])), problems)
     print(report)
     print(trace_text(main_run))
+    print(empty_replies_text(recording))
     if os.getenv("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as handle:
             handle.write(report + "\n")
@@ -234,6 +235,18 @@ def trace_text(run) -> str:
                 lines.append(f"    {tool.get('tool')} {json.dumps(tool.get('input'), default=str)[:300]} -> {outcome[:300]}")
             lines.append(f"    answer: {(item.get('answer') or '').replace(chr(10), ' ')[:300]}")
     return "\n".join(lines)
+
+
+def empty_replies_text(recording) -> str:
+    """The recorded replies with neither text nor a tool call, whole, for the job log: what the
+    endpoint sent when an answer came back empty."""
+    lines = ["", "Recorded replies with no text and no tool call:"]
+    for item in recording.get("recordings", []):
+        choices = (item.get("response") or {}).get("choices") or [{}]
+        message = (choices[0] or {}).get("message") or {}
+        if not (message.get("content") or "").strip() and not message.get("tool_calls"):
+            lines.append("    " + json.dumps(item.get("response"), default=str)[:800])
+    return "\n".join(lines if len(lines) > 2 else lines + ["    none"])
 
 
 def summary_markdown(args, main_run, recorded, replayed, reproduced, recording_count, problems) -> str:

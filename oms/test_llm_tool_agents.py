@@ -224,7 +224,9 @@ try:
     check(first["body"]["model"] == "fake-model", "the configured model is asked", first["body"]["model"])
     offered = sorted(tool["function"]["name"] for tool in first["body"]["tools"])
     # semantic_search is withheld: this project has no embedding model, so the tool could only fail.
-    check(offered == ["aggregate", "get_object", "propose_action", "run_function", "search_around", "search_objects"],
+    # The allowed action is a tool of its own too (it runs as propose_action, E1).
+    check(offered == ["aggregate", "flag_customer", "get_object", "propose_action", "run_function", "search_around",
+                      "search_objects"],
           "an agent with an allowed action is offered every tool but semantic_search (no embedding model)", offered)
     check(all(tool["type"] == "function" and isinstance(tool["function"]["parameters"], dict) for tool in first["body"]["tools"]),
           "tools go out as OpenAI function definitions with a JSON Schema")

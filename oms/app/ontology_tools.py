@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -177,6 +178,7 @@ TOOL_DEFINITIONS: List[Dict[str, Any]] = [
     },
 ]
 TOOL_NAMES = frozenset(tool["name"] for tool in TOOL_DEFINITIONS)
+_FUNCTION_NAME = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 READ_TOOLS = frozenset(TOOL_NAMES - {"propose_action"})
 
 
@@ -186,6 +188,39 @@ def openai_tools(names: Optional[Iterable[str]] = None) -> List[Dict[str, Any]]:
     return [{"type": "function", "function": {"name": tool["name"], "description": tool["description"],
                                               "parameters": tool["input_schema"]}}
             for tool in TOOL_DEFINITIONS if tool["name"] in wanted]
+
+
+_JSON_TYPES = {"string": "string", "number": "number", "integer": "integer", "boolean": "boolean",
+               "array": "array", "object": "object", "date": "string", "datetime": "string", "timestamp": "string"}
+
+
+def action_tools(actions: Iterable[Any]) -> List[Dict[str, Any]]:
+    """Each action type as a tool of its own, in OpenAI's `tools` shape, named by the action type's
+    id; a call to it runs as `propose_action` of that type (`_action_called_by_name`), so it
+    only ever proposes. An id that is not a valid function name or is a tool's name is left out."""
+    tools: List[Dict[str, Any]] = []
+    for action in sorted(actions, key=lambda row: row.id):
+        if action.id in TOOL_NAMES or not _FUNCTION_NAME.match(action.id):
+            continue
+        properties: Dict[str, Any] = {}
+        required: List[str] = []
+        for key, spec in sorted((action.parameters or {}).items()):
+            spec = spec if isinstance(spec, dict) else {}
+            json_type = _JSON_TYPES.get(str(runtime._schema_type(spec) or "").lower())
+            properties[str(key)] = {"type": json_type} if json_type else {}
+            if spec.get("description"):
+                properties[str(key)]["description"] = str(spec["description"])[:300]
+            if runtime._schema_required(spec) or not isinstance(action.parameters.get(key), dict):
+                required.append(str(key))
+        if "reason" not in properties:
+            properties["reason"] = {"type": "string", "maxLength": 1000, "description": "Why the action is proposed."}
+        tools.append({"type": "function", "function": {
+            "name": action.id,
+            "description": (f"Propose the action '{action.display_name or action.id}'. It is NOT applied: it "
+                            "becomes a pending approval request that a person approves or rejects."),
+            "parameters": {"type": "object", "properties": properties, "required": required,
+                           "additionalProperties": False}}})
+    return tools
 
 
 def mcp_tools() -> List[Dict[str, Any]]:

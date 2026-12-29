@@ -798,17 +798,22 @@ AGENT_INSTRUCTIONS = (
 ACTION_TYPES_DESCRIBED_MAX = 20
 
 
-def _action_type_lines(db: Session, project_id: str, action_types) -> str:
+def _described_action_types(db: Session, project_id: str, action_types) -> Dict[str, Any]:
+    """The action type rows an agent may propose, by id, at most ACTION_TYPES_DESCRIBED_MAX, from
+    the agent's project only: an action type of another project is named, never described."""
+    ids = sorted(action_types)[:ACTION_TYPES_DESCRIBED_MAX]
+    return {row.id: row for row in db.query(models.ActionType)
+            .filter(models.ActionType.project_id == project_id, models.ActionType.id.in_(ids))
+            .limit(ACTION_TYPES_DESCRIBED_MAX)}
+
+
+def _action_type_lines(rows: Dict[str, Any], action_types) -> str:
     """The action types an agent may propose, each with its parameters, for the system message:
     `flag_customer (Flag customer; parameters: customer_id string, required)`. Small models
     otherwise guess the parameter names (E1 of PLAN_EVALS_ROUND_2026-12-28)."""
-    ids = sorted(action_types)[:ACTION_TYPES_DESCRIBED_MAX]
     from . import ontology_tools
 
-    # Only the agent's project: an action type of another project is named, not described.
-    rows = {row.id: row for row in db.query(models.ActionType)
-            .filter(models.ActionType.project_id == project_id, models.ActionType.id.in_(ids))
-            .limit(ACTION_TYPES_DESCRIBED_MAX)}
+    ids = sorted(action_types)[:ACTION_TYPES_DESCRIBED_MAX]
     parts = []
     for action_id in ids:
         row = rows.get(action_id)
@@ -882,12 +887,13 @@ def _invoke_with_model(db: Session, agent, cfg, body: InvokeRequest, *, principa
         origin=f"agent {agent.id}", allowed_tools=allowed_tools, sandbox=sandbox,
     )
     retrieval = _agent_retrieval(db, agent, retrieval_cfg, mask)
+    described_actions = _described_action_types(db, project_id, action_types) if action_types else {}
     system = "\n\n".join(part for part in (
         agent.system_prompt or "",
         AGENT_INSTRUCTIONS,
         f"Project: {project_id}." + (f" Object types: {', '.join(sorted(object_types))}." if object_types else "")
-        + (f" Action types you may propose with propose_action: {_action_type_lines(db, project_id, action_types)}."
-           if action_types else ""),
+        + (f" Action types you may propose, with propose_action or with the tool of the same name: "
+           f"{_action_type_lines(described_actions, action_types)}." if action_types else ""),
         "Retrieved context:\n" + ontology_tools.compact({"ontology_packs": retrieval.get("ontology_packs", []),
                                                           "documents": retrieval.get("documents", [])}, 8000),
     ) if part)
@@ -901,7 +907,10 @@ def _invoke_with_model(db: Session, agent, cfg, body: InvokeRequest, *, principa
         db, principal, provider_id=provider.id, project_id=project_id,
         model_name=(cfg.model_name if cfg is not None else None), origin=f"agent {agent.id}",
         messages=[{"role": "system", "content": system}, *history, {"role": "user", "content": user}],
-        tools=ontology_tools.openai_tools(selected),
+        # Each action type it may propose is also a tool of its own, which runs as propose_action:
+        # every small model in the E1 eval called the action by its name.
+        tools=ontology_tools.openai_tools(selected) + (
+            ontology_tools.action_tools(described_actions.values()) if "propose_action" in selected else []),
         execute=lambda name, arguments: ontology_tools.execute(ctx, name, arguments),
         sensitive_context=sensitive_context,
     )
