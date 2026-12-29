@@ -270,6 +270,15 @@ try:
           "a tool call is stored as a summary with the ids it returned, never its rows", search)
     propose = next(c for c in iteration["tool_calls"] if c["tool"] == "propose_action")
     check(propose["sandbox_proposal_id"] == proposal["sandbox_proposal_id"], "the model got the sandbox id back", propose)
+    # The sandbox id is made from the proposal, not drawn at random, so the request after it is the
+    # same in every run and a recorded run that proposes an action replays (E1 finding).
+    first_requests = [b for b in Fake.requests if any(m.get("tool_call_id") == "p1" for m in b["messages"])]
+    again = ok(client.post("/eval-suites/model-main/run", headers=H), "model run again")["results"][0]["iterations"][0]
+    check(again["proposals"][0]["sandbox_proposal_id"] == proposal["sandbox_proposal_id"],
+          "the same proposal gets the same sandbox id in another run", again["proposals"])
+    later_requests = [b for b in Fake.requests if any(m.get("tool_call_id") == "p1" for m in b["messages"])]
+    check(len(later_requests) == 2 * len(first_requests) and later_requests[-1]["messages"] == first_requests[-1]["messages"],
+          "the request after the proposal is the same in both runs", len(later_requests))
     tool_result = next(m["content"] for b in Fake.requests for m in b["messages"] if m.get("tool_call_id") == "p1")
     check('"SANDBOXED"' in tool_result and "approval_request_id\":null" in tool_result.replace(" ", ""),
           "the model read a sandboxed result", tool_result)

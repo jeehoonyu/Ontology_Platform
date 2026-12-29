@@ -1262,6 +1262,12 @@ def run_tool_loop(
                 choices = response.get("choices") or []
                 message = ((choices[0] if choices else {}) or {}).get("message") or {}
                 requested = message.get("tool_calls") if isinstance(message.get("tool_calls"), list) else []
+                if not requested and offer_tools:
+                    # A call written as the reply's text (E1 finding): run it as the call it is.
+                    written = model_recordings.text_tool_call(message.get("content"), rounds - 1)
+                    if written is not None:
+                        requested = [written]
+                        message = {"role": "assistant", "content": None, "tool_calls": requested}
                 # Each round's time and tokens, for an agent run's trace (G2, PLAN_EVALS_ROUND_2026-12-28).
                 round_usage: Dict[str, Any] = {}
                 _add_usage(round_usage, response.get("usage"))

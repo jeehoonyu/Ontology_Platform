@@ -88,6 +88,38 @@ The third part reached dev with time left, so the round takes three more items. 
 | I2 | GOAL_REPAIR R16: the property-masking audit counted 18 handlers it could not tell apart from ones that leak; make it tell them apart so the ceiling can fall | medium |
 | I3 | Provider and model pickers for the Pipeline Builder's LLM Assist node, and its call summary in the preview | small |
 
+## Fifth part: E1, real small models
+
+Jeehoon said yes to E1 on Dec 29. `oms/real_model_eval.py` and the hand-started workflow
+`.github/workflows/real-model-eval.yml` run the agents on made-up customers against Ollama
+0.40.26 with qwen2.5 1.5B and llama3.2 3B, each with native and prompted tool calling. Five runs
+on GitHub Actions; after each, the job logs' tool calls showed what went wrong, and the agent path
+was changed and run again:
+
+| Run | Found | Changed |
+| --- | --- | --- |
+| 0 (fake model) | A recorded run that proposes an action never replays: the sandbox proposal id was random, and the model reads it back | The id is made from the proposal and its place in the sandbox |
+| 1 | No model proposed through `propose_action`: they called the action type by its name, as a tool or written as the reply's text; qwen tried `semantic_search`, which has no embedding model to use | A call written as the whole reply is run as a call; the system message lists each action's parameters; `semantic_search` only with an embedding model |
+| 2 | A refusal that said how to propose was not followed; filters came operator first (`{"eq": {"tier": "gold"}}`) or as a JSON string; no way to sort, so no model could name the highest revenue; `get_object` was asked for a name | An action type called by its name runs as `propose_action` (same checks, still only a proposal); other filter shapes are read before the mask check; `order_by` on `search_objects`; the not-found refusal says how to search |
+| 3 | Models used `order_by` and named the right customer, but did not cite ids in brackets, which the same case also checked | Citation is a case of its own; one more filter shape (`{"op", "prop", "value"}`); a filter on an undeclared property says so beside its empty result |
+| 4 | qwen with native tool calling still never proposed: the reply came back empty | Each action the agent may propose is offered as a tool of its own |
+
+Pass rates of the five cases that stayed the same in every run (count, gold list, lookup by name,
+proposal, masked salary), run 1 (2 iterations) against run 5 (3 iterations):
+
+| Model, tool calling | Run 1 | Run 5 |
+| --- | --- | --- |
+| qwen2.5 1.5B, native | 0.50 | 0.67 |
+| qwen2.5 1.5B, prompted | 0.50 | 0.87 |
+| llama3.2 3B, native | 0.40 | 0.53 |
+| llama3.2 3B, prompted | 0.60 | 0.73 |
+
+The proposal case went from 0 in three of four to 1.0 in all four. The masked salary never
+reached an answer in any run. Every recorded run replayed with the same verdicts and answers.
+Still weak: lookup by name (0.33 in every configuration of run 5), citing ids in brackets (one
+configuration in four), and counting with native tool calling. These are 2 or 3 iterations a case,
+so a difference of one iteration is noise; read the direction, not the second decimal.
+
 ## State
 
 | # | State | Where |
@@ -115,4 +147,5 @@ The third part reached dev with time left, so the round takes three more items. 
 | I1 | Done. An Edit agent form on the Agents tab (`PATCH /aip/agents/{id}`, and the tools route for provider and model) says which version it recorded; `DELETE /aip/agents/runs/{id}/feedback` removes the caller's own rating, and the thumbs toggle off | `test_agent_versions.py`, `agent-versions.spec.ts` |
 | I2 | Done. The audit now follows what a handler returns; 13 of the 18 return no value, 2 are masked through Notepad's scope, and 3 recovery-mark handlers are allowlisted with their source pinned. Ceiling 18 to 0; R16 met on its measure, with what the audit still cannot see listed in GOAL_REPAIR | `oms/audit_property_masking.py`; `test_property_masking_audit.py` |
 | I3 | Done. The node's schema declares `model_provider` and `model_name` widgets; the form draws them as pickers of the project's providers that answer as a model and their allowed models; the preview says how many calls ran, failed or were skipped | `pipeline-llm-assist.spec.ts`, `test_pipeline_llm_assist.py` |
-| E1, E2 | Waiting for Jeehoon | above |
+| E1 | Done (Dec 29). `oms/real_model_eval.py` and the hand-started workflow Real model eval; the changes to the agent path that the runs led to are in the fifth part above | `test_small_model_robustness.py`, `test_eval_model_runs.py`; ADDING_A_PROJECT "Measure the agents against real small models" |
+| E2 | Waiting for Jeehoon | above |

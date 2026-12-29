@@ -795,6 +795,39 @@ AGENT_INSTRUCTIONS = (
 )
 
 
+ACTION_TYPES_DESCRIBED_MAX = 20
+
+
+def _described_action_types(db: Session, project_id: str, action_types) -> Dict[str, Any]:
+    """The action type rows an agent may propose, by id, at most ACTION_TYPES_DESCRIBED_MAX, from
+    the agent's project only: an action type of another project is named, never described."""
+    ids = sorted(action_types)[:ACTION_TYPES_DESCRIBED_MAX]
+    return {row.id: row for row in db.query(models.ActionType)
+            .filter(models.ActionType.project_id == project_id, models.ActionType.id.in_(ids))
+            .limit(ACTION_TYPES_DESCRIBED_MAX)}
+
+
+def _action_type_lines(rows: Dict[str, Any], action_types) -> str:
+    """The action types an agent may propose, each with its parameters, for the system message:
+    `flag_customer (Flag customer; parameters: customer_id string, required)`. Small models
+    otherwise guess the parameter names (E1 of PLAN_EVALS_ROUND_2026-12-28)."""
+    from . import ontology_tools
+
+    ids = sorted(action_types)[:ACTION_TYPES_DESCRIBED_MAX]
+    parts = []
+    for action_id in ids:
+        row = rows.get(action_id)
+        if row is None:
+            parts.append(action_id)
+            continue
+        hints = ontology_tools.action_parameter_hints(row)
+        described = "; ".join(f"{key} {hint}" for key, hint in hints.items())
+        parts.append(f"{action_id} ({row.display_name or action_id}"
+                     + (f"; parameters: {described}" if described else "; no parameters") + ")")
+    more = len(action_types) - len(ids)
+    return ", ".join(parts) + (f", and {more} more" if more > 0 else "")
+
+
 def _agent_provider(db: Session, agent, cfg) -> tuple:
     """The provider an agent asks, and a note when one is named but cannot be asked.
 
@@ -840,6 +873,10 @@ def _invoke_with_model(db: Session, agent, cfg, body: InvokeRequest, *, principa
     action_types |= {str(tool["action_type_id"]) for tool in tools if tool.get("action_type_id")}
     # An agent that names no action may not propose one; one that names no type reads its project.
     allowed_tools = set(ontology_tools.TOOL_NAMES) if action_types else set(ontology_tools.READ_TOOLS)
+    # semantic_search needs the project's embedding model; offered without one, it can only
+    # fail, and a small model spends its rounds on it (E1 of PLAN_EVALS_ROUND_2026-12-28).
+    if model_gateway.embedding_provider_for_project(db, project_id) is None:
+        allowed_tools.discard("semantic_search")
     mask = model_gateway.tool_mask(db, principal, provider, [project_id])
     # What anyone may read of this project: a run is stored under it (review finding 9).
     stored_mask = property_masking.uncleared(db, project_ids=[project_id])
@@ -850,11 +887,13 @@ def _invoke_with_model(db: Session, agent, cfg, body: InvokeRequest, *, principa
         origin=f"agent {agent.id}", allowed_tools=allowed_tools, sandbox=sandbox,
     )
     retrieval = _agent_retrieval(db, agent, retrieval_cfg, mask)
+    described_actions = _described_action_types(db, project_id, action_types) if action_types else {}
     system = "\n\n".join(part for part in (
         agent.system_prompt or "",
         AGENT_INSTRUCTIONS,
         f"Project: {project_id}." + (f" Object types: {', '.join(sorted(object_types))}." if object_types else "")
-        + (f" Action types you may propose: {', '.join(sorted(action_types))}." if action_types else ""),
+        + (f" Action types you may propose, with propose_action or with the tool of the same name: "
+           f"{_action_type_lines(described_actions, action_types)}." if action_types else ""),
         "Retrieved context:\n" + ontology_tools.compact({"ontology_packs": retrieval.get("ontology_packs", []),
                                                           "documents": retrieval.get("documents", [])}, 8000),
     ) if part)
@@ -868,7 +907,10 @@ def _invoke_with_model(db: Session, agent, cfg, body: InvokeRequest, *, principa
         db, principal, provider_id=provider.id, project_id=project_id,
         model_name=(cfg.model_name if cfg is not None else None), origin=f"agent {agent.id}",
         messages=[{"role": "system", "content": system}, *history, {"role": "user", "content": user}],
-        tools=ontology_tools.openai_tools(selected),
+        # Each action type it may propose is also a tool of its own, which runs as propose_action:
+        # every small model in the E1 eval called the action by its name.
+        tools=ontology_tools.openai_tools(selected) + (
+            ontology_tools.action_tools(described_actions.values()) if "propose_action" in selected else []),
         execute=lambda name, arguments: ontology_tools.execute(ctx, name, arguments),
         sensitive_context=sensitive_context,
     )
@@ -877,6 +919,10 @@ def _invoke_with_model(db: Session, agent, cfg, body: InvokeRequest, *, principa
     denied = 0
     for call in outcome["tool_calls"]:
         result = call["result"]
+        # An action type called by its name was run as propose_action (E1): recorded as that.
+        called_as = result.get("called_as") if isinstance(result, dict) and result.get("read_as") == "propose_action" else None
+        if called_as:
+            call = {**call, "name": "propose_action"}
         if call["is_error"]:
             decision = "DENIED" if result.get("status") in (403, 429) or call.get("skipped") else "ERROR"
             denied += decision == "DENIED"
@@ -893,7 +939,8 @@ def _invoke_with_model(db: Session, agent, cfg, body: InvokeRequest, *, principa
         # Stored with filter values, group keys and aggregate values on sensitive properties
         # masked; rows and properties are masked for each reader when read.
         tool_calls.append(_masked_model_call(stored_mask, {
-            "tool": call["name"], "type": "model_tool", "tool_call_id": call["id"],
+            "tool": call["name"], **({"called_as": called_as} if called_as else {}),
+            "type": "model_tool", "tool_call_id": call["id"],
             "input": call["arguments"], "output": result, "citations": call["citations"],
             "policy_decision": decision, "approval_gate": decision == "APPROVAL_REQUIRED",
             "duration_ms": call["duration_ms"],
