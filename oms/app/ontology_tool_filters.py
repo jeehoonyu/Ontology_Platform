@@ -20,6 +20,7 @@ equality and lists. Null is only for `eq`/`ne` (absent or null).
 """
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -147,6 +148,72 @@ def _check_operand(field: str, op: str, value: Any, declared: Optional[str]) -> 
         raise FilterError(f"{where}: '{field}' is boolean; compare it with true or false", field)
     if declared == "array" and op in {"eq", "ne"}:
         raise FilterError(f"{where}: '{field}' is a list; use 'contains' to match an element", field)
+
+
+_NAME_KEYS = ("name", "field", "property")
+
+
+def normalize(filters: Any, schema: Dict[str, Any]) -> Tuple[Any, bool]:
+    """`filters` in the documented shape, and whether it had to be rewritten. Small models write
+    the same conditions in other shapes (E1 of PLAN_EVALS_ROUND_2026-12-28); each is read only
+    where it cannot mean anything else:
+
+      '{"tier": "gold"}'                          a JSON string of the object
+      {"eq": {"tier": "gold"}}                    operator first, then property
+      {"eq": {"name": "tier", "value": "gold"}}   operator first, property named by a key
+      {"op": "gt", "prop": "revenue", "value": 100}   one condition spelled out
+
+    An operator name is read as one only when the type has no property of that name. The caller
+    checks the result against the mask, so a rewritten filter is refused on a masked property
+    exactly as the documented shape is."""
+    changed = False
+    if isinstance(filters, str):
+        try:
+            loaded = json.loads(filters)
+        except json.JSONDecodeError:
+            return filters, False
+        if not isinstance(loaded, dict):
+            return filters, False
+        filters, changed = loaded, True
+    if not isinstance(filters, dict):
+        return filters, changed
+    # {"op": "gt", "prop": "revenue", "value": 100}: one condition spelled out as an object.
+    op_key = next((key for key in ("op", "operator") if key in filters), None)
+    name_key = next((key for key in _NAME_KEYS + ("prop",) if key in filters), None)
+    if (op_key and name_key and set(filters) == {op_key, name_key, "value"} and not set(filters) & set(schema)
+            and filters[op_key] in OPERATORS and isinstance(filters[name_key], str)):
+        return {filters[name_key]: {filters[op_key]: filters["value"]}}, True
+    out: Dict[str, Any] = {}
+
+    def put(field: str, op: str, value: Any) -> None:
+        current = out.get(field)
+        if current is None and field not in out:
+            out[field] = value if op == "eq" else {op: value}
+            return
+        merged = dict(current) if isinstance(current, dict) else {"eq": current}
+        if op in merged:
+            raise FilterError(f"filter on '{field}': '{op}' is given twice", field)
+        merged[op] = value
+        out[field] = merged
+
+    for raw_key, condition in filters.items():
+        key = str(raw_key)
+        if key in OPERATORS and key not in schema and isinstance(condition, dict) and condition:
+            changed = True
+            named = next((name for name in _NAME_KEYS if name in condition), None)
+            if named is not None and set(condition) == {named, "value"} and isinstance(condition[named], str):
+                put(condition[named], key, condition["value"])
+            else:
+                for field, value in condition.items():
+                    put(str(field), key, value)
+        elif key not in out:
+            out[key] = condition  # the documented shape, untouched: parse() judges it
+        elif isinstance(condition, dict):
+            for op, value in condition.items():
+                put(key, str(op), value)
+        else:
+            put(key, "eq", condition)
+    return out, changed
 
 
 def parse(filters: Any, schema: Dict[str, Any], type_of) -> List[Predicate]:

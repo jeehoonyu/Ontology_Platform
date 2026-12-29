@@ -505,6 +505,23 @@ and 20 tool calls, each tool result at most 16 KB and all of them 120 KB; every 
 in `GET /models/gateway/runs` without the tool results. `python oms/test_llm_tool_agents.py` runs
 all of this against a fake model server.
 
+## Measure the agents against real small models
+
+`oms/real_model_eval.py` runs a model-mode eval suite of seven cases (a count, the highest
+revenue, a filtered list, a lookup by name, a proposal, a cited answer and a masked salary) on
+made-up data against any OpenAI-compatible endpoint, records one run and checks that its replay
+gives the same verdicts and answers (E1 of [PLAN_EVALS_ROUND_2026-12-28](PLAN_EVALS_ROUND_2026-12-28.md)).
+It fails only when the setup is broken, when the masked salary reaches an answer, or when the
+replay differs; a model that answers badly is a result to read.
+
+- On GitHub: Actions > Real model eval > Run workflow. It starts Ollama 0.40.26 and runs
+  qwen2.5 1.5B and llama3.2 3B, each with native and with prompted tool calling, on the
+  runner's CPU (free on a public repository; about 2 to 20 minutes a job). The summary of
+  each job shows the table; the job log shows every tool call; the results and the recording
+  are an artifact for 30 days.
+- On your machine: `ollama pull qwen2.5:1.5b`, then
+  `python oms/real_model_eval.py --model qwen2.5:1.5b --tool-calling native`.
+
 ## Record a model run and replay it
 
 A run against a real model (a free local one, for example) can be recorded once and replayed in
