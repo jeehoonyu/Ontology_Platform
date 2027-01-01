@@ -270,6 +270,8 @@ try:
     error, content = mcp("search_objects", {"object_type_id": "customer",
                                             "filters": {"in": [{"tier": "gold"}, {"name": "Customer X"}]}})
     check(error and content["status"] == 422, "in over two properties is not guessed", content)
+    error, content = mcp("search_objects", {"object_type_id": "customer", "filters": {"tier": ["gold", "silver"]}})
+    check(not error and content["count"] == 4, "a list of values for a one-value property is any of them", content)
     error, content = mcp("search_objects", {"object_type_id": "customer", "filters": "{'tier': __import__('os')}"})
     check(error and content["status"] == 422, "a Python string that is not a literal is refused, not run", content)
     error, content = mcp("search_objects", {"object_type_id": "customer", "filters": {"teir": "gold"}})

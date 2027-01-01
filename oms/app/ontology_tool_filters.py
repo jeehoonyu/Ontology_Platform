@@ -271,6 +271,10 @@ def parse(filters: Any, schema: Dict[str, Any], type_of) -> List[Predicate]:
                 raise FilterError(f"filter on '{field}': unknown operator {', '.join(unknown)}; "
                                   f"use {', '.join(OPERATORS)}", field)
             pairs: List[Tuple[str, Any]] = [(op, condition[op]) for op in OPERATORS if op in condition]
+        elif isinstance(condition, list) and declared not in UNTYPED and declared != "array":
+            # A list of values for a property that holds one value can only mean any of them
+            # (llama3.2 3B, file-data eval: {"kind": ["support", "resistance"]}).
+            pairs = [("in", condition)]
         elif isinstance(condition, list):
             raise FilterError(f"filter on '{field}': a list needs an operator, as {{\"in\": [...]}}", field)
         else:
