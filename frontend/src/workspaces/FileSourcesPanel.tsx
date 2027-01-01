@@ -53,7 +53,9 @@ export function FileSourcesPanel() {
   }, [projectId]);
 
   const ordered = useMemo(() => {
-    const roots = sources.filter((source) => !source.parent_id);
+    // levels_2 before levels_10: ids are compared as people read them.
+    const roots = sources.filter((source) => !source.parent_id)
+      .sort((a, b) => a.id.localeCompare(b.id, undefined, { numeric: true }));
     const rows: Array<{ source: FileSource; child: boolean }> = [];
     for (const root of roots) {
       rows.push({ source: root, child: false });
@@ -130,6 +132,7 @@ export function FileSourcesPanel() {
         onChange={(event) => void syncFrom(event.target.files)} />
       {ordered.length ? (
         <table className="file-sources-table" aria-label="Connected files">
+          <colgroup><col className="file-sources-col-source" /><col className="file-sources-col-rows" /><col className="file-sources-col-key" /><col className="file-sources-col-load" /><col className="file-sources-col-actions" /></colgroup>
           <thead><tr><th>Source</th><th>Rows</th><th>Key</th><th>Last load</th><th>Actions</th></tr></thead>
           <tbody>
             {ordered.map(({ source, child }) => (
@@ -137,12 +140,12 @@ export function FileSourcesPanel() {
                 <th scope="row">
                   <span className="file-source-name">{child ? `${source.records_path} in ${source.parent_id}` : source.display_name}</span>
                   <span className="muted"> type {source.object_type_id}</span>
-                  {source.last_status === "FAILED" && source.last_error?.error ? <span className="file-source-error" role="note">{source.last_error.error}</span> : null}
+                  {source.last_status === "FAILED" && source.last_error?.error ? <span className="file-source-error" role="note">{failure(source)}</span> : null}
                 </th>
                 <td>{source.row_count.toLocaleString()}</td>
                 <td>{source.key_fields.length ? source.key_fields.join(", ") : "row position"}</td>
                 <td><StatusBadge value={source.last_status} intent={intentOf(FILE_SOURCE, source.last_status)} /> <span>{counts(source)}</span>{source.last_synced_at ? <time dateTime={new Date(source.last_synced_at * 1000).toISOString()}> {new Date(source.last_synced_at * 1000).toLocaleString()}</time> : null}</td>
-                <td>
+                <td><div className="file-source-actions">
                   {child ? <span className="muted">loads with {source.parent_id}</span> : confirming === source.id ? (
                     <>
                       <button disabled={busy} className="danger-button" onClick={() => run(async () => {
@@ -158,7 +161,7 @@ export function FileSourcesPanel() {
                       <button disabled={busy} onClick={() => setConfirming(source.id)}>Disconnect…</button>
                     </>
                   )}
-                </td>
+                </div></td>
               </tr>
             ))}
           </tbody>
@@ -173,6 +176,13 @@ export function FileSourcesPanel() {
       {status ? <div className="package-operation-status" role="status">{status}</div> : null}
     </Panel>
   );
+}
+
+/** The last load's refusal and the first row it names, so the list says which row to fix. */
+function failure(source: FileSource): string {
+  const first = source.last_error?.rows?.[0];
+  const row = first ? `: row ${first.row}, ${typeof first.error === "string" ? first.error : JSON.stringify(first.error)}` : "";
+  return `${source.last_error?.error ?? "failed"}${row}`;
 }
 
 function counts(source: FileSource): string {

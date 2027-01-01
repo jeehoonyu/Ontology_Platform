@@ -825,8 +825,15 @@ def _plan_source(content: str, fmt: str, records_path: Optional[str], key_fields
             notes.append("no column set is unique, so rows are keyed by position: a row that moves becomes another object")
     ids, problems = object_ids(rows, key_fields, "x:")
     if problems:
+        # Said as a person reads it: "row 2: same key as row 1 (ticker AAA)", not the rows as JSON.
+        named = []
+        for problem in problems[:5]:
+            key = problem.get("key") or {}
+            values = f" ({', '.join(f'{name} {value}' for name, value in key.items())})" if key else ""
+            named.append(f"row {problem['row']}: {problem['error']}{values}")
+        more = f"; {len(problems)} rows in all" if len(problems) > 5 else ""
         raise SourceError(f"the key {', '.join(key_fields) or '(none)'} does not name one row each: "
-                          + json.dumps(problems[:5], default=str))
+                          + "; ".join(named) + more)
     return rows, inferred, key_fields, key_inferred, notes
 
 
