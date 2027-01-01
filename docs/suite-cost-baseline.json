@@ -1,21 +1,36 @@
 {
   "provenance": {
-    "migration_head": "0079_agent_versions",
-    "recorded_at": "2026-12-28T06:23:27Z",
+    "migration_head": "0080_file_sources",
+    "recorded_at": "2027-01-01T06:33:49Z",
     "stale_after": "migration head"
   },
   "repeat_ceiling": 6,
   "note": "Worst observation per route+method from a full suite census. worst_repeat is gated; queries is reported only, because two censuses agreed on repeats for 695/695 pairs and on statements for 692/695.",
   "routes": {
+    "DELETE /aip/agents/runs/{run_id}/feedback": {
+      "worst_repeat": 2,
+      "queries": 15,
+      "calls": 7
+    },
     "DELETE /aip/assist/sources/{source_id}": {
       "worst_repeat": 0,
       "queries": 7,
       "calls": 3
     },
+    "DELETE /api/v1/aip/agents/runs/{run_id}/feedback": {
+      "worst_repeat": 2,
+      "queries": 15,
+      "calls": 2
+    },
     "DELETE /apps/slate/{app_id}": {
       "worst_repeat": 0,
       "queries": 10,
       "calls": 3
+    },
+    "DELETE /file-sources/{source_id}": {
+      "worst_repeat": 5,
+      "queries": 31,
+      "calls": 11
     },
     "DELETE /installations/{installation_id}": {
       "worst_repeat": 0,
@@ -155,22 +170,22 @@
     "GET /aip/agents/runs/{run_id}/feedback": {
       "worst_repeat": 2,
       "queries": 9,
-      "calls": 3
+      "calls": 6
     },
     "GET /aip/agents/runs/{run_id}/trace": {
       "worst_repeat": 2,
       "queries": 13,
-      "calls": 11
+      "calls": 15
     },
     "GET /aip/agents/{agent_id}/feedback": {
       "worst_repeat": 2,
       "queries": 9,
-      "calls": 4
+      "calls": 5
     },
     "GET /aip/agents/{agent_id}/runs": {
       "worst_repeat": 2,
       "queries": 11,
-      "calls": 9
+      "calls": 10
     },
     "GET /aip/agents/{agent_id}/runs/summary": {
       "worst_repeat": 2,
@@ -342,6 +357,11 @@
       "queries": 11,
       "calls": 6
     },
+    "GET /api/v1/object-types": {
+      "worst_repeat": 2,
+      "queries": 7,
+      "calls": 1
+    },
     "GET /api/v1/objects/{object_type_id}": {
       "worst_repeat": 0,
       "queries": 6,
@@ -350,7 +370,7 @@
     "GET /api/v1/objects/{object_type_id}/{object_id}": {
       "worst_repeat": 2,
       "queries": 11,
-      "calls": 8
+      "calls": 18
     },
     "GET /api/v1/objects/{object_type_id}/{object_id}/history": {
       "worst_repeat": 0,
@@ -992,6 +1012,16 @@
       "queries": 15,
       "calls": 7
     },
+    "GET /file-sources": {
+      "worst_repeat": 2,
+      "queries": 8,
+      "calls": 12
+    },
+    "GET /file-sources/{source_id}": {
+      "worst_repeat": 2,
+      "queries": 8,
+      "calls": 21
+    },
     "GET /financial/archive": {
       "worst_repeat": 0,
       "queries": 0,
@@ -1099,7 +1129,7 @@
     },
     "GET /health/ready": {
       "worst_repeat": 11,
-      "queries": 404,
+      "queries": 407,
       "calls": 16
     },
     "GET /imports/jobs": {
@@ -1500,7 +1530,7 @@
     "GET /object-types": {
       "worst_repeat": 0,
       "queries": 3,
-      "calls": 33
+      "calls": 38
     },
     "GET /object-types/{object_type_id}/implemented-interfaces": {
       "worst_repeat": 0,
@@ -1743,7 +1773,7 @@
       "calls": 5
     },
     "GET /ontology/validate": {
-      "worst_repeat": 4,
+      "worst_repeat": 0,
       "queries": 20,
       "calls": 12
     },
@@ -1810,7 +1840,7 @@
     "GET /pipeline-builder/node-types": {
       "worst_repeat": 0,
       "queries": 0,
-      "calls": 8
+      "calls": 9
     },
     "GET /pipeline-builder/ontology-contracts/{contract_run_id}": {
       "worst_repeat": 0,
@@ -1844,17 +1874,17 @@
     },
     "GET /project/export": {
       "worst_repeat": 10,
-      "queries": 268,
-      "calls": 43
+      "queries": 272,
+      "calls": 44
     },
     "GET /project/readiness": {
       "worst_repeat": 33,
-      "queries": 882,
+      "queries": 888,
       "calls": 64
     },
     "GET /project/validate": {
       "worst_repeat": 4,
-      "queries": 451,
+      "queries": 454,
       "calls": 14
     },
     "GET /projects": {
@@ -1909,7 +1939,7 @@
     },
     "GET /runtime/observability/summary": {
       "worst_repeat": 20,
-      "queries": 80,
+      "queries": 102,
       "calls": 18
     },
     "GET /runtime/pilot-evidence": {
@@ -2009,17 +2039,17 @@
     },
     "GET /system/event-consistency": {
       "worst_repeat": 10,
-      "queries": 156,
+      "queries": 158,
       "calls": 9
     },
     "GET /system/migrations": {
       "worst_repeat": 11,
-      "queries": 409,
+      "queries": 412,
       "calls": 13
     },
     "GET /system/schema-health": {
       "worst_repeat": 11,
-      "queries": 402,
+      "queries": 405,
       "calls": 6
     },
     "GET /temporal/objects/{object_type_id}/{object_id}/diff": {
@@ -2050,7 +2080,7 @@
     "GET /ui-state/command-center": {
       "worst_repeat": 4,
       "queries": 88,
-      "calls": 45
+      "calls": 46
     },
     "GET /ui-state/favorites": {
       "worst_repeat": 2,
@@ -2060,7 +2090,7 @@
     "GET /ui-state/imports": {
       "worst_repeat": 0,
       "queries": 15,
-      "calls": 6
+      "calls": 7
     },
     "GET /ui-state/ontology": {
       "worst_repeat": 0,
@@ -2105,12 +2135,12 @@
     "GET /ui-state/pipeline/{graph_id}/canvas": {
       "worst_repeat": 0,
       "queries": 7,
-      "calls": 5
+      "calls": 6
     },
     "GET /ui-state/pipeline/{graph_id}/nodes/{node_id}/details": {
       "worst_repeat": 48,
       "queries": 72,
-      "calls": 6
+      "calls": 8
     },
     "GET /ui-state/pipeline/{graph_id}/ontology-contracts": {
       "worst_repeat": 0,
@@ -2129,8 +2159,8 @@
     },
     "GET /ui-state/validation": {
       "worst_repeat": 11,
-      "queries": 575,
-      "calls": 7
+      "queries": 580,
+      "calls": 8
     },
     "GET /ui-state/walkthrough": {
       "worst_repeat": 2,
@@ -2190,7 +2220,7 @@
     "GET /workspace/{view}": {
       "worst_repeat": 0,
       "queries": 0,
-      "calls": 36
+      "calls": 57
     },
     "PATCH /action-types/{action_type_id}": {
       "worst_repeat": 2,
@@ -2208,9 +2238,9 @@
       "calls": 8
     },
     "PATCH /aip/assist/sources/{source_id}": {
-      "worst_repeat": 0,
-      "queries": 5,
-      "calls": 3
+      "worst_repeat": 2,
+      "queries": 11,
+      "calls": 6
     },
     "PATCH /api/v1/artifacts/{artifact_id}/comments/{comment_id}": {
       "worst_repeat": 0,
@@ -2269,8 +2299,8 @@
     },
     "PATCH /models/gateway/providers/{provider_id}": {
       "worst_repeat": 2,
-      "queries": 8,
-      "calls": 13
+      "queries": 9,
+      "calls": 14
     },
     "PATCH /object-explorer/explorations/{exploration_id}": {
       "worst_repeat": 0,
@@ -2330,7 +2360,7 @@
     "POST /action-types": {
       "worst_repeat": 2,
       "queries": 27,
-      "calls": 51
+      "calls": 55
     },
     "POST /actions/execute": {
       "worst_repeat": 2,
@@ -2390,7 +2420,7 @@
     "POST /admin/service-accounts": {
       "worst_repeat": 2,
       "queries": 3,
-      "calls": 28
+      "calls": 33
     },
     "POST /admin/spaces": {
       "worst_repeat": 0,
@@ -2400,11 +2430,11 @@
     "POST /admin/tokens": {
       "worst_repeat": 2,
       "queries": 8,
-      "calls": 38
+      "calls": 46
     },
     "POST /admin/tokens/validate": {
       "worst_repeat": 2,
-      "queries": 5,
+      "queries": 4,
       "calls": 11
     },
     "POST /admin/tokens/{token_id}/revoke": {
@@ -2445,7 +2475,7 @@
     "POST /agents": {
       "worst_repeat": 3,
       "queries": 14,
-      "calls": 45
+      "calls": 48
     },
     "POST /agents/{agent_id}/sessions": {
       "worst_repeat": 4,
@@ -2462,7 +2492,7 @@
       "queries": 2,
       "calls": 1
     },
-    "POST /aip/agents/runs/96c6ae1723df4ff38b73921d8d199446/eval-case": {
+    "POST /aip/agents/runs/67c760560ce54fbc9dc97f32fb4dc4bd/eval-case": {
       "worst_repeat": 0,
       "queries": 2,
       "calls": 1
@@ -2470,12 +2500,12 @@
     "POST /aip/agents/runs/{run_id}/eval-case": {
       "worst_repeat": 3,
       "queries": 23,
-      "calls": 15
+      "calls": 18
     },
     "POST /aip/agents/runs/{run_id}/feedback": {
       "worst_repeat": 2,
       "queries": 15,
-      "calls": 8
+      "calls": 10
     },
     "POST /aip/agents/workers/run-next": {
       "worst_repeat": 6,
@@ -2484,13 +2514,13 @@
     },
     "POST /aip/agents/{agent_id}/invoke": {
       "worst_repeat": 20,
-      "queries": 124,
-      "calls": 47
+      "queries": 146,
+      "calls": 66
     },
     "POST /aip/agents/{agent_id}/invoke/async": {
       "worst_repeat": 2,
       "queries": 19,
-      "calls": 5
+      "calls": 6
     },
     "POST /aip/agents/{agent_id}/versions": {
       "worst_repeat": 2,
@@ -2513,9 +2543,9 @@
       "calls": 4
     },
     "POST /aip/assist/sources": {
-      "worst_repeat": 0,
-      "queries": 15,
-      "calls": 6
+      "worst_repeat": 2,
+      "queries": 17,
+      "calls": 11
     },
     "POST /aip/assist/sources/{source_id}/project": {
       "worst_repeat": 0,
@@ -2523,9 +2553,9 @@
       "calls": 3
     },
     "POST /aip/assist/sources/{source_id}/reingest": {
-      "worst_repeat": 0,
-      "queries": 3,
-      "calls": 2
+      "worst_repeat": 2,
+      "queries": 9,
+      "calls": 6
     },
     "POST /aip/assist/sources/{source_id}/retrieve": {
       "worst_repeat": 4,
@@ -2600,7 +2630,7 @@
     "POST /api/v1/actions/execute": {
       "worst_repeat": 2,
       "queries": 52,
-      "calls": 2
+      "calls": 6
     },
     "POST /api/v1/admin/service-accounts": {
       "worst_repeat": 0,
@@ -2714,28 +2744,33 @@
     },
     "POST /api/v1/object-sets/aggregate": {
       "worst_repeat": 2,
-      "queries": 12,
-      "calls": 7
+      "queries": 13,
+      "calls": 21
     },
     "POST /api/v1/object-sets/search": {
       "worst_repeat": 2,
       "queries": 13,
-      "calls": 11
+      "calls": 23
     },
     "POST /api/v1/object-sets/search-around": {
       "worst_repeat": 4,
       "queries": 25,
-      "calls": 2
+      "calls": 5
     },
     "POST /api/v1/objects/query": {
       "worst_repeat": 0,
       "queries": 10,
       "calls": 36
     },
+    "POST /api/v1/ontology-functions/customer_count/run": {
+      "worst_repeat": 0,
+      "queries": 2,
+      "calls": 1
+    },
     "POST /api/v1/ontology-functions/{function_id}/run": {
       "worst_repeat": 2,
       "queries": 21,
-      "calls": 1
+      "calls": 3
     },
     "POST /api/v1/ontology/compile": {
       "worst_repeat": 2,
@@ -2760,7 +2795,7 @@
     "POST /api/v1/osdk/generate-client": {
       "worst_repeat": 2,
       "queries": 12,
-      "calls": 4
+      "calls": 8
     },
     "POST /api/v1/outbox/events/{event_id}/replay": {
       "worst_repeat": 2,
@@ -2864,7 +2899,7 @@
     },
     "POST /api/v1/streams/processors/{processor_id}/process": {
       "worst_repeat": 1000,
-      "queries": 7612,
+      "queries": 7614,
       "calls": 500
     },
     "POST /api/v1/streams/processors/{processor_id}/watermarks": {
@@ -3464,7 +3499,7 @@
     },
     "POST /decision/scenarios/{scenario_id}/run": {
       "worst_repeat": 2,
-      "queries": 31,
+      "queries": 30,
       "calls": 2
     },
     "POST /decision/scorecards": {
@@ -3568,14 +3603,14 @@
       "calls": 2
     },
     "POST /eval-suites": {
-      "worst_repeat": 0,
+      "worst_repeat": 2,
       "queries": 10,
-      "calls": 34
+      "calls": 38
     },
     "POST /eval-suites/{suite_id}/run": {
       "worst_repeat": 10,
-      "queries": 159,
-      "calls": 20
+      "queries": 163,
+      "calls": 22
     },
     "POST /events/publish": {
       "worst_repeat": 3,
@@ -3596,6 +3631,21 @@
       "worst_repeat": 2,
       "queries": 18,
       "calls": 3
+    },
+    "POST /file-sources": {
+      "worst_repeat": 5,
+      "queries": 77,
+      "calls": 23
+    },
+    "POST /file-sources/holdings/sync": {
+      "worst_repeat": 0,
+      "queries": 2,
+      "calls": 1
+    },
+    "POST /file-sources/{source_id}/sync": {
+      "worst_repeat": 3,
+      "queries": 63,
+      "calls": 43
     },
     "POST /financial/retry": {
       "worst_repeat": 0,
@@ -3888,8 +3938,8 @@
       "calls": 46
     },
     "POST /jobs/claim": {
-      "worst_repeat": 13,
-      "queries": 75,
+      "worst_repeat": 12,
+      "queries": 78,
       "calls": 51
     },
     "POST /jobs/{job_id}/cancel": {
@@ -3934,13 +3984,13 @@
     },
     "POST /link-types": {
       "worst_repeat": 2,
-      "queries": 26,
-      "calls": 16
+      "queries": 28,
+      "calls": 18
     },
     "POST /links": {
       "worst_repeat": 4,
       "queries": 25,
-      "calls": 39
+      "calls": 43
     },
     "POST /listeners": {
       "worst_repeat": 2,
@@ -3964,7 +4014,7 @@
     },
     "POST /marketplace/upgrade-diff": {
       "worst_repeat": 2,
-      "queries": 5,
+      "queries": 8,
       "calls": 7
     },
     "POST /marketplace/{product_id}/install": {
@@ -4008,9 +4058,9 @@
       "calls": 1
     },
     "POST /mcp": {
-      "worst_repeat": 2,
+      "worst_repeat": 3,
       "queries": 42,
-      "calls": 133
+      "calls": 161
     },
     "POST /mcp/proposals/{proposal_id}/commit": {
       "worst_repeat": 2,
@@ -4159,8 +4209,8 @@
     },
     "POST /models/gateway/providers": {
       "worst_repeat": 3,
-      "queries": 8,
-      "calls": 43
+      "queries": 9,
+      "calls": 51
     },
     "POST /models/gateway/providers/ci_replayer/recordings": {
       "worst_repeat": 0,
@@ -4285,7 +4335,7 @@
     "POST /object-types": {
       "worst_repeat": 2,
       "queries": 25,
-      "calls": 152
+      "calls": 164
     },
     "POST /object-types/{object_type_id}/implement-interface": {
       "worst_repeat": 2,
@@ -4320,7 +4370,7 @@
     "POST /objects": {
       "worst_repeat": 3,
       "queries": 25,
-      "calls": 392
+      "calls": 411
     },
     "POST /observability/checks/build-status": {
       "worst_repeat": 0,
@@ -4375,7 +4425,7 @@
     "POST /ontology-functions": {
       "worst_repeat": 0,
       "queries": 10,
-      "calls": 18
+      "calls": 21
     },
     "POST /ontology-functions/{function_id}/run": {
       "worst_repeat": 2,
@@ -4409,7 +4459,7 @@
     },
     "POST /ontology-package-installations/{installation_id}/rollback": {
       "worst_repeat": 6,
-      "queries": 42,
+      "queries": 41,
       "calls": 8
     },
     "POST /ontology-packages": {
@@ -4439,7 +4489,7 @@
     },
     "POST /ontology-packages/{package_id}/versions/capture": {
       "worst_repeat": 4,
-      "queries": 20,
+      "queries": 21,
       "calls": 8
     },
     "POST /ontology-packages/{package_id}/versions/import-rdf": {
@@ -4549,7 +4599,7 @@
     },
     "POST /ontology/object-types/{object_type_id}/properties": {
       "worst_repeat": 2,
-      "queries": 36,
+      "queries": 34,
       "calls": 17
     },
     "POST /ontology/object-types/{object_type_id}/validate-primary-key": {
@@ -4655,7 +4705,7 @@
     "POST /pipeline-builder/graphs": {
       "worst_repeat": 0,
       "queries": 5,
-      "calls": 55
+      "calls": 61
     },
     "POST /pipeline-builder/graphs/{graph_id}/commands": {
       "worst_repeat": 0,
@@ -4663,9 +4713,9 @@
       "calls": 13
     },
     "POST /pipeline-builder/graphs/{graph_id}/deliver": {
-      "worst_repeat": 5,
+      "worst_repeat": 6,
       "queries": 93,
-      "calls": 23
+      "calls": 25
     },
     "POST /pipeline-builder/graphs/{graph_id}/deliver/async": {
       "worst_repeat": 0,
@@ -4683,9 +4733,9 @@
       "calls": 1
     },
     "POST /pipeline-builder/graphs/{graph_id}/nodes/{node_id}/preview": {
-      "worst_repeat": 0,
-      "queries": 6,
-      "calls": 3
+      "worst_repeat": 6,
+      "queries": 43,
+      "calls": 5
     },
     "POST /pipeline-builder/graphs/{graph_id}/nodes/{node_id}/suggestions": {
       "worst_repeat": 0,
@@ -4693,9 +4743,9 @@
       "calls": 1
     },
     "POST /pipeline-builder/graphs/{graph_id}/preview": {
-      "worst_repeat": 3,
-      "queries": 35,
-      "calls": 12
+      "worst_repeat": 6,
+      "queries": 64,
+      "calls": 20
     },
     "POST /pipeline-builder/graphs/{graph_id}/preview/async": {
       "worst_repeat": 2,
@@ -4709,7 +4759,7 @@
     },
     "POST /pipeline-builder/workers/run-next": {
       "worst_repeat": 1000,
-      "queries": 3113,
+      "queries": 3114,
       "calls": 48
     },
     "POST /pipelines": {
@@ -4719,7 +4769,7 @@
     },
     "POST /pipelines/{pipeline_id}/run": {
       "worst_repeat": 5,
-      "queries": 73,
+      "queries": 74,
       "calls": 63
     },
     "POST /policies": {
@@ -4744,18 +4794,18 @@
     },
     "POST /project/demo/reset": {
       "worst_repeat": 49,
-      "queries": 831,
+      "queries": 828,
       "calls": 1
     },
     "POST /project/import": {
       "worst_repeat": 121,
-      "queries": 486,
+      "queries": 288,
       "calls": 32
     },
     "POST /project/import/validate": {
       "worst_repeat": 0,
       "queries": 2,
-      "calls": 20
+      "calls": 23
     },
     "POST /projects": {
       "worst_repeat": 0,
@@ -4869,7 +4919,7 @@
     },
     "POST /scenarios/asset-reliability/run-triage": {
       "worst_repeat": 19,
-      "queries": 320,
+      "queries": 319,
       "calls": 18
     },
     "POST /scheduler/generate-cron": {
@@ -4975,12 +5025,12 @@
     "POST /tenancy/organizations": {
       "worst_repeat": 2,
       "queries": 3,
-      "calls": 139
+      "calls": 146
     },
     "POST /tenancy/projects": {
       "worst_repeat": 2,
       "queries": 6,
-      "calls": 260
+      "calls": 273
     },
     "POST /threads": {
       "worst_repeat": 0,
@@ -5075,7 +5125,7 @@
     "PUT /aip/agents/{agent_id}/tools": {
       "worst_repeat": 3,
       "queries": 22,
-      "calls": 46
+      "calls": 49
     },
     "PUT /aip/assist/sources/{source_id}/visibility": {
       "worst_repeat": 0,
