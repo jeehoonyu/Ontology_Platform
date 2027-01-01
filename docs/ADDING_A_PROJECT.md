@@ -211,7 +211,30 @@ such file every minute (`--remote-interval`) whether it changed, with its ETag, 
 finds nothing new costs a 304 and no sync.
 
 `watch` is a process you start and stop, like the worker; nothing runs on its own inside the
-server. `DELETE /file-sources/{id}` disconnects a file and its children and retires their
+server. While the platform does not answer (a restart), `watch` prints `SERVER_UNREACHABLE` once,
+keeps looking, prints `SERVER_BACK` and loads what changed meanwhile. To keep it running without
+a terminal open, let the machine's service manager start it. It reads `ONTOLOGY_BASE_URL` and
+`ONTOLOGY_TOKEN`, and `GITHUB_TOKEN` for private GitHub files. On Linux, a user unit (save as
+`~/.config/systemd/user/ontology-watch.service`, then `systemctl --user enable --now
+ontology-watch`):
+
+```
+[Unit]
+Description=Keep connected files current in Ontology Platform
+
+[Service]
+WorkingDirectory=%h/Ontology_Platform
+EnvironmentFile=%h/.config/ontology-watch.env
+ExecStart=/usr/bin/python3 oms/ontology_cli.py watch --project markets
+Restart=on-failure
+
+[Install]
+WantedBy=default.target
+```
+
+On macOS, a LaunchAgent in `~/Library/LaunchAgents` with the same command as its
+`ProgramArguments`, `RunAtLoad` and `KeepAlive` does the same. Keep the file with the tokens
+readable by you alone (`chmod 600`). `DELETE /file-sources/{id}` disconnects a file and its children and retires their
 objects (`?retire_objects=false` leaves them). The routes are `POST /file-sources`,
 `GET /file-sources?project_id=`, `GET /file-sources/{id}` and `POST /file-sources/{id}/sync`;
 a reader of the project may list them, and syncing needs edit.

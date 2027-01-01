@@ -96,6 +96,12 @@ The system message now names each object type's properties and the link types be
 
 Fewer calls means fewer model rounds and tokens per answer; it is kept for that, not for accuracy.
 
+### Round 7: tried and taken back
+
+- **The number of objects in an agent's context.** Models answered "how many levels are there" by counting the rows they were shown, so each context pack carried the type's count (from SQL, no rows loaded). On 10 runs the count question scored 0.4, 0.4 and 0.1 on the three setups measured first, against 0.5, 0.5 and 0.0 without it. It cost one query per type on every agent call and did not help, so it was taken back.
+- **Reloading a large file**, measured in process on SQLite: a 20,000-row CSV loads in 9.8 s the first time; again with one row changed in 1.2 s; unchanged in 0.13 s. Nothing was changed for this.
+- **`watch` as a service**: ADDING_A_PROJECT shows a systemd user unit and what a macOS LaunchAgent needs, so it keeps running without a terminal open.
+
 ## What was built
 
 1. **File sources** (`oms/app/file_sources.py`, migration 0080). `POST /file-sources` with a file's content makes the source, its type from the columns when none exists, and an object per row; `POST /file-sources/{id}/sync` makes the objects match a new file: changed rows update in place (history kept), new rows are created, rows that are gone are retired (`is_active` false, an `ontology.object.retired` event), rows that come back reactivate, and the same content writes nothing. A file with a repeated key or a value the type refuses changes nothing and names the rows. A type the source made gains new columns and widens changed ones; a type that existed before is never changed.
