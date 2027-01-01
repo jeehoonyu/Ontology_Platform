@@ -478,6 +478,36 @@ finally:
     publisher.shutdown()
     os.environ.pop("GITHUB_TOKEN", None)
 
+# --- 6e. two loads of one source at once: the second changes nothing and says so --------------------
+RACE = DATA / "race.csv"
+write(RACE, "code,value\nA,1\n")
+cli("add-source", "--file", str(RACE), "--project", "markets")
+write(RACE, "code,value\nA,1\nB,2\n")
+from app import object_writes  # noqa: E402
+
+real_create = object_writes.create_object
+
+
+def create_after_another_load(db, **kwargs):
+    # Another load commits the same new object first, between this one's read and its commit.
+    with SessionLocal() as other:
+        now = int(time.time())
+        other.add(models.ObjectInstance(id=kwargs["object_id"], object_type_id=kwargs["object_type_id"],
+                                        project_id=kwargs["project_id"], properties=kwargs["properties"],
+                                        created_at=now, updated_at=now))
+        other.commit()
+    return real_create(db, **kwargs)
+
+
+with patch("app.object_writes.create_object", side_effect=create_after_another_load):
+    try:
+        cli("sync-source", "--id", "race")
+        check(False, "the second load is refused")
+    except RuntimeError as exc:
+        check("422" in str(exc) and "at the same time" in str(exc), "the second load is refused and says why", str(exc))
+check(ok(client.get("/file-sources/race"), "race source")["last_status"] == "FAILED", "and the source says it failed")
+ok(client.delete("/file-sources/race"), "disconnect race")
+
 # --- 7. who may do what ----------------------------------------------------------------------------
 ok(client.post("/admin/service-accounts", json={"id": "fs-reader", "display_name": "Reader", "organization_id": "fs-org"}),
    "service account", 201)

@@ -694,7 +694,15 @@ def sync(db: Session, principal: Principal, source: FileSource, content: str, *,
     create_audit_log(db, actor=actor, event_type="file_source.synced", subject_type="file_source", subject_id=source.id,
                      payload={"project_id": source.project_id, "object_type_id": source.object_type_id, "rows": len(rows),
                               **counts, "columns_added": added, "columns_widened": widened})
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        # Another load of this source (watch and a manual sync at once) wrote the same new objects
+        # first. Nothing of this one is kept; the next look loads the file against what is there.
+        db.rollback()
+        source = _in_project(db, source.project_id, source.id)
+        return _fail(db, source, {"error": "another load of this source ran at the same time; nothing of this one was "
+                                           "written, load it again"}, now)
     return {"status": "SYNCED", "rows": len(rows), **counts, "notes": notes, "columns_ignored": ignored,
             "columns_added": added, "columns_widened": widened}
 
