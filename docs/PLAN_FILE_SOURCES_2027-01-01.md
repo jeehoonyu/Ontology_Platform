@@ -82,6 +82,20 @@ What the fixes were, each from a failure in the traces (tests in `test_small_mod
 
 What is left is mostly the model: qwen2.5 1.5B often reads a row of another ticker as SPY's or counts rows it imagines, with or without a tool call. The older customer suite did not get worse: with 7 cases and 3 runs of each, this branch answered 57 of 84 (0.57 to 0.76 per model and calling style) and master 0c2cc97, run the same way the same morning, 49 of 84 (0.52 to 0.71).
 
+### Round 6: telling the model what each type holds
+
+The system message now names each object type's properties and the link types between them, or says there are none (`aip_agents._type_lines`). On the same 10 runs of each case the pass rate did not move (140 of 200 against 137 of 200), but the models wasted fewer calls:
+
+| Across the four models, 200 questions | Round 5 | Round 6 |
+| --- | ---: | ---: |
+| Answers right | 137 | 140 |
+| Tool calls | 277 | 230 |
+| Refused calls | 60 | 40 |
+| search_around calls (the files have no link types) | 33 | 14 |
+| Calls naming a link type that does not exist | 22 | 11 |
+
+Fewer calls means fewer model rounds and tokens per answer; it is kept for that, not for accuracy.
+
 ## What was built
 
 1. **File sources** (`oms/app/file_sources.py`, migration 0080). `POST /file-sources` with a file's content makes the source, its type from the columns when none exists, and an object per row; `POST /file-sources/{id}/sync` makes the objects match a new file: changed rows update in place (history kept), new rows are created, rows that are gone are retired (`is_active` false, an `ontology.object.retired` event), rows that come back reactivate, and the same content writes nothing. A file with a repeated key or a value the type refuses changes nothing and names the rows. A type the source made gains new columns and widens changed ones; a type that existed before is never changed.
