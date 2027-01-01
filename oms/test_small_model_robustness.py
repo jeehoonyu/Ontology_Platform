@@ -26,7 +26,8 @@ What the file-data eval taught it (PLAN_FILE_SOURCES_2027-01-01, round 5):
   type when the type is given;
 - search_around with an object type and neither a link type nor start objects is a search of
   that type (recorded with `read_as`); a link type that is not there says how to search;
-- a refusal for a missing object_type_id says how to find one.
+- a refusal for a missing object_type_id says how to find one;
+- filters written as Python, as JSON a brace short, or wrapped as `properties` are read.
 
 Run:
   python oms/test_small_model_robustness.py
@@ -251,6 +252,12 @@ try:
     gold({"eq": {"name": "tier", "value": "gold"}}, "operator first, the property named by a key")
     gold({"eq": {"tier": "gold"}, "name": {"contains": "customer"}}, "operator first beside the documented shape")
     gold({"op": "eq", "prop": "tier", "value": "gold"}, "one condition spelled out as an object")
+    gold("{'tier': 'gold'}", "the filters written as Python")
+    gold('{"tier": {"eq": "gold"}', "a JSON string a brace short")
+    gold({"properties": {"tier": "gold"}}, "wrapped as the object's properties")
+    gold('{"properties": {"tier": "gold"}}', "wrapped, as a string")
+    error, content = mcp("search_objects", {"object_type_id": "customer", "filters": "{'tier': __import__('os')}"})
+    check(error and content["status"] == 422, "a Python string that is not a literal is refused, not run", content)
     error, content = mcp("search_objects", {"object_type_id": "customer", "filters": {"teir": "gold"}})
     check(not error and content["count"] == 0 and content["undeclared_properties"] == ["teir"]
           and content["declared_properties"] == ["name", "revenue", "salary", "tier"],

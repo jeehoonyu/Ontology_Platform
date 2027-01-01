@@ -1015,6 +1015,7 @@ def delete_recording_set(provider_id: str, recording_set: str,
 # tool results themselves, which a reader of the project's runs may not be entitled to.
 # ---------------------------------------------------------------------------
 TOOL_LOOP_MAX_ROUNDS = 6
+TOOLS_SPENT_NOTE = "No more tools can be called. Answer the question now from the tool results above."
 TOOL_LOOP_MAX_CALLS = 20
 TOOL_RESULT_MAX_BYTES = 16_000
 TOOL_RESULTS_MAX_BYTES = 120_000
@@ -1256,6 +1257,11 @@ def run_tool_loop(
                 if offer_tools:
                     payload["tools"] = tools
                     payload["tool_choice"] = "auto"
+                elif tools and calls:
+                    # The tools are spent: say so, or a small model asks for another call and the
+                    # run ends with no answer (file-data eval: llama3.2 3B, prompted, three of
+                    # fifteen runs). Only the request carries it; the conversation is unchanged.
+                    payload["messages"] = [*conversation, {"role": "user", "content": TOOLS_SPENT_NOTE}]
                 asked = time.perf_counter()
                 response = ask_model(db, provider, payload, round_index=rounds - 1, tool_loop=True)
                 _add_usage(usage, response.get("usage"))
