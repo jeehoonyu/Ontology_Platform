@@ -5,7 +5,7 @@ import AxeBuilder from "@axe-core/playwright";
  * Connected files on Data Onboarding (PLAN_FILE_SOURCES_2027-01-01), against the real server: a module's JSON
  * output connected from the browser in one step, its record list shown as a source of its own, the file loaded
  * again after a change, a CSV whose key a later file breaks (the refusal and the row it names shown, nothing
- * changed), and a file disconnected. Each screen width works in a project of its own.
+ * changed), and a file disconnected.
  */
 
 async function created(request: APIRequestContext, path: string, data: unknown) {
@@ -28,6 +28,8 @@ async function loadAgain(page: Page, source: string, name: string, text: string)
   await row.getByRole("button", { name: "Load again…" }).click();
   await (await chooser).setFiles({ name, mimeType: "text/plain", buffer: Buffer.from(text) });
 }
+
+test.beforeEach(({}, testInfo) => test.skip(testInfo.project.name !== "desktop-1280", "One width: the panel is one component, and the route sweep covers every width."));
 
 test("a module's output file is connected, loaded again, refused when it breaks its key, and disconnected", async ({ page }, testInfo) => {
   const suffix = testInfo.project.name.replace(/[^a-z0-9]/gi, "_");
