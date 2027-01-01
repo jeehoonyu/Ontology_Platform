@@ -212,11 +212,14 @@ function readable(error: unknown): string {
   const body = message.indexOf("{");
   if (body >= 0) {
     try {
-      const detail = JSON.parse(message.slice(body)).detail;
+      const detail = JSON.parse(message.substring(body)).detail;
       if (typeof detail === "string") return detail;
       if (detail?.error) {
-        const rows = Array.isArray(detail.rows) ? detail.rows.slice(0, 3).map((row: { row: number; error: unknown }) => `row ${row.row}: ${typeof row.error === "string" ? row.error : JSON.stringify(row.error)}`) : [];
-        return [detail.error, ...rows].join("; ");
+        // The server names at most 20 rows and says how many had a problem.
+        const rows = Array.isArray(detail.rows) ? detail.rows.map((row: { row: number; error: unknown }) => `row ${row.row}: ${typeof row.error === "string" ? row.error : JSON.stringify(row.error)}`) : [];
+        const more = typeof detail.rows_with_problems === "number" && detail.rows_with_problems > rows.length
+          ? [`${detail.rows_with_problems} rows in all`] : [];
+        return [detail.error, ...rows, ...more].join("; ");
       }
     } catch {
       // A body cut at 400 characters is not JSON; the message as it came is still the reason.

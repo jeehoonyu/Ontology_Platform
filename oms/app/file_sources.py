@@ -54,6 +54,7 @@ from urllib.parse import quote
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import JSON, Boolean, Integer, String
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from . import models, object_writes, semantic_scope
@@ -677,7 +678,7 @@ def sync(db: Session, principal: Principal, source: FileSource, content: str, *,
                     counts["retired"] += 1
     if errors:
         db.rollback()
-        source = db.get(FileSource, source.id)
+        source = _in_project(db, source.project_id, source.id)
         return _fail(db, source, {"error": "rows the type refuses; nothing was written", "rows": errors}, now)
     source.content_hash = digest
     source.row_count = len(rows)
@@ -696,6 +697,17 @@ def sync(db: Session, principal: Principal, source: FileSource, content: str, *,
     db.commit()
     return {"status": "SYNCED", "rows": len(rows), **counts, "notes": notes, "columns_ignored": ignored,
             "columns_added": added, "columns_widened": widened}
+
+
+def _in_project(db: Session, project_id: str, source_id: str) -> Optional[FileSource]:
+    """A source read within its project: ids are unique across the platform, as object ids are,
+    but every read here names the project it is for."""
+    return db.query(FileSource).filter(FileSource.project_id == project_id, FileSource.id == source_id).first()
+
+
+def _type_in(db: Session, project_id: str, type_id: str) -> Optional[models.ObjectType]:
+    return (db.query(models.ObjectType)
+            .filter(models.ObjectType.project_id == project_id, models.ObjectType.id == type_id).first())
 
 
 def _zero_counts() -> Dict[str, int]:
@@ -840,7 +852,8 @@ def _child_plans(db: Session, parent: FileSource, content: str) -> Tuple[List[Di
     notes: List[str] = []
     if parent.parent_id is not None:
         return plans, notes  # one level: a child's own lists stay values of its rows
-    existing = {row.records_path for row in db.query(FileSource).filter(FileSource.parent_id == parent.id).all()}
+    existing = {row.records_path for row in db.query(FileSource).filter(
+        FileSource.project_id == parent.project_id, FileSource.parent_id == parent.id).all()}
     for field in record_lists(content, parent.format, parent.records_path):
         path = f"{parent.records_path}.{field}" if parent.records_path else field
         if path in existing:
@@ -876,7 +889,8 @@ def _add_children(db: Session, principal: Principal, parent: FileSource, plans: 
 
 
 def _children(db: Session, parent: FileSource) -> List[FileSource]:
-    return db.query(FileSource).filter(FileSource.parent_id == parent.id).order_by(FileSource.id).all()
+    return (db.query(FileSource).filter(FileSource.project_id == parent.project_id, FileSource.parent_id == parent.id)
+            .order_by(FileSource.id).all())
 
 
 def sync_with_children(db: Session, principal: Principal, source: FileSource, content: str, *, force: bool = False,
@@ -887,7 +901,7 @@ def sync_with_children(db: Session, principal: Principal, source: FileSource, co
     still sync. Each source is all or nothing on its own."""
     plans, child_notes = _child_plans(db, source, content)
     result = sync(db, principal, source, content, force=force, location=location)
-    source = db.get(FileSource, source.id)
+    source = _in_project(db, source.project_id, source.id)
     if plans:
         _add_children(db, principal, source, plans)
         db.commit()
@@ -917,15 +931,16 @@ def _sync_children(db: Session, principal: Principal, source: FileSource, conten
     return children
 
 
-def _delete_made(db: Session, source_ids: List[str], type_ids: List[str]) -> None:
+def _delete_made(db: Session, project_id: str, source_ids: List[str], type_ids: List[str]) -> None:
     """Undo a first load that failed: the sources made and the types they made that hold nothing."""
     for source_id in source_ids:
-        leftover = db.get(FileSource, source_id)
+        leftover = _in_project(db, project_id, source_id)
         if leftover is not None:
             db.delete(leftover)
     for type_id in type_ids:
-        made = db.get(models.ObjectType, type_id)
-        held = db.query(models.ObjectInstance.id).filter(models.ObjectInstance.object_type_id == type_id).first()
+        made = _type_in(db, project_id, type_id)
+        held = (db.query(models.ObjectInstance.id)
+                .filter(models.ObjectInstance.project_id == project_id, models.ObjectInstance.object_type_id == type_id).first())
         if made is not None and held is None:
             db.delete(made)
     db.commit()
@@ -944,7 +959,7 @@ def create_file_source(body: FileSourceCreate, principal: Principal = Depends(re
     fmt = body.format.lower()
     if fmt not in FORMATS:
         raise HTTPException(status_code=422, detail=f"format must be one of {', '.join(FORMATS)}")
-    if db.get(FileSource, body.id) is not None:
+    if _in_project(db, body.project_id, body.id) is not None:
         raise HTTPException(status_code=409, detail=f"file source '{body.id}' already exists; sync it with POST /file-sources/{body.id}/sync")
     type_id = body.object_type_id or body.id
     if not _NAME.match(type_id):
@@ -965,17 +980,22 @@ def create_file_source(body: FileSourceCreate, principal: Principal = Depends(re
     db.flush()
     plans, child_notes = _child_plans(db, source, body.content)
     made_types = [] if type_existed else [type_id]
-    made_types += [plan["type_id"] for plan in plans if db.get(models.ObjectType, plan["type_id"]) is None]
+    made_types += [plan["type_id"] for plan in plans if _type_in(db, body.project_id, plan["type_id"]) is None]
     children = _add_children(db, principal, source, plans)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        # An id another project's source (or type) already holds: ids are unique across the platform.
+        db.rollback()
+        raise HTTPException(status_code=409, detail=f"the id '{body.id}' (or a child's) is taken; connect the file with another --id")
     try:
         result = sync(db, principal, source, body.content)
     except HTTPException:
         # A first load that fails leaves nothing behind: fix the file and connect it again.
         db.rollback()
-        _delete_made(db, children + [body.id], made_types)
+        _delete_made(db, body.project_id, children + [body.id], made_types)
         raise
-    source = db.get(FileSource, body.id)
+    source = _in_project(db, body.project_id, body.id)
     children_done = _sync_children(db, principal, source, body.content, False) if children else []
     for entry in children_done:
         plan_notes = next((plan["notes"] for plan in plans if plan["source_id"] == entry["id"]), [])
@@ -984,7 +1004,7 @@ def create_file_source(body: FileSourceCreate, principal: Principal = Depends(re
     result = _with_children(result, children_done, child_notes)
     if key_notes:
         result["notes"] = list(result.get("notes") or []) + key_notes
-    return {"source": source_dict(db.get(FileSource, body.id)), "sync": result}
+    return {"source": source_dict(_in_project(db, body.project_id, body.id)), "sync": result}
 
 
 @router.get("/file-sources")
@@ -1010,8 +1030,9 @@ def sync_file_source(source_id: str, body: FileSourceSync, principal: Principal 
                      db: Session = Depends(get_db)):
     """Make the source's objects match this content (the module doc says how)."""
     source = _source_for(db, principal, source_id, "edit")
+    project_id = source.project_id
     result = sync_with_children(db, principal, source, body.content, force=body.force, location=body.location)
-    return {"source": source_dict(db.get(FileSource, source_id)), "sync": result}
+    return {"source": source_dict(_in_project(db, project_id, source_id)), "sync": result}
 
 
 @router.delete("/file-sources/{source_id}")

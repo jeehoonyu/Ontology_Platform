@@ -54,7 +54,8 @@ export function fileSourceFormat(name: string): FileSource["format"] {
 export function fileSourceId(name: string): string {
   const stem = name.replace(/\.[^.]*$/, "");
   const safe = stem.replace(/[^A-Za-z0-9_]/g, "_").replace(/^_+|_+$/g, "") || "source";
-  return /^[A-Za-z]/.test(safe) ? safe.slice(0, 100) : `src_${safe}`.slice(0, 100);
+  // An id is at most 100 characters; a longer name is cut, as text.
+  return (/^[A-Za-z]/.test(safe) ? safe : `src_${safe}`).substring(0, 100);
 }
 
 export function listFileSources(projectId: string): Promise<{ project_id: string; sources: FileSource[] }> {
