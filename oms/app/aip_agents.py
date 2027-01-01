@@ -796,6 +796,32 @@ AGENT_INSTRUCTIONS = (
 
 
 ACTION_TYPES_DESCRIBED_MAX = 20
+TYPES_DESCRIBED_MAX = 20
+PROPERTIES_NAMED_MAX = 30
+
+
+def _type_lines(db: Session, project_id: str, object_types) -> str:
+    """Each object type an agent reads, with its property names, and the link types between
+    them, or that there are none. Small models filtered on properties a type does not have and
+    followed link types that do not exist (file-data eval of PLAN_FILE_SOURCES_2027-01-01); the
+    names are what search_objects without a type already lists. Types of the agent's project
+    only, at most TYPES_DESCRIBED_MAX; the rest are named."""
+    ids = sorted(object_types)
+    rows = {row.id: row for row in db.query(models.ObjectType)
+            .filter(models.ObjectType.project_id == project_id, models.ObjectType.id.in_(ids[:TYPES_DESCRIBED_MAX]))
+            .all()}
+    parts = []
+    for type_id in ids:
+        row = rows.get(type_id)
+        names = [str(name) for name in ((row.properties or {}) if row is not None else {}) if not str(name).startswith("__")]
+        parts.append(f"{type_id} ({', '.join(sorted(names)[:PROPERTIES_NAMED_MAX])})" if names else type_id)
+    links = (db.query(models.LinkType.id, models.LinkType.source_object_type_id, models.LinkType.target_object_type_id)
+             .filter(models.LinkType.project_id == project_id, models.LinkType.source_object_type_id.in_(ids),
+                     models.LinkType.target_object_type_id.in_(ids))
+             .order_by(models.LinkType.id).limit(TYPES_DESCRIBED_MAX).all())
+    link_text = ("; link types search_around can follow: " + ", ".join(f"{lid} ({src} to {dst})" for lid, src, dst in links)
+                 if links else "; there are no link types between them, so search_around has nothing to follow")
+    return "; ".join(parts) + link_text
 
 
 def _described_action_types(db: Session, project_id: str, action_types) -> Dict[str, Any]:
@@ -891,7 +917,8 @@ def _invoke_with_model(db: Session, agent, cfg, body: InvokeRequest, *, principa
     system = "\n\n".join(part for part in (
         agent.system_prompt or "",
         AGENT_INSTRUCTIONS,
-        f"Project: {project_id}." + (f" Object types: {', '.join(sorted(object_types))}." if object_types else "")
+        f"Project: {project_id}." + (f" Object types, with their properties: {_type_lines(db, project_id, object_types)}."
+                                     if object_types else "")
         + (f" Action types you may propose, with propose_action or with the tool of the same name: "
            f"{_action_type_lines(described_actions, action_types)}." if action_types else ""),
         "Retrieved context:\n" + ontology_tools.compact({"ontology_packs": retrieval.get("ontology_packs", []),
