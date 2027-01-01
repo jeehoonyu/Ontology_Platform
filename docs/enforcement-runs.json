@@ -204,10 +204,10 @@
     "verdict": "PASS"
   },
   "validate_external_evaluations": {
-    "at": 1798783566,
+    "at": 1798783772,
     "environment": "local",
     "migration_head": "0080_file_sources",
-    "verdict": "FAIL"
+    "verdict": "PASS"
   },
   "validate_schema_freeze": {
     "at": 1795806127,

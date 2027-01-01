@@ -69,7 +69,9 @@ test("a module's output file is connected, loaded again, refused when it breaks 
   await expect(status).toContainText("1 changed");
   await expect(status).toContainText(`${sig}_history: 3 rows`);
   const history = await (await page.request.get(`/file-sources/${sig}_history`)).json();
-  expect(history.last_counts).toMatchObject({ created: 1, retired: 1, unchanged: 2 });
+  // New on a first try; brought back from the first try's retired objects on a retry.
+  expect(history.last_counts).toMatchObject({ retired: 1, unchanged: 2 });
+  expect(history.last_counts.created + history.last_counts.reactivated).toBe(1);
 
   // A CSV keyed by its ticker; a later file repeats a ticker, is refused, and changes nothing.
   await chooseFile(page, `${lev}.csv`, "ticker,kind,price\nAAA,support,10.5\nBBB,support,20.25\n");

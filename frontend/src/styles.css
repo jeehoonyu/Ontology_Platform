@@ -9657,7 +9657,7 @@ pre {
 
 .file-source-error {
   display: block;
-  color: var(--text-danger-rest);
+  color: var(--text-danger-hover);
   font-weight: 400;
 }
 
