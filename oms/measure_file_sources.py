@@ -16,8 +16,14 @@ support and resistance levels, a CSV of fund holdings) against a real server on 
 4. **The answer.** `search_objects` through `POST /mcp` (what an agent calls) asks for SPY's support
    level and the funds that hold SPY; the answer must be the files' current values.
 
+With `--published` the three files are not on this machine but published, as a module's files are
+in its GitHub repository: a stand-in for GitHub's contents API on this machine serves them (with
+ETags, so a look that finds no change is a 304), each is connected with `add-source --github`, an
+edit is a new version published there, and `watch --remote-interval N` keeps them current.
+
 Run:
   python oms/measure_file_sources.py            # prints the measures as JSON
+  python oms/measure_file_sources.py --published --interval 5
   python oms/measure_file_sources.py --interval 10 --limit 60
 """
 from __future__ import annotations
@@ -69,7 +75,12 @@ def main(argv: List[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--interval", type=float, default=10.0, help="watch's interval, seconds")
     parser.add_argument("--limit", type=float, default=60.0, help="seconds to wait for a change to show")
+    parser.add_argument("--published", action="store_true",
+                        help="serve the files from a stand-in for GitHub's contents API and connect them with --github")
     args = parser.parse_args(argv)
+    published: Dict[str, str] = {}
+    if args.published:
+        os.environ["ONTOLOGY_GITHUB_API"] = _publisher(published)
 
     work = Path(tempfile.mkdtemp(prefix="measure_file_sources_"))
     os.environ["DATABASE_URL"] = f"sqlite:///{work / 'measure.db'}"
@@ -109,16 +120,25 @@ def main(argv: List[str] | None = None) -> int:
     data = work / "data"
     data.mkdir()
     files = {"rate_signal": data / "rate_signal.json", "levels": data / "levels.csv", "holdings": data / "holdings.csv"}
-    _write(files["rate_signal"], json.dumps(SIGNAL_V1))
-    _write(files["levels"], LEVELS_V1)
-    _write(files["holdings"], HOLDINGS_V1)
+
+    def put(path: Path, text: str) -> None:
+        """A new version of a file: written here, or published (a commit to the module's repository)."""
+        if args.published:
+            published[f"/repos/octo/modules/contents/out/{path.name}"] = text
+        else:
+            _write(path, text)
+
+    put(files["rate_signal"], json.dumps(SIGNAL_V1))
+    put(files["levels"], LEVELS_V1)
+    put(files["holdings"], HOLDINGS_V1)
 
     # --- 1. connect -----------------------------------------------------------------------------
     commands: List[str] = []
     connect_started = time.time()
     results = {}
     for name, path in files.items():
-        results[name] = cli("add-source", "--file", str(path), "--project", "markets", "--id", name)
+        where = ["--github", f"octo/modules/out/{path.name}"] if args.published else ["--file", str(path)]
+        results[name] = cli("add-source", *where, "--project", "markets", "--id", name)
     sources = {row["id"]: row for row in api("/file-sources?project_id=markets")["sources"]}
     # The nested series: connected by the first command, or it needs one of its own.
     series_connected = any(row.get("records_path") == "series" for row in sources.values())
@@ -130,7 +150,8 @@ def main(argv: List[str] | None = None) -> int:
 
     # --- 2. keep current ------------------------------------------------------------------------
     watcher = subprocess.Popen([sys.executable, str(HERE / "ontology_cli.py"), "--base-url", base, "watch",
-                                "--project", "markets", "--interval", str(args.interval)],
+                                "--project", "markets", "--interval", str(args.interval),
+                                "--remote-interval", str(args.interval)],
                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     time.sleep(min(3.0, args.interval))  # its first look syncs nothing new
 
@@ -151,12 +172,12 @@ def main(argv: List[str] | None = None) -> int:
 
     series_type = next((row["object_type_id"] for row in sources.values() if row.get("records_path") == "series"), None)
     latency: Dict[str, Any] = {}
-    _write(files["rate_signal"], json.dumps(SIGNAL_V2))
+    put(files["rate_signal"], json.dumps(SIGNAL_V2))
     latency["rate_signal"] = holds(lambda: any(o.get("signal") == 1 for o in _active(api, sources["rate_signal"]).values())
                                    and (series_type is None or len(_active(api, _source_of(sources, series_type))) == 4))
-    _write(files["levels"], LEVELS_V2)
+    put(files["levels"], LEVELS_V2)
     latency["levels"] = holds(lambda: any(o.get("price") == 501.0 for o in _active(api, sources["levels"]).values()))
-    _write(files["holdings"], HOLDINGS_V2)
+    put(files["holdings"], HOLDINGS_V2)
     latency["holdings"] = holds(lambda: any(o.get("fund") == "Fund Gamma" for o in _active(api, sources["holdings"]).values()))
     watcher.terminate()
     try:
@@ -197,6 +218,7 @@ def main(argv: List[str] | None = None) -> int:
 
     measures = {
         "files": 3,
+        "connected_from": "a stand-in for GitHub's contents API" if args.published else "files on this machine",
         "commands_to_connect": len(commands),
         "hand_written_files": 0,
         "connect_seconds": connect_seconds,
@@ -211,6 +233,39 @@ def main(argv: List[str] | None = None) -> int:
     print(json.dumps(measures, indent=2, sort_keys=True))
     server.should_exit = True
     return 0
+
+
+def _publisher(published: Dict[str, str]) -> str:
+    """A stand-in for GitHub's contents API on this machine: the raw file at
+    /repos/OWNER/REPO/contents/PATH, with an ETag, and 304 when the caller has it already."""
+    import hashlib
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802
+            body = published.get(self.path.split("?", 1)[0])
+            if body is None:
+                self.send_response(404)
+                self.end_headers()
+                return
+            tag = '"' + hashlib.sha256(body.encode("utf-8")).hexdigest()[:16] + '"'
+            if self.headers.get("If-None-Match") == tag:
+                self.send_response(304)
+                self.end_headers()
+                return
+            data = body.encode("utf-8")
+            self.send_response(200)
+            self.send_header("ETag", tag)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return f"http://localhost:{server.server_address[1]}"
 
 
 def _source_of(sources: Dict[str, Dict[str, Any]], type_id: str) -> Dict[str, Any]:

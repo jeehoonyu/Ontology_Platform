@@ -192,6 +192,23 @@ becomes a new child then. What a sync does:
   (whole number to decimal, anything else to `json`). A type that existed before is never
   changed: columns it does not declare are named as ignored.
 
+A file a module publishes rather than keeps on your machine, such as one its GitHub Actions
+job commits, is connected from where it is published; the command line fetches it, and the
+address is what `watch` looks at:
+
+```
+python oms/ontology_cli.py add-source --github octo/rates/signals/rate_signal.json --project markets
+python oms/ontology_cli.py add-source --url https://example.org/levels.csv --project markets
+```
+
+`--github OWNER/REPO/PATH` (and `--ref` for a branch, tag or commit) reads the file through
+GitHub's API, with `GITHUB_TOKEN` or `GH_TOKEN` from the environment when set, so a private
+repository works; the token stays on your machine and the platform keeps only
+`github:OWNER/REPO:PATH`. `--url` takes a public https address; one with a `?query` or a
+`user:password@` is refused, because that is where links carry their tokens. `watch` asks each
+such file every minute (`--remote-interval`) whether it changed, with its ETag, so a look that
+finds nothing new costs a 304 and no sync.
+
 `watch` is a process you start and stop, like the worker; nothing runs on its own inside the
 server. `DELETE /file-sources/{id}` disconnects a file and its children and retires their
 objects (`?retire_objects=false` leaves them). The routes are `POST /file-sources`,

@@ -389,6 +389,95 @@ check(dupes["source"]["key_fields"] == [] and dupes["sync"]["created"] == 2
 for source_id in ("positioning", "fund_summary", "frame", "comparison", "dupes"):
     ok(client.delete(f"/file-sources/{source_id}"), f"disconnect {source_id}")
 
+# --- 6d. files another project publishes: an address, a GitHub file (PLAN round 4) ---------------------
+import hashlib  # noqa: E402
+import threading  # noqa: E402
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer  # noqa: E402
+
+PUBLISHED = {"/files/quotes.csv": "symbol,close\nAAA,10.5\nBBB,20.25\n",
+             "/repos/octo/models/contents/out/model_signal.json": json.dumps(
+                 {"as_of": "2026-06-30", "score": 0, "history": [{"date": "2026-05-29", "score": -1},
+                                                                 {"date": "2026-06-30", "score": 0}]})}
+SEEN = []
+
+
+class Publisher(BaseHTTPRequestHandler):
+    def do_GET(self):  # noqa: N802
+        path = self.path.split("?", 1)[0]
+        SEEN.append({"path": self.path, "auth": self.headers.get("Authorization"), "accept": self.headers.get("Accept"),
+                     "agent": self.headers.get("User-Agent")})
+        body = PUBLISHED.get(path)
+        if body is None:
+            self.send_response(404)
+            self.end_headers()
+            return
+        tag = '"' + hashlib.sha256(body.encode()).hexdigest()[:16] + '"'
+        if self.headers.get("If-None-Match") == tag:
+            self.send_response(304)
+            self.end_headers()
+            return
+        data = body.encode()
+        self.send_response(200)
+        self.send_header("ETag", tag)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def log_message(self, *args):
+        pass
+
+
+publisher = ThreadingHTTPServer(("127.0.0.1", 0), Publisher)
+threading.Thread(target=publisher.serve_forever, daemon=True).start()
+origin = f"http://localhost:{publisher.server_address[1]}"
+os.environ["ONTOLOGY_GITHUB_API"] = origin
+os.environ["GITHUB_TOKEN"] = "token-never-sent-to-the-platform"
+try:
+    quotes = cli("add-source", "--url", f"{origin}/files/quotes.csv", "--project", "markets")
+    check(quotes["source"]["id"] == "quotes" and quotes["source"]["location"] == f"{origin}/files/quotes.csv"
+          and quotes["sync"]["created"] == 2, "an address: one command, named from its file, the address kept", quotes)
+    model = cli("add-source", "--github", "octo/models/out/model_signal.json", "--ref", "main", "--project", "markets",
+                "--id", "model_remote")
+    check(model["source"]["location"] == "github:octo/models@main:out/model_signal.json"
+          and model["sync"]["children"][0]["created"] == 2,
+          "a GitHub file: read through the contents API at the ref, with its history list", model)
+    github_reads = [seen for seen in SEEN if seen["path"].startswith("/repos/")]
+    check(github_reads[-1]["path"].endswith("?ref=main") and github_reads[-1]["auth"] == "Bearer token-never-sent-to-the-platform"
+          and github_reads[-1]["accept"] == "application/vnd.github.raw+json" and github_reads[-1]["agent"] == "ontology-platform-cli",
+          "GitHub is asked for the raw file, with the token from the environment and a generic user agent", github_reads[-1])
+    listed = json.dumps(ok(client.get("/file-sources", params={"project_id": "markets"}), "list"))
+    check("token-never-sent" not in listed, "the token never reaches the platform")
+
+    # A look that finds nothing new is a 304 and writes nothing; a change is synced by the next look.
+    text, validator = ontology_cli._fetch_remote(f"{origin}/files/quotes.csv")
+    again, _ = ontology_cli._fetch_remote(f"{origin}/files/quotes.csv", validator)
+    check(text is not None and again is None, "asked again with its ETag, an unchanged file answers 304")
+    PUBLISHED["/files/quotes.csv"] = "symbol,close\nAAA,11\n"
+    buffer = io.StringIO()
+    with redirect_stdout(buffer):
+        looked = cli("watch", "--project", "markets", "--once")
+    lines = {line["source"]: line for line in map(json.loads, filter(str.strip, buffer.getvalue().splitlines()))}
+    check(lines.get("quotes", {}).get("updated") == 1 and lines.get("quotes", {}).get("retired") == 1
+          and "model_remote" not in lines, "watch reads the addresses too: the changed one synced, the other unchanged", lines)
+    del PUBLISHED["/repos/octo/models/contents/out/model_signal.json"]
+    buffer = io.StringIO()
+    with redirect_stdout(buffer):
+        cli("watch", "--project", "markets", "--once")
+    check('"UNREACHABLE"' in buffer.getvalue() and "GITHUB_TOKEN" in buffer.getvalue(),
+          "a GitHub file that cannot be read is reported, with what a private repository needs", buffer.getvalue())
+    for bad, says in ((f"{origin}/files/quotes.csv?token=abc", "?query"), ("http://example.com/a.csv", "https"),
+                      ("https://user:pw@example.com/a.csv", "user or password")):
+        try:
+            cli("add-source", "--url", bad, "--project", "markets")
+            check(False, f"{bad} is refused")
+        except RuntimeError as exc:
+            check(says in str(exc), f"{bad} is refused: {says}", str(exc))
+    for source_id in ("quotes", "model_remote"):
+        ok(client.delete(f"/file-sources/{source_id}"), f"disconnect {source_id}")
+finally:
+    publisher.shutdown()
+    os.environ.pop("GITHUB_TOKEN", None)
+
 # --- 7. who may do what ----------------------------------------------------------------------------
 ok(client.post("/admin/service-accounts", json={"id": "fs-reader", "display_name": "Reader", "organization_id": "fs-org"}),
    "service account", 201)
