@@ -356,16 +356,56 @@ def prompted_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
 _FENCE = re.compile(r"^```[a-zA-Z0-9_-]*\s*\n?(.*?)\n?```$", re.DOTALL)
 
 
+def _unclosed_braces(text: str) -> int:
+    """How many `{` the text leaves open, outside strings; -1 when it closes more than it opens
+    or leaves a string or a `[` open."""
+    depth = brackets = 0
+    in_string = escaped = False
+    for char in text:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_string = False
+            continue
+        if char == '"':
+            in_string = True
+        elif char == "{":
+            depth += 1
+        elif char == "}":
+            depth -= 1
+        elif char == "[":
+            brackets += 1
+        elif char == "]":
+            brackets -= 1
+        if depth < 0 or brackets < 0:
+            return -1
+    return -1 if in_string or brackets else depth
+
+
+UNCLOSED_MAX = 3  # closing braces a reply may lack and still be read as the object it starts
+
+
 def parse_prompted(text: Optional[str]) -> Optional[Dict[str, Any]]:
     """The JSON object a prompted reply holds, or None: the whole reply, a fenced code block, or the
-    text from the first `{` to the last `}`."""
+    text from the first `{` to the last `}`. A reply that is one object lacking only its last
+    closing braces (at most UNCLOSED_MAX) is read as that object: qwen2.5 1.5B wrote
+    `{"tool": "search_objects", "arguments": {...}}` one brace short, and the call was shown to
+    the user as the answer (E1 of the file-data eval)."""
     if not isinstance(text, str):
         return None
     candidate = text.strip()
     fenced = _FENCE.match(candidate)
     if fenced:
         candidate = fenced.group(1).strip()
-    for attempt in (candidate, candidate[candidate.find("{"): candidate.rfind("}") + 1] if "{" in candidate else ""):
+    attempts = [candidate, candidate[candidate.find("{"): candidate.rfind("}") + 1] if "{" in candidate else ""]
+    if candidate.startswith("{"):
+        missing = _unclosed_braces(candidate)
+        if 0 < missing <= UNCLOSED_MAX:
+            attempts.append(candidate + "}" * missing)
+    for attempt in attempts:
         if not attempt:
             continue
         try:

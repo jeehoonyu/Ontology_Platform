@@ -19,6 +19,15 @@ does. A fake OpenAI-compatible server on 127.0.0.1 replays those replies here:
 - semantic_search is offered only where the project has an embedding model, for an agent and for
   a Logic block's `tools: true`.
 
+What the file-data eval taught it (PLAN_FILE_SOURCES_2027-01-01, round 5):
+
+- a filter of null that finds nothing says what null asks for;
+- get_object takes the id as `id` or as a list of one under `object_ids`, and a key without its
+  type when the type is given;
+- search_around with an object type and neither a link type nor start objects is a search of
+  that type (recorded with `read_as`); a link type that is not there says how to search;
+- a refusal for a missing object_type_id says how to find one.
+
 Run:
   python oms/test_small_model_robustness.py
 """
@@ -280,6 +289,44 @@ try:
     error, hidden = mcp("get_object", {"object_id": "cust-0"}, bearer=OUTSIDER)
     check(error and {k: v for k, v in hidden.items() if k != "error"} == {k: v for k, v in missing.items() if k != "error"},
           "an object the caller may not see is refused the same way", hidden)
+
+    # What the file-data eval taught (round 5 of PLAN_FILE_SOURCES_2027-01-01).
+    error, content = mcp("search_objects", {"object_type_id": "customer", "filters": {"tier": "gold", "revenue": None}})
+    check(not error and content["count"] == 0 and content["null_filters"] == ["revenue"] and "no value" in content["hint"],
+          "a null filter that found nothing says what null asks for", content)
+    error, content = mcp("search_objects", {"object_type_id": "customer", "filters": {"revenue": None}})
+    check(not error and [r["id"] for r in content["rows"]] == ["cust-x"] and "null_filters" not in content,
+          "a null filter that found the objects without the value: no note", content)
+    for arguments in ({"id": "cust-0"}, {"object_ids": ["cust-0"]}):
+        error, content = mcp("get_object", arguments)
+        check(not error and content["id"] == "cust-0", f"get_object reads {list(arguments)[0]} as the object's id", content)
+    error, content = mcp("get_object", {"object_ids": ["cust-0", "cust-1"]})
+    check(error and content["status"] == 422 and content["hint"] == ontology_tools.NOT_FOUND_HINT,
+          "two ids are not one object", content)
+    error, content = mcp("search_around", {"object_type_id": "customer", "filters": {"tier": "gold"}})
+    check(not error and sorted(r["id"] for r in content["rows"]) == ["cust-0", "cust-2"]
+          and content["read_as"] == "search_objects" and content["called_as"] == "search_around",
+          "search_around with nothing to follow is a search of the type", content)
+    error, content = mcp("search_around", {"object_type_id": "customer", "filters": {"salary": {"gt": 1000}}})
+    check(error and content["status"] == 403 and content["fields"] == ["salary"],
+          "read as a search, it makes every check a search makes", content)
+    error, content = mcp("search_around", {"object_type_id": "customer", "link_type_id": "owns", "object_ids": ["cust-0"]})
+    check(error and content["status"] == 404 and "search_objects" in content["hint"],
+          "a link type that is not there says how to search", content)
+    error, content = mcp("aggregate", {"op": "count"})
+    check(error and content["status"] == 422 and "search_objects" in content["hint"],
+          "a missing object_type_id says how to find one", content)
+finally:
+    os.environ["AUTH_MODE"] = "local"
+
+ok(client.post("/objects", json={"id": "customer:Delta", "project_id": "small", "object_type_id": "customer",
+                                 "properties": {"name": "Customer Delta", "tier": "silver"}}), "a customer keyed by its type")
+os.environ["AUTH_MODE"] = "oidc"
+try:
+    error, content = mcp("get_object", {"object_type_id": "customer", "object_id": "Delta"})
+    check(not error and content["id"] == "customer:Delta", "a key without its type, with the type given", content)
+    error, content = mcp("get_object", {"object_id": "Delta"})
+    check(error and content["status"] == 404, "without the type, a key is not an id", content)
 finally:
     os.environ["AUTH_MODE"] = "local"
 

@@ -3525,7 +3525,7 @@ def build_context_pack(
     project_id: Optional[str] = None,
     mask: Any = None,
 ) -> Dict[str, Any]:
-    """Each allowed type's first objects, for an agent to read.
+    """Each allowed type's first current objects, for an agent to read.
 
     `mask` is the caller's `property_masking.PropertyMask` (R16 of GOAL_REPAIR): a filter on a
     masked property is refused, since which objects it keeps answers the value, and the objects
@@ -3543,7 +3543,10 @@ def build_context_pack(
     for object_type_id in object_type_ids:
         if mask is not None and isinstance(filters.get(object_type_id), dict):
             mask.refuse(object_type_id, {"filter": list(filters[object_type_id])})
-        object_query = db.query(models.ObjectInstance).filter(models.ObjectInstance.object_type_id == object_type_id)
+        # Retired objects are not current: an agent shown them answered with old values (file-data
+        # eval of PLAN_FILE_SOURCES_2027-01-01: a support level the file no longer held).
+        object_query = db.query(models.ObjectInstance).filter(models.ObjectInstance.object_type_id == object_type_id,
+                                                              models.ObjectInstance.is_active.is_(True))
         if project_id is not None:
             object_query = object_query.filter(models.ObjectInstance.project_id == project_id)
 

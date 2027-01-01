@@ -295,9 +295,18 @@ def _refuse_masked(ctx: ToolContext, object_type_id: str, uses: Dict[str, Any]) 
                                f"without {property_masking.SENSITIVE_PERMISSION}", fields=fields)
 
 
+def _readable_types(ctx: ToolContext) -> Dict[str, Any]:
+    """The object types a call is confined to, for a refusal that lacks one (E1 of the file-data
+    eval: a model that left object_type_id out gave up instead of naming one). Empty when the call
+    is not confined, so a refusal never lists what the caller may not read."""
+    if ctx.object_types is None:
+        return {"hint": "call search_objects without object_type_id to list the object types"}
+    return {"object_types": sorted(ctx.object_types)[:50]}
+
+
 def _object_type(ctx: ToolContext, object_type_id: Any) -> tuple:
     if not isinstance(object_type_id, str) or not object_type_id:
-        raise ToolRefused(422, "object_type_id is required")
+        raise ToolRefused(422, "object_type_id is required", **_readable_types(ctx))
     if ctx.object_types is not None and object_type_id not in ctx.object_types:
         raise ToolRefused(404, f"object type '{object_type_id}' not found")
     row = session_pins.get(ctx.db, models.ObjectType, object_type_id)
@@ -530,17 +539,46 @@ def _search_objects(ctx: ToolContext, args: Dict[str, Any]) -> Dict[str, Any]:
         # property otherwise reads an empty result as an answer (E1).
         result["undeclared_properties"] = undeclared
         result["declared_properties"] = sorted(declared)
+    nulls = sorted({predicate.field for predicate in predicates if predicate.op == "eq" and predicate.value is None})
+    if nulls and not total:
+        # A small model fills every property it knows with null (E1 of the file-data eval);
+        # null asks for objects without a value there, which explains an empty answer.
+        result["null_filters"] = nulls
+        result["hint"] = ("a filter of null matches objects that have no value for that property; "
+                          "leave a property out of filters to match any value")
     if scan is not None and scan["scan_truncated"]:
         # The count is of the first SCAN_MAX rows read, not the type.
         result.update(scan)
     return result
 
 
-def _get_object(ctx: ToolContext, args: Dict[str, Any]) -> Dict[str, Any]:
+def _given_object_id(args: Dict[str, Any]) -> Any:
+    """object_id as a model gave it: `object_id`, else `id`, else a list of exactly one id under
+    `object_ids` (E1 of the file-data eval: each of these meant one object and was refused)."""
     object_id = args.get("object_id")
+    if object_id is None:
+        object_id = args.get("id")
+    if object_id is None and isinstance(args.get("object_ids"), list) and len(args["object_ids"]) == 1:
+        object_id = args["object_ids"][0]
+    return object_id
+
+
+def _get_object(ctx: ToolContext, args: Dict[str, Any]) -> Dict[str, Any]:
+    object_id = _given_object_id(args)
     if not isinstance(object_id, str) or not object_id:
-        raise ToolRefused(422, "object_id is required")
-    obj = ctx.db.get(models.ObjectInstance, object_id)
+        raise ToolRefused(422, "object_id is required", hint=NOT_FOUND_HINT)
+    candidates = [object_id]
+    type_given = args.get("object_type_id")
+    if isinstance(type_given, str) and type_given and not object_id.startswith(type_given + ":"):
+        # A key without its type ("2026-12-22" for rate_signal_history:2026-12-22): an id is the
+        # type and the key, so this names one object or none.
+        candidates.append(f"{type_given}:{object_id}")
+    obj = None
+    for candidate in candidates:
+        obj = ctx.db.get(models.ObjectInstance, candidate)  # the project is checked below
+        if obj is not None:
+            object_id = obj.id
+            break
     if obj is None:
         raise ToolRefused(404, f"object '{object_id}' not found", hint=NOT_FOUND_HINT)
     project = obj.project_id
@@ -576,7 +614,9 @@ def _link_type(ctx: ToolContext, link_type_id: Any) -> Any:
         except ToolRefused:
             row = None  # another project's link type reads as not found
     if row is None:
-        raise ToolRefused(404, f"link type '{link_type_id}' not found")
+        raise ToolRefused(404, f"link type '{link_type_id}' not found",
+                          hint="search_around follows a link type between two object types; to find objects "
+                               "by their values, call search_objects with object_type_id and filters")
     return row
 
 
@@ -952,9 +992,33 @@ def action_parameter_hints(action: Any) -> Dict[str, str]:
     return hints
 
 
+_SEARCH_ARGUMENTS = ("object_type_id", "project_id", "filters", "order_by", "limit")
+
+
+def _search_called_as_around(ctx: ToolContext, name: str, arguments: Any) -> Optional[Dict[str, Any]]:
+    """search_objects' arguments when a model called search_around with an object type and no
+    link type and no start objects, else None. With nothing to follow the call can only mean a
+    search of that type (E1 of the file-data eval: qwen2.5 1.5B asked search_around for
+    rate_signal_history by date and gave up on the refusal). The search makes every check
+    search_objects makes."""
+    if name != "search_around" or not isinstance(arguments, dict):
+        return None
+    if arguments.get("link_type_id") or arguments.get("object_ids") or not arguments.get("object_type_id"):
+        return None
+    if ctx.allowed_tools is not None and "search_objects" not in ctx.allowed_tools:
+        return None
+    return {key: arguments[key] for key in _SEARCH_ARGUMENTS if key in arguments}
+
+
 def execute(ctx: ToolContext, name: str, arguments: Any) -> Dict[str, Any]:
     """Run one tool as `ctx` says. Returns `{"result", "citations", "is_error"}` and never raises
     for the tool's own refusal; an unknown tool name is a refusal too."""
+    search = _search_called_as_around(ctx, name, arguments)
+    if search is not None:
+        outcome = execute(ctx, "search_objects", search)
+        if isinstance(outcome["result"], dict):
+            outcome["result"] = {**outcome["result"], "called_as": name, "read_as": "search_objects"}
+        return outcome
     proposal = _action_called_by_name(ctx, name, arguments)
     if proposal is not None:
         outcome = execute(ctx, "propose_action", proposal)

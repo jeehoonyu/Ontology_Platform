@@ -206,6 +206,13 @@ error, gone = mcp("get_object", {"object_id": "holdings:Fund%20Alpha|2026Q3|QQQ"
 error2, gone2 = mcp("get_object", {"object_id": "holdings:Fund Alpha|2026Q3|QQQ"})
 retired = gone if not error else gone2
 check(retired.get("retired") is True and retired.get("retired_at"), "get_object says an object is retired", [gone, gone2])
+from app import runtime  # noqa: E402
+
+with SessionLocal() as db:
+    pack = runtime.build_context_pack(db, allowed_object_types=["holdings"], limit=10, project_id="markets")
+shown = sorted(item["id"] for item in pack["packs"][0]["objects"])
+check(len(shown) == 3 and not any("QQQ" in object_id for object_id in shown),
+      "an agent's context shows current objects only, not the retired holding", shown)
 
 # --- 4. all or nothing ---------------------------------------------------------------------------
 write(LEVELS, "ticker,date,kind,price,strength\n"
