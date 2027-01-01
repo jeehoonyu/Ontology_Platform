@@ -10,9 +10,9 @@ Seven workspaces hand-rolled their empty states while `EmptyState` sat in
 
 | Primitive | Defined in | Used by |
 | --- | --- | --- |
-| `StatusBadge` | `components/data/DataDisplay.tsx` | **27** — App, AgentRunTrace, AgentRuntimePanel, AgentVersionsPanel, and 23 more |
+| `StatusBadge` | `components/data/DataDisplay.tsx` | **28** — App, AgentRunTrace, AgentRuntimePanel, AgentVersionsPanel, and 24 more |
+| `Panel` | `components/data/DataDisplay.tsx` | **27** — App, AgentRunTrace, AgentVersionsPanel, Analytics, and 23 more |
 | `EmptyState` | `components/data/DataDisplay.tsx` | **26** — App, AgentRunTrace, AgentVersionsPanel, Analytics, and 22 more |
-| `Panel` | `components/data/DataDisplay.tsx` | **26** — App, AgentRunTrace, AgentVersionsPanel, Analytics, and 22 more |
 | `ErrorBanner` | `components/data/DataDisplay.tsx` | **23** — App, AgentRunTrace, AgentRuntimePanel, AgentVersionsPanel, and 19 more |
 | `LoadingState` | `components/data/DataDisplay.tsx` | **22** — App, AgentRunTrace, AgentVersionsPanel, Analytics, and 18 more |
 | `KeyValueGrid` | `components/data/DataDisplay.tsx` | **21** — App, AgentRunTrace, AgentVersionsPanel, Analytics, and 17 more |
