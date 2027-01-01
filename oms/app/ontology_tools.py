@@ -555,9 +555,15 @@ def _get_object(ctx: ToolContext, args: Dict[str, Any]) -> Dict[str, Any]:
         raise ToolRefused(409, "object has an invalid cross-project type reference")
     if args.get("object_type_id") and args["object_type_id"] != obj.object_type_id:
         raise ToolRefused(404, f"object '{object_id}' not found", hint=NOT_FOUND_HINT)
-    return {"id": obj.id, "object_type_id": obj.object_type_id, "project_id": project,
-            "properties": ctx.mask.properties(obj.object_type_id, obj.properties or {}),
-            "updated_at": obj.updated_at}
+    result = {"id": obj.id, "object_type_id": obj.object_type_id, "project_id": project,
+              "properties": ctx.mask.properties(obj.object_type_id, obj.properties or {}),
+              "updated_at": obj.updated_at}
+    if not obj.is_active:
+        # Read by its id it is still there, but it is not current: say so, so an answer does
+        # not present it as such.
+        result["retired"] = True
+        result["retired_at"] = obj.retired_at
+    return result
 
 
 def _link_type(ctx: ToolContext, link_type_id: Any) -> Any:
@@ -636,7 +642,7 @@ def _search_around(ctx: ToolContext, args: Dict[str, Any]) -> Dict[str, Any]:
     neighbours = []
     for chunk in runtime._id_chunks(linked_from):
         neighbours.extend(ctx.db.query(Obj.id, Obj.properties).filter(
-            Obj.id.in_(chunk), Obj.object_type_id == far_type.id,
+            Obj.id.in_(chunk), Obj.object_type_id == far_type.id, Obj.is_active.is_(True),
             Obj.project_id.in_(far_projects)).order_by(Obj.id).limit(len(chunk)).all())
     neighbours.sort(key=lambda row: row.id)
     matched = [row for row in neighbours if ontology_tool_filters.matches(row.properties, predicates)]

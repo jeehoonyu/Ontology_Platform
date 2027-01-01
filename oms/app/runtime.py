@@ -4167,6 +4167,9 @@ def _logic_object_query(db: Session, object_type_id: str, filters: Dict[str, Any
     query = db.query(models.ObjectInstance).filter(
         models.ObjectInstance.object_type_id == object_type_id,
         *_project_condition(project_id),
+        # A retired object (gone from its file source or materialization) is not current
+        # state: agents, Logic and the tools that read through here do not see it.
+        models.ObjectInstance.is_active.is_(True),
     )
     normalized = [{"field": key, "op": "equals", "value": value} for key, value in filters.items()]
     conditions, exact = _pushdown_conditions(db, normalized)

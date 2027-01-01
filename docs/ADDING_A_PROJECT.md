@@ -139,6 +139,65 @@ dataset, where the links are made from. Loading again replaces the datasets and 
 pipelines, so objects are updated and links already made are skipped, never duplicated. It
 exits with 1 if any pipeline failed.
 
+## Connect another project's output file
+
+A project that writes its results to a file (a signal as JSON, a table of levels as CSV, a
+fund's holdings) joins with one command per file and then stays current on its own. This needs
+no package and no schema: the file's columns become the type. The goal of
+[PLAN_FILE_SOURCES_2027-01-01](PLAN_FILE_SOURCES_2027-01-01.md).
+
+```
+python oms/ontology_cli.py add-source --file ../rates/signals/rate_signal.json --project markets
+python oms/ontology_cli.py add-source --file ../levels/levels.csv --project markets
+python oms/ontology_cli.py watch --project markets
+```
+
+`add-source` reads the file on your machine and sends its content; the server never opens a
+path. It makes a **file source** (its id is the file's name, or `--id`), the type when none
+exists (named like the source, or `--type`), and loads every row as an object. CSV, JSON and
+JSON Lines are read (`--format` when the extension does not say). What it works out, and
+what to do when it guesses wrong:
+
+- **Column types** come from the values: whole numbers, decimals, true/false, text, and
+  nested values as `json`. In a CSV an empty cell is no value, and `007` stays text. An
+  unnamed first column, as pandas writes an index, is called `index`.
+- **The key** says which row is which object, so that tomorrow's file updates the same
+  objects. It is `id` when there is one; otherwise the fewest text columns that tell the rows
+  apart, with a date column always in it (a file of today's values keeps one object per day),
+  then whole-number columns if text is not enough, never a decimal. A file whose rows no set of
+  columns tells apart is keyed by row position, and the answer says so. Give your own with
+  `--key ticker,date`. The key is kept with the source, so a later file that breaks it is
+  refused rather than guessed at again.
+- **Record sets inside a JSON file.** A module's output is often one object: a few fields about
+  the run, then its results as a list (`"history": [...]`), as records keyed by name
+  (`"contracts": {"sp500": {...}, "vix": {...}}`) or as a table by columns
+  (`"bars": {"fields": [...], "rows": [[...]]}`). The object's own fields are one record; each
+  record set becomes a child source, `<id>_<field>`, with its own type and key, loaded by the
+  same command. Records keyed by name get the name as a `key` column, and that is their key. A
+  file that is itself records keyed by name is read as that table. An object whose parts differ
+  (settings) stays one value. `--records-path a.b` reads just one part instead.
+
+Then `sync-source --id levels` loads the file again, or `watch --project markets` does it for
+every source whenever its file changes (it looks every 10 seconds, `--interval`; `--once`
+looks once). A child is synced with its parent, and a record set that appears in a later file
+becomes a new child then. What a sync does:
+
+- a changed row updates its object in place, with the old values kept in the object's history;
+- a new row creates an object; a row that is gone **retires** its object (kept, no longer
+  returned to agents, Logic or searches; `get_object` says it is retired); a row that comes back
+  reactivates it;
+- the same content again writes nothing (`UNCHANGED`);
+- a file with a repeated key, or a value the type refuses, changes nothing and names the rows;
+- a type the source made gains a new column, and a column whose values changed kind widens
+  (whole number to decimal, anything else to `json`). A type that existed before is never
+  changed: columns it does not declare are named as ignored.
+
+`watch` is a process you start and stop, like the worker; nothing runs on its own inside the
+server. `DELETE /file-sources/{id}` disconnects a file and its children and retires their
+objects (`?retire_objects=false` leaves them). The routes are `POST /file-sources`,
+`GET /file-sources?project_id=`, `GET /file-sources/{id}` and `POST /file-sources/{id}/sync`;
+a reader of the project may list them, and syncing needs edit.
+
 ## Steps
 
 The platform's own CLI talks to a running server (`--base-url`, default
@@ -174,7 +233,8 @@ The platform's own CLI talks to a running server (`--base-url`, default
    `POST /imports/json {"project_id": "depot", "records": [...]}`, then
    `POST /imports/jobs/{job_id}/promote-to-dataset {"dataset_id": "depot_Warehouse"}`.
 9. Map each dataset onto the installed type with a pipeline, classes before links:
-   `POST /pipelines {"project_id": "depot", "input_asset_id": "depot_Warehouse", "steps": [{"operation": "map_to_ontology", "object_type_id": "lg__Warehouse", "object_id_field": "id"}]}`
+   `POST /pipelines {"id": "depot_Warehouse_map", "display_name": "Warehouses", "project_id": "depot", "input_asset_id": "depot_Warehouse", "steps": [{"operation": "map_to_ontology", "object_type_id": "lg__Warehouse", "object_id_field": "id"}]}`
+   (`id` and `display_name` are required; a pipeline's id is unique across the platform)
    and, for a link dataset,
    `{"operation": "link_objects", "link_type_id": "lg__storedAt", "source_object_id_field": "source_id", "target_object_id_field": "target_id"}`.
    Run each with `POST /pipelines/{id}/run`. The objects arrive with the same checks and

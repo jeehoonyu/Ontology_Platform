@@ -8,6 +8,8 @@ Examples:
   python oms/ontology_cli.py import-rdf --package trading --version 1.1.0 --input model.ttl
   python oms/ontology_cli.py rdf-records --input data.ttl --output-dir records --id-prefix depot2:
   python oms/ontology_cli.py load-records --records-dir records --project depot2 --namespace lg2
+  python oms/ontology_cli.py add-source --file ../rates/signals/rate_signal.json --project markets
+  python oms/ontology_cli.py watch --project markets
 """
 from __future__ import annotations
 
@@ -18,6 +20,7 @@ import os
 import re
 import sys
 import tempfile
+import time
 from pathlib import Path
 from typing import Any, Dict, List
 from urllib import error, parse, request
@@ -228,7 +231,136 @@ def build_parser() -> argparse.ArgumentParser:
     json_records.add_argument("--id-prefix", default="", help="Prefix for every object id, e.g. the install namespace")
     json_records.add_argument("--package", default="records",
                               help="the package the schema was imported as, which names a root object with no title (I76)")
+    add_source = commands.add_parser(
+        "add-source",
+        help="Connect another project's CSV, JSON or JSON Lines file to a project in one step: the type is made "
+             "from its columns, each row becomes an object, and sync-source or watch keep it current")
+    add_source.add_argument("--file", required=True, type=Path)
+    add_source.add_argument("--project", required=True)
+    add_source.add_argument("--id", help="the source's id (default: the file's name, made safe)")
+    add_source.add_argument("--type", dest="object_type_id",
+                            help="the object type to load into (default: the source's id; made from the columns when new)")
+    add_source.add_argument("--key", help="the columns that name a row, comma-separated (default: found in the file)")
+    add_source.add_argument("--records-path", help="in a JSON file, the part that holds the records, as a.b.c")
+    add_source.add_argument("--format", choices=["csv", "json", "jsonl"], help="default: from the file's extension")
+    add_source.add_argument("--name", help="a display name")
+    sync_source = commands.add_parser(
+        "sync-source", help="Load a connected file again: changed rows update, new rows are added, rows that are gone retire")
+    sync_source.add_argument("--id", required=True)
+    sync_source.add_argument("--file", type=Path, help="default: the path the source was connected from")
+    sync_source.add_argument("--force", action="store_true", help="write even if the content has not changed")
+    watch = commands.add_parser(
+        "watch",
+        help="Keep every connected file of a project current: read each file the sources were connected from, "
+             "and sync the ones that changed, every --interval seconds")
+    watch.add_argument("--project", required=True)
+    watch.add_argument("--interval", type=float, default=10.0, help="seconds between looks (default 10)")
+    watch.add_argument("--once", action="store_true", help="look once and stop")
     return parser
+
+
+_SOURCE_ID = re.compile(r"[^A-Za-z0-9_]+")
+
+
+def _source_format(path: Path, explicit: str | None) -> str:
+    if explicit:
+        return explicit
+    suffix = path.suffix.lower()
+    if suffix == ".csv":
+        return "csv"
+    if suffix in (".jsonl", ".ndjson"):
+        return "jsonl"
+    if suffix == ".json":
+        return "json"
+    raise RuntimeError(f"Cannot tell the format of {path.name}; give --format csv, json or jsonl")
+
+
+def _source_text(path: Path) -> str:
+    try:
+        return path.read_text(encoding="utf-8-sig")
+    except FileNotFoundError:
+        raise RuntimeError(f"No file at {path}")
+    except UnicodeDecodeError:
+        raise RuntimeError(f"{path} is not UTF-8 text")
+
+
+def _add_source(args: argparse.Namespace) -> Dict[str, Any]:
+    path = args.file
+    source_id = args.id or _SOURCE_ID.sub("_", path.stem).strip("_") or "source"
+    if not source_id[0].isalpha():
+        source_id = "src_" + source_id
+    body: Dict[str, Any] = {"id": source_id, "project_id": args.project, "format": _source_format(path, args.format),
+                            "content": _source_text(path), "location": str(path.resolve())}
+    if args.object_type_id:
+        body["object_type_id"] = args.object_type_id
+    if args.key:
+        body["key_fields"] = [name.strip() for name in args.key.split(",") if name.strip()]
+    if args.records_path:
+        body["records_path"] = args.records_path
+    if args.name:
+        body["display_name"] = args.name
+    return _call(args.base_url, "/file-sources", args.token, body)
+
+
+def _sync_source(base_url: str, token: str | None, source: Dict[str, Any], path: Path | None, force: bool) -> Dict[str, Any]:
+    target = path or (Path(source["location"]) if source.get("location") else None)
+    if target is None:
+        raise RuntimeError(f"Source {source['id']} was connected without a path; give --file")
+    body = {"content": _source_text(target), "force": force, "location": str(target.resolve())}
+    return _call(base_url, f"/file-sources/{parse.quote(source['id'], safe='')}/sync", token, body)
+
+
+def _watch(args: argparse.Namespace) -> Dict[str, Any]:
+    """Look at each source's file every interval; sync the ones whose size or time changed (and
+    all of them on the first look). The server compares the content, so a file touched but not
+    changed answers UNCHANGED and writes nothing. One JSON line per sync that did something or
+    failed; a missing file is reported once until it comes back."""
+    seen: Dict[str, tuple] = {}
+    missing: set = set()
+    totals = {"looks": 0, "synced": 0, "unchanged": 0, "failed": 0}
+    while True:
+        totals["looks"] += 1
+        sources = _call(args.base_url, "/file-sources?" + parse.urlencode({"project_id": args.project}), args.token)["sources"]
+        for source in sources:
+            location = source.get("location")
+            if not location or source.get("parent_id"):
+                continue  # a child source is synced with its parent, from the same file
+            path = Path(location)
+            try:
+                stat = path.stat()
+            except OSError:
+                if source["id"] not in missing:
+                    missing.add(source["id"])
+                    print(json.dumps({"source": source["id"], "status": "MISSING_FILE", "path": location}), flush=True)
+                continue
+            missing.discard(source["id"])
+            mark = (stat.st_size, stat.st_mtime_ns)
+            if seen.get(source["id"]) == mark:
+                continue
+            try:
+                result = _sync_source(args.base_url, args.token, source, path, False)["sync"]
+            except RuntimeError as exc:
+                totals["failed"] += 1
+                print(json.dumps({"source": source["id"], "status": "FAILED", "error": str(exc)[:2000]}), flush=True)
+                seen[source["id"]] = mark  # tried this version; a new edit is looked at again
+                continue
+            seen[source["id"]] = mark
+            for one in [{"id": source["id"], **result}] + list(result.get("children") or []):
+                if one.get("status") == "UNCHANGED":
+                    totals["unchanged"] += 1
+                    continue
+                if one.get("status") == "FAILED":
+                    totals["failed"] += 1
+                    print(json.dumps({"source": one["id"], "status": "FAILED", "error": one.get("error"),
+                                      "rows": one.get("rows")}, default=str)[:4000], flush=True)
+                    continue
+                totals["synced"] += 1
+                print(json.dumps({"source": one["id"], "status": one.get("status"),
+                                  **{name: one.get(name, 0) for name in ("rows", "created", "updated", "retired", "reactivated")}}),
+                      flush=True)
+        if args.once:
+            return {"project_id": args.project, **totals}
+        time.sleep(max(1.0, float(args.interval)))
 
 
 def _rdf_format(path: Path, explicit: str | None, reading: bool = False) -> str:
@@ -518,10 +650,22 @@ def execute(args: argparse.Namespace) -> Dict[str, Any]:
         return _load_records(args)
     if args.command == "add-data":
         return _add_data(args)
+    if args.command == "add-source":
+        return _add_source(args)
+    if args.command == "sync-source":
+        source = _call(args.base_url, f"/file-sources/{parse.quote(args.id, safe='')}", args.token)
+        return _sync_source(args.base_url, args.token, source, args.file, args.force)
+    if args.command == "watch":
+        return _watch(args)
     if args.command == "json-records":
+        try:
+            schema_doc, instances = json.loads(_read_text(args.schema)), json.loads(_read_text(args.input))
+        except json.JSONDecodeError as exc:
+            raise RuntimeError(f"json-records reads JSON, and a file given is not JSON ({exc.msg}, line {exc.lineno}). "
+                               "For a CSV or JSON Lines file, or JSON with no schema, use add-source.")
         result = _call(args.base_url, "/ontology-packages/json/records", args.token,
-                       {"schema": json.loads(_read_text(args.schema)),
-                        "instances": json.loads(_read_text(args.input)), "id_prefix": args.id_prefix,
+                       {"schema": schema_doc,
+                        "instances": instances, "id_prefix": args.id_prefix,
                         "package_id": getattr(args, "package", "records") or "records"})
         written = []
         for name, rows in sorted(result["records"].items()):
