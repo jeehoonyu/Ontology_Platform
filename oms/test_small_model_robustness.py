@@ -27,7 +27,9 @@ What the file-data eval taught it (PLAN_FILE_SOURCES_2027-01-01, round 5):
 - search_around with an object type and neither a link type nor start objects is a search of
   that type (recorded with `read_as`); a link type that is not there says how to search;
 - a refusal for a missing object_type_id says how to find one;
-- filters written as Python, as JSON a brace short, or wrapped as `properties` are read.
+- filters written as Python, as JSON a brace short, or wrapped as `properties` are read;
+- the system message names each object type's properties and the link types between them, or
+  says there are none.
 
 Run:
   python oms/test_small_model_robustness.py
@@ -180,6 +182,9 @@ def invoke(prompt):
 out = invoke("Flag Bravo for review")
 first = Fake.requests[0]
 system = first["messages"][0]["content"]
+check("Object types, with their properties: customer (name, revenue, salary, tier)" in system
+      and "there are no link types between them, so search_around has nothing to follow" in system,
+      "the system message names each type's properties and says there is no link type to follow", system)
 check("flag_customer (Flag customer for review; parameters: customer_id string, required; note string)" in system,
       "the system message lists the action type with its parameters", system[-600:])
 offered = sorted(tool["function"]["name"] for tool in first["tools"])
