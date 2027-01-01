@@ -12,7 +12,8 @@ to a TestClient), each is connected with one `add-source`; then:
 - agents, Logic and MCP tools do not see retired objects; get_object says an object is retired;
 - a file with a duplicate key, or a value the type refuses, changes nothing and says which rows;
 - a type that existed before is not changed; its undeclared columns are named as ignored;
-- `watch --once` syncs what changed; a missing file is reported;
+- `watch --once` syncs what changed; a missing file is reported; a platform that does not
+  answer is said once, and what changed meanwhile is loaded when it answers;
 - a reader may list but not sync; another project's caller gets 404.
 
 Run:
@@ -533,6 +534,62 @@ check(part["last_status"] == "FAILED" and part["last_error"]["rows"][0]["row"] =
       and file_source["last_status"] == "FAILED" and file_source["last_error"]["part"] == "whole_picks",
       "the part says why, the file says which part", [part["last_error"], file_source["last_error"]])
 ok(client.delete("/file-sources/whole"), "disconnect whole")
+
+# --- 6g. watch while the platform does not answer: said once, nothing lost ------------------------------
+FLAKY = Path(tmpdir.name) / "flaky.csv"
+FLAKY.write_text("code,level\nA,1\n")
+cli("add-source", "--file", str(FLAKY), "--project", "markets", "--id", "flaky")
+down = {"list": 0, "sync": 0}
+
+
+def platform_away(base_url, path, token=None, payload=None):
+    kind = "list" if path.startswith("/file-sources?") else "sync" if path.endswith("/sync") else ""
+    if down.get(kind, 0) > 0:
+        down[kind] -= 1
+        raise ontology_cli.ServerUnreachable(f"Cannot connect to Ontology Platform at {base_url}: refused")
+    return through_app(base_url, path, token, payload)
+
+
+class LooksDone(Exception):
+    pass
+
+
+def watch_looks(count):
+    sleeps = {"n": 0}
+
+    def sleep(_seconds):
+        sleeps["n"] += 1
+        if sleeps["n"] >= count:
+            raise LooksDone()
+
+    buffer = io.StringIO()
+    args = ontology_cli.build_parser().parse_args(["watch", "--project", "markets", "--interval", "1"])
+    with patch("ontology_cli._call", side_effect=platform_away), patch("ontology_cli.time.sleep", side_effect=sleep), \
+            redirect_stdout(buffer):
+        try:
+            ontology_cli.execute(args)
+        except LooksDone:
+            pass
+    return [json.loads(line) for line in buffer.getvalue().splitlines() if line.strip()]
+
+
+watch_looks(1)  # the first look syncs what it has not seen
+FLAKY.write_text("code,level\nA,2\n")
+os.utime(FLAKY, None)
+down["list"] = 2
+lines = watch_looks(3)
+statuses = [line.get("status") for line in lines]
+check(statuses.count("SERVER_UNREACHABLE") == 1 and "SERVER_BACK" in statuses
+      and any(line.get("source") == "flaky" and line.get("updated") == 1 for line in lines),
+      "watch says once that the platform does not answer, and loads the change when it answers", lines)
+FLAKY.write_text("code,level\nA,3\n")
+os.utime(FLAKY, None)
+down["sync"] = 1
+lines = watch_looks(2)
+check([line.get("source") for line in lines if line.get("updated") == 1] == ["flaky"]
+      and not any(line.get("status") == "FAILED" for line in lines),
+      "a load the platform did not answer is not counted as done: the next look loads it", lines)
+ok(client.delete("/file-sources/flaky"), "disconnect flaky")
 
 # --- 7. who may do what ----------------------------------------------------------------------------
 ok(client.post("/admin/service-accounts", json={"id": "fs-reader", "display_name": "Reader", "organization_id": "fs-org"}),

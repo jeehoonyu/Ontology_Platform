@@ -27,6 +27,10 @@ from typing import Any, Dict, List
 from urllib import error, parse, request
 
 
+class ServerUnreachable(RuntimeError):
+    """The platform did not answer at all (as opposed to answering with an error)."""
+
+
 def _call(base_url: str, path: str, token: str | None = None, payload: Dict[str, Any] | None = None) -> Dict[str, Any]:
     body = json.dumps(payload).encode("utf-8") if payload is not None else None
     headers = {"Accept": "application/json"}
@@ -42,7 +46,7 @@ def _call(base_url: str, path: str, token: str | None = None, payload: Dict[str,
         detail = exc.read().decode("utf-8", errors="replace")
         raise RuntimeError(f"Ontology API returned {exc.code}: {detail}") from exc
     except error.URLError as exc:
-        raise RuntimeError(f"Cannot connect to Ontology Platform at {base_url}: {exc.reason}") from exc
+        raise ServerUnreachable(f"Cannot connect to Ontology Platform at {base_url}: {exc.reason}") from exc
 
 
 def _atomic_write(path: Path, content: str) -> None:
@@ -427,15 +431,30 @@ def _watch(args: argparse.Namespace) -> Dict[str, Any]:
     every --remote-interval whether it changed (If-None-Match / If-Modified-Since), and synced
     when it did. The server compares the content, so a file touched but not changed answers
     UNCHANGED and writes nothing. One JSON line per sync that did something or failed; a missing
-    file or an address that cannot be read is reported once until it comes back."""
+    file, an address that cannot be read, or a platform that does not answer is reported once
+    until it comes back. While the platform does not answer nothing is counted as loaded, so
+    what changed meanwhile is loaded when it answers again."""
     seen: Dict[str, tuple] = {}
     validators: Dict[str, Dict[str, str]] = {}
     remote_due: Dict[str, float] = {}
     missing: set = set()
     totals = {"looks": 0, "synced": 0, "unchanged": 0, "failed": 0}
+    server_down = False
     while True:
         totals["looks"] += 1
-        sources = _call(args.base_url, "/file-sources?" + parse.urlencode({"project_id": args.project}), args.token)["sources"]
+        try:
+            sources = _call(args.base_url, "/file-sources?" + parse.urlencode({"project_id": args.project}), args.token)["sources"]
+        except ServerUnreachable as exc:
+            if args.once:
+                raise
+            if not server_down:
+                server_down = True
+                print(json.dumps({"status": "SERVER_UNREACHABLE", "error": str(exc)[:500]}), flush=True)
+            time.sleep(max(1.0, float(args.interval)))
+            continue
+        if server_down:
+            server_down = False
+            print(json.dumps({"status": "SERVER_BACK"}), flush=True)
         for source in sources:
             location = source.get("location")
             if not location or source.get("parent_id"):
@@ -454,15 +473,19 @@ def _watch(args: argparse.Namespace) -> Dict[str, Any]:
                         print(json.dumps({"source": source["id"], "status": "UNREACHABLE", "error": str(exc)[:500]}), flush=True)
                     continue
                 missing.discard(source["id"])
-                validators[source["id"]] = validator
                 if content is None:
                     continue  # not modified since the last look
                 try:
                     result = _sync_source(args.base_url, args.token, source, None, False, content=content)["sync"]
+                except ServerUnreachable:
+                    remote_due.pop(source["id"], None)  # not loaded: fetched again once the platform answers
+                    continue
                 except RuntimeError as exc:
+                    validators[source["id"]] = validator  # the platform's answer stands until the file changes
                     totals["failed"] += 1
                     print(json.dumps({"source": source["id"], "status": "FAILED", "error": str(exc)[:2000]}), flush=True)
                     continue
+                validators[source["id"]] = validator
                 _report_sync(source, result, totals)
                 continue
             path = Path(location)
@@ -479,6 +502,8 @@ def _watch(args: argparse.Namespace) -> Dict[str, Any]:
                 continue
             try:
                 result = _sync_source(args.base_url, args.token, source, path, False)["sync"]
+            except ServerUnreachable:
+                continue  # not loaded: looked at again once the platform answers
             except RuntimeError as exc:
                 totals["failed"] += 1
                 print(json.dumps({"source": source["id"], "status": "FAILED", "error": str(exc)[:2000]}), flush=True)
