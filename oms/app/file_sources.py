@@ -21,8 +21,9 @@ here, and written as objects:
   `ontology.object.retired` change event, as a pipeline materialization retires rows), and a row
   that comes back reactivates it. Retired objects are not returned to agents and Logic
   (`runtime._logic_object_query`). Nothing is deleted.
-- **All or nothing.** A file with a duplicate key, a missing key value or a value its property
-  refuses changes nothing; the answer names the rows (at most 20).
+- **All or nothing.** A file loads whole, with its children, in one transaction: a duplicate key,
+  a missing key value or a value a property refuses, in any part, changes nothing; the answer
+  names the part and the rows (at most 20), and a first load that fails leaves nothing behind.
 - **Unchanged is cheap.** The hash of the parsed rows, the key and the type is kept; a sync of
   the same content writes nothing and answers UNCHANGED.
 - **One file, one command.** A JSON file that is one object (a module's output: a few fields
@@ -556,11 +557,6 @@ def _retire(db: Session, instance: models.ObjectInstance, source: FileSource, ac
     ontology_runtime_v1.record_object_change(
         db, instance, before_state=before, event_type="ontology.object.retired", actor=actor,
         source_type="file_source", source_id=source.id, evidence={"reason": "missing_from_file", "file_source_id": source.id})
-
-
-def _declared_properties(db: Session, object_type: models.ObjectType) -> Dict[str, Any]:
-    return {name: spec for name, spec in (object_writes.resolved_schema(db, object_type) or {}).items()
-            if not str(name).startswith("__")}
 
 
 def _evolve_owned_type(db: Session, object_type: models.ObjectType, inferred: Dict[str, Dict[str, Any]]) -> Tuple[List[str], List[str]]:

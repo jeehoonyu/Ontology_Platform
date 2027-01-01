@@ -188,6 +188,7 @@ becomes a new child then. What a sync does:
   reactivates it;
 - the same content again writes nothing (`UNCHANGED`);
 - a file with a repeated key, or a value the type refuses, changes nothing and names the rows;
+  a file loads whole with its children, so a part that fails leaves every part as it was;
 - a type the source made gains a new column, and a column whose values changed kind widens
   (whole number to decimal, anything else to `json`). A type that existed before is never
   changed: columns it does not declare are named as ignored.
