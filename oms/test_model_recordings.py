@@ -126,6 +126,18 @@ check(message["content"] == "I think the answer is 42, but {this is not json" an
 message = parsed('{"tool": "get_object", "arguments": "cust-1"}')
 check(message["tool_calls"][0]["function"]["arguments"] == "cust-1",
       "arguments that are not an object go through as they are (the loop refuses them)", message)
+message = parsed('{"tool": "search_objects", "arguments": {"object_type_id": "holdings", "filters": {"eq": {"ticker": "SPY"}}}')
+check(message["tool_calls"][0]["function"]["name"] == "search_objects"
+      and json.loads(message["tool_calls"][0]["function"]["arguments"])["filters"] == {"eq": {"ticker": "SPY"}},
+      "a call one closing brace short is read as the call (qwen2.5 1.5B, file-data eval)", message)
+message = parsed('{"tool": "get_object", "arguments": {"object_id": "a}b"')
+check(message["tool_calls"][0]["function"]["arguments"] == '{"object_id": "a}b"}',
+      "braces inside strings are not counted", message)
+for broken in ('{"tool": "get_object", "arguments": {"object_id": "x', '{"tool": "a", "arguments": {"ids": [1, 2}',
+               '{"tool": "a", "arguments": {{{{"x": 1'):
+    message = parsed(broken)
+    check(message["content"] == broken and not message.get("tool_calls"),
+          "an open string, an open list or more than three missing braces stays the answer", message)
 check(model_recordings.parse_prompted(None) is None and model_recordings.parse_prompted("[1, 2]") is None,
       "no text, or JSON that is not an object, parses to nothing")
 sent = model_recordings.prompted_payload({

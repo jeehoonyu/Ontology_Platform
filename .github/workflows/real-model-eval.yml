@@ -12,6 +12,9 @@ on:
       iterations:
         description: Iterations of each case
         default: "3"
+      suite:
+        description: "customers (made-up customers) or files (three connected files)"
+        default: customers
 
 permissions:
   contents: read
@@ -59,6 +62,7 @@ jobs:
           --model "${{ matrix.model }}"
           --tool-calling "${{ matrix.tool_calling }}"
           --iterations "${{ inputs.iterations || '3' }}"
+          --suite "${{ inputs.suite || 'customers' }}"
           --out real-model-eval
       - name: Upload the results and the recording
         if: always()

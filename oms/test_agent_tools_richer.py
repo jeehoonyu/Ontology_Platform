@@ -292,7 +292,10 @@ try:
     refused({"object_type_id": "customer", "filters": {"active": {"lt": 1}}}, says="needs a number or string property")
     refused({"object_type_id": "customer", "filters": {"active": "true"}}, says="true or false")
     refused({"object_type_id": "customer", "filters": {"amount": {"lt": None}}}, says="needs a number or a string")
-    refused({"object_type_id": "customer", "filters": {"tier": ["gold"]}}, says='{"in": [...]}')
+    # A list for a one-value property is read as "in" (file-data eval, test_small_model_robustness);
+    # for a list property it could mean either, so it is refused.
+    refused({"object_type_id": "customer", "filters": {"tags": ["vip"]}}, says='{"in": [...]}')
+    refused({"object_type_id": "customer", "filters": {"tier": []}}, says="non-empty list")
     refused({"object_type_id": "customer", "filters": {"tier": {"in": []}}}, says="non-empty list")
     refused({"object_type_id": "customer", "filters": {"tier": {}}}, says="empty")
     refused({"object_type_id": "customer", "filters": {"tags": "vip"}}, says="use 'contains'")

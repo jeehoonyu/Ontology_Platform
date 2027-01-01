@@ -1,12 +1,12 @@
 {
   "provenance": {
-    "migration_head": "0079_agent_versions",
-    "bundle_source_hash": "3b7b5770a435e998664976154819b0c64e20379d4c1e04bc777a094519a70a08",
+    "migration_head": "0080_file_sources",
+    "bundle_source_hash": "f1bd84cfdce74a9e15a7f6207075f8635bf28eb59b844de70ce1e7d8840ce4f6",
     "dependencies": {
-      "digest": "b99c0fdf91da9a96",
+      "digest": "bd5bfc84f32a314a",
       "closure": 45
     },
-    "recorded_at": "2026-12-28T06:23:06Z",
+    "recorded_at": "2027-01-01T07:07:07Z",
     "stale_after": "migration head"
   },
   "known_failing": {},
@@ -15,38 +15,38 @@
     "desktop-1280": {
       "failed": 0,
       "flaky": 0,
-      "ran": 555,
+      "ran": 559,
       "skipped": 5
     },
     "laptop-1366": {
       "failed": 0,
       "flaky": 0,
       "ran": 64,
-      "skipped": 496
+      "skipped": 500
     },
     "mobile-375": {
       "failed": 0,
       "flaky": 0,
       "ran": 65,
-      "skipped": 495
+      "skipped": 499
     },
     "tablet-1024": {
       "failed": 0,
       "flaky": 0,
       "ran": 64,
-      "skipped": 496
+      "skipped": 500
     },
     "tablet-768": {
       "failed": 0,
       "flaky": 0,
       "ran": 64,
-      "skipped": 496
+      "skipped": 500
     },
     "wide-1600": {
       "failed": 0,
       "flaky": 0,
       "ran": 64,
-      "skipped": 496
+      "skipped": 500
     }
   },
   "tests": {
@@ -114,6 +114,7 @@
     "desktop-1280 :: Data Onboarding's latest job keeps a long id inside its metric card": "ran",
     "desktop-1280 :: Decision Intelligence evaluates, explains, traces, and simulates ontology objects": "ran",
     "desktop-1280 :: Delete removes every selected node in one request": "ran",
+    "desktop-1280 :: Edit agent: only what changed is sent, the version it recorded is named, the model keeps the tools, and a refusal is in the server's words": "ran",
     "desktop-1280 :: Enter finds, and an IME composition's or a modified Enter does not; keys typed stay in it over a builder; Ctrl+J and Ctrl+K open nothing over it": "ran",
     "desktop-1280 :: Escape and Close give focus back to its row; from the narrow menu a followed match folds the menu and gives focus to its toggle": "ran",
     "desktop-1280 :: Escape closes an open list and nothing else, and an Escape pressed outside it is the drag's": "ran",
@@ -148,6 +149,7 @@
     "desktop-1280 :: Markets uses the most probable class even when the signed score is positive": "ran",
     "desktop-1280 :: ModelOps completes objective-to-monitor lifecycle through structured controls": "ran",
     "desktop-1280 :: ModelOps releases only what its gates allow": "ran",
+    "desktop-1280 :: New conversation clears the turns, and a note says when older turns were left out of what was sent (H4)": "ran",
     "desktop-1280 :: Notifications is the row after Home: one request of one row per page load names it with the unacknowledged count, none on a move; the list loads, with its code, only when opened and again on each open; a late count never replaces a newer one": "ran",
     "desktop-1280 :: OFFLINE is not shown as success": "ran",
     "desktop-1280 :: Object Explorer facets draw every bin, and a value list says how many values it holds": "ran",
@@ -250,6 +252,7 @@
     "desktop-1280 :: a late answer never replaces a newer one, for a kind or a search, rows from before never show, not even an earlier request's for the same place, a kind with no match stays listed, and a history step that takes the row with focus gives focus to the field": "ran",
     "desktop-1280 :: a library node reaches the canvas without a drag": "ran",
     "desktop-1280 :: a map that loaded its whole type says nothing about windows": "ran",
+    "desktop-1280 :: a module's output file is connected, loaded again, refused when it breaks its key, and disconnected": "ran",
     "desktop-1280 :: a moved pane is still there after a reload": "ran",
     "desktop-1280 :: a narrow pane hides from its menu and the Panes list brings it back": "ran",
     "desktop-1280 :: a narrow pane's menu is reached and left from the keyboard": "ran",
@@ -455,6 +458,7 @@
     "desktop-1280 :: ops is aligned, human-readable, and accessible": "ran",
     "desktop-1280 :: ops: ?tab= opens that tab, Back restores the one before, an unknown tab is named": "ran",
     "desktop-1280 :: ops: Back from a tab that threw lands on the tab before, working": "ran",
+    "desktop-1280 :: picks a provider and one of its models, saves them, and the preview says what the node asked": "ran",
     "desktop-1280 :: pinned columns that would leave no room scroll with the grid, and say so": "ran",
     "desktop-1280 :: pipeline creates a graph and accepts a dragged node": "ran",
     "desktop-1280 :: pipeline deploys an immutable snapshot through visible partition-worker controls": "ran",
@@ -674,6 +678,7 @@
     "laptop-1366 :: Data Onboarding's latest job keeps a long id inside its metric card": "skipped",
     "laptop-1366 :: Decision Intelligence evaluates, explains, traces, and simulates ontology objects": "skipped",
     "laptop-1366 :: Delete removes every selected node in one request": "skipped",
+    "laptop-1366 :: Edit agent: only what changed is sent, the version it recorded is named, the model keeps the tools, and a refusal is in the server's words": "skipped",
     "laptop-1366 :: Enter finds, and an IME composition's or a modified Enter does not; keys typed stay in it over a builder; Ctrl+J and Ctrl+K open nothing over it": "skipped",
     "laptop-1366 :: Escape and Close give focus back to its row; from the narrow menu a followed match folds the menu and gives focus to its toggle": "skipped",
     "laptop-1366 :: Escape closes an open list and nothing else, and an Escape pressed outside it is the drag's": "skipped",
@@ -708,6 +713,7 @@
     "laptop-1366 :: Markets uses the most probable class even when the signed score is positive": "ran",
     "laptop-1366 :: ModelOps completes objective-to-monitor lifecycle through structured controls": "skipped",
     "laptop-1366 :: ModelOps releases only what its gates allow": "skipped",
+    "laptop-1366 :: New conversation clears the turns, and a note says when older turns were left out of what was sent (H4)": "skipped",
     "laptop-1366 :: Notifications is the row after Home: one request of one row per page load names it with the unacknowledged count, none on a move; the list loads, with its code, only when opened and again on each open; a late count never replaces a newer one": "skipped",
     "laptop-1366 :: OFFLINE is not shown as success": "skipped",
     "laptop-1366 :: Object Explorer facets draw every bin, and a value list says how many values it holds": "skipped",
@@ -810,6 +816,7 @@
     "laptop-1366 :: a late answer never replaces a newer one, for a kind or a search, rows from before never show, not even an earlier request's for the same place, a kind with no match stays listed, and a history step that takes the row with focus gives focus to the field": "skipped",
     "laptop-1366 :: a library node reaches the canvas without a drag": "skipped",
     "laptop-1366 :: a map that loaded its whole type says nothing about windows": "skipped",
+    "laptop-1366 :: a module's output file is connected, loaded again, refused when it breaks its key, and disconnected": "skipped",
     "laptop-1366 :: a moved pane is still there after a reload": "skipped",
     "laptop-1366 :: a narrow pane hides from its menu and the Panes list brings it back": "skipped",
     "laptop-1366 :: a narrow pane's menu is reached and left from the keyboard": "skipped",
@@ -1015,6 +1022,7 @@
     "laptop-1366 :: ops is aligned, human-readable, and accessible": "ran",
     "laptop-1366 :: ops: ?tab= opens that tab, Back restores the one before, an unknown tab is named": "skipped",
     "laptop-1366 :: ops: Back from a tab that threw lands on the tab before, working": "skipped",
+    "laptop-1366 :: picks a provider and one of its models, saves them, and the preview says what the node asked": "skipped",
     "laptop-1366 :: pinned columns that would leave no room scroll with the grid, and say so": "skipped",
     "laptop-1366 :: pipeline creates a graph and accepts a dragged node": "skipped",
     "laptop-1366 :: pipeline deploys an immutable snapshot through visible partition-worker controls": "skipped",
@@ -1234,6 +1242,7 @@
     "mobile-375 :: Data Onboarding's latest job keeps a long id inside its metric card": "skipped",
     "mobile-375 :: Decision Intelligence evaluates, explains, traces, and simulates ontology objects": "skipped",
     "mobile-375 :: Delete removes every selected node in one request": "skipped",
+    "mobile-375 :: Edit agent: only what changed is sent, the version it recorded is named, the model keeps the tools, and a refusal is in the server's words": "skipped",
     "mobile-375 :: Enter finds, and an IME composition's or a modified Enter does not; keys typed stay in it over a builder; Ctrl+J and Ctrl+K open nothing over it": "skipped",
     "mobile-375 :: Escape and Close give focus back to its row; from the narrow menu a followed match folds the menu and gives focus to its toggle": "skipped",
     "mobile-375 :: Escape closes an open list and nothing else, and an Escape pressed outside it is the drag's": "skipped",
@@ -1268,6 +1277,7 @@
     "mobile-375 :: Markets uses the most probable class even when the signed score is positive": "ran",
     "mobile-375 :: ModelOps completes objective-to-monitor lifecycle through structured controls": "skipped",
     "mobile-375 :: ModelOps releases only what its gates allow": "skipped",
+    "mobile-375 :: New conversation clears the turns, and a note says when older turns were left out of what was sent (H4)": "skipped",
     "mobile-375 :: Notifications is the row after Home: one request of one row per page load names it with the unacknowledged count, none on a move; the list loads, with its code, only when opened and again on each open; a late count never replaces a newer one": "skipped",
     "mobile-375 :: OFFLINE is not shown as success": "skipped",
     "mobile-375 :: Object Explorer facets draw every bin, and a value list says how many values it holds": "skipped",
@@ -1370,6 +1380,7 @@
     "mobile-375 :: a late answer never replaces a newer one, for a kind or a search, rows from before never show, not even an earlier request's for the same place, a kind with no match stays listed, and a history step that takes the row with focus gives focus to the field": "skipped",
     "mobile-375 :: a library node reaches the canvas without a drag": "skipped",
     "mobile-375 :: a map that loaded its whole type says nothing about windows": "skipped",
+    "mobile-375 :: a module's output file is connected, loaded again, refused when it breaks its key, and disconnected": "skipped",
     "mobile-375 :: a moved pane is still there after a reload": "skipped",
     "mobile-375 :: a narrow pane hides from its menu and the Panes list brings it back": "skipped",
     "mobile-375 :: a narrow pane's menu is reached and left from the keyboard": "skipped",
@@ -1575,6 +1586,7 @@
     "mobile-375 :: ops is aligned, human-readable, and accessible": "ran",
     "mobile-375 :: ops: ?tab= opens that tab, Back restores the one before, an unknown tab is named": "skipped",
     "mobile-375 :: ops: Back from a tab that threw lands on the tab before, working": "skipped",
+    "mobile-375 :: picks a provider and one of its models, saves them, and the preview says what the node asked": "skipped",
     "mobile-375 :: pinned columns that would leave no room scroll with the grid, and say so": "skipped",
     "mobile-375 :: pipeline creates a graph and accepts a dragged node": "skipped",
     "mobile-375 :: pipeline deploys an immutable snapshot through visible partition-worker controls": "skipped",
@@ -1794,6 +1806,7 @@
     "tablet-1024 :: Data Onboarding's latest job keeps a long id inside its metric card": "skipped",
     "tablet-1024 :: Decision Intelligence evaluates, explains, traces, and simulates ontology objects": "skipped",
     "tablet-1024 :: Delete removes every selected node in one request": "skipped",
+    "tablet-1024 :: Edit agent: only what changed is sent, the version it recorded is named, the model keeps the tools, and a refusal is in the server's words": "skipped",
     "tablet-1024 :: Enter finds, and an IME composition's or a modified Enter does not; keys typed stay in it over a builder; Ctrl+J and Ctrl+K open nothing over it": "skipped",
     "tablet-1024 :: Escape and Close give focus back to its row; from the narrow menu a followed match folds the menu and gives focus to its toggle": "skipped",
     "tablet-1024 :: Escape closes an open list and nothing else, and an Escape pressed outside it is the drag's": "skipped",
@@ -1828,6 +1841,7 @@
     "tablet-1024 :: Markets uses the most probable class even when the signed score is positive": "ran",
     "tablet-1024 :: ModelOps completes objective-to-monitor lifecycle through structured controls": "skipped",
     "tablet-1024 :: ModelOps releases only what its gates allow": "skipped",
+    "tablet-1024 :: New conversation clears the turns, and a note says when older turns were left out of what was sent (H4)": "skipped",
     "tablet-1024 :: Notifications is the row after Home: one request of one row per page load names it with the unacknowledged count, none on a move; the list loads, with its code, only when opened and again on each open; a late count never replaces a newer one": "skipped",
     "tablet-1024 :: OFFLINE is not shown as success": "skipped",
     "tablet-1024 :: Object Explorer facets draw every bin, and a value list says how many values it holds": "skipped",
@@ -1930,6 +1944,7 @@
     "tablet-1024 :: a late answer never replaces a newer one, for a kind or a search, rows from before never show, not even an earlier request's for the same place, a kind with no match stays listed, and a history step that takes the row with focus gives focus to the field": "skipped",
     "tablet-1024 :: a library node reaches the canvas without a drag": "skipped",
     "tablet-1024 :: a map that loaded its whole type says nothing about windows": "skipped",
+    "tablet-1024 :: a module's output file is connected, loaded again, refused when it breaks its key, and disconnected": "skipped",
     "tablet-1024 :: a moved pane is still there after a reload": "skipped",
     "tablet-1024 :: a narrow pane hides from its menu and the Panes list brings it back": "skipped",
     "tablet-1024 :: a narrow pane's menu is reached and left from the keyboard": "skipped",
@@ -2135,6 +2150,7 @@
     "tablet-1024 :: ops is aligned, human-readable, and accessible": "ran",
     "tablet-1024 :: ops: ?tab= opens that tab, Back restores the one before, an unknown tab is named": "skipped",
     "tablet-1024 :: ops: Back from a tab that threw lands on the tab before, working": "skipped",
+    "tablet-1024 :: picks a provider and one of its models, saves them, and the preview says what the node asked": "skipped",
     "tablet-1024 :: pinned columns that would leave no room scroll with the grid, and say so": "skipped",
     "tablet-1024 :: pipeline creates a graph and accepts a dragged node": "skipped",
     "tablet-1024 :: pipeline deploys an immutable snapshot through visible partition-worker controls": "skipped",
@@ -2354,6 +2370,7 @@
     "tablet-768 :: Data Onboarding's latest job keeps a long id inside its metric card": "skipped",
     "tablet-768 :: Decision Intelligence evaluates, explains, traces, and simulates ontology objects": "skipped",
     "tablet-768 :: Delete removes every selected node in one request": "skipped",
+    "tablet-768 :: Edit agent: only what changed is sent, the version it recorded is named, the model keeps the tools, and a refusal is in the server's words": "skipped",
     "tablet-768 :: Enter finds, and an IME composition's or a modified Enter does not; keys typed stay in it over a builder; Ctrl+J and Ctrl+K open nothing over it": "skipped",
     "tablet-768 :: Escape and Close give focus back to its row; from the narrow menu a followed match folds the menu and gives focus to its toggle": "skipped",
     "tablet-768 :: Escape closes an open list and nothing else, and an Escape pressed outside it is the drag's": "skipped",
@@ -2388,6 +2405,7 @@
     "tablet-768 :: Markets uses the most probable class even when the signed score is positive": "ran",
     "tablet-768 :: ModelOps completes objective-to-monitor lifecycle through structured controls": "skipped",
     "tablet-768 :: ModelOps releases only what its gates allow": "skipped",
+    "tablet-768 :: New conversation clears the turns, and a note says when older turns were left out of what was sent (H4)": "skipped",
     "tablet-768 :: Notifications is the row after Home: one request of one row per page load names it with the unacknowledged count, none on a move; the list loads, with its code, only when opened and again on each open; a late count never replaces a newer one": "skipped",
     "tablet-768 :: OFFLINE is not shown as success": "skipped",
     "tablet-768 :: Object Explorer facets draw every bin, and a value list says how many values it holds": "skipped",
@@ -2490,6 +2508,7 @@
     "tablet-768 :: a late answer never replaces a newer one, for a kind or a search, rows from before never show, not even an earlier request's for the same place, a kind with no match stays listed, and a history step that takes the row with focus gives focus to the field": "skipped",
     "tablet-768 :: a library node reaches the canvas without a drag": "skipped",
     "tablet-768 :: a map that loaded its whole type says nothing about windows": "skipped",
+    "tablet-768 :: a module's output file is connected, loaded again, refused when it breaks its key, and disconnected": "skipped",
     "tablet-768 :: a moved pane is still there after a reload": "skipped",
     "tablet-768 :: a narrow pane hides from its menu and the Panes list brings it back": "skipped",
     "tablet-768 :: a narrow pane's menu is reached and left from the keyboard": "skipped",
@@ -2695,6 +2714,7 @@
     "tablet-768 :: ops is aligned, human-readable, and accessible": "ran",
     "tablet-768 :: ops: ?tab= opens that tab, Back restores the one before, an unknown tab is named": "skipped",
     "tablet-768 :: ops: Back from a tab that threw lands on the tab before, working": "skipped",
+    "tablet-768 :: picks a provider and one of its models, saves them, and the preview says what the node asked": "skipped",
     "tablet-768 :: pinned columns that would leave no room scroll with the grid, and say so": "skipped",
     "tablet-768 :: pipeline creates a graph and accepts a dragged node": "skipped",
     "tablet-768 :: pipeline deploys an immutable snapshot through visible partition-worker controls": "skipped",
@@ -2914,6 +2934,7 @@
     "wide-1600 :: Data Onboarding's latest job keeps a long id inside its metric card": "skipped",
     "wide-1600 :: Decision Intelligence evaluates, explains, traces, and simulates ontology objects": "skipped",
     "wide-1600 :: Delete removes every selected node in one request": "skipped",
+    "wide-1600 :: Edit agent: only what changed is sent, the version it recorded is named, the model keeps the tools, and a refusal is in the server's words": "skipped",
     "wide-1600 :: Enter finds, and an IME composition's or a modified Enter does not; keys typed stay in it over a builder; Ctrl+J and Ctrl+K open nothing over it": "skipped",
     "wide-1600 :: Escape and Close give focus back to its row; from the narrow menu a followed match folds the menu and gives focus to its toggle": "skipped",
     "wide-1600 :: Escape closes an open list and nothing else, and an Escape pressed outside it is the drag's": "skipped",
@@ -2948,6 +2969,7 @@
     "wide-1600 :: Markets uses the most probable class even when the signed score is positive": "ran",
     "wide-1600 :: ModelOps completes objective-to-monitor lifecycle through structured controls": "skipped",
     "wide-1600 :: ModelOps releases only what its gates allow": "skipped",
+    "wide-1600 :: New conversation clears the turns, and a note says when older turns were left out of what was sent (H4)": "skipped",
     "wide-1600 :: Notifications is the row after Home: one request of one row per page load names it with the unacknowledged count, none on a move; the list loads, with its code, only when opened and again on each open; a late count never replaces a newer one": "skipped",
     "wide-1600 :: OFFLINE is not shown as success": "skipped",
     "wide-1600 :: Object Explorer facets draw every bin, and a value list says how many values it holds": "skipped",
@@ -3050,6 +3072,7 @@
     "wide-1600 :: a late answer never replaces a newer one, for a kind or a search, rows from before never show, not even an earlier request's for the same place, a kind with no match stays listed, and a history step that takes the row with focus gives focus to the field": "skipped",
     "wide-1600 :: a library node reaches the canvas without a drag": "skipped",
     "wide-1600 :: a map that loaded its whole type says nothing about windows": "skipped",
+    "wide-1600 :: a module's output file is connected, loaded again, refused when it breaks its key, and disconnected": "skipped",
     "wide-1600 :: a moved pane is still there after a reload": "skipped",
     "wide-1600 :: a narrow pane hides from its menu and the Panes list brings it back": "skipped",
     "wide-1600 :: a narrow pane's menu is reached and left from the keyboard": "skipped",
@@ -3255,6 +3278,7 @@
     "wide-1600 :: ops is aligned, human-readable, and accessible": "ran",
     "wide-1600 :: ops: ?tab= opens that tab, Back restores the one before, an unknown tab is named": "skipped",
     "wide-1600 :: ops: Back from a tab that threw lands on the tab before, working": "skipped",
+    "wide-1600 :: picks a provider and one of its models, saves them, and the preview says what the node asked": "skipped",
     "wide-1600 :: pinned columns that would leave no room scroll with the grid, and say so": "skipped",
     "wide-1600 :: pipeline creates a graph and accepts a dragged node": "skipped",
     "wide-1600 :: pipeline deploys an immutable snapshot through visible partition-worker controls": "skipped",
