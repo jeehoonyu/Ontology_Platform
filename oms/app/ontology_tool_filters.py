@@ -183,6 +183,7 @@ def normalize(filters: Any, schema: Dict[str, Any]) -> Tuple[Any, bool]:
       "{'tier': 'gold'}"                          the object written as Python, not JSON
       '{"tier": {"eq": "gold"}'                   a JSON string lacking its last braces (at most 3)
       {"properties": {"tier": "gold"}}            wrapped as the object's properties
+      {"in": [{"tier": "gold"}, {"tier": "silver"}]}   one property's values, each as an object
 
     The last three come from the file-data eval of PLAN_FILE_SOURCES_2027-01-01 (llama3.2 3B).
 
@@ -224,7 +225,14 @@ def normalize(filters: Any, schema: Dict[str, Any]) -> Tuple[Any, bool]:
 
     for raw_key, condition in filters.items():
         key = str(raw_key)
-        if key in OPERATORS and key not in schema and isinstance(condition, dict) and condition:
+        if (key == "in" and key not in schema and isinstance(condition, list) and condition
+                and all(isinstance(item, dict) and len(item) == 1 for item in condition)
+                and len({next(iter(item)) for item in condition}) == 1):
+            # {"in": [{"kind": "support"}, {"kind": "resistance"}]}: one property, a value each
+            # (qwen2.5 1.5B, file-data eval).
+            changed = True
+            put(str(next(iter(condition[0]))), "in", [next(iter(item.values())) for item in condition])
+        elif key in OPERATORS and key not in schema and isinstance(condition, dict) and condition:
             changed = True
             named = next((name for name in _NAME_KEYS if name in condition), None)
             if named is not None and set(condition) == {named, "value"} and isinstance(condition[named], str):

@@ -3,7 +3,7 @@
 Small open models on Ollama (qwen2.5 1.5B, llama3.2 3B) failed in ways a scripted model never
 does. A fake OpenAI-compatible server on 127.0.0.1 replays those replies here:
 
-- a reply whose whole text is a tool call (`{"name": ..., "parameters": {...}}`, bare or in a
+- a reply whose whole text, or whose last object after a sentence, is a tool call (`{"name": ..., "parameters": {...}}`, bare or in a
   fenced block) runs as that call; a JSON answer of another shape stays the answer;
 - a call to an action type by its name, as if it were a tool, is read as `propose_action` of
   that action type (recorded as propose_action, with `called_as`); wrong parameters are refused
@@ -135,6 +135,14 @@ for answer in ('{"name": "Customer Alpha", "tier": "gold"}', 'The call would be 
                '{"name": "two words", "parameters": {}}', '{"name": "x", "parameters": "not an object"}',
                '{"parameters": {}}', "[1, 2]", "", None):
     check(model_recordings.text_tool_call(answer, 0) is None, "an answer stays an answer", answer)
+trailing = model_recordings.text_tool_call(
+    'The filters were wrong. I\'ll try again.  {"name": "search_objects", "parameters": {"object_type_id": "holdings"}', 1)
+check(trailing is not None and trailing["function"]["name"] == "search_objects"
+      and json.loads(trailing["function"]["arguments"]) == {"object_type_id": "holdings"},
+      "a call that ends a reply after a sentence, a brace short, runs (llama3.2 3B, file-data eval)", trailing)
+for answer in ('I found it. {"name": "Fund Alpha", "shares": 3000}', 'See {"name": "x", "parameters": {}} above.'):
+    check(model_recordings.text_tool_call(answer, 0) is None, "an object that is not a call, or does not end the reply, is text",
+          answer)
 
 # --- fixture ----------------------------------------------------------------------------------
 ok(client.post("/tenancy/organizations", json={"id": "sm-org", "display_name": "Small model"}), "organization", 201)
@@ -256,6 +264,12 @@ try:
     gold('{"tier": {"eq": "gold"}', "a JSON string a brace short")
     gold({"properties": {"tier": "gold"}}, "wrapped as the object's properties")
     gold('{"properties": {"tier": "gold"}}', "wrapped, as a string")
+    error, content = mcp("search_objects", {"object_type_id": "customer",
+                                            "filters": {"in": [{"tier": "gold"}, {"tier": "silver"}]}})
+    check(not error and content["count"] == 4, "in, with each value as an object of one property", content)
+    error, content = mcp("search_objects", {"object_type_id": "customer",
+                                            "filters": {"in": [{"tier": "gold"}, {"name": "Customer X"}]}})
+    check(error and content["status"] == 422, "in over two properties is not guessed", content)
     error, content = mcp("search_objects", {"object_type_id": "customer", "filters": "{'tier': __import__('os')}"})
     check(error and content["status"] == 422, "a Python string that is not a literal is refused, not run", content)
     error, content = mcp("search_objects", {"object_type_id": "customer", "filters": {"teir": "gold"}})

@@ -420,26 +420,47 @@ def parse_prompted(text: Optional[str]) -> Optional[Dict[str, Any]]:
 _TOOL_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_.-]{0,63}$")
 
 
+def _call_object(candidate: str) -> Optional[Dict[str, Any]]:
+    """The object `candidate` is, whole (at most UNCLOSED_MAX closing braces short), if it is
+    shaped like a call's name; else None."""
+    if not candidate.startswith("{"):
+        return None
+    attempts = [candidate] if candidate.endswith("}") else []
+    missing = _unclosed_braces(candidate)
+    if 0 < missing <= UNCLOSED_MAX:
+        attempts.append(candidate + "}" * missing)
+    for attempt in attempts:
+        try:
+            value = json.loads(attempt)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(value, dict) and isinstance(value.get("name"), str) and _TOOL_NAME.match(value["name"]):
+            return value
+    return None
+
+
 def text_tool_call(text: Optional[str], round_index: int) -> Optional[Dict[str, Any]]:
     """A tool call that a model with native tool calling wrote as its reply's text instead of
     as a call, or None. Small open models do this (E1 of PLAN_EVALS_ROUND_2026-12-28: llama3.2 3B
     and qwen2.5 1.5B on Ollama replied `{"name": "flag_customer", "parameters": {...}}`). Only a
-    reply that is wholly one JSON object (bare or in one fenced block) shaped exactly like a call
-    counts: a `name` and nothing but `parameters` or `arguments` beside it. Anything else is an
-    answer, as written."""
+    reply that is wholly one JSON object (bare or in one fenced block), or that ends with one
+    after a sentence, shaped exactly like a call counts: a `name` and nothing but `parameters` or
+    `arguments` beside it. Anything else is an answer, as written."""
     if not isinstance(text, str):
         return None
     candidate = text.strip()
     fenced = _FENCE.match(candidate)
     if fenced:
         candidate = fenced.group(1).strip()
-    if not (candidate.startswith("{") and candidate.endswith("}")):
-        return None
-    try:
-        value = json.loads(candidate)
-    except json.JSONDecodeError:
-        return None
-    if not isinstance(value, dict) or not isinstance(value.get("name"), str) or not _TOOL_NAME.match(value["name"]):
+    value = _call_object(candidate)
+    if value is None:
+        # A call that ends a reply after a sentence ("I'll try again with ... {"name": ...}"):
+        # llama3.2 3B in the file-data eval wrote its retry that way four times in fifteen runs.
+        # Only the reply's last object, starting at its `{"name"` and running to the reply's end.
+        start = candidate.rfind('{"name"')
+        if start > 0:
+            value = _call_object(candidate[start:])
+    if value is None:
         return None
     extra = set(value) - {"name"}
     if len(extra) != 1 or not extra <= {"parameters", "arguments"}:
