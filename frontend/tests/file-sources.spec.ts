@@ -8,9 +8,10 @@ import AxeBuilder from "@axe-core/playwright";
  * changed), and a file disconnected.
  */
 
+/** Made, or already there from a first try of this test (the suite retries once). */
 async function created(request: APIRequestContext, path: string, data: unknown) {
   const response = await request.post(path, { data });
-  expect(response.status(), `${path}: ${await response.text()}`).toBe(201);
+  expect([201, 409], `${path}: ${await response.text()}`).toContain(response.status());
 }
 
 function signal(asOf: string, history: Array<[string, number]>) {
@@ -39,6 +40,12 @@ test("a module's output file is connected, loaded again, refused when it breaks 
   const lev = `levels_${suffix}`;
   await created(page.request, "/tenancy/organizations", { id: `files_org_${suffix}`, display_name: `Files ${suffix}` });
   await created(page.request, "/tenancy/projects", { id: project, organization_id: `files_org_${suffix}`, display_name: `Files ${suffix}` });
+
+  // A retry starts clean: the first try's files are disconnected.
+  const left = await (await page.request.get(`/file-sources?project_id=${project}`)).json();
+  for (const source of left.sources ?? []) {
+    if (!source.parent_id) await page.request.delete(`/file-sources/${source.id}`);
+  }
 
   await page.goto("/workspace/imports");
   const panel = page.getByRole("region", { name: "Connected files" }).or(page.locator(".file-sources-panel"));

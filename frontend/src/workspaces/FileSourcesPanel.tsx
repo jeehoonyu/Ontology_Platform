@@ -66,8 +66,6 @@ export function FileSourcesPanel() {
     return rows;
   }, [sources]);
 
-  const project = projects.find((item) => item.id === projectId);
-  const canEdit = Boolean(project?.permissions?.includes("edit"));
 
   async function run(action: () => Promise<string>) {
     setBusy(true);
@@ -112,11 +110,11 @@ export function FileSourcesPanel() {
       ) : <p>No project to connect files to yet.</p>}
       {projectId ? (
         <div className="file-source-connect">
-          <label>File (CSV, JSON or JSON Lines)<input type="file" accept=".csv,.json,.jsonl,.ndjson" disabled={!canEdit}
+          <label>File (CSV, JSON or JSON Lines)<input type="file" accept=".csv,.json,.jsonl,.ndjson"
             onChange={(event) => void choose(event.target.files)} /></label>
-          <label>Key columns (optional)<input value={keyText} placeholder="found in the file" disabled={!canEdit}
+          <label>Key columns (optional)<input value={keyText} placeholder="found in the file"
             onChange={(event) => setKeyText(event.target.value)} /></label>
-          <button disabled={busy || !canEdit || !chosen} onClick={() => chosen && run(async () => {
+          <button disabled={busy || !chosen} onClick={() => chosen && run(async () => {
             const keys = keyText.split(",").map((name) => name.trim()).filter(Boolean);
             const result = await connectFileSource({
               id: chosenId, project_id: projectId, content: chosen.text, format: fileSourceFormat(chosen.name),
@@ -126,7 +124,6 @@ export function FileSourcesPanel() {
             setKeyText("");
             return describe(result.source.id, result.sync);
           })}>{chosen ? `Connect ${chosen.name} as ${chosenId}` : "Connect a file"}</button>
-          {!canEdit && project ? <p className="muted">You may see this project's files but not connect or load them.</p> : null}
         </div>
       ) : null}
       <input ref={syncInput} type="file" hidden aria-label="File to load again" accept=".csv,.json,.jsonl,.ndjson"
@@ -157,8 +154,8 @@ export function FileSourcesPanel() {
                     </>
                   ) : (
                     <>
-                      <button disabled={busy || !canEdit} onClick={() => { setSyncTarget(source.id); syncInput.current?.click(); }}>Load again…</button>
-                      <button disabled={busy || !canEdit} onClick={() => setConfirming(source.id)}>Disconnect…</button>
+                      <button disabled={busy} onClick={() => { setSyncTarget(source.id); syncInput.current?.click(); }}>Load again…</button>
+                      <button disabled={busy} onClick={() => setConfirming(source.id)}>Disconnect…</button>
                     </>
                   )}
                 </td>
