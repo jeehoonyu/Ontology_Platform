@@ -589,10 +589,21 @@ def _evolve_owned_type(db: Session, object_type: models.ObjectType, inferred: Di
     return added, widened
 
 
+class _LoadFailed(Exception):
+    """A part of a file that cannot be loaded, inside a load the caller commits as one."""
+
+    def __init__(self, source_id: str, detail: Dict[str, Any]):
+        super().__init__(detail.get("error"))
+        self.source_id = source_id
+        self.detail = detail
+
+
 def sync(db: Session, principal: Principal, source: FileSource, content: str, *, force: bool = False,
-         location: Optional[str] = None) -> Dict[str, Any]:
+         location: Optional[str] = None, audit: bool = True, commit: bool = True) -> Dict[str, Any]:
     """Make the source's objects match `content`. Commits on success; on failure rolls back the
-    objects, records FAILED on the source and raises 422 with what to fix."""
+    objects, records FAILED on the source and raises 422 with what to fix. With `audit` false the
+    caller records the load; with `commit` false the caller commits, and a failure raises
+    `_LoadFailed` for the caller to roll back (a file and its children load as one)."""
     actor = semantic_scope.principal_id(principal)
     now = _now()
     if location is not None:
@@ -602,31 +613,32 @@ def sync(db: Session, principal: Principal, source: FileSource, content: str, *,
             raise SourceError(f"the file is larger than {MAX_CONTENT_BYTES // (1024 * 1024)} MB")
         rows, notes = parse_content(content, source.format, source.records_path)
     except SourceError as exc:
-        return _fail(db, source, {"error": str(exc)}, now)
+        return _fail(db, source, {"error": str(exc)}, now, commit)
     object_type = db.get(models.ObjectType, source.object_type_id)
     if object_type is None or object_type.project_id != source.project_id:
-        return _fail(db, source, {"error": f"object type '{source.object_type_id}' is gone from {source.project_id}"}, now)
+        return _fail(db, source, {"error": f"object type '{source.object_type_id}' is gone from {source.project_id}"}, now, commit)
     inferred = infer_properties(rows)
     added: List[str] = []
     widened: List[str] = []
     if source.owns_type:
         added, widened = _evolve_owned_type(db, object_type, inferred)
-    declared = _declared_properties(db, object_type)
+    schema = object_writes.resolved_schema(db, object_type)
+    declared = {name: spec for name, spec in schema.items() if not str(name).startswith("__")}
     ignored = sorted(name for name in inferred if name not in declared)
     missing_key = [name for name in source.key_fields if name not in declared]
     if missing_key:
-        return _fail(db, source, {"error": f"the type does not declare the key column {', '.join(missing_key)}"}, now)
+        return _fail(db, source, {"error": f"the type does not declare the key column {', '.join(missing_key)}"}, now, commit)
     ids, problems = object_ids(rows, list(source.key_fields), source.id_prefix)
     if problems:
         return _fail(db, source, {"error": "the key does not name one row each", "rows": problems[:ERRORS_SHOWN],
-                                  "rows_with_problems": len(problems)}, now)
+                                  "rows_with_problems": len(problems)}, now, commit)
     digest = content_hash(rows, list(source.key_fields), source.object_type_id)
     if digest == source.content_hash and not force and not (added or widened):
         source.last_status, source.last_error, source.last_synced_at, source.updated_at = "UNCHANGED", None, now, now
-        db.commit()
+        if commit:
+            db.commit()
         return {"status": "UNCHANGED", "rows": len(rows), **_zero_counts(), "notes": notes, "columns_ignored": ignored}
 
-    schema = object_writes.schema_resolver(db)(object_type)
     existing = {row.id: row for row in _owned_rows(db, source)}
     counts = _zero_counts()
     errors: List[Dict[str, Any]] = []
@@ -677,6 +689,8 @@ def sync(db: Session, principal: Principal, source: FileSource, content: str, *,
                     _retire(db, instance, source, actor, now)
                     counts["retired"] += 1
     if errors:
+        if not commit:
+            raise _LoadFailed(source.id, {"error": "rows the type refuses; nothing was written", "rows": errors})
         db.rollback()
         source = _in_project(db, source.project_id, source.id)
         return _fail(db, source, {"error": "rows the type refuses; nothing was written", "rows": errors}, now)
@@ -691,9 +705,13 @@ def sync(db: Session, principal: Principal, source: FileSource, content: str, *,
     source.updated_at = now
     from .runtime import create_audit_log
 
-    create_audit_log(db, actor=actor, event_type="file_source.synced", subject_type="file_source", subject_id=source.id,
-                     payload={"project_id": source.project_id, "object_type_id": source.object_type_id, "rows": len(rows),
-                              **counts, "columns_added": added, "columns_widened": widened})
+    if audit:
+        create_audit_log(db, actor=actor, event_type="file_source.synced", subject_type="file_source", subject_id=source.id,
+                         payload={"project_id": source.project_id, "object_type_id": source.object_type_id, "rows": len(rows),
+                                  **counts, "columns_added": added, "columns_widened": widened})
+    if not commit:
+        return {"status": "SYNCED", "rows": len(rows), **counts, "notes": notes, "columns_ignored": ignored,
+                "columns_added": added, "columns_widened": widened}
     try:
         db.commit()
     except IntegrityError:
@@ -722,7 +740,9 @@ def _zero_counts() -> Dict[str, int]:
     return {"created": 0, "updated": 0, "unchanged": 0, "retired": 0, "reactivated": 0}
 
 
-def _fail(db: Session, source: FileSource, detail: Dict[str, Any], now: int) -> Dict[str, Any]:
+def _fail(db: Session, source: FileSource, detail: Dict[str, Any], now: int, commit: bool = True) -> Dict[str, Any]:
+    if not commit:
+        raise _LoadFailed(source.id, detail)
     source.last_status = "FAILED"
     source.last_error = detail
     source.last_synced_at = now
@@ -816,12 +836,14 @@ def _plan_source(content: str, fmt: str, records_path: Optional[str], key_fields
 
 def _make_source(db: Session, principal: Principal, *, source_id: str, project_id: str, fmt: str, display_name: str,
                  type_id: str, key_fields: List[str], key_inferred: bool, inferred: Dict[str, Dict[str, Any]],
-                 records_path: Optional[str], location: Optional[str], parent_id: Optional[str]) -> FileSource:
-    """Add the source, and its type when the type does not exist (the caller commits)."""
+                 records_path: Optional[str], location: Optional[str], parent_id: Optional[str],
+                 type_is_new: bool = False, made_types: Optional[List[str]] = None, audit: bool = True) -> FileSource:
+    """Add the source, and its type when the type does not exist (the caller commits). A type it
+    makes is compiled at once, or, when the caller gathers `made_types`, by the caller in one go."""
     from . import ontology_runtime_v1
     from .runtime import create_audit_log
 
-    object_type = db.get(models.ObjectType, type_id)
+    object_type = None if type_is_new else db.get(models.ObjectType, type_id)
     owns_type = object_type is None
     now = _now()
     actor = semantic_scope.principal_id(principal)
@@ -829,12 +851,16 @@ def _make_source(db: Session, principal: Principal, *, source_id: str, project_i
         object_type = models.ObjectType(id=type_id, display_name=display_name, project_id=project_id,
                                         properties=inferred, created_at=now, updated_at=now)
         db.add(object_type)
-        create_audit_log(db, actor=actor, event_type="ontology.object_type.created", subject_type="object_type",
-                         subject_id=type_id, payload={"project_id": project_id, "properties": inferred,
-                                                      "file_source_id": source_id})
-        db.flush()
-        ontology_runtime_v1.materialize_semantic_definitions(db, project_id=project_id, actor=actor,
-                                                             object_type_ids=[type_id])
+        if audit:
+            create_audit_log(db, actor=actor, event_type="ontology.object_type.created", subject_type="object_type",
+                             subject_id=type_id, payload={"project_id": project_id, "properties": inferred,
+                                                          "file_source_id": source_id})
+        if made_types is not None:
+            made_types.append(type_id)
+        else:
+            db.flush()
+            ontology_runtime_v1.materialize_semantic_definitions(db, project_id=project_id, actor=actor,
+                                                                 object_type_ids=[type_id])
     elif object_type.project_id != project_id:
         semantic_scope.object_type_for(db, principal, type_id, "view")  # 404 when the caller may not see it
         raise HTTPException(status_code=409, detail=f"object type '{type_id}' belongs to another project")
@@ -847,9 +873,10 @@ def _make_source(db: Session, principal: Principal, *, source_id: str, project_i
         content_hash=None, row_count=0, last_status="CREATED", last_error=None, last_counts={}, last_synced_at=None,
         last_changed_at=None, created_by=actor, created_at=now, updated_at=now)
     db.add(source)
-    create_audit_log(db, actor=actor, event_type="file_source.created", subject_type="file_source", subject_id=source_id,
-                     payload={"project_id": project_id, "object_type_id": type_id, "format": fmt, "parent_id": parent_id,
-                              "key_fields": key_fields, "key_inferred": key_inferred, "owns_type": owns_type})
+    if audit:
+        create_audit_log(db, actor=actor, event_type="file_source.created", subject_type="file_source", subject_id=source_id,
+                         payload={"project_id": project_id, "object_type_id": type_id, "format": fmt, "parent_id": parent_id,
+                                  "key_fields": key_fields, "key_inferred": key_inferred, "owns_type": owns_type})
     return source
 
 
@@ -862,17 +889,27 @@ def _child_plans(db: Session, parent: FileSource, content: str) -> Tuple[List[Di
         return plans, notes  # one level: a child's own lists stay values of its rows
     existing = {row.records_path for row in db.query(FileSource).filter(
         FileSource.project_id == parent.project_id, FileSource.parent_id == parent.id).all()}
-    for field in record_lists(content, parent.format, parent.records_path):
+    fields = [field for field in record_lists(content, parent.format, parent.records_path)
+              if (f"{parent.records_path}.{field}" if parent.records_path else field) not in existing]
+    candidates = {field: child_id(parent.id, field) for field in fields}
+    type_names = {field: (candidates[field] if parent.owns_type or parent.object_type_id == parent.id
+                          else child_id(parent.object_type_id, field)) for field in fields}
+    wanted_ids = sorted({value for value in list(candidates.values()) + list(type_names.values()) if value})
+    # Ids are unique across the platform, so whether one is taken is asked of every project, in one
+    # read each for sources and types; a taken id is only named as taken, never read further.
+    taken_sources = {row for (row,) in db.query(FileSource.id).filter(FileSource.id.in_(wanted_ids)).all()} if wanted_ids else set()
+    held_types = ({row.id: row.project_id for row in db.query(models.ObjectType.id, models.ObjectType.project_id)
+                   .filter(models.ObjectType.id.in_(wanted_ids)).all()} if wanted_ids else {})
+    for field in fields:
         path = f"{parent.records_path}.{field}" if parent.records_path else field
         if path in existing:
             continue
-        new_id = child_id(parent.id, field)
-        if new_id is None or db.get(FileSource, new_id) is not None:
+        new_id = candidates[field]
+        if new_id is None or new_id in taken_sources:
             notes.append(f"'{field}': no free source id for it; connect it with --records-path {path}")
             continue
-        type_id = new_id if parent.owns_type or parent.object_type_id == parent.id else child_id(parent.object_type_id, field)
-        held = db.get(models.ObjectType, type_id) if type_id else None
-        if type_id is None or (held is not None and held.project_id != parent.project_id):
+        type_id = type_names[field]
+        if type_id is None or held_types.get(type_id, parent.project_id) != parent.project_id:
             notes.append(f"'{field}': no usable type id for it; connect it with --records-path {path}")
             continue
         try:
@@ -880,19 +917,41 @@ def _child_plans(db: Session, parent: FileSource, content: str) -> Tuple[List[Di
         except SourceError as exc:
             notes.append(f"'{field}' not connected: {exc}")
             continue
-        plans.append({"source_id": new_id, "type_id": type_id, "records_path": path, "field": field,
+        plans.append({"source_id": new_id, "type_id": type_id, "type_is_new": type_id not in held_types,
+                      "records_path": path, "field": field,
                       "inferred": inferred, "key_fields": key_fields, "key_inferred": key_inferred, "notes": key_notes})
     return plans, notes
 
 
 def _add_children(db: Session, principal: Principal, parent: FileSource, plans: List[Dict[str, Any]]) -> List[str]:
-    made = []
+    """Make the planned children, and compile the types they make in one go."""
+    from . import ontology_runtime_v1
+
+    from .runtime import create_audit_log
+
+    made, made_types = [], []
+    project_id, parent_id = parent.project_id, parent.id
     for plan in plans:
-        _make_source(db, principal, source_id=plan["source_id"], project_id=parent.project_id, fmt=parent.format,
+        _make_source(db, principal, source_id=plan["source_id"], project_id=project_id, fmt=parent.format,
                      display_name=f"{parent.display_name} {plan['field']}", type_id=plan["type_id"],
                      key_fields=plan["key_fields"], key_inferred=plan["key_inferred"], inferred=plan["inferred"],
-                     records_path=plan["records_path"], location=parent.location, parent_id=parent.id)
+                     records_path=plan["records_path"], location=parent.location, parent_id=parent_id,
+                     type_is_new=plan["type_is_new"], made_types=made_types, audit=False)
         made.append(plan["source_id"])
+    if plans:
+        # One event for the children a file's record sets made, with the types they made, in place
+        # of two per child: they are one act, connecting one file.
+        create_audit_log(db, actor=semantic_scope.principal_id(principal), event_type="file_source.children_created",
+                         subject_type="file_source", subject_id=parent_id,
+                         payload={"project_id": project_id, "object_types_created": list(made_types),
+                                  "children": [{"id": plan["source_id"], "records_path": plan["records_path"],
+                                                "object_type_id": plan["type_id"], "key_fields": plan["key_fields"],
+                                                "key_inferred": plan["key_inferred"]} for plan in plans]})
+    if made_types:
+        db.flush()
+        ontology_runtime_v1.materialize_semantic_definitions(db, project_id=project_id,
+                                                             actor=semantic_scope.principal_id(principal),
+                                                             object_type_ids=made_types)
     return made
 
 
@@ -903,17 +962,92 @@ def _children(db: Session, parent: FileSource) -> List[FileSource]:
 
 def sync_with_children(db: Session, principal: Principal, source: FileSource, content: str, *, force: bool = False,
                        location: Optional[str] = None) -> Dict[str, Any]:
-    """Sync a source, then each of its children from the same content (making the children a
-    new list calls for). The parent's failure raises as `sync` does, before any child is
-    touched; a child's failure is recorded on the child and named in the answer, and the others
-    still sync. Each source is all or nothing on its own."""
+    """Load a file: the source, then each of its children from the same content (making the
+    children a new record set calls for), as one transaction. A file loads whole or not at all:
+    when any part cannot be loaded nothing of it is written, the part and the file's source are
+    marked FAILED, and the answer (422) names the part and the rows."""
     plans, child_notes = _child_plans(db, source, content)
-    result = sync(db, principal, source, content, force=force, location=location)
-    source = _in_project(db, source.project_id, source.id)
+    project_id, source_id = source.project_id, source.id
+    try:
+        result = _load(db, principal, source, content, plans=plans, force=force, location=location)
+    except _LoadFailed as failure:
+        db.rollback()
+        _record_failure(db, project_id, source_id, failure)
+        raise HTTPException(status_code=422, detail={"source_id": failure.source_id, **failure.detail})
+    except IntegrityError:
+        db.rollback()
+        _record_failure(db, project_id, source_id, _LoadFailed(source_id, {
+            "error": "another load of this file ran at the same time; nothing of this one was written, load it again"}))
+        raise HTTPException(status_code=422, detail={
+            "source_id": source_id, "error": "another load of this file ran at the same time; nothing of this one was "
+                                             "written, load it again"})
+    return _with_children(result, result.pop("children", []), child_notes)
+
+
+def _load(db: Session, principal: Principal, source: FileSource, content: str, *, plans: List[Dict[str, Any]],
+          force: bool = False, location: Optional[str] = None) -> Dict[str, Any]:
+    """The source and its children written in the session, the load's audit event, one commit."""
+    project_id, source_id = source.project_id, source.id
+    result = sync(db, principal, source, content, force=force, location=location, audit=False, commit=False)
     if plans:
         _add_children(db, principal, source, plans)
+        db.flush()
+    children = []
+    parts = _children(db, source)
+    # Their types in one read, held here so each part's own read of its type is answered from the
+    # session (which keeps only what something still refers to).
+    part_types = (db.query(models.ObjectType)
+                  .filter(models.ObjectType.project_id == project_id,
+                          models.ObjectType.id.in_(sorted({part.object_type_id for part in parts}))).all()
+                  if len(parts) > 1 else [])
+    for child in parts:
+        if child.location != source.location:
+            child.location = source.location
+        outcome = sync(db, principal, child, content, force=force, audit=False, commit=False)
+        children.append({"id": child.id, "records_path": child.records_path, **outcome})
+    del part_types
+    result = {**result, "children": children}
+    _audit_load(db, principal, project_id, source_id, result, commit=False)
+    db.commit()
+    return result
+
+
+def _record_failure(db: Session, project_id: str, source_id: str, failure: "_LoadFailed") -> None:
+    """After a load was rolled back: the part that failed says why; the file's source says which part."""
+    now = _now()
+    for target_id in dict.fromkeys([failure.source_id, source_id]):
+        target = _in_project(db, project_id, target_id)
+        if target is None:
+            continue
+        target.last_status = "FAILED"
+        target.last_error = (failure.detail if target_id == failure.source_id
+                             else {"error": f"the file was not loaded: {failure.source_id} could not be",
+                                   "part": failure.source_id})
+        target.last_synced_at = now
+        target.updated_at = now
+    db.commit()
+
+
+def _audit_load(db: Session, principal: Principal, project_id: str, source_id: str, result: Dict[str, Any],
+                commit: bool = True) -> None:
+    """One event for one load of a file, its children's counts in it, when anything changed."""
+    from .runtime import create_audit_log
+
+    loads = [result] + list(result.get("children") or [])
+    if all(load.get("status") == "UNCHANGED" for load in loads):
+        return
+    counted = ("rows",) + tuple(_zero_counts())
+    create_audit_log(db, actor=semantic_scope.principal_id(principal), event_type="file_source.synced",
+                     subject_type="file_source", subject_id=source_id,
+                     payload={"project_id": project_id, "status": result.get("status"),
+                              **{name: result.get(name, 0) for name in counted},
+                              "columns_added": result.get("columns_added", []),
+                              "columns_widened": result.get("columns_widened", []),
+                              "children": [{"id": child.get("id"), "status": child.get("status"),
+                                            **{name: child.get(name, 0) for name in counted}}
+                                           for child in result.get("children") or []]})
+    if commit:
         db.commit()
-    return _with_children(result, _sync_children(db, principal, source, content, force), child_notes)
 
 
 def _with_children(result: Dict[str, Any], children: List[Dict[str, Any]], notes: List[str]) -> Dict[str, Any]:
@@ -922,36 +1056,6 @@ def _with_children(result: Dict[str, Any], children: List[Dict[str, Any]], notes
         if notes:
             result["notes"] = list(result.get("notes") or []) + notes
     return result
-
-
-def _sync_children(db: Session, principal: Principal, source: FileSource, content: str,
-                   force: bool) -> List[Dict[str, Any]]:
-    children = []
-    for child in _children(db, source):
-        if child.location != source.location:
-            child.location = source.location
-        try:
-            outcome = sync(db, principal, child, content, force=force)
-        except HTTPException as exc:
-            detail = exc.detail if isinstance(exc.detail, dict) else {"error": str(exc.detail)}
-            outcome = {"status": "FAILED", **{name: value for name, value in detail.items() if name != "source_id"}}
-        children.append({"id": child.id, "records_path": child.records_path, **outcome})
-    return children
-
-
-def _delete_made(db: Session, project_id: str, source_ids: List[str], type_ids: List[str]) -> None:
-    """Undo a first load that failed: the sources made and the types they made that hold nothing."""
-    for source_id in source_ids:
-        leftover = _in_project(db, project_id, source_id)
-        if leftover is not None:
-            db.delete(leftover)
-    for type_id in type_ids:
-        made = _type_in(db, project_id, type_id)
-        held = (db.query(models.ObjectInstance.id)
-                .filter(models.ObjectInstance.project_id == project_id, models.ObjectInstance.object_type_id == type_id).first())
-        if made is not None and held is None:
-            db.delete(made)
-    db.commit()
 
 
 @router.post("/file-sources", status_code=201)
@@ -980,31 +1084,29 @@ def create_file_source(body: FileSourceCreate, principal: Principal = Depends(re
                                                                           key_fields, True)
     except SourceError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
-    type_existed = db.get(models.ObjectType, type_id) is not None
     source = _make_source(db, principal, source_id=body.id, project_id=body.project_id, fmt=fmt,
                           display_name=body.display_name or body.id, type_id=type_id, key_fields=key_fields,
                           key_inferred=key_inferred, inferred=inferred, records_path=body.records_path,
                           location=body.location, parent_id=None)
-    db.flush()
-    plans, child_notes = _child_plans(db, source, body.content)
-    made_types = [] if type_existed else [type_id]
-    made_types += [plan["type_id"] for plan in plans if _type_in(db, body.project_id, plan["type_id"]) is None]
-    children = _add_children(db, principal, source, plans)
     try:
-        db.commit()
+        db.flush()
     except IntegrityError:
         # An id another project's source (or type) already holds: ids are unique across the platform.
         db.rollback()
-        raise HTTPException(status_code=409, detail=f"the id '{body.id}' (or a child's) is taken; connect the file with another --id")
+        raise HTTPException(status_code=409, detail=f"the id '{body.id}' is taken; connect the file with another --id")
+    plans, child_notes = _child_plans(db, source, body.content)
+    # The source, its children, their types and the first load are one transaction: a first load
+    # that fails leaves nothing behind (fix the file and connect it again).
     try:
-        result = sync(db, principal, source, body.content)
-    except HTTPException:
-        # A first load that fails leaves nothing behind: fix the file and connect it again.
+        result = _load(db, principal, source, body.content, plans=plans)
+    except _LoadFailed as failure:
         db.rollback()
-        _delete_made(db, body.project_id, children + [body.id], made_types)
-        raise
-    source = _in_project(db, body.project_id, body.id)
-    children_done = _sync_children(db, principal, source, body.content, False) if children else []
+        raise HTTPException(status_code=422, detail={"source_id": failure.source_id, **failure.detail})
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail=f"an id of '{body.id}' or its children is taken, or another "
+                                                    f"connection of it ran at the same time; connect it with another --id")
+    children_done = result.pop("children", [])
     for entry in children_done:
         plan_notes = next((plan["notes"] for plan in plans if plan["source_id"] == entry["id"]), [])
         if plan_notes:

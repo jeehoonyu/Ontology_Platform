@@ -508,6 +508,32 @@ with patch("app.object_writes.create_object", side_effect=create_after_another_l
 check(ok(client.get("/file-sources/race"), "race source")["last_status"] == "FAILED", "and the source says it failed")
 ok(client.delete("/file-sources/race"), "disconnect race")
 
+# --- 6f. a file loads whole or not at all --------------------------------------------------------------
+WHOLE = DATA / "whole.json"
+write(WHOLE, json.dumps({"as_of": "2026-06-30", "score": 1,
+                         "history": [{"date": "2026-05-29", "score": 0}, {"date": "2026-06-30", "score": 1}],
+                         "picks": [{"symbol": "AAA", "weight": 0.5}, {"symbol": "BBB", "weight": 0.5}]}))
+cli("add-source", "--file", str(WHOLE), "--project", "markets")
+before = (objects("whole"), objects("whole_history"), objects("whole_picks"))
+# The next file changes the record and the history, but its picks repeat a symbol, the picks' key.
+write(WHOLE, json.dumps({"as_of": "2026-07-31", "score": -1,
+                         "history": [{"date": "2026-06-30", "score": 1}, {"date": "2026-07-31", "score": -1}],
+                         "picks": [{"symbol": "AAA", "weight": 0.7}, {"symbol": "AAA", "weight": 0.3}]}))
+try:
+    cli("sync-source", "--id", "whole")
+    check(False, "a file whose part breaks its key is refused")
+except RuntimeError as exc:
+    check("422" in str(exc) and "whole_picks" in str(exc) and "same key as row 1" in str(exc),
+          "the refusal names the part and the row", str(exc))
+check((objects("whole"), objects("whole_history"), objects("whole_picks")) == before,
+      "nothing of the file was written: the record and the history keep their values", objects("whole"))
+part = ok(client.get("/file-sources/whole_picks"), "the part")
+file_source = ok(client.get("/file-sources/whole"), "the file")
+check(part["last_status"] == "FAILED" and part["last_error"]["rows"][0]["row"] == 2
+      and file_source["last_status"] == "FAILED" and file_source["last_error"]["part"] == "whole_picks",
+      "the part says why, the file says which part", [part["last_error"], file_source["last_error"]])
+ok(client.delete("/file-sources/whole"), "disconnect whole")
+
 # --- 7. who may do what ----------------------------------------------------------------------------
 ok(client.post("/admin/service-accounts", json={"id": "fs-reader", "display_name": "Reader", "organization_id": "fs-org"}),
    "service account", 201)
