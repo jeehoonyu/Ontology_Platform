@@ -3525,8 +3525,7 @@ def build_context_pack(
     project_id: Optional[str] = None,
     mask: Any = None,
 ) -> Dict[str, Any]:
-    """Each allowed type's first current objects, for an agent to read, and, when the type is not
-    filtered, how many current objects it holds (`count`), so the first few are not read as all.
+    """Each allowed type's first current objects, for an agent to read.
 
     `mask` is the caller's `property_masking.PropertyMask` (R16 of GOAL_REPAIR): a filter on a
     masked property is refused, since which objects it keeps answers the value, and the objects
@@ -3555,12 +3554,8 @@ def build_context_pack(
         # A pack shows the first `limit` objects. Reading the whole type to keep a
         # handful made an agent's context cost grow with the table; stop at the limit.
         wanted = max(0, int(limit))
-        total = None
         if not object_filters:
             objects = object_query.limit(wanted).all() if wanted else []
-            # Counted in SQL, no rows loaded: small models answered "how many" by counting the
-            # rows shown (file-data eval, PLAN_FILE_SOURCES_2027-01-01 round 7).
-            total = object_query.with_entities(func.count(models.ObjectInstance.id)).scalar() if len(objects) >= wanted else len(objects)
         else:
             objects = []
             if wanted:
@@ -3580,7 +3575,6 @@ def build_context_pack(
                 }
                 for obj in objects[:limit]
             ],
-            **({"count": int(total)} if total is not None else {}),
         })
 
     return {"packs": packs, "filters": filters, "limit": limit, "project_id": project_id}

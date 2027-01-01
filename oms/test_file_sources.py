@@ -213,10 +213,6 @@ with SessionLocal() as db:
 shown = sorted(item["id"] for item in pack["packs"][0]["objects"])
 check(len(shown) == 3 and not any("QQQ" in object_id for object_id in shown),
       "an agent's context shows current objects only, not the retired holding", shown)
-with SessionLocal() as db:
-    small = runtime.build_context_pack(db, allowed_object_types=["holdings"], limit=2, project_id="markets")
-check(len(small["packs"][0]["objects"]) == 2 and small["packs"][0]["count"] == 3 and pack["packs"][0]["count"] == 3,
-      "a pack that shows two of three current objects says there are three", small["packs"][0])
 
 # --- 4. all or nothing ---------------------------------------------------------------------------
 write(LEVELS, "ticker,date,kind,price,strength\n"
