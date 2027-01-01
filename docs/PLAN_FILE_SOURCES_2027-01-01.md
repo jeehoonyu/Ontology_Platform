@@ -48,15 +48,27 @@ Round 2 reached the target, so the bar was raised: **the files our other project
 
 First loads run at about 1,000 rows a second on SQLite on this machine (5,000 rows in 5 s; a 26,000-row file in 14 s), twice the first version's speed.
 
+Round 4 raised it once more: **a file a module publishes** (as its GitHub Actions job commits it) rather than one on this machine. `python oms/measure_file_sources.py --published --interval 5` serves the three files from a stand-in for GitHub's contents API and connects them with `add-source --github`:
+
+| Measure | Round 4 |
+| --- | ---: |
+| Commands to connect | 3 |
+| Files current after a new version is published, no command | 3 of 3 (2.6 to 5.1 s) |
+| Old values left | 0 |
+| Agent's answer current | yes |
+
+Against one real private repository of ours, read through GitHub's API with a token from the environment: the file (8 KB) came in 0.38 s, and asking again with its ETag answered 304 (not changed) in 0.2 s.
+
 ## What was built
 
 1. **File sources** (`oms/app/file_sources.py`, migration 0080). `POST /file-sources` with a file's content makes the source, its type from the columns when none exists, and an object per row; `POST /file-sources/{id}/sync` makes the objects match a new file: changed rows update in place (history kept), new rows are created, rows that are gone are retired (`is_active` false, an `ontology.object.retired` event), rows that come back reactivate, and the same content writes nothing. A file with a repeated key or a value the type refuses changes nothing and names the rows. A type the source made gains new columns and widens changed ones; a type that existed before is never changed.
 2. **Retired objects are out of agents' sight.** `runtime._logic_object_query` (34 call sites: agents, Logic, tools) and `search_around` skip them; `get_object` says an object is retired.
 3. **The key is found in the file**: `id`; a date column that alone tells the rows apart; otherwise the fewest text columns with the date columns always in them, then whole-number columns, never a decimal; a record keyed by name uses the name; row position only when nothing else works, and the answer says so.
 4. **One command per file.** A JSON file that is one record with record sets inside (a list, objects keyed by name, a table by columns) makes a child source for each, loaded by the same command and synced with the parent. A file that is itself records keyed by name, or a table, is read as that table. An unnamed first CSV column (a pandas index) is `index`.
-5. **The command line**: `add-source`, `sync-source`, and `watch`, which looks at each connected file every few seconds and syncs the ones that changed. `json-records` on a CSV now says to use `add-source` instead of a traceback.
-6. **A screen**: Data Onboarding's "Connected files" panel connects a chosen file, lists each source with its rows, key, last load and error, loads a file again and disconnects one.
-7. **Docs**: "Connect another project's output file" in ADDING_A_PROJECT, and step 9's pipeline body fixed.
+5. **The command line**: `add-source`, `sync-source`, and `watch`, which looks at each connected file every few seconds and syncs the ones that changed. `add-source --github OWNER/REPO/PATH` (a token from `GITHUB_TOKEN` or `GH_TOKEN`, kept on your machine) and `--url` connect a file where a module publishes it; `watch` asks those every minute with their ETag. `json-records` on a CSV now says to use `add-source` instead of a traceback.
+6. **A file loads whole or not at all**: the file and its children in one transaction, so a part that cannot be loaded leaves every part as it was, and says which part and which rows. Connecting a file with three record sets runs 81 statements (the first version ran 158), and loading it again 27 (41).
+7. **A screen**: Data Onboarding's "Connected files" panel connects a chosen file, lists each source with its rows, key, last load and error, loads a file again and disconnects one.
+8. **Docs**: "Connect another project's output file" in ADDING_A_PROJECT, and step 9's pipeline body fixed.
 
 ## What is yours to decide
 
@@ -68,7 +80,7 @@ First loads run at about 1,000 rows a second on SQLite on this machine (5,000 ro
 
 ## Limits
 
-- The server never opens a path: the content comes from the command line or the browser, so keeping files current needs `watch` running on the machine that has them.
+- The server never opens a path or an address: the content comes from the command line or the browser, so keeping files current needs `watch` running on a machine that has the files or can reach the addresses.
 - A child source is one level deep: record sets inside a child's rows stay values of those rows.
 - Source ids, like object ids, are unique across the platform.
 - The key is kept from the first file. A later file that breaks it is refused (and says why) rather than guessed at again; `--key` at connection time chooses another.
