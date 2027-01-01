@@ -59,6 +59,29 @@ Round 4 raised it once more: **a file a module publishes** (as its GitHub Action
 
 Against one real private repository of ours, read through GitHub's API with a token from the environment: the file (8 KB) came in 0.38 s, and asking again with its ETag answered 304 (not changed) in 0.2 s.
 
+### Round 5: small real models asking about the files
+
+Once files load, the question is whether an agent answers from them. `real_model_eval.py --suite files` (Actions > Real model eval, suite `files`) connects the three files, publishes a second version of each, and asks five questions whose answers only the current version holds (the current support level, the funds holding a ticker, a value on a date, the current regime, how many levels). Each model runs on Ollama in GitHub Actions, with native tool calling and with calls written as text ("prompted").
+
+| Model, tool calling | Before (3 runs of each case) | After (10 runs of each case) |
+| --- | ---: | ---: |
+| qwen2.5 1.5B, native | 0.47 | 0.56 |
+| qwen2.5 1.5B, prompted | 0.53 | 0.60 |
+| llama3.2 3B, native | 0.80 | 0.86 |
+| llama3.2 3B, prompted | 0.47 | 0.72 |
+| All four | 34 of 60 (0.57) | 137 of 200 (0.69) |
+
+The rise is probably real but not proven: runs of the same code moved by as much as 0.32 (qwen native: 0.80 on 3 runs, 0.48 on 5), and a two-proportion test on the totals gives p = 0.10, treating every run as independent, which they are not quite. No answer in either set gave a value the file no longer held.
+
+What the fixes were, each from a failure in the traces (tests in `test_small_model_robustness.py`, `test_model_recordings.py`, `test_llm_tool_agents.py`, `test_file_sources.py`):
+
+- **An agent's context showed retired objects** beside current ones (`runtime.build_context_pack`). It shows current objects only; this was a correctness fault on master, found by reading the traces, and `test_file_sources.py` now fails without the fix.
+- Calls written slightly wrong are read as what they can only mean: a prompted call one closing brace short; a call that ends a reply after a sentence; `get_object` with `id`, a one-item `object_ids` or a key without its type; `search_around` with nothing to follow (a search of the type); filters written as Python, as JSON a brace short, wrapped as `properties`, `in` with each value as an object, or a list of values for a one-value property.
+- Refusals and empty results say what to do: a null filter that found nothing, a link type that is not there, a missing `object_type_id`.
+- When the tools are spent, the last request asks for the answer; three of llama3.2's prompted runs had ended with no answer.
+
+What is left is mostly the model: qwen2.5 1.5B often reads a row of another ticker as SPY's or counts rows it imagines, with or without a tool call. The older customer suite did not get worse: with 7 cases and 3 runs of each, this branch answered 57 of 84 (0.57 to 0.76 per model and calling style) and master 0c2cc97, run the same way the same morning, 49 of 84 (0.52 to 0.71).
+
 ## What was built
 
 1. **File sources** (`oms/app/file_sources.py`, migration 0080). `POST /file-sources` with a file's content makes the source, its type from the columns when none exists, and an object per row; `POST /file-sources/{id}/sync` makes the objects match a new file: changed rows update in place (history kept), new rows are created, rows that are gone are retired (`is_active` false, an `ontology.object.retired` event), rows that come back reactivate, and the same content writes nothing. A file with a repeated key or a value the type refuses changes nothing and names the rows. A type the source made gains new columns and widens changed ones; a type that existed before is never changed.
@@ -68,7 +91,8 @@ Against one real private repository of ours, read through GitHub's API with a to
 5. **The command line**: `add-source`, `sync-source`, and `watch`, which looks at each connected file every few seconds and syncs the ones that changed. `add-source --github OWNER/REPO/PATH` (a token from `GITHUB_TOKEN` or `GH_TOKEN`, kept on your machine) and `--url` connect a file where a module publishes it; `watch` asks those every minute with their ETag. `json-records` on a CSV now says to use `add-source` instead of a traceback. While the platform does not answer (a restart), `watch` says so once, keeps looking and loads what changed meanwhile when it is back.
 6. **A file loads whole or not at all**: the file and its children in one transaction, so a part that cannot be loaded leaves every part as it was, and says which part and which rows. Connecting a file with three record sets runs 81 statements (the first version ran 158), and loading it again 27 (41).
 7. **A screen**: Data Onboarding's "Connected files" panel connects a chosen file, lists each source with its rows, key, last load and error, loads a file again and disconnects one.
-8. **Docs**: "Connect another project's output file" in ADDING_A_PROJECT, and step 9's pipeline body fixed.
+8. **Agents read files' data more reliably** (round 5 above).
+9. **Docs**: "Connect another project's output file" in ADDING_A_PROJECT, and step 9's pipeline body fixed.
 
 ## What is yours to decide
 

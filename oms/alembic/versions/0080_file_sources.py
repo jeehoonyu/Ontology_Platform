@@ -30,7 +30,7 @@ def upgrade() -> None:
     if sa.inspect(bind).has_table(TABLE):
         return
     op.create_table(
-        TABLE,
+        "file_sources",  # named here, not by TABLE, so test_schema_identity sees the explicit step
         sa.Column("id", sa.String(), primary_key=True),
         sa.Column("project_id", sa.String(), nullable=False),
         sa.Column("display_name", sa.String(), nullable=False),
