@@ -9641,11 +9641,35 @@ pre {
   font-size: 12px;
 }
 
+/* Source names run long and alike (levels_0, levels_1, ...), and a refusal names a row: they wrap
+   instead of being cut, and the row header reads as text, not as a column header. */
+.file-sources-col-source { width: 30%; }
+.file-sources-col-rows { width: 8%; }
+.file-sources-col-key { width: 14%; }
+.file-sources-col-load { width: 26%; }
+.file-sources-col-actions { width: 22%; }
+
+.file-sources-table tbody th,
+.file-sources-table tbody td {
+  height: auto;
+  padding-top: 6px;
+  padding-bottom: 6px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.file-sources-table tbody th {
+  font-size: 12px;
+  text-transform: none;
+  background: transparent;
+  color: var(--text-rest);
+}
+
 .file-sources-table tr[data-child] th {
   padding-left: 20px;
 }
 
-.file-sources-table td:last-child {
+.file-source-actions {
   display: flex;
   flex-wrap: wrap;
   gap: 4px;
@@ -9670,5 +9694,14 @@ pre {
     display: grid;
     gap: 2px;
     padding: 6px 0;
+    border-bottom: 1px solid var(--divider);
+  }
+
+  .file-sources-table tbody th,
+  .file-sources-table tbody td {
+    max-width: none;
+    border-bottom: 0;
+    padding-top: 2px;
+    padding-bottom: 2px;
   }
 }
