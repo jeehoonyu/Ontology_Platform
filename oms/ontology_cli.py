@@ -8,6 +8,9 @@ Examples:
   python oms/ontology_cli.py import-rdf --package trading --version 1.1.0 --input model.ttl
   python oms/ontology_cli.py rdf-records --input data.ttl --output-dir records --id-prefix depot2:
   python oms/ontology_cli.py load-records --records-dir records --project depot2 --namespace lg2
+  python oms/ontology_cli.py add-source --file ../rates/signals/rate_signal.json --project markets
+  python oms/ontology_cli.py add-source --github octo/rates/signals/rate_signal.json --project markets
+  python oms/ontology_cli.py watch --project markets
 """
 from __future__ import annotations
 
@@ -18,9 +21,14 @@ import os
 import re
 import sys
 import tempfile
+import time
 from pathlib import Path
 from typing import Any, Dict, List
 from urllib import error, parse, request
+
+
+class ServerUnreachable(RuntimeError):
+    """The platform did not answer at all (as opposed to answering with an error)."""
 
 
 def _call(base_url: str, path: str, token: str | None = None, payload: Dict[str, Any] | None = None) -> Dict[str, Any]:
@@ -38,7 +46,7 @@ def _call(base_url: str, path: str, token: str | None = None, payload: Dict[str,
         detail = exc.read().decode("utf-8", errors="replace")
         raise RuntimeError(f"Ontology API returned {exc.code}: {detail}") from exc
     except error.URLError as exc:
-        raise RuntimeError(f"Cannot connect to Ontology Platform at {base_url}: {exc.reason}") from exc
+        raise ServerUnreachable(f"Cannot connect to Ontology Platform at {base_url}: {exc.reason}") from exc
 
 
 def _atomic_write(path: Path, content: str) -> None:
@@ -228,7 +236,301 @@ def build_parser() -> argparse.ArgumentParser:
     json_records.add_argument("--id-prefix", default="", help="Prefix for every object id, e.g. the install namespace")
     json_records.add_argument("--package", default="records",
                               help="the package the schema was imported as, which names a root object with no title (I76)")
+    add_source = commands.add_parser(
+        "add-source",
+        help="Connect another project's CSV, JSON or JSON Lines file to a project in one step: the type is made "
+             "from its columns, each row becomes an object, and sync-source or watch keep it current")
+    where = add_source.add_mutually_exclusive_group(required=True)
+    where.add_argument("--file", type=Path, help="a file on this machine")
+    where.add_argument("--url", help="an https address that serves the file (a public one: no ?query, no user:password@)")
+    where.add_argument("--github", metavar="OWNER/REPO/PATH",
+                       help="a file in a GitHub repository, read through GitHub's API with GITHUB_TOKEN or GH_TOKEN "
+                            "from the environment when set (a private repository needs one)")
+    add_source.add_argument("--ref", help="with --github: the branch, tag or commit (default: the repository's default branch)")
+    add_source.add_argument("--project", required=True)
+    add_source.add_argument("--id", help="the source's id (default: the file's name, made safe)")
+    add_source.add_argument("--type", dest="object_type_id",
+                            help="the object type to load into (default: the source's id; made from the columns when new)")
+    add_source.add_argument("--key", help="the columns that name a row, comma-separated (default: found in the file)")
+    add_source.add_argument("--records-path", help="in a JSON file, the part that holds the records, as a.b.c")
+    add_source.add_argument("--format", choices=["csv", "json", "jsonl"], help="default: from the file's extension")
+    add_source.add_argument("--name", help="a display name")
+    sync_source = commands.add_parser(
+        "sync-source", help="Load a connected file again: changed rows update, new rows are added, rows that are gone retire")
+    sync_source.add_argument("--id", required=True)
+    sync_source.add_argument("--file", type=Path, help="default: the file or address the source was connected from")
+    sync_source.add_argument("--force", action="store_true", help="write even if the content has not changed")
+    watch = commands.add_parser(
+        "watch",
+        help="Keep every connected file of a project current: read each file the sources were connected from, "
+             "and sync the ones that changed, every --interval seconds")
+    watch.add_argument("--project", required=True)
+    watch.add_argument("--interval", type=float, default=10.0, help="seconds between looks at files (default 10)")
+    watch.add_argument("--remote-interval", type=float, default=60.0,
+                       help="seconds between looks at addresses and GitHub files (default 60; each look asks only "
+                            "whether the file changed)")
+    watch.add_argument("--once", action="store_true", help="look once and stop")
     return parser
+
+
+_SOURCE_ID = re.compile(r"[^A-Za-z0-9_]+")
+
+
+def _source_format(path: Path, explicit: str | None) -> str:
+    if explicit:
+        return explicit
+    suffix = path.suffix.lower()
+    if suffix == ".csv":
+        return "csv"
+    if suffix in (".jsonl", ".ndjson"):
+        return "jsonl"
+    if suffix == ".json":
+        return "json"
+    raise RuntimeError(f"Cannot tell the format of {path.name}; give --format csv, json or jsonl")
+
+
+def _source_text(path: Path) -> str:
+    try:
+        return path.read_text(encoding="utf-8-sig")
+    except FileNotFoundError:
+        raise RuntimeError(f"No file at {path}")
+    except UnicodeDecodeError:
+        raise RuntimeError(f"{path} is not UTF-8 text")
+
+
+# A file another project publishes rather than one on this machine. The command line fetches it;
+# the server is sent the content, as for a file, and keeps the address as the source's location
+# (never a token). `github:OWNER/REPO[@REF]:PATH` is read through GitHub's contents API, so a private
+# repository works with a token from the environment, and a look that finds no change is a 304.
+_GITHUB_LOCATION = re.compile(r"^github:(?P<owner>[A-Za-z0-9_.-]+)/(?P<repo>[A-Za-z0-9_.-]+)(?:@(?P<ref>[^:]+))?:(?P<path>[^?#]+)$")
+REMOTE_MAX_BYTES = 20 * 1024 * 1024
+_REMOTE_AGENT = "ontology-platform-cli"
+
+
+def _is_remote(location: str | None) -> bool:
+    return bool(location) and (location.startswith(("https://", "http://")) or location.startswith("github:"))
+
+
+def _check_url(url: str) -> str:
+    parts = parse.urlsplit(url)
+    local = parts.hostname in ("localhost", "127.0.0.1", "::1")
+    if parts.scheme != "https" and not (parts.scheme == "http" and local):
+        raise RuntimeError("An address must be https (http only for this machine)")
+    if parts.username or parts.password:
+        raise RuntimeError("An address may not carry a user or password; use --github for a private repository")
+    if parts.query or parts.fragment:
+        raise RuntimeError("An address may not carry a ?query or #fragment, which is where links keep their tokens; "
+                           "use --github for a private GitHub repository")
+    return url
+
+
+def _github_location(spec: str, ref: str | None) -> str:
+    pieces = spec.strip("/").split("/", 2)
+    if len(pieces) < 3 or not all(pieces):
+        raise RuntimeError("--github takes OWNER/REPO/PATH, such as octo/models/out/signal.json")
+    location = f"github:{pieces[0]}/{pieces[1]}" + (f"@{ref}" if ref else "") + f":{pieces[2]}"
+    if not _GITHUB_LOCATION.match(location):
+        raise RuntimeError(f"Not a GitHub file: {spec}")
+    return location
+
+
+def _remote_name(location: str) -> str:
+    """The file name an address ends in: it names the source and says the format."""
+    match = _GITHUB_LOCATION.match(location)
+    path = match.group("path") if match else parse.urlsplit(location).path
+    return parse.unquote(path.rstrip("/").rsplit("/", 1)[-1]) or "source"
+
+
+def _fetch_remote(location: str, validator: Dict[str, str] | None = None) -> tuple[str | None, Dict[str, str]]:
+    """The file at an address, or None when it has not changed since `validator` (the ETag and
+    Last-Modified the last fetch returned). Returns the new validator with it."""
+    headers = {"User-Agent": _REMOTE_AGENT}
+    match = _GITHUB_LOCATION.match(location)
+    if match:
+        api = os.environ.get("ONTOLOGY_GITHUB_API", "https://api.github.com").rstrip("/")
+        path = parse.quote(match.group("path"))
+        url = f"{api}/repos/{match.group('owner')}/{match.group('repo')}/contents/{path}"
+        if match.group("ref"):
+            url += "?" + parse.urlencode({"ref": match.group("ref")})
+        headers["Accept"] = "application/vnd.github.raw+json"
+        headers["X-GitHub-Api-Version"] = "2022-11-28"
+        secret = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
+        if secret:
+            headers["Authorization"] = f"Bearer {secret}"
+    else:
+        url = _check_url(location)
+    if validator and validator.get("etag"):
+        headers["If-None-Match"] = validator["etag"]
+    if validator and validator.get("last_modified"):
+        headers["If-Modified-Since"] = validator["last_modified"]
+    try:
+        with request.urlopen(request.Request(url, headers=headers), timeout=30) as response:
+            data = response.read(REMOTE_MAX_BYTES + 1)
+            seen = {"etag": response.headers.get("ETag") or "", "last_modified": response.headers.get("Last-Modified") or ""}
+    except error.HTTPError as exc:
+        if exc.code == 304:
+            return None, dict(validator or {})
+        hint = ""
+        if match and exc.code in (401, 403, 404):
+            hint = " (a private repository needs GITHUB_TOKEN or GH_TOKEN with read access to it)"
+        raise RuntimeError(f"{_remote_name(location)}: the address answered {exc.code}{hint}") from exc
+    except error.URLError as exc:
+        raise RuntimeError(f"{_remote_name(location)}: cannot reach the address: {exc.reason}") from exc
+    if len(data) > REMOTE_MAX_BYTES:
+        raise RuntimeError(f"{_remote_name(location)} is larger than {REMOTE_MAX_BYTES // (1024 * 1024)} MB")
+    try:
+        text = data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        raise RuntimeError(f"{_remote_name(location)} is not UTF-8 text")
+    return text, seen
+
+
+def _add_source(args: argparse.Namespace) -> Dict[str, Any]:
+    if args.file is not None:
+        path = args.file
+        name, content, location = path.name, _source_text(path), str(path.resolve())
+    else:
+        location = _github_location(args.github, args.ref) if args.github else _check_url(args.url)
+        name = _remote_name(location)
+        content, _ = _fetch_remote(location)
+        path = Path(name)
+    source_id = args.id or _SOURCE_ID.sub("_", Path(name).stem).strip("_") or "source"
+    if not source_id[0].isalpha():
+        source_id = "src_" + source_id
+    body: Dict[str, Any] = {"id": source_id, "project_id": args.project, "format": _source_format(path, args.format),
+                            "content": content, "location": location}
+    if args.object_type_id:
+        body["object_type_id"] = args.object_type_id
+    if args.key:
+        body["key_fields"] = [name.strip() for name in args.key.split(",") if name.strip()]
+    if args.records_path:
+        body["records_path"] = args.records_path
+    if args.name:
+        body["display_name"] = args.name
+    return _call(args.base_url, "/file-sources", args.token, body)
+
+
+def _sync_source(base_url: str, token: str | None, source: Dict[str, Any], path: Path | None, force: bool,
+                 content: str | None = None) -> Dict[str, Any]:
+    location = source.get("location")
+    if path is None and content is None and _is_remote(location):
+        content, _ = _fetch_remote(location)
+    if content is not None and path is None:
+        body = {"content": content, "force": force, "location": location}
+    else:
+        target = path or (Path(location) if location else None)
+        if target is None:
+            raise RuntimeError(f"Source {source['id']} was connected without a path; give --file")
+        body = {"content": _source_text(target), "force": force, "location": str(target.resolve())}
+    return _call(base_url, f"/file-sources/{parse.quote(source['id'], safe='')}/sync", token, body)
+
+
+def _watch(args: argparse.Namespace) -> Dict[str, Any]:
+    """Look at each source's file every interval; sync the ones whose size or time changed (and
+    all of them on the first look). A source connected from an address or a GitHub file is asked
+    every --remote-interval whether it changed (If-None-Match / If-Modified-Since), and synced
+    when it did. The server compares the content, so a file touched but not changed answers
+    UNCHANGED and writes nothing. One JSON line per sync that did something or failed; a missing
+    file, an address that cannot be read, or a platform that does not answer is reported once
+    until it comes back. While the platform does not answer nothing is counted as loaded, so
+    what changed meanwhile is loaded when it answers again."""
+    seen: Dict[str, tuple] = {}
+    validators: Dict[str, Dict[str, str]] = {}
+    remote_due: Dict[str, float] = {}
+    missing: set = set()
+    totals = {"looks": 0, "synced": 0, "unchanged": 0, "failed": 0}
+    server_down = False
+    while True:
+        totals["looks"] += 1
+        try:
+            sources = _call(args.base_url, "/file-sources?" + parse.urlencode({"project_id": args.project}), args.token)["sources"]
+        except ServerUnreachable as exc:
+            if args.once:
+                raise
+            if not server_down:
+                server_down = True
+                print(json.dumps({"status": "SERVER_UNREACHABLE", "error": str(exc)[:500]}), flush=True)
+            time.sleep(max(1.0, float(args.interval)))
+            continue
+        if server_down:
+            server_down = False
+            print(json.dumps({"status": "SERVER_BACK"}), flush=True)
+        for source in sources:
+            location = source.get("location")
+            if not location or source.get("parent_id"):
+                continue  # a child source is synced with its parent, from the same file
+            if _is_remote(location):
+                due = remote_due.get(source["id"], 0.0)
+                if time.monotonic() < due:
+                    continue
+                remote_due[source["id"]] = time.monotonic() + max(5.0, float(args.remote_interval))
+                try:
+                    content, validator = _fetch_remote(location, validators.get(source["id"]))
+                except RuntimeError as exc:
+                    if source["id"] not in missing:
+                        missing.add(source["id"])
+                        totals["failed"] += 1
+                        print(json.dumps({"source": source["id"], "status": "UNREACHABLE", "error": str(exc)[:500]}), flush=True)
+                    continue
+                missing.discard(source["id"])
+                if content is None:
+                    continue  # not modified since the last look
+                try:
+                    result = _sync_source(args.base_url, args.token, source, None, False, content=content)["sync"]
+                except ServerUnreachable:
+                    remote_due.pop(source["id"], None)  # not loaded: fetched again once the platform answers
+                    continue
+                except RuntimeError as exc:
+                    validators[source["id"]] = validator  # the platform's answer stands until the file changes
+                    totals["failed"] += 1
+                    print(json.dumps({"source": source["id"], "status": "FAILED", "error": str(exc)[:2000]}), flush=True)
+                    continue
+                validators[source["id"]] = validator
+                _report_sync(source, result, totals)
+                continue
+            path = Path(location)
+            try:
+                stat = path.stat()
+            except OSError:
+                if source["id"] not in missing:
+                    missing.add(source["id"])
+                    print(json.dumps({"source": source["id"], "status": "MISSING_FILE", "path": location}), flush=True)
+                continue
+            missing.discard(source["id"])
+            mark = (stat.st_size, stat.st_mtime_ns)
+            if seen.get(source["id"]) == mark:
+                continue
+            try:
+                result = _sync_source(args.base_url, args.token, source, path, False)["sync"]
+            except ServerUnreachable:
+                continue  # not loaded: looked at again once the platform answers
+            except RuntimeError as exc:
+                totals["failed"] += 1
+                print(json.dumps({"source": source["id"], "status": "FAILED", "error": str(exc)[:2000]}), flush=True)
+                seen[source["id"]] = mark  # tried this version; a new edit is looked at again
+                continue
+            seen[source["id"]] = mark
+            _report_sync(source, result, totals)
+        if args.once:
+            return {"project_id": args.project, **totals}
+        time.sleep(max(1.0, float(args.interval)))
+
+
+def _report_sync(source: Dict[str, Any], result: Dict[str, Any], totals: Dict[str, int]) -> None:
+    """One JSON line for each of a sync's sources that changed or failed; counts the rest."""
+    for one in [{"id": source["id"], **result}] + list(result.get("children") or []):
+        if one.get("status") == "UNCHANGED":
+            totals["unchanged"] += 1
+            continue
+        if one.get("status") == "FAILED":
+            totals["failed"] += 1
+            print(json.dumps({"source": one["id"], "status": "FAILED", "error": one.get("error"),
+                              "rows": one.get("rows")}, default=str)[:4000], flush=True)
+            continue
+        totals["synced"] += 1
+        print(json.dumps({"source": one["id"], "status": one.get("status"),
+                          **{name: one.get(name, 0) for name in ("rows", "created", "updated", "retired", "reactivated")}}),
+              flush=True)
 
 
 def _rdf_format(path: Path, explicit: str | None, reading: bool = False) -> str:
@@ -518,10 +820,22 @@ def execute(args: argparse.Namespace) -> Dict[str, Any]:
         return _load_records(args)
     if args.command == "add-data":
         return _add_data(args)
+    if args.command == "add-source":
+        return _add_source(args)
+    if args.command == "sync-source":
+        source = _call(args.base_url, f"/file-sources/{parse.quote(args.id, safe='')}", args.token)
+        return _sync_source(args.base_url, args.token, source, args.file, args.force)
+    if args.command == "watch":
+        return _watch(args)
     if args.command == "json-records":
+        try:
+            schema_doc, instances = json.loads(_read_text(args.schema)), json.loads(_read_text(args.input))
+        except json.JSONDecodeError as exc:
+            raise RuntimeError(f"json-records reads JSON, and a file given is not JSON ({exc.msg}, line {exc.lineno}). "
+                               "For a CSV or JSON Lines file, or JSON with no schema, use add-source.")
         result = _call(args.base_url, "/ontology-packages/json/records", args.token,
-                       {"schema": json.loads(_read_text(args.schema)),
-                        "instances": json.loads(_read_text(args.input)), "id_prefix": args.id_prefix,
+                       {"schema": schema_doc,
+                        "instances": instances, "id_prefix": args.id_prefix,
                         "package_id": getattr(args, "package", "records") or "records"})
         written = []
         for name, rows in sorted(result["records"].items()):

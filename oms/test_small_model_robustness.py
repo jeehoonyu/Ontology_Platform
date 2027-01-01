@@ -3,7 +3,7 @@
 Small open models on Ollama (qwen2.5 1.5B, llama3.2 3B) failed in ways a scripted model never
 does. A fake OpenAI-compatible server on 127.0.0.1 replays those replies here:
 
-- a reply whose whole text is a tool call (`{"name": ..., "parameters": {...}}`, bare or in a
+- a reply whose whole text, or whose last object after a sentence, is a tool call (`{"name": ..., "parameters": {...}}`, bare or in a
   fenced block) runs as that call; a JSON answer of another shape stays the answer;
 - a call to an action type by its name, as if it were a tool, is read as `propose_action` of
   that action type (recorded as propose_action, with `called_as`); wrong parameters are refused
@@ -18,6 +18,18 @@ does. A fake OpenAI-compatible server on 127.0.0.1 replays those replies here:
   lists it with its parameters;
 - semantic_search is offered only where the project has an embedding model, for an agent and for
   a Logic block's `tools: true`.
+
+What the file-data eval taught it (PLAN_FILE_SOURCES_2027-01-01, round 5):
+
+- a filter of null that finds nothing says what null asks for;
+- get_object takes the id as `id` or as a list of one under `object_ids`, and a key without its
+  type when the type is given;
+- search_around with an object type and neither a link type nor start objects is a search of
+  that type (recorded with `read_as`); a link type that is not there says how to search;
+- a refusal for a missing object_type_id says how to find one;
+- filters written as Python, as JSON a brace short, or wrapped as `properties` are read;
+- the system message names each object type's properties and the link types between them, or
+  says there are none.
 
 Run:
   python oms/test_small_model_robustness.py
@@ -125,6 +137,14 @@ for answer in ('{"name": "Customer Alpha", "tier": "gold"}', 'The call would be 
                '{"name": "two words", "parameters": {}}', '{"name": "x", "parameters": "not an object"}',
                '{"parameters": {}}', "[1, 2]", "", None):
     check(model_recordings.text_tool_call(answer, 0) is None, "an answer stays an answer", answer)
+trailing = model_recordings.text_tool_call(
+    'The filters were wrong. I\'ll try again.  {"name": "search_objects", "parameters": {"object_type_id": "holdings"}', 1)
+check(trailing is not None and trailing["function"]["name"] == "search_objects"
+      and json.loads(trailing["function"]["arguments"]) == {"object_type_id": "holdings"},
+      "a call that ends a reply after a sentence, a brace short, runs (llama3.2 3B, file-data eval)", trailing)
+for answer in ('I found it. {"name": "Fund Alpha", "shares": 3000}', 'See {"name": "x", "parameters": {}} above.'):
+    check(model_recordings.text_tool_call(answer, 0) is None, "an object that is not a call, or does not end the reply, is text",
+          answer)
 
 # --- fixture ----------------------------------------------------------------------------------
 ok(client.post("/tenancy/organizations", json={"id": "sm-org", "display_name": "Small model"}), "organization", 201)
@@ -162,6 +182,9 @@ def invoke(prompt):
 out = invoke("Flag Bravo for review")
 first = Fake.requests[0]
 system = first["messages"][0]["content"]
+check("Object types, with their properties: customer (name, revenue, salary, tier)" in system
+      and "there are no link types between them, so search_around has nothing to follow" in system,
+      "the system message names each type's properties and says there is no link type to follow", system)
 check("flag_customer (Flag customer for review; parameters: customer_id string, required; note string)" in system,
       "the system message lists the action type with its parameters", system[-600:])
 offered = sorted(tool["function"]["name"] for tool in first["tools"])
@@ -242,6 +265,20 @@ try:
     gold({"eq": {"name": "tier", "value": "gold"}}, "operator first, the property named by a key")
     gold({"eq": {"tier": "gold"}, "name": {"contains": "customer"}}, "operator first beside the documented shape")
     gold({"op": "eq", "prop": "tier", "value": "gold"}, "one condition spelled out as an object")
+    gold("{'tier': 'gold'}", "the filters written as Python")
+    gold('{"tier": {"eq": "gold"}', "a JSON string a brace short")
+    gold({"properties": {"tier": "gold"}}, "wrapped as the object's properties")
+    gold('{"properties": {"tier": "gold"}}', "wrapped, as a string")
+    error, content = mcp("search_objects", {"object_type_id": "customer",
+                                            "filters": {"in": [{"tier": "gold"}, {"tier": "silver"}]}})
+    check(not error and content["count"] == 4, "in, with each value as an object of one property", content)
+    error, content = mcp("search_objects", {"object_type_id": "customer",
+                                            "filters": {"in": [{"tier": "gold"}, {"name": "Customer X"}]}})
+    check(error and content["status"] == 422, "in over two properties is not guessed", content)
+    error, content = mcp("search_objects", {"object_type_id": "customer", "filters": {"tier": ["gold", "silver"]}})
+    check(not error and content["count"] == 4, "a list of values for a one-value property is any of them", content)
+    error, content = mcp("search_objects", {"object_type_id": "customer", "filters": "{'tier': __import__('os')}"})
+    check(error and content["status"] == 422, "a Python string that is not a literal is refused, not run", content)
     error, content = mcp("search_objects", {"object_type_id": "customer", "filters": {"teir": "gold"}})
     check(not error and content["count"] == 0 and content["undeclared_properties"] == ["teir"]
           and content["declared_properties"] == ["name", "revenue", "salary", "tier"],
@@ -280,6 +317,44 @@ try:
     error, hidden = mcp("get_object", {"object_id": "cust-0"}, bearer=OUTSIDER)
     check(error and {k: v for k, v in hidden.items() if k != "error"} == {k: v for k, v in missing.items() if k != "error"},
           "an object the caller may not see is refused the same way", hidden)
+
+    # What the file-data eval taught (round 5 of PLAN_FILE_SOURCES_2027-01-01).
+    error, content = mcp("search_objects", {"object_type_id": "customer", "filters": {"tier": "gold", "revenue": None}})
+    check(not error and content["count"] == 0 and content["null_filters"] == ["revenue"] and "no value" in content["hint"],
+          "a null filter that found nothing says what null asks for", content)
+    error, content = mcp("search_objects", {"object_type_id": "customer", "filters": {"revenue": None}})
+    check(not error and [r["id"] for r in content["rows"]] == ["cust-x"] and "null_filters" not in content,
+          "a null filter that found the objects without the value: no note", content)
+    for arguments in ({"id": "cust-0"}, {"object_ids": ["cust-0"]}):
+        error, content = mcp("get_object", arguments)
+        check(not error and content["id"] == "cust-0", f"get_object reads {list(arguments)[0]} as the object's id", content)
+    error, content = mcp("get_object", {"object_ids": ["cust-0", "cust-1"]})
+    check(error and content["status"] == 422 and content["hint"] == ontology_tools.NOT_FOUND_HINT,
+          "two ids are not one object", content)
+    error, content = mcp("search_around", {"object_type_id": "customer", "filters": {"tier": "gold"}})
+    check(not error and sorted(r["id"] for r in content["rows"]) == ["cust-0", "cust-2"]
+          and content["read_as"] == "search_objects" and content["called_as"] == "search_around",
+          "search_around with nothing to follow is a search of the type", content)
+    error, content = mcp("search_around", {"object_type_id": "customer", "filters": {"salary": {"gt": 1000}}})
+    check(error and content["status"] == 403 and content["fields"] == ["salary"],
+          "read as a search, it makes every check a search makes", content)
+    error, content = mcp("search_around", {"object_type_id": "customer", "link_type_id": "owns", "object_ids": ["cust-0"]})
+    check(error and content["status"] == 404 and "search_objects" in content["hint"],
+          "a link type that is not there says how to search", content)
+    error, content = mcp("aggregate", {"op": "count"})
+    check(error and content["status"] == 422 and "search_objects" in content["hint"],
+          "a missing object_type_id says how to find one", content)
+finally:
+    os.environ["AUTH_MODE"] = "local"
+
+ok(client.post("/objects", json={"id": "customer:Delta", "project_id": "small", "object_type_id": "customer",
+                                 "properties": {"name": "Customer Delta", "tier": "silver"}}), "a customer keyed by its type")
+os.environ["AUTH_MODE"] = "oidc"
+try:
+    error, content = mcp("get_object", {"object_type_id": "customer", "object_id": "Delta"})
+    check(not error and content["id"] == "customer:Delta", "a key without its type, with the type given", content)
+    error, content = mcp("get_object", {"object_id": "Delta"})
+    check(error and content["status"] == 404, "without the type, a key is not an id", content)
 finally:
     os.environ["AUTH_MODE"] = "local"
 

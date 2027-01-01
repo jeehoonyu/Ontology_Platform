@@ -40,6 +40,7 @@ import { PALETTE_HOTKEY, QUICKSEARCH_HOTKEY } from "./lib/hotkeys";
 import { APP_ICONS, APPS, appsMatching, categoryLabel, SHELL_VIEWS, type AppEntry } from "./lib/apps";
 import { getAuthSession, type AuthSession } from "./api/authApi";
 import { getJob } from "./api/jobApi";
+import { FileSourcesPanel } from "./workspaces/FileSourcesPanel";
 import {
   createConnectionSource,
   getConnectionSource,
@@ -1072,6 +1073,7 @@ function DataOnboarding() {
       <SectionCards sections={importsUi.value?.sections} onNavigate={(href) => {
         if (href.startsWith("/workspace/")) navigateHref(href);
       }} />
+      <FileSourcesPanel />
       <div className="two-col">
         <Panel title="CSV Import and Transform" action={<button onClick={createCsvJob}>Create Job</button>}>
           <textarea aria-label="CSV records" value={csvContent} onChange={(event) => setCsvContent(event.target.value)} />

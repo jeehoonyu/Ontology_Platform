@@ -33,7 +33,7 @@ os.environ["FAKE_LLM_KEY"] = "fake-key-for-tests"
 from fastapi.testclient import TestClient  # noqa: E402
 from app.main import app  # noqa: E402
 from app.database import SessionLocal  # noqa: E402
-from app import models, models_action  # noqa: E402
+from app import model_gateway, models, models_action  # noqa: E402
 
 client = TestClient(app)
 passed = 0
@@ -343,6 +343,10 @@ try:
     check(len(Fake.requests) == 6 and rounds["llm"]["rounds"] == 6 and rounds["llm"]["stopped"] == "max_rounds",
           "at most 6 rounds", {"requests": len(Fake.requests), "llm": rounds["llm"]})
     check(len(rounds["tool_calls"]) == 5, "five rounds ran tools; the sixth answered", len(rounds["tool_calls"]))
+    last, earlier = Fake.requests[-1]["body"], Fake.requests[-2]["body"]
+    check("tools" not in last and last["messages"][-1] == {"role": "user", "content": model_gateway.TOOLS_SPENT_NOTE}
+          and earlier["messages"][-1]["role"] == "tool",
+          "the last round says the tools are spent; the rounds before end with the tool results", last["messages"][-1])
 
     # --- 6. a Logic "Use LLM" block that names a provider ------------------------------------
     reset([final_message("Logic answer")])

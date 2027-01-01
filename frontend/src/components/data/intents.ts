@@ -40,6 +40,15 @@ export const JOB_STATUS = words({
   neutral: ["QUEUED", "CANCELLED", "NOT_EXECUTED", "NOT_RUN"],
 });
 
+/** A connected file's last load (oms/app/file_sources.SYNC_STATUSES). */
+export const FILE_SOURCE = words({
+  success: ["SYNCED", "UNCHANGED"],
+  danger: ["FAILED"],
+  neutral: ["CREATED"],
+  primary: [],
+  warning: [],
+});
+
 /** Automation runs (automate_ops.RUN_STATUSES). */
 export const AUTOMATION_RUN = words({
   success: ["SUCCEEDED"],

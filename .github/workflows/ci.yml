@@ -27,7 +27,9 @@ jobs:
     # At 396 scripts a run on a slower runner reached test_search_scope (317 of
     # 396) when the 45-minute limit stopped it, on master as well as on a pull
     # request, so the limit now leaves room for the whole suite and the steps after it.
-    timeout-minutes: 90
+    # At 584 scripts the suite took 86 minutes on pull request 95, and on the release after it
+    # a slower runner reached 571 of 584 when the 90-minute limit stopped it (no test failed).
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
         with:

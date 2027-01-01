@@ -9609,3 +9609,66 @@ pre {
 .market-widget svg circle { cursor:pointer; }
 .market-widget .financial-split { grid-template-columns:minmax(0,1fr); }
 .market-widget .financial-canvas {height:300px;}
+
+/* Connected files (PLAN_FILE_SOURCES_2027-01-01). */
+.file-sources-panel .file-sources-lede,
+.file-sources-panel .muted {
+  margin: 0 0 8px;
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.file-source-connect {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  align-items: end;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.file-sources-panel label {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  color: var(--text-label);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.file-sources-table {
+  width: 100%;
+  font-size: 12px;
+}
+
+.file-sources-table tr[data-child] th {
+  padding-left: 20px;
+}
+
+.file-sources-table td:last-child {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.file-source-name {
+  font-weight: 600;
+}
+
+.file-source-error {
+  display: block;
+  color: var(--text-danger-hover);
+  font-weight: 400;
+}
+
+@media (max-width: 700px) {
+  .file-sources-table thead {
+    display: none;
+  }
+
+  .file-sources-table tr {
+    display: grid;
+    gap: 2px;
+    padding: 6px 0;
+  }
+}

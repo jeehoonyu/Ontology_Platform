@@ -20,6 +20,7 @@ equality and lists. Null is only for `eq`/`ne` (absent or null).
 """
 from __future__ import annotations
 
+import ast
 import json
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
@@ -153,6 +154,23 @@ def _check_operand(field: str, op: str, value: Any, declared: Optional[str]) -> 
 _NAME_KEYS = ("name", "field", "property")
 
 
+def _loaded(text: str) -> Any:
+    """The value a filters string holds: JSON, JSON lacking at most three closing braces, or a
+    Python literal (`ast.literal_eval`, which evaluates nothing but literals); None if none."""
+    stripped = text.strip()
+    for attempt in (stripped, stripped + "}", stripped + "}}", stripped + "}}}"):
+        try:
+            return json.loads(attempt)
+        except json.JSONDecodeError:
+            continue
+    if stripped.startswith("{") and len(stripped) <= 4000:
+        try:
+            return ast.literal_eval(stripped)
+        except (ValueError, SyntaxError, MemoryError, RecursionError):
+            return None
+    return None
+
+
 def normalize(filters: Any, schema: Dict[str, Any]) -> Tuple[Any, bool]:
     """`filters` in the documented shape, and whether it had to be rewritten. Small models write
     the same conditions in other shapes (E1 of PLAN_EVALS_ROUND_2026-12-28); each is read only
@@ -162,19 +180,28 @@ def normalize(filters: Any, schema: Dict[str, Any]) -> Tuple[Any, bool]:
       {"eq": {"tier": "gold"}}                    operator first, then property
       {"eq": {"name": "tier", "value": "gold"}}   operator first, property named by a key
       {"op": "gt", "prop": "revenue", "value": 100}   one condition spelled out
+      "{'tier': 'gold'}"                          the object written as Python, not JSON
+      '{"tier": {"eq": "gold"}'                   a JSON string lacking its last braces (at most 3)
+      {"properties": {"tier": "gold"}}            wrapped as the object's properties
+      {"in": [{"tier": "gold"}, {"tier": "silver"}]}   one property's values, each as an object
+
+    The last three come from the file-data eval of PLAN_FILE_SOURCES_2027-01-01 (llama3.2 3B).
 
     An operator name is read as one only when the type has no property of that name. The caller
     checks the result against the mask, so a rewritten filter is refused on a masked property
     exactly as the documented shape is."""
     changed = False
     if isinstance(filters, str):
-        try:
-            loaded = json.loads(filters)
-        except json.JSONDecodeError:
-            return filters, False
+        loaded = _loaded(filters)
         if not isinstance(loaded, dict):
             return filters, False
         filters, changed = loaded, True
+    if (isinstance(filters, dict) and set(filters) == {"properties"} and "properties" not in schema
+            and isinstance(filters["properties"], dict) and filters["properties"]
+            and not set(filters["properties"]) & set(OPERATORS)):
+        # Only property names inside: {"properties": {"contains": ...}} is a filter on the whole
+        # object and stays one (the mask refuses it).
+        filters, changed = filters["properties"], True
     if not isinstance(filters, dict):
         return filters, changed
     # {"op": "gt", "prop": "revenue", "value": 100}: one condition spelled out as an object.
@@ -198,7 +225,14 @@ def normalize(filters: Any, schema: Dict[str, Any]) -> Tuple[Any, bool]:
 
     for raw_key, condition in filters.items():
         key = str(raw_key)
-        if key in OPERATORS and key not in schema and isinstance(condition, dict) and condition:
+        if (key == "in" and key not in schema and isinstance(condition, list) and condition
+                and all(isinstance(item, dict) and len(item) == 1 for item in condition)
+                and len({next(iter(item)) for item in condition}) == 1):
+            # {"in": [{"kind": "support"}, {"kind": "resistance"}]}: one property, a value each
+            # (qwen2.5 1.5B, file-data eval).
+            changed = True
+            put(str(next(iter(condition[0]))), "in", [next(iter(item.values())) for item in condition])
+        elif key in OPERATORS and key not in schema and isinstance(condition, dict) and condition:
             changed = True
             named = next((name for name in _NAME_KEYS if name in condition), None)
             if named is not None and set(condition) == {named, "value"} and isinstance(condition[named], str):
@@ -237,6 +271,10 @@ def parse(filters: Any, schema: Dict[str, Any], type_of) -> List[Predicate]:
                 raise FilterError(f"filter on '{field}': unknown operator {', '.join(unknown)}; "
                                   f"use {', '.join(OPERATORS)}", field)
             pairs: List[Tuple[str, Any]] = [(op, condition[op]) for op in OPERATORS if op in condition]
+        elif isinstance(condition, list) and declared not in UNTYPED and declared != "array":
+            # A list of values for a property that holds one value can only mean any of them
+            # (llama3.2 3B, file-data eval: {"kind": ["support", "resistance"]}).
+            pairs = [("in", condition)]
         elif isinstance(condition, list):
             raise FilterError(f"filter on '{field}': a list needs an operator, as {{\"in\": [...]}}", field)
         else:

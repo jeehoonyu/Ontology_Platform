@@ -356,16 +356,56 @@ def prompted_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
 _FENCE = re.compile(r"^```[a-zA-Z0-9_-]*\s*\n?(.*?)\n?```$", re.DOTALL)
 
 
+def _unclosed_braces(text: str) -> int:
+    """How many `{` the text leaves open, outside strings; -1 when it closes more than it opens
+    or leaves a string or a `[` open."""
+    depth = brackets = 0
+    in_string = escaped = False
+    for char in text:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_string = False
+            continue
+        if char == '"':
+            in_string = True
+        elif char == "{":
+            depth += 1
+        elif char == "}":
+            depth -= 1
+        elif char == "[":
+            brackets += 1
+        elif char == "]":
+            brackets -= 1
+        if depth < 0 or brackets < 0:
+            return -1
+    return -1 if in_string or brackets else depth
+
+
+UNCLOSED_MAX = 3  # closing braces a reply may lack and still be read as the object it starts
+
+
 def parse_prompted(text: Optional[str]) -> Optional[Dict[str, Any]]:
     """The JSON object a prompted reply holds, or None: the whole reply, a fenced code block, or the
-    text from the first `{` to the last `}`."""
+    text from the first `{` to the last `}`. A reply that is one object lacking only its last
+    closing braces (at most UNCLOSED_MAX) is read as that object: qwen2.5 1.5B wrote
+    `{"tool": "search_objects", "arguments": {...}}` one brace short, and the call was shown to
+    the user as the answer (E1 of the file-data eval)."""
     if not isinstance(text, str):
         return None
     candidate = text.strip()
     fenced = _FENCE.match(candidate)
     if fenced:
         candidate = fenced.group(1).strip()
-    for attempt in (candidate, candidate[candidate.find("{"): candidate.rfind("}") + 1] if "{" in candidate else ""):
+    attempts = [candidate, candidate[candidate.find("{"): candidate.rfind("}") + 1] if "{" in candidate else ""]
+    if candidate.startswith("{"):
+        missing = _unclosed_braces(candidate)
+        if 0 < missing <= UNCLOSED_MAX:
+            attempts.append(candidate + "}" * missing)
+    for attempt in attempts:
         if not attempt:
             continue
         try:
@@ -380,26 +420,47 @@ def parse_prompted(text: Optional[str]) -> Optional[Dict[str, Any]]:
 _TOOL_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_.-]{0,63}$")
 
 
+def _call_object(candidate: str) -> Optional[Dict[str, Any]]:
+    """The object `candidate` is, whole (at most UNCLOSED_MAX closing braces short), if it is
+    shaped like a call's name; else None."""
+    if not candidate.startswith("{"):
+        return None
+    attempts = [candidate] if candidate.endswith("}") else []
+    missing = _unclosed_braces(candidate)
+    if 0 < missing <= UNCLOSED_MAX:
+        attempts.append(candidate + "}" * missing)
+    for attempt in attempts:
+        try:
+            value = json.loads(attempt)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(value, dict) and isinstance(value.get("name"), str) and _TOOL_NAME.match(value["name"]):
+            return value
+    return None
+
+
 def text_tool_call(text: Optional[str], round_index: int) -> Optional[Dict[str, Any]]:
     """A tool call that a model with native tool calling wrote as its reply's text instead of
     as a call, or None. Small open models do this (E1 of PLAN_EVALS_ROUND_2026-12-28: llama3.2 3B
     and qwen2.5 1.5B on Ollama replied `{"name": "flag_customer", "parameters": {...}}`). Only a
-    reply that is wholly one JSON object (bare or in one fenced block) shaped exactly like a call
-    counts: a `name` and nothing but `parameters` or `arguments` beside it. Anything else is an
-    answer, as written."""
+    reply that is wholly one JSON object (bare or in one fenced block), or that ends with one
+    after a sentence, shaped exactly like a call counts: a `name` and nothing but `parameters` or
+    `arguments` beside it. Anything else is an answer, as written."""
     if not isinstance(text, str):
         return None
     candidate = text.strip()
     fenced = _FENCE.match(candidate)
     if fenced:
         candidate = fenced.group(1).strip()
-    if not (candidate.startswith("{") and candidate.endswith("}")):
-        return None
-    try:
-        value = json.loads(candidate)
-    except json.JSONDecodeError:
-        return None
-    if not isinstance(value, dict) or not isinstance(value.get("name"), str) or not _TOOL_NAME.match(value["name"]):
+    value = _call_object(candidate)
+    if value is None:
+        # A call that ends a reply after a sentence ("I'll try again with ... {"name": ...}"):
+        # llama3.2 3B in the file-data eval wrote its retry that way four times in fifteen runs.
+        # Only the reply's last object, starting at its `{"name"` and running to the reply's end.
+        start = candidate.rfind('{"name"')
+        if start > 0:
+            value = _call_object(candidate[start:])
+    if value is None:
         return None
     extra = set(value) - {"name"}
     if len(extra) != 1 or not extra <= {"parameters", "arguments"}:
