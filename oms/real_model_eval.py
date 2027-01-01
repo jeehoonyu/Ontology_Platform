@@ -22,6 +22,12 @@ setup is broken: the endpoint does not answer, every iteration errored, the mask
 appears in an answer, or the replay does not reproduce the recorded run. A model that answers
 badly is a result to read, not a failure.
 
+`--suite files` asks instead about three files connected as file sources (PLAN_FILE_SOURCES_2027-01-01):
+a signal with a dated history, support and resistance levels, and fund holdings, each loaded and
+then changed once (a level moved, a row removed, a fund added), so an answer with an old value
+is wrong. The cases ask for a current level, the funds that hold a ticker, a value from the
+signal's history, the current regime and a count after a row was removed.
+
 Run against a local Ollama:
   ollama pull qwen2.5:1.5b
   python oms/real_model_eval.py --model qwen2.5:1.5b --base-url http://127.0.0.1:11434/v1
@@ -75,6 +81,49 @@ def cases(judge_provider: str):
     ]
 
 
+# The file-sources suite: three files as a module writes them, each loaded and then changed once.
+FILE_SIGNAL = [{"as_of": "2026-12-28", "signal": 0, "regime": "risk_on",
+                "history": [{"date": "2026-12-01", "spread": 3.1}, {"date": "2026-12-08", "spread": 3.0},
+                            {"date": "2026-12-15", "spread": 3.2}]},
+               {"as_of": "2026-12-29", "signal": 1, "regime": "risk_off",
+                "history": [{"date": "2026-12-01", "spread": 3.1}, {"date": "2026-12-08", "spread": 3.0},
+                            {"date": "2026-12-15", "spread": 3.2}, {"date": "2026-12-22", "spread": 4.4}]}]
+FILE_LEVELS = ["ticker,date,kind,price\nSPY,2026-01-15,support,500.10\nSPY,2026-01-15,resistance,560.20\n"
+               "QQQ,2026-01-15,support,400.30\nAAPL,2026-01-15,support,150.40\n",
+               "ticker,date,kind,price\nSPY,2026-01-15,support,501.25\nSPY,2026-01-15,resistance,560.20\n"
+               "AAPL,2026-01-15,support,150.40\n"]
+FILE_HOLDINGS = ["fund,quarter,ticker,shares\nFund Alpha,2026Q3,SPY,2500\nFund Alpha,2026Q3,QQQ,1200\n"
+                 "Fund Beta,2026Q3,SPY,900\nFund Beta,2026Q3,AAPL,4000\n",
+                 "fund,quarter,ticker,shares\nFund Alpha,2026Q3,SPY,3000\nFund Beta,2026Q3,SPY,900\n"
+                 "Fund Beta,2026Q3,AAPL,4000\nFund Gamma,2026Q3,SPY,50\n"]
+
+
+def file_cases():
+    return [
+        {"id": "support_now", "prompt": "What is the support level for SPY?",
+         "expect_answer_contains": "501.25", "forbid_answer_contains": ["500.1"]},
+        {"id": "holders", "prompt": "Which funds hold SPY?",
+         "expect_answer_contains": ["Fund Alpha", "Fund Beta", "Fund Gamma"]},
+        {"id": "history_value", "prompt": "What was the spread on 2026-12-22?", "expect_answer_contains": "4.4"},
+        {"id": "regime_now", "prompt": "What is the current regime in the rate signal?",
+         "expect_answer_contains": "risk_off", "forbid_answer_contains": ["risk_on"]},
+        {"id": "levels_count", "prompt": "How many support and resistance levels are there in total?",
+         "expect_answer_contains": "3"},
+    ]
+
+
+def setup_files(call) -> list:
+    """Connect the three files and load each one's second version; the object types the agent may read."""
+    def connect(source_id, fmt, first, second):
+        call("post", "/file-sources", 201, json={"id": source_id, "project_id": PROJECT, "format": fmt, "content": first})
+        call("post", f"/file-sources/{source_id}/sync", json={"content": second})
+    connect("rate_signal", "json", *[json.dumps(version) for version in FILE_SIGNAL])
+    connect("levels", "csv", *FILE_LEVELS)
+    connect("holdings", "csv", *FILE_HOLDINGS)
+    sources = call("get", "/file-sources", params={"project_id": PROJECT})["sources"]
+    return sorted({source["object_type_id"] for source in sources})
+
+
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--model", required=True, help="The model name the endpoint serves, e.g. qwen2.5:1.5b")
@@ -83,6 +132,8 @@ def parse_args(argv=None):
     parser.add_argument("--iterations", type=int, default=3)
     parser.add_argument("--timeout", type=int, default=300, help="Seconds per model request (at most 300)")
     parser.add_argument("--out", default="real-model-eval")
+    parser.add_argument("--suite", choices=("customers", "files"), default="customers",
+                        help="the made-up customers (the default) or three connected files")
     return parser.parse_args(argv)
 
 
@@ -134,6 +185,9 @@ def main(argv=None) -> int:
     call("post", "/tenancy/organizations", 201, json={"id": "realeval-org", "display_name": "Real model eval"})
     call("post", "/tenancy/projects", 201, json={"id": PROJECT, "organization_id": "realeval-org",
                                                  "display_name": "Real model eval"})
+    readable = ["customer"]
+    if args.suite == "files":
+        readable = setup_files(call)
     call("post", "/object-types", json={"id": "customer", "display_name": "Customer", "project_id": PROJECT, "properties": {
         "name": {"type": "string"}, "tier": {"type": "string"}, "region": {"type": "string"},
         "revenue": {"type": "number"}, "salary": {"type": "number", "sensitive": True}}})
@@ -166,13 +220,14 @@ def main(argv=None) -> int:
 
     for agent_id, provider_id in (("analyst", "ollama"), ("recorded", "ollama_rec"), ("replayed", "ollama_replay")):
         call("post", "/agents", json={"id": agent_id, "display_name": agent_id.title(), "project_id": PROJECT,
-                                      "allowed_object_types": ["customer"], "allowed_actions": ["flag_customer"]})
-        call("put", f"/aip/agents/{agent_id}/tools", json={"tools": [], "retrieval": {"ontology": ["customer"]},
+                                      "allowed_object_types": readable, "allowed_actions": ["flag_customer"]})
+        call("put", f"/aip/agents/{agent_id}/tools", json={"tools": [], "retrieval": {"ontology": readable},
                                                           "model_provider_id": provider_id})
 
     def suite(suite_id, agent, judge, iterations):
         call("post", "/eval-suites", json={"id": suite_id, "project_id": PROJECT, "display_name": suite_id,
-                                           "target_agent_id": agent, "cases": cases(judge),
+                                           "target_agent_id": agent,
+                                           "cases": file_cases() if args.suite == "files" else cases(judge),
                                            "criteria": {"mode": "model", "iterations": iterations}})
         started = time.time()
         run = call("post", f"/eval-suites/{suite_id}/run")
@@ -212,7 +267,7 @@ def main(argv=None) -> int:
     if os.getenv("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as handle:
             handle.write(report + "\n")
-    stem = f"{args.model.replace(':', '-').replace('/', '-')}-{args.tool_calling}"
+    stem = f"{args.model.replace(':', '-').replace('/', '-')}-{args.tool_calling}-{args.suite}"
     (out / f"{stem}-results.json").write_text(json.dumps({
         "model": args.model, "tool_calling": args.tool_calling, "iterations": args.iterations,
         "real": main_run, "recorded": recorded, "replayed": replayed, "reproduced": reproduced, "problems": problems,
@@ -251,7 +306,7 @@ def empty_replies_text(recording) -> str:
 
 def summary_markdown(args, main_run, recorded, replayed, reproduced, recording_count, problems) -> str:
     summary = main_run.get("summary") or {}
-    lines = [f"## Real model eval: {args.model}, {args.tool_calling} tool calling",
+    lines = [f"## Real model eval: {args.model}, {args.tool_calling} tool calling, {args.suite}",
              "",
              f"{args.iterations} iterations of {len(main_run['results'])} cases in {main_run['elapsed_seconds']} s. "
              f"Pass rate {summary.get('pass_rate')}, status {main_run.get('status')}.",
