@@ -257,7 +257,8 @@ again in the same transaction, so a row that is gone takes its links with it and
 its own. Link types made by hand are never touched. `ONTOLOGY_FILE_SOURCE_LINKS=off` on the
 server makes none. `GET /file-sources/links?project_id=` lists them, and so does the Connected
 files panel. An agent with a model sees them in its retrieved context: each row carries the row
-its link names (`linked`) and the first rows that name it (`linked_from`).
+its link names (`linked`) and the first rows that name it (`linked_from`). That context starts
+from the question: the rows whose values hold its words (a ticker, a fund, `SELL`) come first.
 
 ## Steps
 

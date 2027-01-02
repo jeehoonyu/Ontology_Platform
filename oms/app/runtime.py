@@ -9,7 +9,7 @@ import time
 import uuid
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
-from sqlalchemy import (Float, and_, case, cast, func, literal, null, or_, type_coerce,
+from sqlalchemy import (Float, String, and_, case, cast, func, literal, null, or_, type_coerce,
                         not_ as sqlalchemy_not, or_ as sqlalchemy_or)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Session
@@ -3525,6 +3525,7 @@ def build_context_pack(
     project_id: Optional[str] = None,
     mask: Any = None,
     with_links: bool = False,
+    prompt: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Each allowed type's first current objects, for an agent to read.
 
@@ -3537,6 +3538,10 @@ def build_context_pack(
     `linked_from` the first few objects that name it (PLAN_FILE_SOURCES_2027-01-02): a holding
     shows the trade decision on its ticker and the decision the holdings of its ticker, so a
     question across two files is answered from one row.
+
+    With `prompt` (the question an agent is asked), the rows whose values hold the question's
+    words come first, up to CONTEXT_MATCHED_MAX of a type, before the first rows fill the rest:
+    a question about COST is answered from COST's rows, not from the five that happen to come first.
     """
     filters = filters or {}
     object_type_ids = allowed_object_types
@@ -3561,7 +3566,13 @@ def build_context_pack(
         # A pack shows the first `limit` objects. Reading the whole type to keep a
         # handful made an agent's context cost grow with the table; stop at the limit.
         wanted = max(0, int(limit))
-        if not object_filters:
+        matched = _prompt_rows(db, object_query, object_type_id, prompt, mask, project_id) if prompt and wanted and not object_filters else []
+        matched_ids = {obj.id for obj in matched}
+        if matched:
+            chosen = {obj.id for obj in matched}
+            objects = matched + [obj for obj in object_query.order_by(models.ObjectInstance.id).limit(wanted + len(matched)).all()
+                                 if obj.id not in chosen][:max(0, wanted - len(matched))]
+        elif not object_filters:
             objects = object_query.limit(wanted).all() if wanted else []
         else:
             objects = []
@@ -3579,14 +3590,72 @@ def build_context_pack(
                     "id": obj.id,
                     "properties": obj.properties if mask is None else mask.properties(object_type_id, obj.properties),
                     "lineage": obj.lineage if mask is None else mask.lineage(object_type_id, obj.lineage),
+                    **({"matched": True} if obj.id in matched_ids else {}),
                 }
-                for obj in objects[:limit]
+                for obj in objects[:max(limit, len(matched))]
             ],
         })
 
     if with_links and project_id is not None:
         _linked_context(db, packs, set(object_type_ids), project_id, mask)
     return {"packs": packs, "filters": filters, "limit": limit, "project_id": project_id}
+
+
+CONTEXT_MATCHED_MAX = 10
+CONTEXT_MATCH_SCAN = 400
+PROMPT_TERMS_MAX = 12
+_PROMPT_STOPWORDS = frozenset("""
+a an and any are as at be been by can could did do does for from had has have how i in into is it its
+me my no not of on or our show so than that the their them then there these this those to up was
+we were what when where which who whom whose why will with would you your all each every give tell
+list name find many much most least more less there hold holds held stock stocks
+""".split())
+
+
+def _prompt_terms(prompt: str) -> List[str]:
+    """The words of a question that can name a row: not common words, two characters or more."""
+    seen: List[str] = []
+    for word in re.findall(r"[A-Za-z0-9][A-Za-z0-9._\-]*[A-Za-z0-9]", prompt or ""):
+        lowered = word.lower()
+        if lowered in _PROMPT_STOPWORDS or lowered in seen:
+            continue
+        seen.append(lowered)
+        if len(seen) >= PROMPT_TERMS_MAX:
+            break
+    return seen
+
+
+def _prompt_rows(db: Session, object_query: Any, object_type_id: str, prompt: str, mask: Any,
+                 project_id: Optional[str] = None) -> List[Any]:
+    """The rows of a type whose values hold the question's words, most words first, at most
+    CONTEXT_MATCHED_MAX. A word that is one of the type's property names is left out (every row
+    holds it as a key), and so is a masked property's value, which must not decide what is shown."""
+    type_query = db.query(models.ObjectType.properties).filter(models.ObjectType.id == object_type_id)
+    if project_id is not None:
+        type_query = type_query.filter(models.ObjectType.project_id == project_id)
+    schema = type_query.first()
+    names = {str(name).lower() for name in ((schema[0] or {}) if schema else {})}
+    terms = [term for term in _prompt_terms(prompt) if term not in names]
+    if not terms:
+        return []
+    text = cast(models.ObjectInstance.properties, String)
+    candidates = (object_query.filter(or_(*[text.ilike("%" + term.replace("\\", "\\\\").replace("%", "\\%")
+                                                         .replace("_", "\\_") + "%", escape="\\") for term in terms]))
+                  .order_by(models.ObjectInstance.id).limit(CONTEXT_MATCH_SCAN).all())
+    scored = []
+    for obj in candidates:
+        properties = obj.properties or {}
+        words = set()
+        for name, value in properties.items():
+            if mask is not None and mask.is_masked(object_type_id, name):
+                continue
+            if isinstance(value, (str, int, float)) and not isinstance(value, bool):
+                words.update(part for part in re.split(r"[^a-z0-9._\-]+", str(value).lower()) if part)
+        score = sum(1 for term in terms if term in words)
+        if score:
+            scored.append((-score, obj.id, obj))
+    scored.sort(key=lambda item: (item[0], item[1]))
+    return [obj for _score, _id, obj in scored[:CONTEXT_MATCHED_MAX]]
 
 
 CONTEXT_LINK_TYPES_MAX = 50
