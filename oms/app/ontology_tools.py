@@ -26,6 +26,7 @@ them. `execute` never raises for a tool's own failure: it returns `{"error": ...
 """
 from __future__ import annotations
 
+import ast
 import hashlib
 import json
 import re
@@ -620,13 +621,36 @@ def _link_type(ctx: ToolContext, link_type_id: Any) -> Any:
     return row
 
 
+def _id_list(value: Any) -> Any:
+    """`object_ids` as a list when a model wrote the list as text: JSON ('["decision:AMD"]'), Python
+    ("['decision:AMD']"), unquoted ("[decision:AMD]") or one bare id ("decision:AMD"), all seen in
+    the modules eval of PLAN_FILE_SOURCES_2027-01-02. Anything else unchanged, for the caller to
+    refuse. The ids are still only ids: each is checked like any other."""
+    if not isinstance(value, str) or not value.strip() or len(value) > 4000:
+        return value
+    text = value.strip()
+    if text.startswith("["):
+        for read in (json.loads, ast.literal_eval):
+            try:
+                loaded = read(text)
+            except (ValueError, SyntaxError, MemoryError, RecursionError):
+                continue
+            if isinstance(loaded, list):
+                return loaded
+        if text.endswith("]"):
+            items = [item.strip().strip("'\"").strip() for item in text[1:-1].split(",")]
+            return [item for item in items if item] or value
+        return value
+    return [text]
+
+
 def _search_around(ctx: ToolContext, args: Dict[str, Any]) -> Dict[str, Any]:
     """The objects a link type joins to the start objects: two bounded reads (the links that touch
     the start objects, at most LINKS_MAX, then those neighbours of the far type), each confined to
     the projects the call may read; filters and the mask apply to the linked objects."""
     start_type, start_project = _object_type(ctx, args.get("object_type_id"))
     link = _link_type(ctx, args.get("link_type_id"))
-    raw_ids = args.get("object_ids")
+    raw_ids = _id_list(args.get("object_ids"))
     if not isinstance(raw_ids, list) or not raw_ids or not all(isinstance(item, str) and item for item in raw_ids):
         raise ToolRefused(422, "object_ids must be a non-empty list of object ids")
     seeds = sorted(set(raw_ids))

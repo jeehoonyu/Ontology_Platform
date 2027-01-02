@@ -3566,7 +3566,8 @@ def build_context_pack(
         # A pack shows the first `limit` objects. Reading the whole type to keep a
         # handful made an agent's context cost grow with the table; stop at the limit.
         wanted = max(0, int(limit))
-        matched = _prompt_rows(db, object_query, object_type_id, prompt, mask, project_id) if prompt and wanted and not object_filters else []
+        matched, matched_order = (_prompt_rows(db, object_query, object_type_id, prompt, mask, project_id)
+                                  if prompt and wanted and not object_filters else ([], None))
         matched_ids = {obj.id for obj in matched}
         if matched:
             chosen = {obj.id for obj in matched}
@@ -3583,8 +3584,13 @@ def build_context_pack(
                         if len(objects) >= wanted:
                             break
 
+        ordered = None
+        if matched and matched_order is not None:
+            ordered = {"property": matched_order[0], "first": "largest" if matched_order[1] else "smallest",
+                       "rows": "the rows the question names"}
         packs.append({
             "object_type_id": object_type_id,
+            **({"ordered_by": ordered} if ordered else {}),
             "objects": [
                 {
                     "id": obj.id,
@@ -3626,10 +3632,12 @@ def _prompt_terms(prompt: str) -> List[str]:
 
 
 def _prompt_rows(db: Session, object_query: Any, object_type_id: str, prompt: str, mask: Any,
-                 project_id: Optional[str] = None) -> List[Any]:
+                 project_id: Optional[str] = None) -> Tuple[List[Any], Optional[Tuple[str, bool]]]:
     """The rows of a type whose values hold the question's words, most words first, at most
     CONTEXT_MATCHED_MAX. A word that is one of the type's property names is left out (every row
-    holds it as a key), and so is a masked property's value, which must not decide what is shown."""
+    holds it as a key), and so is a masked property's value, which must not decide what is shown.
+    When the question asks for the most or the least of a number property ("the most shares"),
+    rows that name as many words come largest (or smallest) first; the property is returned."""
     type_query = db.query(models.ObjectType.properties).filter(models.ObjectType.id == object_type_id)
     if project_id is not None:
         type_query = type_query.filter(models.ObjectType.project_id == project_id)
@@ -3637,7 +3645,7 @@ def _prompt_rows(db: Session, object_query: Any, object_type_id: str, prompt: st
     names = {str(name).lower() for name in ((schema[0] or {}) if schema else {})}
     terms = [term for term in _prompt_terms(prompt) if term not in names]
     if not terms:
-        return []
+        return [], None
     text = cast(models.ObjectInstance.properties, String)
     candidates = (object_query.filter(or_(*[text.ilike("%" + term.replace("\\", "\\\\").replace("%", "\\%")
                                                          .replace("_", "\\_") + "%", escape="\\") for term in terms]))
@@ -3654,8 +3662,43 @@ def _prompt_rows(db: Session, object_query: Any, object_type_id: str, prompt: st
         score = sum(1 for term in terms if term in words)
         if score:
             scored.append((-score, obj.id, obj))
-    scored.sort(key=lambda item: (item[0], item[1]))
-    return [obj for _score, _id, obj in scored[:CONTEXT_MATCHED_MAX]]
+    order = _prompt_order(prompt, schema[0] if schema else {}, object_type_id, mask)
+    if order is not None:
+        name, largest_first = order
+
+        def ranked(item: Tuple[int, str, Any]) -> Tuple[int, int, float, str]:
+            value = (item[2].properties or {}).get(name)
+            number = float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+            return (item[0], number is None, -(number or 0.0) if largest_first else (number or 0.0), item[1])
+
+        scored.sort(key=ranked)
+    else:
+        scored.sort(key=lambda item: (item[0], item[1]))
+    rows = [obj for _score, _id, obj in scored[:CONTEXT_MATCHED_MAX]]
+    return rows, (order if rows else None)
+
+
+_LARGEST_WORDS = frozenset(("most", "largest", "biggest", "highest", "top", "max", "maximum", "greatest", "more"))
+_SMALLEST_WORDS = frozenset(("least", "smallest", "lowest", "min", "minimum", "fewest", "less"))
+
+
+def _prompt_order(prompt: Optional[str], schema: Any, object_type_id: str, mask: Any) -> Optional[Tuple[str, bool]]:
+    """When a question asks for the most or the least of a number property the type declares
+    ("the most shares"), that property and whether the largest comes first; else None. A masked
+    property is never used to order rows."""
+    words = [word.lower() for word in re.findall(r"[A-Za-z0-9_]+", prompt or "")]
+    largest = any(word in _LARGEST_WORDS for word in words)
+    smallest = any(word in _SMALLEST_WORDS for word in words)
+    if largest == smallest or not isinstance(schema, dict):
+        return None
+    for name, spec in schema.items():
+        kind = spec.get("type") if isinstance(spec, dict) else spec
+        if kind not in ("integer", "number", "float", "int") or (mask is not None and mask.is_masked(object_type_id, name)):
+            continue
+        lowered = str(name).lower()
+        if any(word in (lowered, lowered + "s", lowered.rstrip("s")) for word in words):
+            return str(name), largest
+    return None
 
 
 CONTEXT_LINK_TYPES_MAX = 50

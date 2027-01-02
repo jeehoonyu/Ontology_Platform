@@ -286,8 +286,15 @@ try:
 
     # Each mistake comes back as a tool error a model can read.
     refused({"object_type_id": "customer", "filters": {"amount": {"between": [1, 2]}}}, says="unknown operator between")
-    refused({"object_type_id": "customer", "filters": {"amount": {"gt": "100"}}}, says="compare it with a number")
-    refused({"object_type_id": "customer", "filters": {"age": "30"}}, says="compare it with a number")
+    # A number written as text, on a number property, is the number (modules eval of
+    # PLAN_FILE_SOURCES_2027-01-02); text that is not a number is still refused.
+    as_text = call("search_objects", {"object_type_id": "customer", "filters": {"amount": {"gt": "100"}}})
+    check(not as_text["isError"] and as_text["structuredContent"]["count"] == 3,
+          "'100' on a number property is read as 100", as_text)
+    as_text = call("search_objects", {"object_type_id": "customer", "filters": {"age": "30"}})
+    check(not as_text["isError"] and [row["id"] for row in as_text["structuredContent"]["rows"]] == ["cust-0"],
+          "'30' on an integer property is read as 30", as_text)
+    refused({"object_type_id": "customer", "filters": {"age": "thirty"}}, says="compare it with a number")
     refused({"object_type_id": "customer", "filters": {"amount": {"contains": "1"}}}, says="contains' needs a string or list")
     refused({"object_type_id": "customer", "filters": {"active": {"lt": 1}}}, says="needs a number or string property")
     refused({"object_type_id": "customer", "filters": {"active": "true"}}, says="true or false")
@@ -364,7 +371,7 @@ try:
     refused({"object_type_id": "customer", "object_ids": ["cust-0"], "link_type_id": "placed",
              "filters": {"cost": {"gt": 1}}}, "search_around", status=403, says="masked")
     refused({"object_type_id": "customer", "object_ids": ["cust-0"], "link_type_id": "placed",
-             "filters": {"total": {"gt": "1"}}}, "search_around", says="compare it with a number")
+             "filters": {"total": {"gt": "one"}}}, "search_around", says="compare it with a number")
     refused({"object_type_id": "customer", "object_ids": ["cust-0"], "link_type_id": "placed", "direction": "incoming"},
             "search_around", says="it is followed outgoing")
     refused({"object_type_id": "order", "object_ids": ["ord-0"], "link_type_id": "refers"}, "search_around",

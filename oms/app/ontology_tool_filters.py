@@ -21,6 +21,7 @@ equality and lists. Null is only for `eq`/`ne` (absent or null).
 from __future__ import annotations
 
 import ast
+import re
 import json
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
@@ -164,11 +165,31 @@ def _loaded(text: str) -> Any:
         except json.JSONDecodeError:
             continue
     if stripped.startswith("{") and len(stripped) <= 4000:
-        try:
-            return ast.literal_eval(stripped)
-        except (ValueError, SyntaxError, MemoryError, RecursionError):
-            return None
+        # Python written for JSON, also lacking its last braces (llama3.2 3B, modules eval:
+        # "{'shares': {'gt': 9000}").
+        for attempt in (stripped, stripped + "}", stripped + "}}", stripped + "}}}"):
+            try:
+                return ast.literal_eval(attempt)
+            except (ValueError, SyntaxError, MemoryError, RecursionError):
+                continue
     return None
+
+
+_NUMBER_TEXT = re.compile(r"-?(?:\d+\.?\d*|\.\d+)")
+
+
+def _as_declared(value: Any, declared: Optional[str]) -> Any:
+    """A number written as a string ("4.387") read as the number, where the property is a number
+    property; anything else unchanged. A model copies values out of text (modules eval: the 10-year
+    yield compared as "4.387"), and the string cannot mean anything else there."""
+    if declared not in NUMERIC_TYPES:
+        return value
+    if isinstance(value, list):
+        return [_as_declared(item, declared) for item in value]
+    if isinstance(value, str) and _NUMBER_TEXT.fullmatch(value.strip()):
+        text = value.strip()
+        return float(text) if any(mark in text for mark in ".") or declared not in {"integer", "int"} else int(text)
+    return value
 
 
 def normalize(filters: Any, schema: Dict[str, Any]) -> Tuple[Any, bool]:
@@ -280,6 +301,8 @@ def parse(filters: Any, schema: Dict[str, Any], type_of) -> List[Predicate]:
         else:
             pairs = [("eq", condition)]
         for op, value in pairs:
+            if op != "contains":
+                value = _as_declared(value, declared)
             _check_operand(field, op, value, declared)
             predicates.append(Predicate(field, op, value, declared))
     if len(predicates) > PREDICATES_MAX:
