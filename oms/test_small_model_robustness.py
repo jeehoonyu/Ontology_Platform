@@ -287,6 +287,17 @@ try:
     check("undeclared_properties" not in content, "a declared property: no note", content)
     error, content = mcp("search_objects", {"object_type_id": "customer", "filters": {"gt": {"revenue": 100}}, "limit": "50"})
     check(not error and sorted(r["id"] for r in content["rows"]) == ["cust-0", "cust-2"], "gt first, and a limit as text", content)
+    error, content = mcp("search_objects", {"object_type_id": "customer", "filters": "{'revenue': {'gt': 100}"})
+    check(not error and sorted(r["id"] for r in content["rows"]) == ["cust-0", "cust-2"],
+          "Python text lacking its last brace is read", content)
+    error, content = mcp("search_objects", {"object_type_id": "customer", "filters": {"field": "revenue", "op": "gt", "value": "100"}})
+    check(not error and sorted(r["id"] for r in content["rows"]) == ["cust-0", "cust-2"],
+          "a number written as text, on a number property, is the number", content)
+    error, content = mcp("search_objects", {"object_type_id": "customer", "filters": {"revenue": "a lot"}})
+    check(error and content["status"] == 422 and "compare it with a number" in content["error"],
+          "text that is not a number is still refused on a number property", content)
+    error, content = mcp("search_objects", {"object_type_id": "customer", "filters": {"tier": "100"}})
+    check(not error and content["count"] == 0, "on a string property, digits stay a string", content)
     for shape in ({"salary": {"gt": 1000}}, {"gt": {"salary": 1000}}, {"gt": {"name": "salary", "value": 1000}},
                   '{"salary": 1001}', {"op": "gt", "field": "salary", "value": 1000}):
         error, content = mcp("search_objects", {"object_type_id": "customer", "filters": shape})

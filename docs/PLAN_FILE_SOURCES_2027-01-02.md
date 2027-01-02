@@ -141,8 +141,8 @@ the rows the question did not pick are dropped first.
 | qwen2.5 1.5B, native | 0 | 1 | 24 |
 | qwen2.5 1.5B, prompted | 0 | 3 | 15 |
 | llama3.2 3B, native | 3 | 11 | 24 |
-| llama3.2 3B, prompted | 7 | 12 | still running when this was written |
-| The three above together | 3 of 150 | 15 of 150 | 63 of 150 |
+| llama3.2 3B, prompted | 7 | 12 | 28 |
+| All four | 10 of 200 | 27 of 200 | 91 of 200 |
 
 The question the models still miss is the one whose answer is a maximum ("the stock Fund Echo
 holds the most shares of"): the fund's ten rows are shown with their linked decisions, and the
@@ -151,6 +151,42 @@ models rarely pick the largest.
 Run again with the rows the question picks: the small modules suite is unchanged (76 of 150 for
 the same three, 78 before), the three connected files go from 138 to 156 of 200, and the made-up
 customers stay at 53 of 84.
+
+## Most and least, and calls written as text
+
+A question that asks for the most or least of a number property ("the stock Fund Echo holds
+the most shares of") now gets the rows it names sorted by that property. On the large modules
+suite (run 53283554355, 10 iterations, links on) that question went from 1 to 4 correct answers
+of 40 across the four combinations. The other four questions, whose context did not change, moved
+by up to 7 of 40 between the two runs (91 and 80 of 200 in all), so run-to-run variation is at
+least that large and the gain on the one question is not shown to be real.
+
+The run's logs showed why so many calls failed: of 172 calls refused with 422, 62 gave
+`search_around` its start ids as text ('["decision:AMD"]', "['decision:AMD']", "[decision:AMD]"
+or one bare id), 11 gave filters as Python text lacking its last brace, and 10 compared a number
+property with a number written as text ("4.387"). All three are now read as what they can only
+mean: the ids as the list, the Python text as the object, the number text as the number (only on
+a number property, and only when the whole text is a number). An empty list as text is still
+refused, and so is text that is not a number. The measure of this change is in RESULTS-6 below.
+
+RESULTS-6: (filled in after the run)
+
+## The three modules whose real output was untried
+
+Interest_rate_model, smart-money-flows and trade-decision commit only test files, so the check
+of 1 January read their shapes from fixtures. With the owner's yes, pandas and numpy were
+installed in a throwaway environment to run their own code. Their data sources (FRED, CFTC,
+FINRA, Yahoo) cannot be reached from the environment this work runs in, so the modules ran on
+their own offline inputs: Interest_rate_model's `publish` on its synthetic world (written out as
+FRED csv files), and trade-decision's `call --json` on its test configuration. Smart-money-flows
+has no offline path to its `signals` output and was not run.
+
+Both outputs, written by the modules' current code, connect in one step: `rate_signal.json`
+(schema 2, with `caution`) as a record with its 442-row history, `rates.json` as a record with its
+events, and the trade decision's call as a record with its cautions and evidence. Six link types
+are made among them: each list to its record, the signal's `as_of` to its history row, and the
+rate events' dates to the signal's history. The values are synthetic; only the shapes are the
+modules' own.
 
 ## What was built
 

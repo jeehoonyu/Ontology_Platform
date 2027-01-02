@@ -174,6 +174,14 @@ error, around = mcp("search_around", {"object_type_id": "decision", "link_type_i
                                       "object_ids": ["decision:SPY"]})
 check(not error and sorted(row["properties"]["price"] for row in around["rows"]) == [689.37, 775.8],
       "search_around from a decision finds its chart levels", around)
+for written in ('["decision:SPY"]', "['decision:SPY']", "[decision:SPY]", "decision:SPY"):
+    error, around = mcp("search_around", {"object_type_id": "decision", "link_type_id": "levels__ticker__decision",
+                                          "object_ids": written})
+    check(not error and sorted(row["properties"]["price"] for row in around["rows"]) == [689.37, 775.8],
+          f"start ids written as text {written} are read as the list", around)
+error, around = mcp("search_around", {"object_type_id": "decision", "link_type_id": "levels__ticker__decision",
+                                      "object_ids": "[]"})
+check(error and around["status"] == 422, "an empty list written as text is still refused", around)
 error, beta = mcp("search_objects", {"object_type_id": "holdings", "filters": {"ticker": "AAPL"}})
 error, around = mcp("search_around", {"object_type_id": "holdings", "link_type_id": "holdings__ticker__decision",
                                       "object_ids": [row["id"] for row in beta["rows"]]})
@@ -227,6 +235,23 @@ check([obj["id"] for obj in decisions] == ["decision:AAPL"] and decisions[0]["ma
 check(len([obj for p in hidden["packs"] for obj in p["objects"]]) == 1
       and not any(obj.get("matched") for p in hidden["packs"] for obj in p["objects"]),
       "a masked value does not pick the row: the first row fills the pack, unmatched", hidden)
+
+with SessionLocal() as db:
+    biggest = runtime_module.build_context_pack(db, allowed_object_types=["holdings"], limit=5, project_id="modules",
+                                                with_links=True, prompt="Which stock does Alpha hold the most shares of?")
+    fewest = runtime_module.build_context_pack(db, allowed_object_types=["holdings"], limit=5, project_id="modules",
+                                               prompt="Which stock does Alpha hold the fewest shares of?")
+    unmasked_only = runtime_module.build_context_pack(
+        db, allowed_object_types=["holdings"], limit=5, project_id="modules",
+        prompt="Which stock does Alpha hold the most shares of?",
+        mask=property_masking.PropertyMask(by_type={"holdings": frozenset({"shares"})}))
+alpha = [obj["properties"]["shares"] for obj in biggest["packs"][0]["objects"] if obj.get("matched")]
+check(alpha == [2500, 1200] and biggest["packs"][0]["ordered_by"]["property"] == "shares"
+      and biggest["packs"][0]["ordered_by"]["first"] == "largest",
+      "asked for the most shares, the fund's rows come largest first, and the pack says so", biggest["packs"][0])
+check([obj["properties"]["shares"] for obj in fewest["packs"][0]["objects"] if obj.get("matched")] == [1200, 2500],
+      "and for the fewest, smallest first", fewest["packs"][0])
+check("ordered_by" not in unmasked_only["packs"][0], "a masked number never orders the rows", unmasked_only["packs"][0])
 
 # --- reloads move the links ----------------------------------------------------------------------
 write("decision.json", decision([("SPY", "HOLD", 0.1), ("QQQ", "BUY", 0.6), ("MSFT", "BUY", 0.3)]))
