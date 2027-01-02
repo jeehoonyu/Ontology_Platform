@@ -208,6 +208,26 @@ check(all(entry["properties"].get("call") != "SELL" for obj in masked_held for e
 check(all("linked" not in obj for p in narrow["packs"] for obj in p["objects"]),
       "a linked type the agent may not read is not shown", narrow)
 
+# --- the question picks the rows ---------------------------------------------------------------------
+from app import runtime as runtime_module  # noqa: E402
+
+check(runtime_module._prompt_terms("Which funds hold the stock whose call is SELL?") == ["funds", "call", "sell"],
+      "a question's words that can name a row", runtime_module._prompt_terms("Which funds hold the stock whose call is SELL?"))
+with SessionLocal() as db:
+    asked = runtime_module.build_context_pack(db, allowed_object_types=["holdings", "decision"], limit=1,
+                                              project_id="modules", with_links=True,
+                                              prompt="Which funds hold the stock whose call is SELL?")
+    hidden = runtime_module.build_context_pack(db, allowed_object_types=["decision"], limit=1, project_id="modules",
+                                               prompt="Which funds hold the stock whose call is SELL?",
+                                               mask=property_masking.PropertyMask(by_type={"decision": frozenset({"call"})}))
+decisions = [obj for p in asked["packs"] if p["object_type_id"] == "decision" for obj in p["objects"]]
+check([obj["id"] for obj in decisions] == ["decision:AAPL"] and decisions[0]["matched"] is True
+      and [row["properties"]["fund"] for row in decisions[0]["linked_from"]["holdings__ticker__decision"]] == ["Beta"],
+      "a one-row pack holds the row the question names, with the holdings that name it", decisions)
+check(len([obj for p in hidden["packs"] for obj in p["objects"]]) == 1
+      and not any(obj.get("matched") for p in hidden["packs"] for obj in p["objects"]),
+      "a masked value does not pick the row: the first row fills the pack, unmatched", hidden)
+
 # --- reloads move the links ----------------------------------------------------------------------
 write("decision.json", decision([("SPY", "HOLD", 0.1), ("QQQ", "BUY", 0.6), ("MSFT", "BUY", 0.3)]))
 started = time.perf_counter()

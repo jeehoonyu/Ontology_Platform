@@ -123,15 +123,45 @@ read. To make room, a row's lineage is no longer put in front of the model (it i
 the run); if the rows with their links still do not fit the 8,000 bytes, `linked_from` goes
 first, then `linked`, before anything is cut.
 
+## At a module's real size: the question picks the rows
+
+The five rows of each file that an agent is shown are the first five, so at a module's real size
+(40 tickers, 120 levels, 56 holdings in six funds, 250 days of rates and of the signal's history:
+`--suite modules_large`) the rows a question needs are rarely among them, links or not. So the
+agent's context now starts from the question: the rows whose values hold the question's words
+(`COST`, `Fund Echo`, `SELL`) come first, up to ten of a type, with their links, and the first
+rows fill the rest. A word that is one of the type's property names is left out (every row holds
+it), and a masked property's value never picks a row. When the context is too long, the links of
+the rows the question did not pick are dropped first.
+
+`--suite modules_large`, 10 iterations, correct answers of 50 for each model and tool calling:
+
+| | No links | Links, first rows | Links, rows the question picks |
+| --- | ---: | ---: | ---: |
+| qwen2.5 1.5B, native | 0 | 1 | 24 |
+| qwen2.5 1.5B, prompted | 0 | 3 | 15 |
+| llama3.2 3B, native | 3 | 11 | 24 |
+| llama3.2 3B, prompted | 7 | 12 | still running when this was written |
+| The three above together | 3 of 150 | 15 of 150 | 63 of 150 |
+
+The question the models still miss is the one whose answer is a maximum ("the stock Fund Echo
+holds the most shares of"): the fund's ten rows are shown with their linked decisions, and the
+models rarely pick the largest.
+
+Run again with the rows the question picks: the small modules suite is unchanged (76 of 150 for
+the same three, 78 before), the three connected files go from 138 to 156 of 200, and the made-up
+customers stay at 53 of 84.
+
 ## What was built
 
 - `oms/app/file_source_links.py`: the rules above, `refresh` called from a file's load and from
   its disconnect; `GET /file-sources/links?project_id=` lists the link types with their counts.
-- `build_context_pack(..., with_links=True)`, used for model-backed agents: `linked` and
-  `linked_from` on each context object.
+- `build_context_pack(..., with_links=True, prompt=...)`, used for model-backed agents: the rows
+  the question names first (`matched`), and `linked` and `linked_from` on each context object.
 - The load's answer, `watch`'s line and the Connected files panel say how many links moved; the
   panel lists the links between files (checked by eye at 1280 and 375 pixels).
-- `oms/real_model_eval.py --suite modules`, and the workflow's `links` input (`on`, `off`).
+- `oms/real_model_eval.py --suite modules` and `--suite modules_large`, and the workflow's
+  `links` input (`on`, `off`).
 - `oms/test_file_source_links.py`.
 
 ## Limits
@@ -142,5 +172,8 @@ first, then `linked`, before anything is cut.
   target; a row that should meet another on ticker *and* date is linked on one of them.
 - Dates link any two dated files on the same day, related or not: a split date in one module's
   backtest names that day's bar in another's. Such a link is true, and of little use.
+- The question picks rows by the words it shares with their values, not by meaning: "the
+  biggest holding" names no row, so the agent still has to find the largest of the fund's rows
+  it is shown (at most ten).
 - The links are worked out from every row of the project's files on each changed load, which
   is what keeps them right; a project of many large files will feel it.

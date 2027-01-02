@@ -144,9 +144,70 @@ def module_cases():
     ]
 
 
-def setup_modules(call) -> list:
+def large_module_files():
+    """The modules suite at a module's real size: 40 tickers, 120 levels, 60 holdings in six funds,
+    250 days of rates and of the signal's history. An agent's context holds five rows of each file,
+    so the rows a question needs are rarely among them."""
+    tickers = ["SPY", "QQQ", "AAPL", "MSFT", "NVDA", "AMZN", "GOOGL", "META", "TSLA", "JPM", "V", "XOM", "UNH",
+               "JNJ", "PG", "MA", "HD", "CVX", "MRK", "ABBV", "PEP", "KO", "COST", "AVGO", "WMT", "BAC", "ADBE",
+               "CRM", "NFLX", "AMD", "INTC", "CSCO", "ORCL", "TMO", "DIS", "NKE", "MCD", "QCOM", "TXN", "IWM"]
+    calls = {ticker: "HOLD" for ticker in tickers}
+    calls["AMD"] = "BUY"
+    calls["NFLX"] = "SELL"
+    decision = {ticker: {"call": calls[ticker], "confidence": round(0.5 + (index % 7) / 20, 2)}
+                for index, ticker in enumerate(tickers)}
+    levels = ["ticker,date,kind,price"]
+    for index, ticker in enumerate(tickers):
+        base = 50 + index * 23.17
+        for kind, factor in (("support", 0.93), ("pivot", 1.0), ("resistance", 1.08)):
+            price = {"AMD": {"support": 141.37}, "COST": {"resistance": 1012.40}}.get(ticker, {}).get(kind)
+            levels.append(f"{ticker},2026-12-11,{kind},{price if price is not None else round(base * factor, 2)}")
+    funds = ["Fund Alpha", "Fund Beta", "Fund Gamma", "Fund Delta", "Fund Echo", "Fund Foxtrot"]
+    holdings = ["fund,quarter,ticker,shares"]
+    for fund_index, fund in enumerate(funds):
+        held = [tickers[(fund_index * 7 + step * 3) % len(tickers)] for step in range(10)]
+        held = [ticker for ticker in held if ticker != "NFLX"][:9]
+        if fund in ("Fund Delta", "Fund Echo"):
+            held.append("NFLX")
+        for position, ticker in enumerate(held):
+            shares = 100 * (position + 1) + fund_index
+            if fund == "Fund Echo" and ticker == "NFLX":
+                shares = 9000  # Fund Echo's largest holding
+            holdings.append(f"{fund},2026Q3,{ticker},{shares}")
+    days = []
+    import datetime
+    day = datetime.date(2026, 1, 2)
+    while len(days) < 250:
+        if day.weekday() < 5:
+            days.append(day.isoformat())
+        day += datetime.timedelta(days=1)
+    rates = ["date,dgs10,spread"] + [f"{d},{4.387 if d == '2026-11-13' else round(3.8 + (i % 37) / 50, 2)},"
+                                     f"{round(1 + (i % 11) / 10, 1)}" for i, d in enumerate(days)]
+    signal = {"as_of": "2026-11-13", "regime": "caution", "score": 1,
+              "history": [{"date": d, "score": (i // 20) % 3 - 1} for i, d in enumerate(days)]}
+    return [("decision", "json", json.dumps(decision)), ("levels", "csv", "\n".join(levels) + "\n"),
+            ("holdings", "csv", "\n".join(holdings) + "\n"), ("rate_signal", "json", json.dumps(signal)),
+            ("rates", "csv", "\n".join(rates) + "\n")]
+
+
+def large_module_cases():
+    return [
+        {"id": "call_of_biggest_holding", "prompt": "What is the trade decision call for the stock Fund Echo holds the most shares of?",
+         "expect_answer_contains": "SELL", "forbid_answer_contains": ["BUY"]},
+        {"id": "support_of_buy", "prompt": "What is the support level of the stock whose trade decision call is BUY?",
+         "expect_answer_contains": "141.37"},
+        {"id": "holders_of_sell", "prompt": "Which funds hold the stock whose trade decision call is SELL?",
+         "expect_answer_contains": ["Fund Delta", "Fund Echo"], "forbid_answer_contains": ["Fund Alpha", "Fund Foxtrot"]},
+        {"id": "yield_on_as_of", "prompt": "What was dgs10 in the rates on the rate signal's as_of date?",
+         "expect_answer_contains": "4.387"},
+        {"id": "call_and_resistance", "prompt": "What is the trade decision call for COST, and what is COST's resistance level?",
+         "expect_answer_contains": ["HOLD", "1012.4"]},
+    ]
+
+
+def setup_modules(call, files=None) -> list:
     """Connect the five module files; the object types the agent may read."""
-    for source_id, fmt, content in MODULE_FILES:
+    for source_id, fmt, content in files or MODULE_FILES:
         call("post", "/file-sources", 201, json={"id": source_id, "project_id": PROJECT, "format": fmt, "content": content})
     sources = call("get", "/file-sources", params={"project_id": PROJECT})["sources"]
     return sorted({source["object_type_id"] for source in sources})
@@ -172,9 +233,9 @@ def parse_args(argv=None):
     parser.add_argument("--iterations", type=int, default=3)
     parser.add_argument("--timeout", type=int, default=300, help="Seconds per model request (at most 300)")
     parser.add_argument("--out", default="real-model-eval")
-    parser.add_argument("--suite", choices=("customers", "files", "modules"), default="customers",
-                        help="the made-up customers (the default), three connected files, or five module "
-                             "files with questions that each need two of them")
+    parser.add_argument("--suite", choices=("customers", "files", "modules", "modules_large"), default="customers",
+                        help="the made-up customers (the default), three connected files, five module "
+                             "files with questions that each need two of them, or the same at a module's real size")
     return parser.parse_args(argv)
 
 
@@ -231,6 +292,8 @@ def main(argv=None) -> int:
         readable = setup_files(call)
     elif args.suite == "modules":
         readable = setup_modules(call)
+    elif args.suite == "modules_large":
+        readable = setup_modules(call, large_module_files())
     call("post", "/object-types", json={"id": "customer", "display_name": "Customer", "project_id": PROJECT, "properties": {
         "name": {"type": "string"}, "tier": {"type": "string"}, "region": {"type": "string"},
         "revenue": {"type": "number"}, "salary": {"type": "number", "sensitive": True}}})
@@ -271,7 +334,8 @@ def main(argv=None) -> int:
         call("post", "/eval-suites", json={"id": suite_id, "project_id": PROJECT, "display_name": suite_id,
                                            "target_agent_id": agent,
                                            "cases": (file_cases() if args.suite == "files" else module_cases()
-                                                     if args.suite == "modules" else cases(judge)),
+                                                     if args.suite == "modules" else large_module_cases()
+                                                     if args.suite == "modules_large" else cases(judge)),
                                            "criteria": {"mode": "model", "iterations": iterations}})
         started = time.time()
         run = call("post", f"/eval-suites/{suite_id}/run")

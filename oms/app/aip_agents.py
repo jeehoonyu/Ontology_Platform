@@ -497,9 +497,9 @@ CONTEXT_BYTES = 8000
 def _context_text(retrieval: Dict[str, Any]) -> str:
     """The retrieved context as the model reads it, in at most CONTEXT_BYTES. A row's lineage and a
     linked row's type say nothing the model uses, so they are left out; when the rows with their
-    links do not fit, the rows that name each object go first, then the rows each object names,
-    before anything is cut (a cut leaves a preview the model cannot read as rows)."""
-    def shown(packs: Any, keep: Tuple[str, ...]) -> List[Any]:
+    links do not fit, links are dropped before anything is cut (a cut leaves a preview the model
+    cannot read as rows), and the links of rows the question names (`matched`) go last."""
+    def shown(packs: Any, keep: Tuple[str, ...], only_matched: Tuple[str, ...] = ()) -> List[Any]:
         out = []
         for pack in packs if isinstance(packs, list) else []:
             if not isinstance(pack, dict) or not isinstance(pack.get("objects"), list):
@@ -511,10 +511,13 @@ def _context_text(retrieval: Dict[str, Any]) -> str:
                     objects.append(obj)
                     continue
                 row = {"id": obj.get("id"), "properties": obj.get("properties")}
-                if "linked" in keep and isinstance(obj.get("linked"), dict):
+                if obj.get("matched"):
+                    row["matched"] = True
+                wanted = tuple(part for part in keep if obj.get("matched") or part not in only_matched)
+                if "linked" in wanted and isinstance(obj.get("linked"), dict):
                     row["linked"] = {link_id: {"id": entry.get("id"), "properties": entry.get("properties")}
                                      for link_id, entry in obj["linked"].items() if isinstance(entry, dict)}
-                if "linked_from" in keep and isinstance(obj.get("linked_from"), dict):
+                if "linked_from" in wanted and isinstance(obj.get("linked_from"), dict):
                     row["linked_from"] = {link_id: [{"id": entry.get("id"), "properties": entry.get("properties")}
                                                     for entry in rows if isinstance(entry, dict)]
                                           for link_id, rows in obj["linked_from"].items() if isinstance(rows, list)}
@@ -526,8 +529,13 @@ def _context_text(retrieval: Dict[str, Any]) -> str:
 
     packs = retrieval.get("ontology_packs", [])
     documents = retrieval.get("documents", [])
-    for keep in (("linked", "linked_from"), ("linked",), ()):
-        text = ontology_tools.compact({"ontology_packs": shown(packs, keep), "documents": documents}, CONTEXT_BYTES)
+    # Links of the rows the question names are kept longest: first the rows that name the other
+    # rows go, then those the other rows name, before the links of the matched rows.
+    tiers = ((("linked", "linked_from"), ()), (("linked", "linked_from"), ("linked_from",)),
+             (("linked", "linked_from"), ("linked", "linked_from")), (("linked",), ("linked",)), ((), ()))
+    for keep, only_matched in tiers:
+        text = ontology_tools.compact({"ontology_packs": shown(packs, keep, only_matched), "documents": documents},
+                                      CONTEXT_BYTES)
         if not text.startswith('{"truncated":true,"partial":'):
             return text
     return text
@@ -595,6 +603,7 @@ def _agent_retrieval(
     agent: models.AgentDefinition,
     retrieval_cfg: Dict[str, Any],
     mask: property_masking.PropertyMask,
+    prompt: Optional[str] = None,
 ) -> Dict[str, Any]:
     ontology_types = retrieval_cfg.get("ontology") or agent.allowed_object_types or []
     context = runtime.build_context_pack(
@@ -605,6 +614,7 @@ def _agent_retrieval(
         project_id=agent.project_id,
         mask=mask,
         with_links=True,
+        prompt=prompt,
     ) if ontology_types else {"packs": [], "project_id": agent.project_id}
     return {
         "ontology_packs": context.get("packs", []),
@@ -966,7 +976,7 @@ def _invoke_with_model(db: Session, agent, cfg, body: InvokeRequest, *, principa
         object_types=object_types or None, action_types=action_types or None,
         origin=f"agent {agent.id}", allowed_tools=allowed_tools, sandbox=sandbox,
     )
-    retrieval = _agent_retrieval(db, agent, retrieval_cfg, mask)
+    retrieval = _agent_retrieval(db, agent, retrieval_cfg, mask, prompt=body.prompt)
     described_actions = _described_action_types(db, project_id, action_types) if action_types else {}
     system = "\n\n".join(part for part in (
         agent.system_prompt or "",

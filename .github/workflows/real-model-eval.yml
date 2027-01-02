@@ -13,7 +13,7 @@ on:
         description: Iterations of each case
         default: "3"
       suite:
-        description: "customers (made-up customers), files (three connected files) or modules (five module files, questions across two)"
+        description: "customers (made-up customers), files (three connected files), modules (five module files, questions across two) or modules_large (the same at a module's real size)"
         default: customers
       links:
         description: "on, or off to measure the modules suite without links between files"

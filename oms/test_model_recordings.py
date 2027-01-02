@@ -353,9 +353,12 @@ try:
     text = json.dumps(missed)
     check("No chat recording in set 'run1' for request hash" in text, "a miss is a gateway error naming the set", missed)
     db = SessionLocal()
-    first_body = dict(sent_bodies[0])
-    first_body["messages"] = [*first_body["messages"][:-1], {"role": "user", "content": "Something never recorded"}]
-    check(model_recordings.request_hash("chat", first_body) in text, "and the hash that was missing", missed)
+    # The retrieved context follows the question (the rows whose values hold its words come first,
+    # PLAN_FILE_SOURCES_2027-01-02), so the missing request differs from the recorded one in its
+    # system message too: the hash it names is one no recording holds.
+    import re as re_module
+    named = re_module.search(r"request hash ([0-9a-f]{64})", text)
+    check(named is not None and named.group(1) not in by_hash, "and the hash that was missing", missed)
 
     # Embeddings record and replay the same way (the server is gone, so the recording is made first
     # against a second server).
