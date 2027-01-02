@@ -1010,6 +1010,11 @@ def _load(db: Session, principal: Principal, source: FileSource, content: str, *
         children.append({"id": child.id, "records_path": child.records_path, **outcome})
     del part_types
     result = {**result, "children": children}
+    if any(load.get("status") != "UNCHANGED" for load in [result] + children):
+        from . import file_source_links
+
+        # Links between this project's files follow their rows, in the same transaction.
+        result["links"] = file_source_links.refresh(db, project_id)
     _audit_load(db, principal, project_id, source_id, result, commit=False)
     db.commit()
     return result
@@ -1130,6 +1135,18 @@ def list_file_sources(project_id: str, principal: Principal = Depends(require_pe
     return {"project_id": project_id, "sources": [source_dict(row) for row in rows]}
 
 
+@router.get("/file-sources/links")
+@router.get("/api/v1/file-sources/links")
+def list_file_source_links(project_id: str, principal: Principal = Depends(require_permission("view")),
+                           db: Session = Depends(get_db)):
+    """The links between a project's connected files (PLAN_FILE_SOURCES_2027-01-02): each link
+    type, the files it joins, the column and how many links it holds now."""
+    semantic_scope.assert_project(db, principal, project_id, "view")
+    from . import file_source_links
+
+    return {"project_id": project_id, "link_types": file_source_links.listed(db, project_id)}
+
+
 @router.get("/file-sources/{source_id}")
 @router.get("/api/v1/file-sources/{source_id}")
 def get_file_source(source_id: str, principal: Principal = Depends(require_permission("view")),
@@ -1154,6 +1171,7 @@ def delete_file_source(source_id: str, retire_objects: bool = Query(default=True
                        principal: Principal = Depends(require_permission("edit")), db: Session = Depends(get_db)):
     """Disconnect a file. Its objects are retired (the default) or left as they are; the type stays."""
     source = _source_for(db, principal, source_id, "edit")
+    project_id = source.project_id
     actor = semantic_scope.principal_id(principal)
     now = _now()
     from .runtime import create_audit_log
@@ -1173,5 +1191,9 @@ def delete_file_source(source_id: str, retire_objects: bool = Query(default=True
         retired_total += retired
         deleted.append(target.id)
         db.delete(target)
+    from . import file_source_links
+
+    # Its links go with it; the links between the files that stay are kept as they are.
+    links = file_source_links.refresh(db, project_id)
     db.commit()
-    return {"id": source_id, "deleted": True, "retired": retired_total, "sources_deleted": deleted}
+    return {"id": source_id, "deleted": True, "retired": retired_total, "sources_deleted": deleted, "links": links}

@@ -42,6 +42,8 @@ export interface SyncResult extends Partial<SyncCounts> {
   columns_widened?: string[];
   error?: string;
   children?: Array<SyncResult & { id: string; records_path: string | null }>;
+  /** The project's links between connected files after this load (PLAN_FILE_SOURCES_2027-01-02). */
+  links?: { link_types: number; links: number; added: number; removed: number; switched_off?: boolean };
 }
 
 export function fileSourceFormat(name: string): FileSource["format"] {
@@ -60,6 +62,21 @@ export function fileSourceId(name: string): string {
 
 export function listFileSources(projectId: string): Promise<{ project_id: string; sources: FileSource[] }> {
   return api(`/file-sources?project_id=${encodeURIComponent(projectId)}`);
+}
+
+/** A link type between two connected files (PLAN_FILE_SOURCES_2027-01-02). */
+export interface FileSourceLink {
+  id: string;
+  display_name: string;
+  source_object_type_id: string;
+  target_object_type_id: string;
+  cardinality: string;
+  description: string;
+  links: number;
+}
+
+export function listFileSourceLinks(projectId: string): Promise<{ project_id: string; link_types: FileSourceLink[] }> {
+  return api(`/file-sources/links?project_id=${encodeURIComponent(projectId)}`);
 }
 
 export function connectFileSource(body: {

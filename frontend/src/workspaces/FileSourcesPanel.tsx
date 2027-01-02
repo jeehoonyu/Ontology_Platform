@@ -4,9 +4,11 @@ import {
   disconnectFileSource,
   fileSourceFormat,
   fileSourceId,
+  listFileSourceLinks,
   listFileSources,
   syncFileSource,
   type FileSource,
+  type FileSourceLink,
   type SyncResult
 } from "../api/fileSourcesApi";
 import { listTenancyProjects, type TenancyProject } from "../api/ontologyPackageApi";
@@ -23,6 +25,7 @@ export function FileSourcesPanel() {
   const [projects, setProjects] = useState<TenancyProject[]>([]);
   const [projectId, setProjectId] = useState("");
   const [sources, setSources] = useState<FileSource[]>([]);
+  const [links, setLinks] = useState<FileSourceLink[]>([]);
   const [chosen, setChosen] = useState<{ name: string; text: string } | null>(null);
   const [keyText, setKeyText] = useState("");
   const [busy, setBusy] = useState(false);
@@ -43,9 +46,12 @@ export function FileSourcesPanel() {
   async function reload(project = projectId) {
     if (!project) {
       setSources([]);
+      setLinks([]);
       return;
     }
-    setSources((await listFileSources(project)).sources);
+    const [listed, linked] = await Promise.all([listFileSources(project), listFileSourceLinks(project)]);
+    setSources(listed.sources);
+    setLinks(linked.link_types);
   }
 
   useEffect(() => {
@@ -167,6 +173,20 @@ export function FileSourcesPanel() {
           </tbody>
         </table>
       ) : projectId ? <p className="muted">No files connected to this project.</p> : null}
+      {links.length ? (
+        <div className="file-source-links">
+          <h3>Links between files</h3>
+          <p className="muted">Made where one file's column names the rows of another; agents follow them.</p>
+          <ul aria-label="Links between files">
+            {links.map((link) => (
+              <li key={link.id}>
+                <span className="file-source-name">{link.display_name}</span>{" "}
+                <span className="muted">{link.links.toLocaleString()} {link.links === 1 ? "link" : "links"}, as {link.id}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
       {projectId ? (
         <p className="muted">
           To keep them current as the files change, run <code>python oms/ontology_cli.py watch --project {projectId}</code> on
@@ -209,6 +229,11 @@ function describe(sourceId: string, sync: SyncResult): string {
     parts.push(child.status === "FAILED" ? `${child.id} failed: ${child.error ?? "see the list"}` : `${child.id}: ${child.rows ?? 0} rows`);
   }
   if (sync.columns_ignored?.length) parts.push(`columns left out: ${sync.columns_ignored.join(", ")}`);
+  if (sync.links && !sync.links.switched_off && (sync.links.added || sync.links.removed)) {
+    const moved = [sync.links.added ? `${sync.links.added} added` : "", sync.links.removed ? `${sync.links.removed} removed` : ""]
+      .filter(Boolean).join(", ");
+    parts.push(`links to other files: ${moved}; ${sync.links.link_types} link types in this project`);
+  }
   for (const note of sync.notes ?? []) parts.push(note);
   return `${parts.join(". ")}.`;
 }

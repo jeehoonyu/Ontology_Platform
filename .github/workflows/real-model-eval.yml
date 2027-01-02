@@ -13,8 +13,11 @@ on:
         description: Iterations of each case
         default: "3"
       suite:
-        description: "customers (made-up customers) or files (three connected files)"
+        description: "customers (made-up customers), files (three connected files) or modules (five module files, questions across two)"
         default: customers
+      links:
+        description: "on, or off to measure the modules suite without links between files"
+        default: "on"
 
 permissions:
   contents: read
@@ -57,6 +60,8 @@ jobs:
           done
           exit 1
       - name: Run the evals
+        env:
+          ONTOLOGY_FILE_SOURCE_LINKS: ${{ inputs.links || 'on' }}
         run: >-
           python oms/real_model_eval.py
           --model "${{ matrix.model }}"
