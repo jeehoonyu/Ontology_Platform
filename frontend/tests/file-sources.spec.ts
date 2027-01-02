@@ -63,6 +63,8 @@ test("a module's output file is connected, loaded again, refused when it breaks 
   const table = panel.getByRole("table", { name: "Connected files" });
   await expect(table.getByRole("row").filter({ hasText: `history in ${sig}` })).toContainText("date");
   await expect(table.getByRole("row").filter({ hasText: `history in ${sig}` })).toContainText(`loads with ${sig}`);
+  // The history list is linked to the record it sits in (PLAN_FILE_SOURCES_2027-01-02).
+  await expect(panel.getByRole("list", { name: "Links between files" })).toContainText(`${sig}_history in ${sig}`);
 
   // The file changes: one history row gone, one new, the record's values changed.
   await loadAgain(page, sig, `${sig}.json`, signal("2026-07-31", [["2026-05-29", -1], ["2026-06-30", 0], ["2026-07-31", -1]]));

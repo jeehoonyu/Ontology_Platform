@@ -9669,6 +9669,23 @@ pre {
   padding-left: 20px;
 }
 
+.file-source-links {
+  margin: 10px 0;
+}
+
+.file-source-links h3 {
+  margin: 0 0 4px;
+  font-size: 12px;
+}
+
+.file-source-links ul {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
 .file-source-actions {
   display: flex;
   flex-wrap: wrap;
@@ -9688,6 +9705,14 @@ pre {
 @media (max-width: 700px) {
   .file-sources-table thead {
     display: none;
+  }
+
+  /* Stacked, a file takes the panel's width (the table's own minimum width no longer applies). */
+  .file-sources-table,
+  .file-sources-table tbody {
+    display: block;
+    min-width: 0;
+    width: 100%;
   }
 
   .file-sources-table tr {

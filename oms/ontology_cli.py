@@ -528,8 +528,11 @@ def _report_sync(source: Dict[str, Any], result: Dict[str, Any], totals: Dict[st
                               "rows": one.get("rows")}, default=str)[:4000], flush=True)
             continue
         totals["synced"] += 1
+        links = one.get("links") or {}
+        moved = {f"links_{name}": links[name] for name in ("added", "removed") if links.get(name)}
         print(json.dumps({"source": one["id"], "status": one.get("status"),
-                          **{name: one.get(name, 0) for name in ("rows", "created", "updated", "retired", "reactivated")}}),
+                          **{name: one.get(name, 0) for name in ("rows", "created", "updated", "retired", "reactivated")},
+                          **moved}),
               flush=True)
 
 
