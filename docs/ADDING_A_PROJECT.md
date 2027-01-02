@@ -239,6 +239,26 @@ objects (`?retire_objects=false` leaves them). The routes are `POST /file-source
 `GET /file-sources?project_id=`, `GET /file-sources/{id}` and `POST /file-sources/{id}/sync`;
 a reader of the project may list them, and syncing needs edit.
 
+### Files that name each other's rows are linked
+
+Each connected file is a type of its own. When one file's column names the rows of another, the
+platform links them, so an agent can go from a trade decision to the chart levels and the fund
+holdings of the same ticker with `search_around` ([PLAN_FILE_SOURCES_2027-01-02](PLAN_FILE_SOURCES_2027-01-02.md)).
+A link is made when file B is keyed by one column and file A has a column of the same name, or of
+the same kind (a ticker: `ticker`, `symbol`, `Sym`; a date, by its name or because every value is
+one), and at least half of A's values are keys of B. A file keyed by a generic name (a JSON object
+keyed by ticker keeps its names in `key`) is matched from A's columns named like a ticker, a code,
+a name or a date, and then two values must agree, so one value that agrees by chance links
+nothing. Dates meet on the day. A list inside a JSON file that is one record is linked to that
+record. The link type's id says what it joins: `levels__ticker__decision`.
+
+Links follow the files: each load that changes something, and each disconnect, works them out
+again in the same transaction, so a row that is gone takes its links with it and a new row gains
+its own. Link types made by hand are never touched. `ONTOLOGY_FILE_SOURCE_LINKS=off` on the
+server makes none. `GET /file-sources/links?project_id=` lists them, and so does the Connected
+files panel. An agent with a model sees them in its retrieved context: each row carries the row
+its link names (`linked`) and the first rows that name it (`linked_from`).
+
 ## Steps
 
 The platform's own CLI talks to a running server (`--base-url`, default
@@ -622,6 +642,11 @@ replay differs; a model that answers badly is a result to read.
   are an artifact for 30 days.
 - On your machine: `ollama pull qwen2.5:1.5b`, then
   `python oms/real_model_eval.py --model qwen2.5:1.5b --tool-calling native`.
+
+`--suite files` asks about three connected files instead, and `--suite modules` about five module
+files, each question needing two of them (a trade decision and the chart levels of the same
+ticker, say). Run the modules suite with the workflow's `links` input set to `off` as well to see
+what the links between files change.
 
 ## Record a model run and replay it
 

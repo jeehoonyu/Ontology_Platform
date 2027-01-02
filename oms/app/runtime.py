@@ -3524,12 +3524,19 @@ def build_context_pack(
     limit: int = 5,
     project_id: Optional[str] = None,
     mask: Any = None,
+    with_links: bool = False,
 ) -> Dict[str, Any]:
     """Each allowed type's first current objects, for an agent to read.
 
     `mask` is the caller's `property_masking.PropertyMask` (R16 of GOAL_REPAIR): a filter on a
     masked property is refused, since which objects it keeps answers the value, and the objects
     come back masked. None reads raw, for a caller that writes rather than shows.
+
+    With `with_links`, each object also carries, under `linked`, the one object each of its
+    many-to-one links names among the allowed types, with that object's properties, and under
+    `linked_from` the first few objects that name it (PLAN_FILE_SOURCES_2027-01-02): a holding
+    shows the trade decision on its ticker and the decision the holdings of its ticker, so a
+    question across two files is answered from one row.
     """
     filters = filters or {}
     object_type_ids = allowed_object_types
@@ -3577,7 +3584,78 @@ def build_context_pack(
             ],
         })
 
+    if with_links and project_id is not None:
+        _linked_context(db, packs, set(object_type_ids), project_id, mask)
     return {"packs": packs, "filters": filters, "limit": limit, "project_id": project_id}
+
+
+CONTEXT_LINK_TYPES_MAX = 50
+CONTEXT_LINKED_FROM_MAX = 5
+
+
+def _linked_context(db: Session, packs: List[Dict[str, Any]], allowed: set, project_id: str, mask: Any) -> None:
+    """Add `linked` to the packs' objects: for each many-to-one (or one-to-one) link type from the
+    object's type to another allowed type, the object it names, masked as the caller reads it.
+    Three bounded reads, whatever the number of types."""
+    by_id = {obj["id"]: obj for pack in packs for obj in pack["objects"]}
+    if not by_id:
+        return
+    link_types = {row.id: row for row in db.query(models.LinkType).filter(
+        models.LinkType.project_id == project_id, models.LinkType.source_object_type_id.in_(sorted(allowed)),
+        models.LinkType.target_object_type_id.in_(sorted(allowed)),
+        models.LinkType.cardinality.in_(("MANY_TO_ONE", "ONE_TO_ONE"))).limit(CONTEXT_LINK_TYPES_MAX).all()}
+    if not link_types:
+        return
+    pairs = (db.query(models.LinkInstance.link_type_id, models.LinkInstance.source_object_id,
+                      models.LinkInstance.target_object_id)
+             .filter(models.LinkInstance.project_id == project_id,
+                     models.LinkInstance.link_type_id.in_(sorted(link_types)),
+                     models.LinkInstance.source_object_id.in_(sorted(by_id)))
+             .order_by(models.LinkInstance.id).limit(len(by_id) * len(link_types)).all())
+    targets = sorted({target for _type, _source, target in pairs})
+    found = {row.id: row for row in db.query(models.ObjectInstance.id, models.ObjectInstance.object_type_id,
+                                              models.ObjectInstance.properties)
+             .filter(models.ObjectInstance.project_id == project_id, models.ObjectInstance.id.in_(targets),
+                     models.ObjectInstance.is_active.is_(True)).limit(len(targets)).all()} if targets else {}
+    for link_type_id, source_id, target_id in pairs:
+        target = found.get(target_id)
+        if target is None:
+            continue
+        properties = target.properties or {}
+        if mask is not None:
+            properties = mask.properties(target.object_type_id, properties)
+        by_id[source_id].setdefault("linked", {})[link_type_id] = {
+            "id": target_id, "object_type_id": target.object_type_id, "properties": properties}
+    # And the other way: the first few objects that name each context object (the holdings of a
+    # decision's ticker), so a question that starts from the named side is answered too.
+    incoming = (db.query(models.LinkInstance.link_type_id, models.LinkInstance.source_object_id,
+                         models.LinkInstance.target_object_id)
+                .filter(models.LinkInstance.project_id == project_id,
+                        models.LinkInstance.link_type_id.in_(sorted(link_types)),
+                        models.LinkInstance.target_object_id.in_(sorted(by_id)))
+                .order_by(models.LinkInstance.id).limit(len(by_id) * len(link_types) * CONTEXT_LINKED_FROM_MAX).all())
+    kept: Dict[Tuple[str, str], List[str]] = {}
+    for link_type_id, source_id, target_id in incoming:
+        names = kept.setdefault((target_id, link_type_id), [])
+        if len(names) < CONTEXT_LINKED_FROM_MAX:
+            names.append(source_id)
+    sources = sorted({source_id for names in kept.values() for source_id in names})
+    named_by = {row.id: row for row in db.query(models.ObjectInstance.id, models.ObjectInstance.object_type_id,
+                                                 models.ObjectInstance.properties)
+                .filter(models.ObjectInstance.project_id == project_id, models.ObjectInstance.id.in_(sources),
+                        models.ObjectInstance.is_active.is_(True)).limit(len(sources)).all()} if sources else {}
+    for (target_id, link_type_id), names in sorted(kept.items()):
+        rows = []
+        for source_id in names:
+            row = named_by.get(source_id)
+            if row is None:
+                continue
+            properties = row.properties or {}
+            if mask is not None:
+                properties = mask.properties(row.object_type_id, properties)
+            rows.append({"id": source_id, "object_type_id": row.object_type_id, "properties": properties})
+        if rows:
+            by_id[target_id].setdefault("linked_from", {})[link_type_id] = rows
 
 
 def plan_agent_session(

@@ -13,7 +13,7 @@ import hashlib
 import json
 import time
 import uuid
-from typing import Optional, List, Any, Dict, Literal
+from typing import Optional, List, Any, Dict, Literal, Tuple
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import String, Integer, JSON
@@ -491,6 +491,55 @@ def _masked_call(db: Session, mask: property_masking.PropertyMask, call: Any) ->
     return {**call, "output": output}
 
 
+CONTEXT_BYTES = 8000
+
+
+def _context_text(retrieval: Dict[str, Any]) -> str:
+    """The retrieved context as the model reads it, in at most CONTEXT_BYTES. A row's lineage and a
+    linked row's type say nothing the model uses, so they are left out; when the rows with their
+    links do not fit, the rows that name each object go first, then the rows each object names,
+    before anything is cut (a cut leaves a preview the model cannot read as rows)."""
+    def shown(packs: Any, keep: Tuple[str, ...]) -> List[Any]:
+        out = []
+        for pack in packs if isinstance(packs, list) else []:
+            if not isinstance(pack, dict) or not isinstance(pack.get("objects"), list):
+                out.append(pack)
+                continue
+            objects = []
+            for obj in pack["objects"]:
+                if not isinstance(obj, dict):
+                    objects.append(obj)
+                    continue
+                row = {"id": obj.get("id"), "properties": obj.get("properties")}
+                if "linked" in keep and isinstance(obj.get("linked"), dict):
+                    row["linked"] = {link_id: {"id": entry.get("id"), "properties": entry.get("properties")}
+                                     for link_id, entry in obj["linked"].items() if isinstance(entry, dict)}
+                if "linked_from" in keep and isinstance(obj.get("linked_from"), dict):
+                    row["linked_from"] = {link_id: [{"id": entry.get("id"), "properties": entry.get("properties")}
+                                                    for entry in rows if isinstance(entry, dict)]
+                                          for link_id, rows in obj["linked_from"].items() if isinstance(rows, list)}
+                objects.append(row)
+            out.append({**pack, "objects": objects})
+        return out
+
+    from . import ontology_tools
+
+    packs = retrieval.get("ontology_packs", [])
+    documents = retrieval.get("documents", [])
+    for keep in (("linked", "linked_from"), ("linked",), ()):
+        text = ontology_tools.compact({"ontology_packs": shown(packs, keep), "documents": documents}, CONTEXT_BYTES)
+        if not text.startswith('{"truncated":true,"partial":'):
+            return text
+    return text
+
+
+def _masked_linked(mask: property_masking.PropertyMask, linked: Dict[str, Any]) -> Dict[str, Any]:
+    """The objects a context object's links name, masked as their own type says."""
+    return {link_id: ({**entry, "properties": mask.properties(entry.get("object_type_id"), entry.get("properties"))}
+                      if isinstance(entry, dict) else entry)
+            for link_id, entry in linked.items()}
+
+
 def _masked_retrieval(mask: property_masking.PropertyMask, retrieval: Any) -> Any:
     packs = retrieval.get("ontology_packs") if isinstance(retrieval, dict) else None
     if not isinstance(packs, list):
@@ -503,7 +552,11 @@ def _masked_retrieval(mask: property_masking.PropertyMask, retrieval: Any) -> An
         type_id = pack.get("object_type_id")
         masked_packs.append({**pack, "objects": [
             {**obj, "properties": mask.properties(type_id, obj.get("properties")),
-             **({"lineage": mask.lineage(type_id, obj["lineage"])} if "lineage" in obj else {})}
+             **({"lineage": mask.lineage(type_id, obj["lineage"])} if "lineage" in obj else {}),
+             **({"linked": _masked_linked(mask, obj["linked"])} if isinstance(obj.get("linked"), dict) else {}),
+             **({"linked_from": {link_id: [_masked_linked(mask, {"row": row})["row"] for row in rows]
+                                 for link_id, rows in obj["linked_from"].items() if isinstance(rows, list)}}
+                if isinstance(obj.get("linked_from"), dict) else {})}
             if isinstance(obj, dict) else obj
             for obj in pack["objects"]]})
     return {**retrieval, "ontology_packs": masked_packs}
@@ -551,6 +604,7 @@ def _agent_retrieval(
         limit=5,
         project_id=agent.project_id,
         mask=mask,
+        with_links=True,
     ) if ontology_types else {"packs": [], "project_id": agent.project_id}
     return {
         "ontology_packs": context.get("packs", []),
@@ -921,8 +975,7 @@ def _invoke_with_model(db: Session, agent, cfg, body: InvokeRequest, *, principa
                                      if object_types else "")
         + (f" Action types you may propose, with propose_action or with the tool of the same name: "
            f"{_action_type_lines(described_actions, action_types)}." if action_types else ""),
-        "Retrieved context:\n" + ontology_tools.compact({"ontology_packs": retrieval.get("ontology_packs", []),
-                                                          "documents": retrieval.get("documents", [])}, 8000),
+        "Retrieved context:\n" + _context_text(retrieval),
     ) if part)
     user = body.prompt + (("\n\nParameters: " + json.dumps(body.parameters, default=str)) if body.parameters else "")
     selected = sorted(allowed_tools if body.select is None else allowed_tools & set(body.select))

@@ -112,6 +112,46 @@ def file_cases():
     ]
 
 
+# The modules suite (PLAN_FILE_SOURCES_2027-01-02): five files in the shapes the modules write,
+# and questions that each need two of them, so an agent has to follow a link between files.
+MODULE_FILES = [
+    ("decision", "json", json.dumps({"SPY": {"call": "HOLD", "confidence": 0.55},
+                                     "QQQ": {"call": "BUY", "confidence": 0.62},
+                                     "AAPL": {"call": "SELL", "confidence": 0.58}})),
+    ("levels", "csv", "ticker,date,kind,price\nSPY,2026-12-11,support,689.37\nSPY,2026-12-11,resistance,775.80\n"
+                      "QQQ,2026-12-11,support,609.25\nAAPL,2026-12-11,support,243.94\n"),
+    ("holdings", "csv", "fund,quarter,ticker,shares\nFund Alpha,2026Q3,SPY,2500\nFund Alpha,2026Q3,QQQ,1200\n"
+                        "Fund Beta,2026Q3,SPY,900\nFund Beta,2026Q3,AAPL,4000\n"),
+    ("rate_signal", "json", json.dumps({"as_of": "2026-12-31", "regime": "caution", "score": 1,
+                                        "history": [{"date": "2026-12-29", "score": 0}, {"date": "2026-12-30", "score": 1},
+                                                    {"date": "2026-12-31", "score": 1}]})),
+    ("rates", "csv", "date,dgs10,spread\n2026-12-29,4.10,1.1\n2026-12-30,4.12,1.2\n2026-12-31,4.15,1.3\n"),
+]
+
+
+def module_cases():
+    return [
+        {"id": "call_of_biggest_holding", "prompt": "What is the trade decision call for the stock Fund Beta holds the most shares of?",
+         "expect_answer_contains": "SELL", "forbid_answer_contains": ["BUY"]},
+        {"id": "support_of_buy", "prompt": "What is the support level of the stock whose trade decision call is BUY?",
+         "expect_answer_contains": "609.25"},
+        {"id": "holders_of_sell", "prompt": "Which funds hold the stock whose trade decision call is SELL?",
+         "expect_answer_contains": "Fund Beta", "forbid_answer_contains": ["Fund Alpha"]},
+        {"id": "yield_on_as_of", "prompt": "What was dgs10 in the rates on the rate signal's as_of date?",
+         "expect_answer_contains": "4.15"},
+        {"id": "call_and_resistance", "prompt": "What is the trade decision call for SPY, and what is SPY's resistance level?",
+         "expect_answer_contains": ["HOLD", "775.8"]},
+    ]
+
+
+def setup_modules(call) -> list:
+    """Connect the five module files; the object types the agent may read."""
+    for source_id, fmt, content in MODULE_FILES:
+        call("post", "/file-sources", 201, json={"id": source_id, "project_id": PROJECT, "format": fmt, "content": content})
+    sources = call("get", "/file-sources", params={"project_id": PROJECT})["sources"]
+    return sorted({source["object_type_id"] for source in sources})
+
+
 def setup_files(call) -> list:
     """Connect the three files and load each one's second version; the object types the agent may read."""
     def connect(source_id, fmt, first, second):
@@ -132,8 +172,9 @@ def parse_args(argv=None):
     parser.add_argument("--iterations", type=int, default=3)
     parser.add_argument("--timeout", type=int, default=300, help="Seconds per model request (at most 300)")
     parser.add_argument("--out", default="real-model-eval")
-    parser.add_argument("--suite", choices=("customers", "files"), default="customers",
-                        help="the made-up customers (the default) or three connected files")
+    parser.add_argument("--suite", choices=("customers", "files", "modules"), default="customers",
+                        help="the made-up customers (the default), three connected files, or five module "
+                             "files with questions that each need two of them")
     return parser.parse_args(argv)
 
 
@@ -188,6 +229,8 @@ def main(argv=None) -> int:
     readable = ["customer"]
     if args.suite == "files":
         readable = setup_files(call)
+    elif args.suite == "modules":
+        readable = setup_modules(call)
     call("post", "/object-types", json={"id": "customer", "display_name": "Customer", "project_id": PROJECT, "properties": {
         "name": {"type": "string"}, "tier": {"type": "string"}, "region": {"type": "string"},
         "revenue": {"type": "number"}, "salary": {"type": "number", "sensitive": True}}})
@@ -227,7 +270,8 @@ def main(argv=None) -> int:
     def suite(suite_id, agent, judge, iterations):
         call("post", "/eval-suites", json={"id": suite_id, "project_id": PROJECT, "display_name": suite_id,
                                            "target_agent_id": agent,
-                                           "cases": file_cases() if args.suite == "files" else cases(judge),
+                                           "cases": (file_cases() if args.suite == "files" else module_cases()
+                                                     if args.suite == "modules" else cases(judge)),
                                            "criteria": {"mode": "model", "iterations": iterations}})
         started = time.time()
         run = call("post", f"/eval-suites/{suite_id}/run")
